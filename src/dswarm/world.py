@@ -145,7 +145,8 @@ class CrossingMeteor:
 
     meteor_id: int
     trigger_s: float  # Player s that activates this meteor's approach
-    cross_s: float  # Rail s at which the meteor crosses the corridor
+    start_s: float  # Meteor s when activated (lead_s ahead of player)
+    cross_s: float  # Rail s at which the meteor intercepts the player's corridor
     s: float
     u: float
     v: float
@@ -284,65 +285,59 @@ def _build_planet_wingmen() -> list[Wingman]:
 
 
 def _build_asteroid_meteors(rail: RailPath) -> list[CrossingMeteor]:
-    """Build varied-size (including colossal) asteroid chunks crossing organically across the corridor."""
+    """Build varied-size (including colossal) asteroid chunks passing at 1/3 relative speed.
+
+    Meteors drift along the orbital stream (vel_s = +16 u/s vs player BASE_SPEED = 24 u/s),
+    yielding 1/3 relative pass-by speed (8 u/s) and 1/3 lateral crossing speed while still
+    spawning off-screen (lead_s ~40-48m ahead of the player) to trigger edge warning triangles.
+    """
     total = rail.total_length
+    meteor_vel_s = BASE_SPEED * (2.0 / 3.0)  # +16 u/s -> relative pass-by speed = 8 u/s (1/3 of 24 u/s)
+    rel_speed = BASE_SPEED - meteor_vel_s
     # (cross_frac, lead_s, start_u, start_v, cross_u, cross_v, radius, color)
-    # Crossing targets (cross_u, cross_v) are distributed broadly across the corridor and flanks
-    # so the stream feels like a natural asteroid belt rather than homing on the player's center.
     specs: list[tuple[float, float, float, float, float, float, float, tuple[float, float, float, float]]] = [
-        # Medium rock grazing upper-left lane
-        (0.16, 52.0, 102.0, 8.0, -7.5, 4.5, 3.0, (0.58, 0.48, 0.40, 1.0)),
-        # Colossal boulder sweeping left-to-right across lower-center!
-        (0.23, 62.0, -124.0, -5.0, -1.5, -3.5, 8.6, (0.50, 0.41, 0.35, 1.0)),
-        # Smaller fast rock passing high across right flank
-        (0.29, 48.0, 62.0, 68.0, 8.0, 3.0, 2.6, (0.62, 0.52, 0.44, 1.0)),
-        # Staggered pair across upper-right and lower-left
-        (0.36, 54.0, -108.0, 10.0, 7.0, 5.0, 4.0, (0.56, 0.46, 0.38, 1.0)),
-        (0.40, 58.0, 114.0, -10.0, -8.5, -4.5, 5.4, (0.50, 0.42, 0.38, 1.0)),
-        # Enormous asteroid rising diagonally across left-center!
-        (0.49, 64.0, -78.0, -76.0, -4.5, 1.0, 9.8, (0.47, 0.39, 0.35, 1.0)),
-        # Medium rock skimming upper-left to lower-right
-        (0.57, 50.0, -68.0, 66.0, 9.0, -3.5, 3.4, (0.60, 0.50, 0.42, 1.0)),
-        # Large boulder crossing right-to-left along upper corridor
-        (0.63, 58.0, 118.0, 7.0, 2.5, 4.2, 6.2, (0.54, 0.44, 0.38, 1.0)),
-        # Colossal asteroid plunging across right-center from top!
-        (0.72, 64.0, 18.0, 78.0, 5.5, -1.5, 10.4, (0.48, 0.39, 0.34, 1.0)),
-        # Flank boulders passing wide left and right
-        (0.79, 52.0, -106.0, -8.0, -9.0, -3.0, 3.8, (0.58, 0.48, 0.40, 1.0)),
-        (0.83, 56.0, 110.0, 9.0, 8.5, 4.5, 5.0, (0.52, 0.44, 0.38, 1.0)),
-        # Final giant asteroid sweeping across lower-center
-        (0.90, 62.0, 124.0, -4.0, -1.0, -2.5, 9.0, (0.48, 0.39, 0.34, 1.0)),
+        # 1. Medium-large rock grazing upper-left lane from right
+        (0.26, 40.0, 90.0, 8.0, -7.0, 4.5, 4.0, (0.58, 0.48, 0.40, 1.0)),
+        # 2. Colossal boulder sweeping left-to-right across lower-center
+        (0.49, 46.0, -104.0, -5.0, -1.5, -3.5, 8.8, (0.50, 0.41, 0.35, 1.0)),
+        # 3. Enormous asteroid rising diagonally from bottom-left
+        (0.72, 48.0, -68.0, -64.0, -4.0, 1.0, 9.8, (0.47, 0.39, 0.35, 1.0)),
+        # 4. Final colossal asteroid plunging across right-center from top
+        (0.94, 48.0, 18.0, 66.0, 4.5, -1.5, 10.2, (0.48, 0.39, 0.34, 1.0)),
     ]
     meteors: list[CrossingMeteor] = []
     for idx, (cross_frac, lead_s, su, sv, cu, cv, radius, color) in enumerate(specs, start=1):
         cross_s = cross_frac * total
-        trigger_s = max(0.0, cross_s - lead_s)
-        travel_time = max(1.8, lead_s / BASE_SPEED)
-        vel_u = (cu - su) / travel_time
-        vel_v = (cv - sv) / travel_time
-        frame = rail.sample(cross_s)
+        travel_time = lead_s / rel_speed
+        trigger_s = max(START_S, cross_s - BASE_SPEED * travel_time)
+        start_s = min(total - 10.0, trigger_s + lead_s)
+        actual_time = max(2.0, (cross_s - trigger_s) / BASE_SPEED)
+        vel_u = (cu - su) / actual_time
+        vel_v = (cv - sv) / actual_time
+        frame = rail.sample(start_s)
         scale = Vec3(radius * 1.12, radius * 0.96, radius * 1.06)
         meteors.append(
             CrossingMeteor(
                 meteor_id=idx,
                 trigger_s=trigger_s,
+                start_s=start_s,
                 cross_s=cross_s,
-                s=cross_s,
+                s=start_s,
                 u=su,
                 v=sv,
                 start_u=su,
                 start_v=sv,
                 vel_u=vel_u,
                 vel_v=vel_v,
-                vel_s=-1.8,
+                vel_s=meteor_vel_s,
                 radius=radius,
                 scale=scale,
                 position=frame.to_world(su, sv),
                 color=color,
                 rot_x=idx * 0.7,
                 rot_y=idx * 1.1,
-                spin_x=0.35 + (idx % 3) * 0.20,
-                spin_y=0.45 + (idx % 4) * 0.18,
+                spin_x=0.22 + (idx % 3) * 0.14,
+                spin_y=0.30 + (idx % 4) * 0.12,
             )
         )
     return meteors
@@ -1021,7 +1016,7 @@ class GameWorld:
 
             meteor.u += meteor.vel_u * dt
             meteor.v += meteor.vel_v * dt
-            meteor.s = max(0.0, meteor.s + meteor.vel_s * dt)
+            meteor.s = min(self.rail.total_length, max(0.0, meteor.s + meteor.vel_s * dt))
             meteor.rot_x += meteor.spin_x * dt
             meteor.rot_y += meteor.spin_y * dt
 
@@ -1131,7 +1126,7 @@ class GameWorld:
         for meteor in self.meteors:
             meteor.active = False
             meteor.passed = False
-            meteor.s = meteor.cross_s
+            meteor.s = meteor.start_s
             meteor.u = meteor.start_u
             meteor.v = meteor.start_v
             frame = self.rail.sample(meteor.s)

@@ -189,7 +189,7 @@ def test_asteroid_stage_crossing_meteors_and_edge_warnings() -> None:
     world = GameWorld(stage="asteroid")
     assert world.stage == "asteroid"
     assert world.planet is None
-    assert len(world.meteors) >= 10
+    assert 3 <= len(world.meteors) <= 5
 
     first_meteor = world.meteors[0]
     assert first_meteor.active is False
