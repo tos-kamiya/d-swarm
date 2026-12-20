@@ -38,18 +38,21 @@ CHOKE_WIDTH_THRESHOLD = 8.2
 INVULN_DURATION = 1.1
 ENEMY_DESPAWN_BEHIND = 12.0
 
-# Ring formation geometry (perpendicular to travel direction, all 6 ships on the circle angled outward)
-WINGMAN_COUNT = 5
+# Formation geometry
+SPACE_WINGMAN_COUNT = 5
+PLANET_WINGMAN_COUNT = 4  # Player apex + 2 left + 2 right = 5-ship gentle V (chevron) formation
 OUTWARD_FLARE_RAD = math.radians(34.0)
-RING_RADIUS_RATIO = 1.25
-SPACE_RING_RADIUS = 17.5  # Fixed 2x radius of the planet stage's initial ring (~8.75 * 2)
+PLANET_HOVER_FLARE_RAD = math.radians(30.0)
+SPACE_RING_RADIUS = 19.25  # Fixed wide radius (1.1x of 17.5) for the deep-space circular formation
+PLAYER_MAX_PLANAR_OFFSET = 6.5  # Max shift from the 12 o'clock base point within the space circle plane
+WINGMAN_MAX_PLANAR_OFFSET = 2.8  # Max autonomous shift from each wingman's base point in the circle plane
 WINGMAN_ENGAGE_DIST = 105.0
 
 # Camera framing
-CAMERA_BACK_DIST = 25.0
-CAMERA_ABOVE_OFFSET = 3.2
-CAMERA_LOOK_AHEAD = 50.0
-CAMERA_LOOK_DOWN_OFFSET = -1.6
+CAMERA_BACK_DIST = 26.5
+CAMERA_ABOVE_OFFSET = 6.7
+CAMERA_LOOK_AHEAD = 52.0
+CAMERA_LOOK_DOWN_OFFSET = -2.1
 SPACE_CAMERA_BACK_DIST = 20.0
 SPACE_CAMERA_ABOVE_OFFSET = 2.8
 SPACE_CAMERA_LOOK_DOWN_OFFSET = -1.0
@@ -67,8 +70,12 @@ class PlayerState:
     """Mutable state of the player craft within the outward-facing ring formation."""
 
     s: float = START_S
+    base_u: float = 0.0
+    base_v: float = 0.0
+    offset_u: float = 0.0  # In-plane shift from the 12 o'clock circle slot
+    offset_v: float = 0.0
     u: float = 0.0
-    v: float = 3.8
+    v: float = 0.0
     world_pos: Vec3 = field(default_factory=lambda: Vec3(0.0, 196.0, 0.0))
     forward: Vec3 = field(default_factory=lambda: Vec3(0.0, -0.5, -0.866))
     right: Vec3 = field(default_factory=lambda: Vec3(1.0, 0.0, 0.0))
@@ -96,12 +103,20 @@ class PlayerState:
 
 @dataclass(slots=True)
 class Wingman:
-    """Allied wingman flying on the circular ring perpendicular to the travel direction."""
+    """Allied wingman in either the deep-space circle or planet V (chevron) formation."""
 
     slot_index: int
-    angle_rad: float
+    angle_rad: float  # Used in space circle formation
+    v_offset_s: float = 0.0  # Trailing distance behind player in planet V-formation (<= 0)
+    v_offset_u: float = 0.0  # Lateral wing offset in planet V-formation
+    v_offset_v: float = 0.0  # Vertical offset in planet V-formation
+    base_u: float = 0.0
+    base_v: float = 0.0
+    offset_u: float = 0.0
+    offset_v: float = 0.0
     u: float = 0.0
     v: float = 0.0
+    bank_angle: float = 0.0
     position: Vec3 = field(default_factory=lambda: Vec3(0.0, 0.0, 0.0))
     outward_dir: Vec3 = field(default_factory=lambda: Vec3(1.0, 0.0, 0.0))
     fire_cooldown: float = 0.6
@@ -201,9 +216,9 @@ def compute_outward_ship_frame(
     return (ship_right, ship_up, ship_forward)
 
 
-def _build_wingmen() -> list[Wingman]:
+def _build_space_wingmen() -> list[Wingman]:
     """Create 5 wingmen occupying a 6-slot circle (leaving 90 deg / top-center for the player)."""
-    total_slots = WINGMAN_COUNT + 1
+    total_slots = SPACE_WINGMAN_COUNT + 1
     wingmen: list[Wingman] = []
     for slot in range(1, total_slots):
         angle = (math.pi * 0.5) + (2.0 * math.pi * slot) / total_slots
@@ -215,6 +230,28 @@ def _build_wingmen() -> list[Wingman]:
             )
         )
     return wingmen
+
+
+def _build_planet_wingmen() -> list[Wingman]:
+    """Create 4 wingmen in a wide gentle Blue-Impulse-style V formation behind the player."""
+    # (slot_index, trail_s, lateral_u, vertical_v) — 0.85x of 4x spacing (~3.4x)
+    v_slots = (
+        (1, -8.5, -15.0, -0.51),  # Left inner wing
+        (2, -8.5, 15.0, -0.51),  # Right inner wing
+        (3, -17.7, -29.2, -1.53),  # Left outer wing
+        (4, -17.7, 29.2, -1.53),  # Right outer wing
+    )
+    return [
+        Wingman(
+            slot_index=slot,
+            angle_rad=math.pi * 0.5,
+            v_offset_s=ds,
+            v_offset_u=du,
+            v_offset_v=dv,
+            fire_cooldown=0.50 + slot * 0.20,
+        )
+        for slot, ds, du, dv in v_slots
+    ]
 
 
 def _build_space_beacons(rail: RailPath) -> list[Beacon]:
@@ -428,7 +465,7 @@ class GameWorld:
         self.enemies: list[Enemy] = (
             _build_space_enemies(self.rail) if stage == "space" else _build_planet_enemies(self.rail, self.obstacles)
         )
-        self.wingmen: list[Wingman] = _build_wingmen()
+        self.wingmen: list[Wingman] = _build_space_wingmen() if stage == "space" else _build_planet_wingmen()
         self.projectiles: list[Projectile] = []
         self.bursts: list[BurstEffect] = []
         self.elapsed: float = 0.0
@@ -436,19 +473,17 @@ class GameWorld:
 
         self._start_s = min(START_S, self.rail.total_length * 0.12)
         start_frame = self.rail.sample(self._start_s)
-        if stage == "space":
-            self.ring_radius = SPACE_RING_RADIUS
-            start_player_v = 0.0
-            self.ring_center_u = 0.0
-            self.ring_center_v = start_player_v - self.ring_radius
-        else:
-            self.ring_radius = min(start_frame.u_half, start_frame.v_half) * RING_RADIUS_RATIO
-            start_player_v = min(start_frame.v_half - PLAYER_RADIUS - 0.5, self.ring_radius * 0.62)
-            self.ring_center_u = 0.0
-            self.ring_center_v = start_player_v - self.ring_radius
+        self.ring_radius = SPACE_RING_RADIUS if stage == "space" else 0.0
+        start_player_v = 0.0
+        self.ring_center_u = 0.0
+        self.ring_center_v = start_player_v - self.ring_radius
 
         self.player = PlayerState(
             s=self._start_s,
+            base_u=0.0,
+            base_v=start_player_v,
+            offset_u=0.0,
+            offset_v=0.0,
             u=0.0,
             v=start_player_v,
             world_pos=start_frame.to_world(0.0, start_player_v),
@@ -470,14 +505,14 @@ class GameWorld:
             target=look_frame.to_world(0.0, cam_down),
             up=cam_frame.up,
             smooth_u=0.0,
-            smooth_v=0.0 if stage == "space" else self.ring_center_v,
+            smooth_v=0.0,
         )
         self._update_formation(start_frame, dt=0.0)
         self._update_player_frame(start_frame)
         self._update_camera(dt=1.0)
 
     def reset(self) -> None:
-        """Reset player, wingman ring, beacons, enemies, and projectiles back to stage start."""
+        """Reset player, wingmen, beacons, enemies, and projectiles back to stage start."""
         self.projectiles.clear()
         self.bursts.clear()
         self.beacons = _build_space_beacons(self.rail) if self.stage == "space" else []
@@ -486,21 +521,21 @@ class GameWorld:
             if self.stage == "space"
             else _build_planet_enemies(self.rail, self.obstacles)
         )
-        self.wingmen = _build_wingmen()
+        self.wingmen = _build_space_wingmen() if self.stage == "space" else _build_planet_wingmen()
         self.elapsed = 0.0
         self.hit_flash_timer = 0.0
         start_frame = self.rail.sample(self._start_s)
-        if self.stage == "space":
-            self.ring_radius = SPACE_RING_RADIUS
-            start_player_v = 0.0
-        else:
-            self.ring_radius = min(start_frame.u_half, start_frame.v_half) * RING_RADIUS_RATIO
-            start_player_v = min(start_frame.v_half - PLAYER_RADIUS - 0.5, self.ring_radius * 0.62)
+        self.ring_radius = SPACE_RING_RADIUS if self.stage == "space" else 0.0
+        start_player_v = 0.0
         self.ring_center_u = 0.0
         self.ring_center_v = start_player_v - self.ring_radius
 
         self.player = PlayerState(
             s=self._start_s,
+            base_u=0.0,
+            base_v=start_player_v,
+            offset_u=0.0,
+            offset_v=0.0,
             u=0.0,
             v=start_player_v,
             world_pos=start_frame.to_world(0.0, start_player_v),
@@ -512,7 +547,7 @@ class GameWorld:
             section_name=start_frame.section_name,
         )
         self.camera.smooth_u = 0.0
-        self.camera.smooth_v = 0.0 if self.stage == "space" else self.ring_center_v
+        self.camera.smooth_v = 0.0
         self._update_formation(start_frame, dt=0.0)
         self._update_player_frame(start_frame)
         self._update_camera(dt=1.0)
@@ -574,14 +609,24 @@ class GameWorld:
         self.player.in_choke_zone = frame.u_half < CHOKE_WIDTH_THRESHOLD
         self.player.section_name = frame.section_name
 
-        # Move across screen plane (u, v)
-        self.player.u += inp.move_x * PLAYER_STRAFE_SPEED * dt
-        self.player.v += inp.move_y * PLAYER_STRAFE_SPEED * dt
+        # Move player strictly in the (u, v) plane
+        self.player.offset_u += inp.move_x * PLAYER_STRAFE_SPEED * dt
+        self.player.offset_v += inp.move_y * PLAYER_STRAFE_SPEED * dt
+
+        if self.stage == "space":
+            max_offset = min(PLAYER_MAX_PLANAR_OFFSET, frame.u_half - PLAYER_RADIUS)
+            off_len = math.hypot(self.player.offset_u, self.player.offset_v)
+            if off_len > max_offset and off_len > 1e-6:  # noqa: PLR2004
+                scale = max_offset / off_len
+                self.player.offset_u *= scale
+                self.player.offset_v *= scale
 
         max_u = max(1.0, frame.u_half - PLAYER_RADIUS)
         max_v = max(1.0, frame.v_half - PLAYER_RADIUS)
-        self.player.u = max(-max_u, min(max_u, self.player.u))
-        self.player.v = max(-max_v, min(max_v, self.player.v))
+        self.player.u = max(-max_u, min(max_u, self.player.base_u + self.player.offset_u))
+        self.player.v = max(-max_v, min(max_v, self.player.base_v + self.player.offset_v))
+        self.player.offset_u = self.player.u - self.player.base_u
+        self.player.offset_v = self.player.v - self.player.base_v
 
         has_manual_aim = abs(inp.aim_x) > MANUAL_AIM_DEADBAND or abs(inp.aim_y) > MANUAL_AIM_DEADBAND
         if has_manual_aim:
@@ -617,30 +662,107 @@ class GameWorld:
         self._update_camera(dt)
 
     def _update_formation(self, frame: RailFrame, dt: float) -> None:
-        """Keep the 6-slot circle anchored so the player sits near the 12 o'clock (1/6) vertex."""
-        if self.stage == "space":
-            # Deep space stage keeps a fixed 2x-scale ring so wingmen frame the wide horizon & extend off-screen
-            self.ring_radius = SPACE_RING_RADIUS
-        else:
-            target_radius = min(frame.u_half, frame.v_half) * RING_RADIUS_RATIO
-            rad_blend = min(1.0, dt * 4.0) if dt > 0.0 else 1.0
-            self.ring_radius += (target_radius - self.ring_radius) * rad_blend
+        """Update stage-specific formation: fixed 2x circle in space, gentle V-chevron in planet."""
+        if self.stage == "planet":
+            self._update_planet_v_formation(frame, dt)
+            return
 
-        target_cu = self.player.u
-        target_cv = self.player.v - self.ring_radius
-        c_blend = min(1.0, dt * 2.4) if dt > 0.0 else 1.0
-        self.ring_center_u += (target_cu - self.ring_center_u) * c_blend
-        self.ring_center_v += (target_cv - self.ring_center_v) * c_blend
+        self.ring_radius = SPACE_RING_RADIUS
+        self.ring_center_u = 0.0
+        self.ring_center_v = -self.ring_radius
+        self.player.base_u = self.ring_center_u
+        self.player.base_v = 0.0
 
         for wm in self.wingmen:
-            bob = math.sin(self.elapsed * 2.0 + wm.slot_index * 1.3) * 0.24
-            r = self.ring_radius + bob
-            wm.u = self.ring_center_u + math.cos(wm.angle_rad) * r
-            wm.v = self.ring_center_v + math.sin(wm.angle_rad) * r
+            cos_a = math.cos(wm.angle_rad)
+            sin_a = math.sin(wm.angle_rad)
+            wm.base_u = self.ring_center_u + cos_a * self.ring_radius
+            wm.base_v = self.ring_center_v + sin_a * self.ring_radius
+
+            # Organic 2D planar patrol weave around each wingman's base point (strictly in the circle plane)
+            phase = wm.slot_index * 1.35
+            radial_drift = math.sin(self.elapsed * 1.45 + phase) * 1.55
+            tangent_drift = math.cos(self.elapsed * 1.10 + phase * 1.4) * 1.85
+            target_ou = cos_a * radial_drift - sin_a * tangent_drift
+            target_ov = sin_a * radial_drift + cos_a * tangent_drift
+
+            # Slight planar evasion away from nearby enemy projectiles in the same (u, v) plane
+            for proj in self.projectiles:
+                if proj.friendly:
+                    continue
+                rel = proj.position - wm.position
+                if abs(rel.dot(frame.forward)) < 16.0:  # noqa: PLR2004
+                    du = rel.dot(frame.right)
+                    dv = rel.dot(frame.up)
+                    d = math.hypot(du, dv)
+                    if 1e-3 < d < 6.0:  # noqa: PLR2004
+                        evade = (6.0 - d) * 0.45
+                        target_ou -= (du / d) * evade
+                        target_ov -= (dv / d) * evade
+
+            off_mag = math.hypot(target_ou, target_ov)
+            if off_mag > WINGMAN_MAX_PLANAR_OFFSET:
+                s_clamp = WINGMAN_MAX_PLANAR_OFFSET / off_mag
+                target_ou *= s_clamp
+                target_ov *= s_clamp
+
+            prev_ou = wm.offset_u
+            w_blend = min(1.0, dt * 4.5) if dt > 0.0 else 1.0
+            wm.offset_u += (target_ou - wm.offset_u) * w_blend
+            wm.offset_v += (target_ov - wm.offset_v) * w_blend
+
+            if dt > 1e-4:  # noqa: PLR2004
+                lateral_vel = (wm.offset_u - prev_ou) / dt
+                target_wm_bank = max(-0.45, min(0.45, -lateral_vel * 0.08))
+                wm.bank_angle += (target_wm_bank - wm.bank_angle) * min(1.0, dt * 8.0)
+
+            wm.u = wm.base_u + wm.offset_u
+            wm.v = wm.base_v + wm.offset_v
             wm.position = frame.to_world(wm.u, wm.v)
 
-            radial_world = frame.right * math.cos(wm.angle_rad) + frame.up * math.sin(wm.angle_rad)
-            wm.outward_dir = radial_world.normalize()
+            du_c = wm.u - self.ring_center_u
+            dv_c = wm.v - self.ring_center_v
+            c_dist = math.hypot(du_c, dv_c)
+            if c_dist > 1e-3:  # noqa: PLR2004
+                wm.outward_dir = (frame.right * (du_c / c_dist) + frame.up * (dv_c / c_dist)).normalize()
+            else:
+                wm.outward_dir = (frame.right * cos_a + frame.up * sin_a).normalize()
+
+    def _update_planet_v_formation(self, frame: RailFrame, dt: float) -> None:
+        """Keep 4 wingmen in a gentle Blue-Impulse-style V (chevron) trailing behind the leading player."""
+        self.ring_radius = 0.0
+        self.player.base_u = 0.0
+        self.player.base_v = 0.0
+
+        # Gently tuck wingspan in narrow choke passages (e.g., orbital station pillar gates)
+        spread = min(1.0, frame.u_half / 10.2)
+
+        for wm in self.wingmen:
+            wm_s = max(0.0, self.player.s + wm.v_offset_s)
+            wm_frame = self.rail.sample(wm_s)
+            wm.base_u = self.player.u * 0.90 + wm.v_offset_u * spread
+            wm.base_v = self.player.v * 0.90 + wm.v_offset_v
+
+            # Subtle aerobatic hover micro-drift around each V-formation slot
+            phase = wm.slot_index * 1.5
+            target_ou = math.sin(self.elapsed * 1.5 + phase) * 0.55
+            target_ov = math.cos(self.elapsed * 1.2 + phase) * 0.40
+
+            w_blend = min(1.0, dt * 4.5) if dt > 0.0 else 1.0
+            wm.offset_u += (target_ou - wm.offset_u) * w_blend
+            wm.offset_v += (target_ov - wm.offset_v) * w_blend
+
+            target_u = wm.base_u + wm.offset_u
+            target_v = wm.base_v + wm.offset_v
+            follow = min(1.0, dt * 5.2) if dt > 0.0 else 1.0
+            wm.u += (target_u - wm.u) * follow
+            wm.v += (target_v - wm.v) * follow
+            wm.position = wm_frame.to_world(wm.u, wm.v)
+            wm.outward_dir = wm_frame.up
+
+            # Bank gracefully in unison with the flight leader
+            bank_blend = min(1.0, dt * 6.0) if dt > 0.0 else 1.0
+            wm.bank_angle += (self.player.bank_angle * 0.85 - wm.bank_angle) * bank_blend
 
     def _update_player_frame(self, frame: RailFrame) -> None:
         self.player.world_pos = frame.to_world(self.player.u, self.player.v)
@@ -648,13 +770,16 @@ class GameWorld:
         self.player.right = frame.right
         self.player.up = frame.up
 
-        du = self.player.u - self.ring_center_u
-        dv = self.player.v - self.ring_center_v
-        dist = math.hypot(du, dv)
-        if dist > 0.45:  # noqa: PLR2004
-            raw_out = frame.right * (du / dist) + frame.up * (dv / dist)
-            weight = min(1.0, (dist - 0.45) / 1.4)
-            self.player.outward_dir = (frame.up * (1.0 - weight) + raw_out * weight).normalize()
+        if self.stage == "space":
+            du = self.player.u - self.ring_center_u
+            dv = self.player.v - self.ring_center_v
+            dist = math.hypot(du, dv)
+            if dist > 0.45:  # noqa: PLR2004
+                raw_out = frame.right * (du / dist) + frame.up * (dv / dist)
+                weight = min(1.0, (dist - 0.45) / 1.4)
+                self.player.outward_dir = (frame.up * (1.0 - weight) + raw_out * weight).normalize()
+            else:
+                self.player.outward_dir = frame.up
         else:
             self.player.outward_dir = frame.up
 
@@ -739,6 +864,8 @@ class GameWorld:
             self.player.v += push_dir.dot(frame.up) * 1.2
             self.player.u = max(-frame.u_half + PLAYER_RADIUS, min(frame.u_half - PLAYER_RADIUS, self.player.u))
             self.player.v = max(-frame.v_half + PLAYER_RADIUS, min(frame.v_half - PLAYER_RADIUS, self.player.v))
+            self.player.offset_u = self.player.u - self.player.base_u
+            self.player.offset_v = self.player.v - self.player.base_v
             self._update_player_frame(frame)
             self._damage_player(1)
 
@@ -916,18 +1043,19 @@ class GameWorld:
             self.camera.up = cam_frame.up
             return
 
-        self.camera.smooth_u += (self.ring_center_u - self.camera.smooth_u) * cam_blend
-        self.camera.smooth_v += (self.ring_center_v - self.camera.smooth_v) * cam_blend
+        # Planet descent: follow the leading player smoothly to frame the V-formation and planet below
+        self.camera.smooth_u += (self.player.u - self.camera.smooth_u) * cam_blend
+        self.camera.smooth_v += (self.player.v - self.camera.smooth_v) * cam_blend
 
         cam_frame = self.rail.sample(max(0.0, self.player.s - CAMERA_BACK_DIST))
         look_frame = self.rail.sample(min(self.rail.total_length, self.player.s + CAMERA_LOOK_AHEAD))
 
         self.camera.position = cam_frame.to_world(
-            self.camera.smooth_u * 0.55,
-            self.camera.smooth_v * 0.65 + CAMERA_ABOVE_OFFSET,
+            self.camera.smooth_u * 0.42,
+            self.camera.smooth_v * 0.36 + CAMERA_ABOVE_OFFSET,
         )
         self.camera.target = look_frame.to_world(
-            self.camera.smooth_u * 0.35,
-            self.camera.smooth_v * 0.35 + CAMERA_LOOK_DOWN_OFFSET,
+            self.camera.smooth_u * 0.22,
+            self.camera.smooth_v * 0.18 + CAMERA_LOOK_DOWN_OFFSET,
         )
         self.camera.up = cam_frame.up

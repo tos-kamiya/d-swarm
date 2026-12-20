@@ -30,7 +30,14 @@ from dswarm.graphics import (
     create_unlit_fog_program,
 )
 from dswarm.input import InputManager
-from dswarm.world import AIM_AHEAD_DIST, OUTWARD_FLARE_RAD, GameWorld, StageId, compute_outward_ship_frame
+from dswarm.world import (
+    AIM_AHEAD_DIST,
+    OUTWARD_FLARE_RAD,
+    PLANET_HOVER_FLARE_RAD,
+    GameWorld,
+    StageId,
+    compute_outward_ship_frame,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -288,10 +295,11 @@ class GameWindow(pyglet.window.Window):
 
     def _player_model_matrix(self) -> Mat4:
         p = self.world.player
+        base_flare = OUTWARD_FLARE_RAD if self.world.stage == "space" else PLANET_HOVER_FLARE_RAD
         ship_r, ship_u, ship_f = compute_outward_ship_frame(
             p.forward,
             p.outward_dir,
-            flare_rad=OUTWARD_FLARE_RAD + p.pitch_angle,
+            flare_rad=base_flare + p.pitch_angle,
         )
         basis = build_basis_matrix(p.world_pos, ship_r, ship_u, ship_f)
         attitude = Mat4.from_rotation(-p.aim_u * 0.28, Vec3(0.0, 1.0, 0.0)) @ Mat4.from_rotation(
@@ -299,14 +307,16 @@ class GameWindow(pyglet.window.Window):
         )
         return basis @ attitude
 
-    def _wingman_model_matrix(self, position: Vec3, outward_dir: Vec3) -> Mat4:
+    def _wingman_model_matrix(self, position: Vec3, outward_dir: Vec3, bank_angle: float) -> Mat4:
         p = self.world.player
+        base_flare = OUTWARD_FLARE_RAD if self.world.stage == "space" else PLANET_HOVER_FLARE_RAD
         ship_r, ship_u, ship_f = compute_outward_ship_frame(
             p.forward,
             outward_dir,
-            flare_rad=OUTWARD_FLARE_RAD,
+            flare_rad=base_flare,
         )
-        return build_basis_matrix(position, ship_r, ship_u, ship_f)
+        basis = build_basis_matrix(position, ship_r, ship_u, ship_f)
+        return basis @ Mat4.from_rotation(bank_angle, Vec3(0.0, 0.0, 1.0))
 
     def _ring_guide_model_matrix(self) -> Mat4:
         p = self.world.player
@@ -424,7 +434,9 @@ class GameWindow(pyglet.window.Window):
         gl.glPolygonOffset(1.0, 1.0)
 
         player_model = self._player_model_matrix()
-        wingman_models = [self._wingman_model_matrix(wm.position, wm.outward_dir) for wm in self.world.wingmen]
+        wingman_models = [
+            self._wingman_model_matrix(wm.position, wm.outward_dir, wm.bank_angle) for wm in self.world.wingmen
+        ]
         obs_models = [self._obstacle_model_matrix(i) for i in range(len(self.world.obstacles))]
         alive_beacons = [b for b in self.world.beacons if b.alive]
         beacon_models = [self._beacon_model_matrix(b.position, b.spin) for b in alive_beacons]
@@ -522,12 +534,14 @@ class GameWindow(pyglet.window.Window):
         gl.glDisable(gl.GL_CULL_FACE)
 
         with self._unlit_program:
-            self._configure_fog_uniforms(self._unlit_program, fog_on=False)
-            self._unlit_program["model"] = self._ring_guide_model_matrix()
-            self._unlit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
-            self._ring_guide_vlist.draw(gl.GL_LINES)
+            if self.world.stage == "space":
+                self._configure_fog_uniforms(self._unlit_program, fog_on=False)
+                self._unlit_program["model"] = self._ring_guide_model_matrix()
+                self._unlit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
+                self._ring_guide_vlist.draw(gl.GL_LINES)
 
             # Expanding burst rings on destroyed beacons / enemies
+            self._configure_fog_uniforms(self._unlit_program, fog_on=False)
             p = self.world.player
             for burst in self.world.bursts:
                 progress = burst.age / burst.duration

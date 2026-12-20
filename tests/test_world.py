@@ -10,8 +10,11 @@ from pyglet.math import Vec3
 from dswarm.input import InputState
 from dswarm.world import (
     BASE_SPEED,
+    PLANET_WINGMAN_COUNT,
+    PLAYER_MAX_PLANAR_OFFSET,
     SPACE_RING_RADIUS,
-    WINGMAN_COUNT,
+    SPACE_WINGMAN_COUNT,
+    WINGMAN_MAX_PLANAR_OFFSET,
     GameWorld,
     Projectile,
     compute_outward_ship_frame,
@@ -82,23 +85,55 @@ def test_world_offscreen_enemies_activate_and_swoop_inward() -> None:
     assert enemy.s < enemy.base_s
 
 
-def test_wide_ring_formation_wingmen() -> None:
-    world = GameWorld()
-    assert len(world.wingmen) == WINGMAN_COUNT
-    assert world.ring_radius > 8.0
+def test_planet_stage_uses_v_chevron_formation_with_player_in_front() -> None:
+    world = GameWorld(stage="planet")
+    assert len(world.wingmen) == PLANET_WINGMAN_COUNT
+    assert world.ring_radius == 0.0
 
-    # Player starts directly on the 12 o'clock (1/6) vertex of the circle
+    for _ in range(20):
+        world.update(0.05, InputState(move_x=0.4))
+
+    # Every wingman trails behind the leading player in a gentle symmetric V (2 left, 2 right)
+    left_count = 0
+    right_count = 0
+    for wm in world.wingmen:
+        rel = wm.position - world.player.world_pos
+        assert rel.dot(world.player.forward) < -1.5
+        if wm.v_offset_u < 0.0:
+            left_count += 1
+        else:
+            right_count += 1
+    assert left_count == 2
+    assert right_count == 2
+
+
+def test_space_stage_in_plane_ring_offsets() -> None:
+    world = GameWorld(stage="space")
+    assert len(world.wingmen) == SPACE_WINGMAN_COUNT
+    assert math.isclose(world.ring_radius, SPACE_RING_RADIUS)
+
+    # Player starts directly on the 12 o'clock (1/6) base point of the fixed 2x circle
     player_dist = math.hypot(world.player.u - world.ring_center_u, world.player.v - world.ring_center_v)
     assert math.isclose(player_dist, world.ring_radius, abs_tol=1e-3)
 
-    for _ in range(20):
-        world.update(0.05, InputState())
+    # Steer player off their 12 o'clock base point and let wingmen drift within the circle plane
+    for _ in range(25):
+        world.update(0.05, InputState(move_x=0.8, move_y=-0.5))
 
-    # All wingmen sit on the wide circle perpendicular to travel direction and face radially outward
+    frame = world.rail.sample(world.player.s)
+    ring_center = world.ring_center_world
+
+    # Player shifts off the base point while staying strictly in the circle plane (dot with forward == 0)
+    p_offset = math.hypot(world.player.offset_u, world.player.offset_v)
+    assert 0.5 < p_offset <= PLAYER_MAX_PLANAR_OFFSET + 1e-4
+    assert abs((world.player.world_pos - ring_center).dot(frame.forward)) < 1e-4
+
+    # All wingmen drift off their 1/6 base points within WINGMAN_MAX_PLANAR_OFFSET, strictly in the circle plane
     for wm in world.wingmen:
-        dist_from_center = math.hypot(wm.u - world.ring_center_u, wm.v - world.ring_center_v)
-        assert abs(dist_from_center - world.ring_radius) < 0.4
-        assert abs(wm.outward_dir.dot(world.player.forward)) < 1e-3
+        wm_offset = math.hypot(wm.offset_u, wm.offset_v)
+        assert 0.1 < wm_offset <= WINGMAN_MAX_PLANAR_OFFSET + 1e-4
+        assert abs((wm.position - ring_center).dot(frame.forward)) < 1e-4
+        assert abs(wm.outward_dir.dot(frame.forward)) < 1e-3
 
 
 def test_outward_ship_frame_angles_travel_diagonally_below_nose() -> None:
