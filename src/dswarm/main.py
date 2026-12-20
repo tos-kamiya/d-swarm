@@ -17,8 +17,11 @@ from dswarm.graphics import (
     FlatMeshData,
     build_basis_matrix,
     build_beacon_mesh,
+    build_boss_core_mesh,
+    build_boss_pod_mesh,
     build_box_mesh,
     build_crater_wall_mesh,
+    build_dome_mesh,
     build_enemy_mesh,
     build_impact_marker_mesh,
     build_lockon_rect_mesh,
@@ -60,6 +63,7 @@ if TYPE_CHECKING:
     from collections.abc import Sequence
 
 FOG_COLOR = (0.02, 0.04, 0.08)
+STRONGHOLD_FOG_COLOR = (0.06, 0.025, 0.035)
 FOG_NEAR = 28.0
 FOG_FAR = 260.0
 PLANET_FOG_MAX = 0.68
@@ -69,7 +73,7 @@ MAX_DT = 0.05
 KEY_TOGGLE_FOG = ord("1")
 KEY_TOGGLE_SHADOW = ord("2")
 KEY_TOGGLE_EDGES = ord("3")
-STAGE_ORDER: tuple[StageId, ...] = ("space", "asteroid", "station", "moon", "planet")
+STAGE_ORDER: tuple[StageId, ...] = ("space", "asteroid", "station", "moon", "planet", "stronghold")
 MAX_WARNING_TRIANGLES = 12
 
 
@@ -259,6 +263,9 @@ class GameWindow(pyglet.window.Window):
         self._turret_gpu = _GpuMesh(build_turret_mesh(), self._lit_program, self._unlit_program)
         self._crater_wall_gpu = _GpuMesh(build_crater_wall_mesh(), self._lit_program, self._unlit_program)
         self._moon_tower_gpu = _GpuMesh(build_moon_tower_mesh(), self._lit_program, self._unlit_program)
+        self._dome_gpu = _GpuMesh(build_dome_mesh(), self._lit_program, self._unlit_program)
+        self._boss_core_gpu = _GpuMesh(build_boss_core_mesh(), self._lit_program, self._unlit_program)
+        self._boss_pod_gpu = _GpuMesh(build_boss_pod_mesh(), self._lit_program, self._unlit_program)
         self._enemy_gpu = _GpuMesh(build_enemy_mesh(), self._lit_program, self._unlit_program)
 
         ring_guide = build_ring_guide_mesh()
@@ -409,6 +416,8 @@ class GameWindow(pyglet.window.Window):
         elif stage == "moon":
             self._moon_floor_gpu = _GpuMesh(build_moon_floor_mesh(), self._lit_program, self._unlit_program)
             self.set_caption("dswarm - Moon Stage (Crater Cover & Laser Tower)")
+        elif stage == "stronghold":
+            self.set_caption("dswarm - Enemy Stronghold (Multi-Layer Subterranean Dome Boss Rush)")
         else:
             if stage == "station":
                 self._station_gpu = _GpuMesh(
@@ -480,6 +489,17 @@ class GameWindow(pyglet.window.Window):
         elif self.world.stage == "moon":
             cover_text = "SAFE (IN CRATER)" if self.world.player_in_crater_cover else "EXPOSED!"
             stage_info = f"ALT: {self.world.altitude:4.1f}m | Tower Cover: {cover_text}"
+        elif self.world.stage == "stronghold":
+            if self.world.stronghold_cleared:
+                stage_info = "ALL 3 LAYERS CLEARED! (Press R to Replay)"
+            elif self.world.stronghold_phase == "descent":
+                stage_info = f"DESCENDING TO LAYER {self.world.stronghold_layer_idx + 1}/3"
+            elif self.world.active_boss is not None and self.world.active_boss.alive:
+                boss = self.world.active_boss
+                alive_pods = sum(1 for pod in boss.pods if pod.alive)
+                stage_info = f"BOSS: {boss.name} HP {boss.hp}/{boss.max_hp} (Pods: {alive_pods})"
+            else:
+                stage_info = f"Layer {self.world.stronghold_layer_idx + 1}/3"
         else:
             below = self.world.below_distance
             below_text = f"{below:5.1f}m" if below is not None else "  OPEN"
@@ -657,7 +677,8 @@ class GameWindow(pyglet.window.Window):
         near_alpha: float = 1.0,
     ) -> None:
         p = self.world.player
-        program["fog_color"] = FOG_COLOR
+        fog_col = STRONGHOLD_FOG_COLOR if self.world.stage == "stronghold" else FOG_COLOR
+        program["fog_color"] = fog_col
         program["fog_near"] = FOG_NEAR
         program["fog_far"] = fog_far
         program["fog_max"] = fog_max
@@ -707,11 +728,12 @@ class GameWindow(pyglet.window.Window):
                 line.x, line.y, line.x2, line.y2 = x1, y1, x2, y2
 
     def on_draw(self) -> None:
+        base_bg = STRONGHOLD_FOG_COLOR if self.world.stage == "stronghold" else FOG_COLOR
         if self.world.hit_flash_timer > 0.0:
             flash = self.world.hit_flash_timer * 1.4
-            gl.glClearColor(min(1.0, FOG_COLOR[0] + flash), FOG_COLOR[1], FOG_COLOR[2], 1.0)
+            gl.glClearColor(min(1.0, base_bg[0] + flash), base_bg[1], base_bg[2], 1.0)
         else:
-            gl.glClearColor(FOG_COLOR[0], FOG_COLOR[1], FOG_COLOR[2], 1.0)
+            gl.glClearColor(base_bg[0], base_bg[1], base_bg[2], 1.0)
         self.clear()
 
         aspect = self.width / max(self.height, 1)
@@ -721,20 +743,21 @@ class GameWindow(pyglet.window.Window):
         self.projection = projection
         self.view = view
 
-        # Pass 1: Infinite unfogged starfield + space parallax dust
-        gl.glDisable(gl.GL_DEPTH_TEST)
-        gl.glPointSize(2.0)
-        with self._unlit_program:
-            self._configure_fog_uniforms(self._unlit_program, fog_on=False)
-            self._unlit_program["model"] = Mat4.from_translation(cam.position)
-            self._unlit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
-            self._stars_vlist.draw(gl.GL_POINTS)
+        # Pass 1: Infinite unfogged starfield + space parallax dust (skipped underground in Stronghold)
+        if self.world.stage != "stronghold":
+            gl.glDisable(gl.GL_DEPTH_TEST)
+            gl.glPointSize(2.0)
+            with self._unlit_program:
+                self._configure_fog_uniforms(self._unlit_program, fog_on=False)
+                self._unlit_program["model"] = Mat4.from_translation(cam.position)
+                self._unlit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
+                self._stars_vlist.draw(gl.GL_POINTS)
 
-            if self._dust_vlist is not None:
-                gl.glPointSize(2.5)
-                self._configure_fog_uniforms(self._unlit_program, fog_on=self.fog_enabled, fog_max=0.95)
-                self._unlit_program["model"] = Mat4()
-                self._dust_vlist.draw(gl.GL_POINTS)
+                if self._dust_vlist is not None:
+                    gl.glPointSize(2.5)
+                    self._configure_fog_uniforms(self._unlit_program, fog_on=self.fog_enabled, fog_max=0.95)
+                    self._unlit_program["model"] = Mat4()
+                    self._dust_vlist.draw(gl.GL_POINTS)
 
         # Pass 2: Flat-shaded + distance-fogged 3D scene
         gl.glEnable(gl.GL_DEPTH_TEST)
@@ -762,6 +785,30 @@ class GameWindow(pyglet.window.Window):
             for r in self.world.crater_ridges
         ]
         moon_tower_model = Mat4.from_translation(self.world.moon_tower_base) if self.world.stage == "moon" else None
+        dome_models = [
+            (Mat4.from_translation(Vec3(0.0, layer.floor_y, 0.0)), layer.dome_tint)
+            for layer in self.world.stronghold_layers
+        ]
+        boss_core_model: Mat4 | None = None
+        boss_pod_models: list[Mat4] = []
+        if self.world.active_boss is not None and self.world.active_boss.alive:
+            boss = self.world.active_boss
+            b_scale = boss.radius * 0.72
+            boss_core_model = (
+                Mat4.from_translation(boss.position)
+                @ Mat4.from_rotation(boss.spin, Vec3(0.0, 1.0, 0.0))
+                @ Mat4.from_rotation(boss.spin * 0.45, Vec3(1.0, 0.0, 0.0))
+                @ Mat4.from_scale(Vec3(b_scale, b_scale, b_scale))
+            )
+            for pod in boss.pods:
+                if not pod.alive:
+                    continue
+                p_scale = pod.radius * 0.78
+                boss_pod_models.append(
+                    Mat4.from_translation(pod.position)
+                    @ Mat4.from_rotation(-boss.spin * 1.4, Vec3(0.0, 1.0, 0.0))
+                    @ Mat4.from_scale(Vec3(p_scale, p_scale, p_scale))
+                )
         active_meteors = [m for m in self.world.meteors if m.active and not m.passed]
         meteor_models = [self._meteor_model_matrix(m.position, m.rot_x, m.rot_y, m.scale) for m in active_meteors]
         alive_enemies = [e for e in self.world.enemies if e.alive and e.active]
@@ -794,6 +841,23 @@ class GameWindow(pyglet.window.Window):
                     self._lit_program["model"] = moon_tower_model
                     self._lit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
                     self._moon_tower_gpu.triangles.draw(gl.GL_TRIANGLES)
+
+            if dome_models:
+                self._configure_fog_uniforms(self._lit_program, fog_on=self.fog_enabled, fog_max=0.82, fog_far=230.0)
+                for model, tint in dome_models:
+                    self._lit_program["model"] = model
+                    self._lit_program["tint_color"] = tint
+                    self._dome_gpu.triangles.draw(gl.GL_TRIANGLES)
+
+            if boss_core_model is not None:
+                self._configure_fog_uniforms(self._lit_program, fog_on=self.fog_enabled, fog_max=OBJECT_FOG_MAX)
+                self._lit_program["model"] = boss_core_model
+                self._lit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
+                self._boss_core_gpu.triangles.draw(gl.GL_TRIANGLES)
+                for p_model in boss_pod_models:
+                    self._lit_program["model"] = p_model
+                    self._lit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
+                    self._boss_pod_gpu.triangles.draw(gl.GL_TRIANGLES)
 
             if self._station_gpu is not None and station_models:
                 self._configure_fog_uniforms(
@@ -893,6 +957,26 @@ class GameWindow(pyglet.window.Window):
                         )
                         self._unlit_program["model"] = moon_tower_model
                         self._moon_tower_gpu.edges.draw(gl.GL_LINES)
+
+                if dome_models and self._dome_gpu.edges is not None:
+                    self._configure_fog_uniforms(
+                        self._unlit_program, fog_on=self.fog_enabled, fog_max=0.82, fog_far=230.0
+                    )
+                    for model, tint in dome_models:
+                        self._unlit_program["model"] = model
+                        self._unlit_program["tint_color"] = tint
+                        self._dome_gpu.edges.draw(gl.GL_LINES)
+                    self._unlit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
+
+                if boss_core_model is not None:
+                    self._configure_fog_uniforms(self._unlit_program, fog_on=self.fog_enabled, fog_max=OBJECT_FOG_MAX)
+                    if self._boss_core_gpu.edges is not None:
+                        self._unlit_program["model"] = boss_core_model
+                        self._boss_core_gpu.edges.draw(gl.GL_LINES)
+                    if self._boss_pod_gpu.edges is not None:
+                        for p_model in boss_pod_models:
+                            self._unlit_program["model"] = p_model
+                            self._boss_pod_gpu.edges.draw(gl.GL_LINES)
 
                 if self._station_gpu is not None and self._station_gpu.edges is not None and station_models:
                     self._configure_fog_uniforms(
@@ -1020,11 +1104,11 @@ class GameWindow(pyglet.window.Window):
                 self._unlit_program["tint_color"] = (burst.color[0], burst.color[1], burst.color[2], alpha)
                 self._ring_guide_vlist.draw(gl.GL_LINES)
 
-            # Moon stage: telegraphed laser impact prediction markers & tower beam
-            if self.world.stage == "moon":
+            # Moon & Stronghold Final Boss: telegraphed laser impact prediction markers & beam
+            if self.world.tower_strikes:
                 self._configure_fog_uniforms(self._unlit_program, fog_on=False)
                 p_cur = self.world.player
-                if self.world.tower_strikes:
+                if self.world.stage == "moon":
                     # Subtle charge flash at the top of the rectangular monolith only while aiming/firing
                     halo_r = 2.6 + 0.5 * math.sin(self.world.elapsed * 12.0)
                     self._unlit_program["model"] = build_basis_matrix(
@@ -1098,7 +1182,7 @@ class GameWindow(pyglet.window.Window):
                         self._laser_line_vlist.draw(gl.GL_LINES)
                 gl.glLineWidth(1.2)
 
-            if self.shadow_enabled and self.world.stage in ("planet", "station", "moon"):
+            if self.shadow_enabled and self.world.stage in ("planet", "station", "moon", "stronghold"):
                 shadow_hit = self.world.player.shadow_hit
                 ahead_hit = self.world.player.obstacle_ahead_hit
                 self._configure_fog_uniforms(self._unlit_program, fog_on=self.fog_enabled, fog_max=0.45)
@@ -1270,7 +1354,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description="dswarm 3D shooter prototype")
     parser.add_argument(
         "--stage",
-        choices=("planet", "space", "asteroid", "station", "moon"),
+        choices=("planet", "space", "asteroid", "station", "moon", "stronghold"),
         default="planet",
         help="Initial demo stage to launch (default: planet; press Tab in-game to cycle stages).",
     )

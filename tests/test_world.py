@@ -536,3 +536,68 @@ def test_moon_stage_crater_cover_and_telegraphed_tower_laser() -> None:
         world.player.offset_u = dodge_u - world.player.base_u
         world.update(0.05, InputState())
     assert world.player.hp == initial_hp
+
+
+def test_stronghold_multi_layer_dome_boss_rush_and_descent() -> None:
+    world = GameWorld(stage="stronghold")
+    assert world.stage == "stronghold"
+    assert len(world.stronghold_layers) == 3
+    assert world.stronghold_layer_idx == 0
+    assert world.stronghold_phase == "orbit"
+    assert world.active_boss is not None
+    assert world.active_boss.alive is True
+    assert len(world.active_boss.pods) == 3
+
+    # In orbit phase, player moves smoothly along a gentle horizontal circle at constant layer altitude
+    start_angle = world.stronghold_angle
+    start_y = world.stronghold_y
+    for _ in range(20):
+        world.update(0.05, InputState())
+    assert world.stronghold_angle < start_angle - 0.3
+    assert math.isclose(world.stronghold_y, start_y, abs_tol=0.1)
+
+    # Lock onto Layer 1 boss + its orbiting pods simultaneously
+    boss = world.active_boss
+    assert boss is not None
+    aim_dir = (boss.position - world.player.world_pos).normalize()
+    world.player.aim_dir = aim_dir
+    world.player.lock_right, world.player.lock_up, world.player.lock_forward = compute_lockon_frame(
+        aim_dir, world.player.up, bank_angle=0.0
+    )
+    world._update_lockon_targets()  # noqa: SLF001
+    kinds = {t.target_kind for t in world.locked_targets}
+    assert "boss" in kinds
+
+    # Defeating Layer 1 boss triggers the short normal-stage descent gauntlet to Layer 2
+    world._apply_damage_to_boss(boss, damage=boss.hp, from_wingman=False)  # noqa: SLF001
+    assert world.stronghold_phase == "descent"
+    assert world.stronghold_layer_idx == 1
+    assert len(world.obstacles) >= 4
+    assert len(world.enemies) >= 3
+
+    # Advancing through the descent smoothly lowers altitude into Layer 2 dome and spawns Boss 2
+    for _ in range(260):
+        world.update(0.05, InputState())
+        if world.stronghold_phase == "orbit":
+            break
+    assert world.stronghold_phase == "orbit"
+    assert math.isclose(world.stronghold_y, world.stronghold_layers[1].orbit_y, abs_tol=1.0)
+    assert world.active_boss is not None
+    assert world.active_boss.layer_index == 1
+    assert len(world.active_boss.pods) == 4
+
+    # Defeating Boss 2 descends to Layer 3 Final Boss, and defeating Final Boss clears the stage
+    world._apply_damage_to_boss(world.active_boss, damage=world.active_boss.hp, from_wingman=False)  # noqa: SLF001
+    assert world.stronghold_layer_idx == 2
+    assert world.stronghold_phase == "descent"
+    for _ in range(260):
+        world.update(0.05, InputState())
+        if world.stronghold_phase == "orbit":
+            break
+    assert world.active_boss is not None
+    assert world.active_boss.layer_index == 2
+    assert len(world.active_boss.pods) == 5
+
+    world._apply_damage_to_boss(world.active_boss, damage=world.active_boss.hp, from_wingman=False)  # noqa: SLF001
+    assert world.stronghold_cleared is True
+    assert world.stronghold_phase == "cleared"

@@ -1017,6 +1017,158 @@ def build_impact_marker_mesh(segments: int = 24) -> LineMeshData:
     return LineMeshData(positions=tuple(positions), colors=tuple(colors))
 
 
+def build_dome_mesh(
+    radius: float = 96.0,
+    wall_height: float = 16.0,
+    dome_height: float = 64.0,
+    segments: int = 20,
+    rings: int = 6,
+) -> FlatMeshData:
+    """Build an inward-facing high-ceiling subterranean dome with vaulted ribs and floor ring."""
+    triangles: list[tuple[Vec3, Vec3, Vec3, tuple[float, float, float, float]]] = []
+    edge_positions: list[float] = []
+    edge_colors: list[float] = []
+
+    wall_col_a = (0.30, 0.28, 0.34, 1.0)
+    wall_col_b = (0.24, 0.23, 0.28, 1.0)
+    floor_col_a = (0.22, 0.22, 0.26, 1.0)
+    floor_col_b = (0.18, 0.18, 0.22, 1.0)
+    rib_edge = (0.82, 0.62, 0.56, 1.0)
+    floor_edge = (0.56, 0.50, 0.54, 1.0)
+
+    cos_t = [math.cos((2.0 * math.pi * s) / segments) for s in range(segments)]
+    sin_t = [math.sin((2.0 * math.pi * s) / segments) for s in range(segments)]
+
+    # Build dome elevation profile from floor outer rim (y=0) up vertical wall and arching to R=28 oculus
+    oculus_r = 28.0
+    profile: list[tuple[float, float]] = [(radius, 0.0), (radius, wall_height)]
+    for r_idx in range(1, rings + 1):
+        phi = (math.pi * 0.5 * r_idx) / rings
+        r_ring = oculus_r + (radius - oculus_r) * math.cos(phi)
+        y_ring = wall_height + dome_height * math.sin(phi)
+        profile.append((r_ring, y_ring))
+
+    # Interior vaulted dome & wall quads (inward-facing CCW normals toward origin)
+    for lvl in range(len(profile) - 1):
+        r0, y0 = profile[lvl]
+        r1, y1 = profile[lvl + 1]
+        for s in range(segments):
+            sn = (s + 1) % segments
+            p00 = Vec3(r0 * cos_t[s], y0, r0 * sin_t[s])
+            p10 = Vec3(r0 * cos_t[sn], y0, r0 * sin_t[sn])
+            p01 = Vec3(r1 * cos_t[s], y1, r1 * sin_t[s])
+            p11 = Vec3(r1 * cos_t[sn], y1, r1 * sin_t[sn])
+            col = wall_col_a if ((lvl + s) % 2 == 0) else wall_col_b
+            # Facing inward: at a=0, (p10-p00)=+Z and (p01-p00)=+Y -> (+Z)x(+Y) = -X (inward toward origin)
+            triangles.append((p00, p10, p11, col))
+            triangles.append((p00, p11, p01, col))
+            edge_positions.extend((p00.x, p00.y, p00.z, p10.x, p10.y, p10.z))
+            edge_colors.extend(rib_edge * 2)
+            edge_positions.extend((p00.x, p00.y, p00.z, p01.x, p01.y, p01.z))
+            edge_colors.extend(rib_edge * 2)
+
+    # Annular cavern floor (y=0, upward +Y normals) with wide central descent shaft opening (inner_r = 28.0)
+    floor_radii = (28.0, 48.0, 72.0, radius)
+    for fi in range(len(floor_radii) - 1):
+        ri = floor_radii[fi]
+        ro = floor_radii[fi + 1]
+        for s in range(segments):
+            sn = (s + 1) % segments
+            pi0 = Vec3(ri * cos_t[s], 0.0, ri * sin_t[s])
+            pi1 = Vec3(ri * cos_t[sn], 0.0, ri * sin_t[sn])
+            po0 = Vec3(ro * cos_t[s], 0.0, ro * sin_t[s])
+            po1 = Vec3(ro * cos_t[sn], 0.0, ro * sin_t[sn])
+            fcol = floor_col_a if ((fi + s) % 2 == 0) else floor_col_b
+            # Upward +Y normal: radial_out x (+theta) points -Y in XZ(cos,sin), so (pi0, po1, po0) points +Y
+            triangles.append((pi0, po1, po0, fcol))
+            triangles.append((pi0, pi1, po1, fcol))
+            edge_positions.extend((pi0.x, pi0.y, pi0.z, pi1.x, pi1.y, pi1.z))
+            edge_colors.extend(floor_edge * 2)
+            edge_positions.extend((pi0.x, pi0.y, pi0.z, po0.x, po0.y, po0.z))
+            edge_colors.extend(floor_edge * 2)
+
+    packed = _pack_flat_triangles(triangles, edge_color=rib_edge)
+    return FlatMeshData(
+        positions=packed.positions,
+        normals=packed.normals,
+        colors=packed.colors,
+        edge_positions=tuple(edge_positions),
+        edge_colors=tuple(edge_colors),
+    )
+
+
+def build_boss_core_mesh() -> FlatMeshData:
+    """Build an imposing multi-faceted armored boss core with glowing inner vents."""
+    # Central armored octahedral core + 4 heavy angular armor fins
+    top = Vec3(0.0, 1.35, 0.0)
+    bot = Vec3(0.0, -1.35, 0.0)
+    px = Vec3(1.15, 0.0, 0.0)
+    nx = Vec3(-1.15, 0.0, 0.0)
+    pz = Vec3(0.0, 0.0, 1.15)
+    nz = Vec3(0.0, 0.0, -1.15)
+
+    core_hi = (1.0, 0.32, 0.22, 1.0)
+    core_lo = (0.72, 0.16, 0.24, 1.0)
+    armor_c = (0.38, 0.40, 0.48, 1.0)
+    armor_hi = (0.54, 0.56, 0.66, 1.0)
+
+    triangles: list[tuple[Vec3, Vec3, Vec3, tuple[float, float, float, float]]] = [
+        (top, pz, px, core_hi),
+        (top, px, nz, core_lo),
+        (top, nz, nx, core_hi),
+        (top, nx, pz, core_lo),
+        (bot, px, pz, core_lo),
+        (bot, nz, px, core_hi),
+        (bot, nx, nz, core_lo),
+        (bot, pz, nx, core_hi),
+    ]
+
+    # 4 heavy angled armored carapace blades around the equator
+    for angle_deg in (45.0, 135.0, 225.0, 315.0):
+        rad = math.radians(angle_deg)
+        ca, sa = math.cos(rad), math.sin(rad)
+        tx, tz = -sa, ca
+        outer = Vec3(ca * 1.95, 0.0, sa * 1.95)
+        inner_t = Vec3(ca * 0.70, 0.85, sa * 0.70)
+        inner_b = Vec3(ca * 0.70, -0.85, sa * 0.70)
+        side_l = Vec3(ca * 1.25 + tx * 0.52, 0.0, sa * 1.25 + tz * 0.52)
+        side_r = Vec3(ca * 1.25 - tx * 0.52, 0.0, sa * 1.25 - tz * 0.52)
+        triangles.extend(
+            (
+                (inner_t, side_l, outer, armor_hi),
+                (inner_t, outer, side_r, armor_c),
+                (inner_b, outer, side_l, armor_c),
+                (inner_b, side_r, outer, armor_hi),
+            )
+        )
+
+    return _pack_flat_triangles(triangles, edge_color=(1.0, 0.62, 0.32, 1.0))
+
+
+def build_boss_pod_mesh() -> FlatMeshData:
+    """Build a compact orbiting armored boss weapon pod."""
+    top = Vec3(0.0, 1.0, 0.0)
+    bot = Vec3(0.0, -1.0, 0.0)
+    px = Vec3(0.9, 0.0, 0.0)
+    nx = Vec3(-0.9, 0.0, 0.0)
+    pz = Vec3(0.0, 0.0, 0.9)
+    nz = Vec3(0.0, 0.0, -0.9)
+
+    c1 = (1.0, 0.58, 0.18, 1.0)
+    c2 = (0.82, 0.28, 0.22, 1.0)
+    triangles = [
+        (top, pz, px, c1),
+        (top, px, nz, c2),
+        (top, nz, nx, c1),
+        (top, nx, pz, c2),
+        (bot, px, pz, c2),
+        (bot, nz, px, c1),
+        (bot, nx, nz, c2),
+        (bot, pz, nx, c1),
+    ]
+    return _pack_flat_triangles(triangles, edge_color=(1.0, 0.85, 0.42, 1.0))
+
+
 def build_spacedust_mesh(rail_samples: tuple[Vec3, ...], count_per_sample: int = 4) -> LineMeshData:
     """Build subtle 3D parallax dust points scattered around a space rail for motion perception."""
     positions: list[float] = []

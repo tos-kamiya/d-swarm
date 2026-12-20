@@ -12,8 +12,11 @@ from dswarm.geometry import PlanetSurface
 from dswarm.graphics import (
     build_basis_matrix,
     build_beacon_mesh,
+    build_boss_core_mesh,
+    build_boss_pod_mesh,
     build_box_mesh,
     build_crater_wall_mesh,
+    build_dome_mesh,
     build_enemy_mesh,
     build_impact_marker_mesh,
     build_lockon_rect_mesh,
@@ -52,6 +55,9 @@ def test_low_poly_meshes_have_unit_normals_and_edges() -> None:
         build_moon_floor_mesh(cols=6, rows=8),
         build_crater_wall_mesh(),
         build_moon_tower_mesh(),
+        build_dome_mesh(segments=10, rings=4),
+        build_boss_core_mesh(),
+        build_boss_pod_mesh(),
     ):
         assert mesh.vertex_count > 0
         assert mesh.vertex_count % 3 == 0

@@ -16,12 +16,13 @@ See [docs/specification.md](docs/specification.md) for the game design and archi
 Launch any of the current stage prototypes:
 
 ```console
-hatch run space-demo      # Stage 1: Deep Space (fixed wide ring formation & enemy beacons)
-hatch run asteroid-demo   # Stage 2: Asteroid Belt (crossing meteors, edge warnings, plane-split translucency)
-hatch run station-demo    # Stage 3: Space Station (3 disjoint rotating cylinders with single-barrel turrets)
-hatch run moon-demo       # Stage 4: Moon (crater wall cover & distant laser tower impact markers)
-hatch run planet-demo     # Stage 5: Planet Descent (V-chevron formation & crater/tower approach)
-hatch run start           # Default launch (same as `hatch run dswarm`)
+hatch run space-demo       # Stage 1: Deep Space (fixed wide ring formation & enemy beacons)
+hatch run asteroid-demo    # Stage 2: Asteroid Belt (crossing meteors, edge warnings, plane-split translucency)
+hatch run station-demo     # Stage 3: Space Station (3 disjoint rotating cylinders with single-barrel turrets)
+hatch run moon-demo        # Stage 4: Moon (crater wall cover & distant laser tower impact markers)
+hatch run planet-demo      # Stage 5: Planet Descent (V-chevron formation & crater/tower approach)
+hatch run stronghold-demo  # Stage 6: Enemy Stronghold (3-layer subterranean dome boss rush)
+hatch run start            # Default launch (same as `hatch run dswarm`)
 ```
 
 Inspect connected controllers and joysticks:
@@ -46,7 +47,7 @@ hatch run types:check
 - **Instant Laser**: `A` / Right Trigger / `Space` / `Z` / `Enter`
 - **Homing Missile (Locked Targets)**: `B` / `X` / `E` / `M` / `V`
 - **Boost / Brake**: `RB` / `LB` (or Left Trigger) / `Shift` / `Ctrl`
-- **Switch Demo Stage**: `Tab` (`space` → `asteroid` → `station` → `moon` → `planet`)
+- **Switch Demo Stage**: `Tab` (`space` → `asteroid` → `station` → `moon` → `planet` → `stronghold`)
 - **Visual Toggles**: `1` (Distance Fog) / `2` (Drop Shadow) / `3` (Edge Highlights) / `I` (Invert Y)
 - **Reset / Quit**: `R` / `Esc`
 
