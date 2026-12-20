@@ -121,7 +121,8 @@ def test_space_stage_has_fixed_double_ring_and_destructible_beacons() -> None:
     assert world.stage == "space"
     assert world.planet is None
     assert len(world.obstacles) == 0
-    assert len(world.beacons) >= 10
+    assert 5 <= len(world.beacons) <= 8
+    assert len(world.enemies) >= 24
     assert math.isclose(world.ring_radius, SPACE_RING_RADIUS)
 
     # Ring stays fixed at SPACE_RING_RADIUS as player flies along the space course

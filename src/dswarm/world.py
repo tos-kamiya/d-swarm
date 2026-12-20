@@ -218,23 +218,16 @@ def _build_wingmen() -> list[Wingman]:
 
 
 def _build_space_beacons(rail: RailPath) -> list[Beacon]:
-    """Place destructible enemy beacons intermittently along the deep-space flight path."""
+    """Place destructible enemy beacons sparsely as intermittent landmarks along the space course."""
     total = rail.total_length
-    # (rail_frac, u_ratio, v_ratio)
+    # (rail_frac, u_ratio, v_ratio) — spaced ~90-100m apart
     specs: list[tuple[float, float, float]] = [
-        (0.15, -0.35, 0.15),
-        (0.21, 0.42, -0.20),
-        (0.27, 0.05, 0.35),
-        (0.34, -0.45, -0.25),
-        (0.40, 0.35, 0.25),
-        (0.47, -0.15, -0.35),
-        (0.53, 0.48, 0.10),
-        (0.59, -0.40, 0.32),
-        (0.66, 0.12, -0.28),
-        (0.72, -0.32, 0.05),
-        (0.78, 0.40, 0.28),
-        (0.84, -0.22, -0.20),
-        (0.90, 0.15, 0.15),
+        (0.17, -0.32, 0.16),
+        (0.31, 0.38, -0.22),
+        (0.46, -0.18, 0.30),
+        (0.61, 0.42, 0.12),
+        (0.75, -0.36, -0.24),
+        (0.89, 0.20, 0.22),
     ]
     beacons: list[Beacon] = []
     for idx, (frac, u_r, v_r) in enumerate(specs, start=1):
@@ -256,21 +249,45 @@ def _build_space_beacons(rail: RailPath) -> list[Beacon]:
 
 
 def _build_space_enemies(rail: RailPath) -> list[Enemy]:
-    """Build off-screen enemy waves defending the deep-space beacon corridor."""
+    """Build multi-ship off-screen enemy waves defending the deep-space corridor."""
     total = rail.total_length
     wave_specs: list[tuple[str, float, float, float, float, float, float, float]] = [
-        ("flank", 0.13, 66.0, -3.0, 0.3, -0.35, 0.18, 7.5),
-        ("flank", 0.19, 68.0, 3.0, -0.2, 0.38, -0.12, 8.0),
-        ("swoop", 0.26, 68.0, -0.3, 2.8, -0.18, 0.25, 8.5),
-        ("flank", 0.33, 66.0, -3.2, -0.3, -0.30, -0.15, 8.5),
-        ("flank", 0.35, 72.0, 3.2, 0.4, 0.30, 0.20, 8.5),
-        ("swoop", 0.45, 70.0, 0.5, -2.7, 0.22, -0.18, 9.0),
-        ("flank", 0.52, 68.0, 3.2, 0.2, 0.32, 0.12, 9.0),
-        ("flank", 0.58, 68.0, -3.2, 0.3, -0.30, 0.22, 9.0),
-        ("swoop", 0.65, 70.0, -0.4, 2.8, -0.15, 0.20, 9.5),
-        ("flank", 0.72, 66.0, 3.1, -0.2, 0.28, -0.12, 9.5),
-        ("flank", 0.78, 66.0, -3.1, 0.4, -0.25, 0.20, 9.5),
-        ("swoop", 0.84, 68.0, 0.4, -2.7, 0.18, -0.15, 9.5),
+        # Wave 1: Left & right pincer pair
+        ("flank", 0.11, 60.0, -3.0, 0.35, -0.40, 0.22, 8.0),
+        ("flank", 0.12, 66.0, -3.2, -0.10, -0.18, -0.05, 8.0),
+        ("flank", 0.14, 64.0, 3.0, 0.20, 0.36, 0.15, 8.0),
+        # Wave 2: Beacon 1 escort (top dive + right flank)
+        ("swoop", 0.18, 66.0, -0.5, 2.9, -0.30, 0.30, 8.5),
+        ("swoop", 0.19, 72.0, 0.4, 3.0, 0.15, 0.22, 8.5),
+        ("flank", 0.21, 66.0, 3.1, -0.35, 0.35, -0.20, 8.5),
+        # Wave 3: 3-ship cross sweep from bottom & sides
+        ("swoop", 0.26, 68.0, -0.6, -2.8, -0.35, -0.18, 9.0),
+        ("swoop", 0.27, 72.0, 0.6, -2.8, 0.30, -0.12, 9.0),
+        ("flank", 0.29, 64.0, -3.2, 0.40, -0.10, 0.28, 9.0),
+        # Wave 4: Beacon 2 heavy defense (4-ship pincer)
+        ("flank", 0.33, 62.0, 3.1, 0.45, 0.42, 0.24, 9.0),
+        ("flank", 0.34, 68.0, 3.3, -0.25, 0.18, -0.18, 9.0),
+        ("flank", 0.36, 64.0, -3.1, 0.20, -0.36, 0.12, 9.0),
+        ("swoop", 0.38, 70.0, 0.0, 2.9, 0.00, 0.32, 9.5),
+        # Wave 5: Mid-sector high-speed interceptors
+        ("flank", 0.44, 64.0, -3.2, -0.30, -0.32, -0.22, 9.5),
+        ("flank", 0.45, 70.0, 3.2, 0.30, 0.32, 0.22, 9.5),
+        ("swoop", 0.48, 68.0, -0.5, -2.8, -0.22, -0.10, 9.5),
+        ("swoop", 0.50, 72.0, 0.5, 2.9, 0.24, 0.18, 9.5),
+        # Wave 6: Beacon 4 defense squadron
+        ("flank", 0.56, 62.0, 3.2, 0.10, 0.38, 0.05, 9.5),
+        ("flank", 0.57, 68.0, 3.3, -0.40, 0.16, -0.26, 9.5),
+        ("flank", 0.59, 66.0, -3.2, 0.35, -0.30, 0.24, 9.5),
+        ("swoop", 0.62, 70.0, -0.3, 2.9, -0.12, 0.26, 10.0),
+        # Wave 7: Late-sector crossfire
+        ("flank", 0.68, 64.0, -3.1, -0.20, -0.38, -0.15, 10.0),
+        ("flank", 0.69, 68.0, 3.1, 0.25, 0.36, 0.18, 10.0),
+        ("swoop", 0.72, 68.0, 0.4, -2.8, 0.20, -0.20, 10.0),
+        ("flank", 0.75, 64.0, -3.2, 0.40, -0.20, 0.25, 10.0),
+        # Wave 8: Final beacon swarm
+        ("flank", 0.80, 62.0, 3.2, 0.35, 0.34, 0.22, 10.0),
+        ("flank", 0.82, 66.0, -3.2, -0.25, -0.32, -0.18, 10.0),
+        ("swoop", 0.85, 68.0, 0.0, 2.9, 0.05, 0.20, 10.0),
     ]
     enemies: list[Enemy] = []
     for idx, (kind, trig_frac, ahead, su_m, sv_m, tu_r, tv_r, close_spd) in enumerate(wave_specs, start=1):
@@ -298,7 +315,7 @@ def _build_space_enemies(rail: RailPath) -> list[Enemy]:
                 position=frame.to_world(spawn_u, spawn_v),
                 facing=frame.forward * -1.0,
                 hp=2,
-                fire_timer=0.95,
+                fire_timer=1.05 + (idx % 4) * 0.30,
                 phase=idx * 0.9,
             )
         )
