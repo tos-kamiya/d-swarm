@@ -235,6 +235,23 @@ class RailPath:
         )
 
 
+def build_asteroid_rail() -> RailPath:
+    """Create a winding deep-space asteroid belt course with gentle 3D S-curves."""
+    nodes = [
+        RailNode(Vec3(0.0, 18.0, 45.0), u_half=12.5, v_half=7.5, section_name="ASTEROID BELT"),
+        RailNode(Vec3(0.0, 10.0, 0.0), u_half=12.5, v_half=7.5, section_name="ASTEROID BELT"),
+        RailNode(Vec3(-18.0, 4.0, -75.0), u_half=12.0, v_half=7.2, section_name="OUTER DRIFT"),
+        RailNode(Vec3(-32.0, -10.0, -155.0), u_half=11.0, v_half=6.8, section_name="DENSE FIELD"),
+        RailNode(Vec3(-6.0, -18.0, -235.0), u_half=11.0, v_half=6.8, section_name="DENSE FIELD"),
+        RailNode(Vec3(28.0, -6.0, -315.0), u_half=11.5, v_half=7.0, section_name="CROSSING STREAM"),
+        RailNode(Vec3(38.0, 10.0, -395.0), u_half=11.0, v_half=6.8, section_name="CROSSING STREAM"),
+        RailNode(Vec3(12.0, 4.0, -475.0), u_half=11.5, v_half=7.0, section_name="CORE DRIFT"),
+        RailNode(Vec3(-14.0, -8.0, -550.0), u_half=12.0, v_half=7.4, section_name="CORE DRIFT"),
+        RailNode(Vec3(-20.0, -14.0, -615.0), u_half=12.5, v_half=7.5, section_name="ASTEROID BELT"),
+    ]
+    return RailPath(nodes, closed=False, samples_per_segment=18)
+
+
 def build_space_rail() -> RailPath:
     """Create a sweeping open deep-space course with gentle 3D curves and altitude shifts."""
     nodes = [

@@ -5,9 +5,10 @@ from __future__ import annotations
 
 import math
 
-from pyglet.math import Vec3
+from pyglet.math import Mat4, Vec3
 
 from dswarm.input import InputState
+from dswarm.main import compute_edge_warning
 from dswarm.world import (
     BASE_SPEED,
     PLANET_WINGMAN_COUNT,
@@ -182,3 +183,66 @@ def test_space_stage_has_fixed_double_ring_and_destructible_beacons() -> None:
     assert world.player.beacons_destroyed == 1
     assert world.player.score >= 200
     assert len(world.bursts) >= 1
+
+
+def test_asteroid_stage_crossing_meteors_and_edge_warnings() -> None:
+    world = GameWorld(stage="asteroid")
+    assert world.stage == "asteroid"
+    assert world.planet is None
+    assert len(world.meteors) >= 10
+
+    first_meteor = world.meteors[0]
+    assert first_meteor.active is False
+
+    # Advance player past first meteor's trigger point so it activates and crosses inward
+    world.player.s = first_meteor.trigger_s + 2.0
+    initial_u = first_meteor.u
+    for _ in range(10):
+        world.update(0.05, InputState())
+    assert first_meteor.active is True
+    assert abs(first_meteor.u) < abs(initial_u)
+
+    # Verify compute_edge_warning: off-screen meteors yield translucent size-scaled triangles, on-screen yields None
+    proj = Mat4.perspective_projection(16.0 / 9.0, z_near=0.2, z_far=500.0, fov=62.0)
+    view = Mat4.look_at(Vec3(0.0, 0.0, 20.0), Vec3(0.0, 0.0, -30.0), Vec3(0.0, 1.0, 0.0))
+
+    on_screen = compute_edge_warning(Vec3(0.0, 0.0, -10.0), 4.0, proj, view, 1280, 720)
+    assert on_screen is None
+
+    small_off = compute_edge_warning(Vec3(-60.0, 0.0, -10.0), 2.6, proj, view, 1280, 720)
+    large_off = compute_edge_warning(Vec3(-60.0, 0.0, -10.0), 9.8, proj, view, 1280, 720)
+    assert small_off is not None
+    assert large_off is not None
+    assert large_off.size > small_off.size * 2.0
+    # Both warnings are semi-transparent (alpha strictly below opaque 255)
+    assert 60 <= small_off.color[3] <= 180
+    assert 60 <= large_off.color[3] <= 180
+    # Left-side off-screen meteor places warning tip near the left border
+    assert small_off.x1 < 50.0
+
+
+def test_meteor_dodge_slip_assists_when_steering_away_from_giant_meteor() -> None:
+    world = GameWorld(stage="asteroid")
+    giant = max(world.meteors, key=lambda m: m.radius)
+    assert giant.radius >= 9.0
+
+    # Place giant meteor ahead and slightly left of player
+    giant.active = True
+    giant.passed = False
+    giant.s = world.player.s + 18.0
+    giant.u = world.player.u - 3.0
+    giant.v = world.player.v
+    giant.vel_u = 0.0
+    giant.vel_v = 0.0
+    giant.vel_s = 0.0
+
+    # Steering right (away from meteor center on left) activates subtle backward dodge slip while meteor is ahead
+    for _ in range(8):
+        world.update(0.05, InputState(move_x=1.0))
+    assert world.player.dodge_s_offset < -0.8
+
+    # Once clear of the meteor, dodge slip relaxes back toward 0
+    giant.passed = True
+    for _ in range(40):
+        world.update(0.05, InputState())
+    assert abs(world.player.dodge_s_offset) < 0.15

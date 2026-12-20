@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import argparse
+import math
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 import pyglet
@@ -52,6 +54,88 @@ MAX_DT = 0.05
 KEY_TOGGLE_FOG = ord("1")
 KEY_TOGGLE_SHADOW = ord("2")
 KEY_TOGGLE_EDGES = ord("3")
+STAGE_ORDER: tuple[StageId, ...] = ("space", "asteroid", "planet")
+MAX_WARNING_TRIANGLES = 12
+
+
+@dataclass(frozen=True, slots=True)
+class EdgeWarning:
+    """Screen-space translucent warning triangle pointing toward an off-screen crossing meteor."""
+
+    x1: float
+    y1: float
+    x2: float
+    y2: float
+    x3: float
+    y3: float
+    size: float
+    color: tuple[int, int, int, int]
+
+
+def compute_edge_warning(
+    world_pos: Vec3,
+    meteor_radius: float,
+    projection: Mat4,
+    view: Mat4,
+    width: int,
+    height: int,
+    *,
+    margin: float = 22.0,
+    pulse: float = 1.0,
+) -> EdgeWarning | None:
+    """Compute a screen-edge warning triangle if world_pos is off-screen; None when on-screen."""
+    view_pos = view @ Vec4(world_pos.x, world_pos.y, world_pos.z, 1.0)
+    clip = projection @ view_pos
+
+    if clip.w > 1e-4:  # noqa: PLR2004
+        ndc_x = clip.x / clip.w
+        ndc_y = clip.y / clip.w
+        if abs(ndc_x) <= 0.95 and abs(ndc_y) <= 0.95:  # noqa: PLR2004
+            return None
+        dx = ndc_x * (width * 0.5)
+        dy = ndc_y * (height * 0.5)
+    else:
+        dx = view_pos.x
+        dy = view_pos.y
+
+    mag = math.hypot(dx, dy)
+    if mag < 1e-5:  # noqa: PLR2004
+        ux, uy = 1.0, 0.0
+    else:
+        ux, uy = dx / mag, dy / mag
+
+    half_w = max(1.0, width * 0.5 - margin)
+    half_h = max(1.0, height * 0.5 - margin)
+    tx = half_w / abs(ux) if abs(ux) > 1e-5 else 1e9  # noqa: PLR2004
+    ty = half_h / abs(uy) if abs(uy) > 1e-5 else 1e9  # noqa: PLR2004
+    t = min(tx, ty)
+
+    tip_x = width * 0.5 + ux * t
+    tip_y = height * 0.5 + uy * t
+
+    # Scale triangle size directly with meteor radius (supporting colossal meteors up to r~10.5)
+    size = max(18.0, min(88.0, meteor_radius * 8.2))
+    half_base = size * 0.58
+    base_cx = tip_x - ux * size
+    base_cy = tip_y - uy * size
+    px, py = -uy, ux
+
+    # Translucent amber -> crimson-orange for larger meteors (never opaque so view stays clear)
+    large_ratio = max(0.0, min(1.0, (meteor_radius - 2.5) / 7.5))
+    green = round(175 - large_ratio * 115)
+    alpha = round((95 + large_ratio * 48) * pulse)
+    color = (255, green, 45, max(65, min(155, alpha)))
+
+    return EdgeWarning(
+        x1=tip_x,
+        y1=tip_y,
+        x2=base_cx + px * half_base,
+        y2=base_cy + py * half_base,
+        x3=base_cx - px * half_base,
+        y3=base_cy - py * half_base,
+        size=size,
+        color=color,
+    )
 
 
 def _project_to_screen(
@@ -220,6 +304,13 @@ class GameWindow(pyglet.window.Window):
             pyglet.shapes.Line(0, 0, 0, 0, thickness=1, color=(150, 245, 255, 130), batch=self._hud_batch)
             for _ in range(4)
         ]
+        # Translucent screen-edge warning triangles for incoming off-screen meteors
+        self._warning_triangles = [
+            pyglet.shapes.Triangle(0, 0, 0, 0, 0, 0, color=(255, 140, 45, 120), batch=self._hud_batch)
+            for _ in range(MAX_WARNING_TRIANGLES)
+        ]
+        for tri in self._warning_triangles:
+            tri.visible = False
 
         gl.glClearColor(FOG_COLOR[0], FOG_COLOR[1], FOG_COLOR[2], 1.0)
         pyglet.clock.schedule_interval(self.update, 1.0 / 60.0)
@@ -239,7 +330,10 @@ class GameWindow(pyglet.window.Window):
                 position=("f", dust.positions),
                 color=("f", dust.colors),
             )
-            self.set_caption("dswarm - Deep Space Stage (Beacon Run)")
+            if stage == "asteroid":
+                self.set_caption("dswarm - Asteroid Belt Stage (Meteor Crossing)")
+            else:
+                self.set_caption("dswarm - Deep Space Stage (Beacon Run)")
 
     def on_resize(self, width: int, height: int) -> None:
         super().on_resize(width, height)
@@ -256,7 +350,8 @@ class GameWindow(pyglet.window.Window):
         elif symbol == KEY_TOGGLE_EDGES:
             self.edges_enabled = not self.edges_enabled
         elif symbol == key.TAB:
-            next_stage: StageId = "planet" if self.world.stage == "space" else "space"
+            cur_idx = STAGE_ORDER.index(self.world.stage)
+            next_stage = STAGE_ORDER[(cur_idx + 1) % len(STAGE_ORDER)]
             self._load_stage(next_stage)
         elif symbol == key.I:
             self.input_manager.invert_y = not self.input_manager.invert_y
@@ -276,6 +371,9 @@ class GameWindow(pyglet.window.Window):
         if self.world.stage == "space":
             total_beacons = len(self.world.beacons)
             stage_info = f"Beacons: {player.beacons_destroyed}/{total_beacons} | Ring R={self.world.ring_radius:.1f}"
+        elif self.world.stage == "asteroid":
+            active_meteors = sum(1 for m in self.world.meteors if m.active and not m.passed)
+            stage_info = f"Incoming Meteors: {active_meteors} | Ring R={self.world.ring_radius:.1f}"
         else:
             below = self.world.below_distance
             below_text = f"{below:5.1f}m" if below is not None else "  OPEN"
@@ -295,7 +393,7 @@ class GameWindow(pyglet.window.Window):
 
     def _player_model_matrix(self) -> Mat4:
         p = self.world.player
-        base_flare = OUTWARD_FLARE_RAD if self.world.stage == "space" else PLANET_HOVER_FLARE_RAD
+        base_flare = OUTWARD_FLARE_RAD if self.world.stage in ("space", "asteroid") else PLANET_HOVER_FLARE_RAD
         ship_r, ship_u, ship_f = compute_outward_ship_frame(
             p.forward,
             p.outward_dir,
@@ -309,7 +407,7 @@ class GameWindow(pyglet.window.Window):
 
     def _wingman_model_matrix(self, position: Vec3, outward_dir: Vec3, bank_angle: float) -> Mat4:
         p = self.world.player
-        base_flare = OUTWARD_FLARE_RAD if self.world.stage == "space" else PLANET_HOVER_FLARE_RAD
+        base_flare = OUTWARD_FLARE_RAD if self.world.stage in ("space", "asteroid") else PLANET_HOVER_FLARE_RAD
         ship_r, ship_u, ship_f = compute_outward_ship_frame(
             p.forward,
             outward_dir,
@@ -337,6 +435,46 @@ class GameWindow(pyglet.window.Window):
             @ Mat4.from_rotation(spin, Vec3(0.0, 1.0, 0.0))
             @ Mat4.from_rotation(spin * 0.4, Vec3(1.0, 0.0, 0.0))
         )
+
+    def _meteor_model_matrix(self, pos: Vec3, rot_x: float, rot_y: float, scale: Vec3) -> Mat4:
+        return (
+            Mat4.from_translation(pos)
+            @ Mat4.from_rotation(rot_y, Vec3(0.0, 1.0, 0.0))
+            @ Mat4.from_rotation(rot_x, Vec3(1.0, 0.0, 0.0))
+            @ Mat4.from_scale(scale)
+        )
+
+    def _update_meteor_warnings(self, projection: Mat4, view: Mat4) -> None:
+        pulse = 0.85 + 0.15 * math.sin(self.world.elapsed * 9.0)
+        warnings: list[EdgeWarning] = []
+        for meteor in self.world.meteors:
+            if not meteor.active or meteor.passed:
+                continue
+            # Only warn for meteors still ahead of the player
+            if meteor.s < self.world.player.s - 2.0:
+                continue
+            w = compute_edge_warning(
+                meteor.position,
+                meteor.radius,
+                projection,
+                view,
+                self.width,
+                self.height,
+                pulse=pulse,
+            )
+            if w is not None:
+                warnings.append(w)
+
+        for idx, tri in enumerate(self._warning_triangles):
+            if idx < len(warnings):
+                w = warnings[idx]
+                tri.visible = True
+                tri.x, tri.y = w.x1, w.y1
+                tri.x2, tri.y2 = w.x2, w.y2
+                tri.x3, tri.y3 = w.x3, w.y3
+                tri.color = w.color
+            else:
+                tri.visible = False
 
     def _enemy_model_matrix(self, enemy_pos: Vec3, enemy_facing: Vec3) -> Mat4:
         fwd = enemy_facing.normalize() if enemy_facing.length() > 1e-4 else Vec3(0.0, 0.0, 1.0)  # noqa: PLR2004
@@ -440,6 +578,8 @@ class GameWindow(pyglet.window.Window):
         obs_models = [self._obstacle_model_matrix(i) for i in range(len(self.world.obstacles))]
         alive_beacons = [b for b in self.world.beacons if b.alive]
         beacon_models = [self._beacon_model_matrix(b.position, b.spin) for b in alive_beacons]
+        active_meteors = [m for m in self.world.meteors if m.active and not m.passed]
+        meteor_models = [self._meteor_model_matrix(m.position, m.rot_x, m.rot_y, m.scale) for m in active_meteors]
         alive_enemies = [e for e in self.world.enemies if e.alive and e.active]
         enemy_models = [self._enemy_model_matrix(e.position, e.facing) for e in alive_enemies]
 
@@ -464,6 +604,11 @@ class GameWindow(pyglet.window.Window):
                 self._lit_program["model"] = model
                 self._lit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
                 self._beacon_gpu.triangles.draw(gl.GL_TRIANGLES)
+
+            for meteor, model in zip(active_meteors, meteor_models, strict=True):
+                self._lit_program["model"] = model
+                self._lit_program["tint_color"] = meteor.color
+                self._rock_gpu.triangles.draw(gl.GL_TRIANGLES)
 
             for enemy, model in zip(alive_enemies, enemy_models, strict=True):
                 self._lit_program["model"] = model
@@ -516,6 +661,11 @@ class GameWindow(pyglet.window.Window):
                         self._unlit_program["model"] = model
                         self._beacon_gpu.edges.draw(gl.GL_LINES)
 
+                if self._rock_gpu.edges is not None:
+                    for model in meteor_models:
+                        self._unlit_program["model"] = model
+                        self._rock_gpu.edges.draw(gl.GL_LINES)
+
                 for model in enemy_models:
                     self._unlit_program["model"] = model
                     if self._enemy_gpu.edges is not None:
@@ -534,7 +684,7 @@ class GameWindow(pyglet.window.Window):
         gl.glDisable(gl.GL_CULL_FACE)
 
         with self._unlit_program:
-            if self.world.stage == "space":
+            if self.world.stage in ("space", "asteroid"):
                 self._configure_fog_uniforms(self._unlit_program, fog_on=False)
                 self._unlit_program["model"] = self._ring_guide_model_matrix()
                 self._unlit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
@@ -606,8 +756,9 @@ class GameWindow(pyglet.window.Window):
                     self._unlit_program["tint_color"] = tint
                     self._shot_vlist.draw(gl.GL_TRIANGLES)
 
-        # Pass 6: 2D HUD & dual-depth diagonal aim reticle
+        # Pass 6: 2D HUD, dual-depth diagonal aim reticle, and translucent edge meteor warnings
         self._update_reticle(projection, view)
+        self._update_meteor_warnings(projection, view)
         gl.glDisable(gl.GL_DEPTH_TEST)
         gl.glDisable(gl.GL_CULL_FACE)
         self.projection = Mat4.orthogonal_projection(0, self.width, 0, self.height, -1, 1)
@@ -621,9 +772,9 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description="dswarm 3D shooter prototype")
     parser.add_argument(
         "--stage",
-        choices=("planet", "space"),
+        choices=("planet", "space", "asteroid"),
         default="planet",
-        help="Initial demo stage to launch (default: planet; press Tab in-game to switch).",
+        help="Initial demo stage to launch (default: planet; press Tab in-game to cycle stages).",
     )
     args = parser.parse_args(argv)
     stage: StageId = args.stage

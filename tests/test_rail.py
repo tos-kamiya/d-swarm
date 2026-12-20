@@ -7,18 +7,18 @@ import math
 
 from pyglet.math import Vec3
 
-from dswarm.rail import RailNode, RailPath, build_prototype_rail, build_space_rail
+from dswarm.rail import RailNode, RailPath, build_asteroid_rail, build_prototype_rail, build_space_rail
 
 
-def test_space_rail_is_smooth_and_orthonormal() -> None:
-    rail = build_space_rail()
-    assert rail.total_length > 600.0
-    for step in range(20):
-        s = (step / 19.0) * rail.total_length
-        frame = rail.sample(s)
-        assert math.isclose(frame.forward.length(), 1.0, abs_tol=1e-4)
-        assert abs(frame.forward.dot(frame.right)) < 1e-4
-        assert abs(frame.forward.dot(frame.up)) < 1e-4
+def test_space_and_asteroid_rails_are_smooth_and_orthonormal() -> None:
+    for rail in (build_space_rail(), build_asteroid_rail()):
+        assert rail.total_length > 600.0
+        for step in range(20):
+            s = (step / 19.0) * rail.total_length
+            frame = rail.sample(s)
+            assert math.isclose(frame.forward.length(), 1.0, abs_tol=1e-4)
+            assert abs(frame.forward.dot(frame.right)) < 1e-4
+            assert abs(frame.forward.dot(frame.up)) < 1e-4
 
 
 def test_rail_frames_are_orthonormal_and_shallowly_descending() -> None:

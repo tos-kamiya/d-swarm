@@ -16,12 +16,12 @@ from dswarm.geometry import (
     build_prototype_obstacles,
     point_hits_obstacle,
 )
-from dswarm.rail import RailFrame, RailPath, build_prototype_rail, build_space_rail
+from dswarm.rail import RailFrame, RailPath, build_asteroid_rail, build_prototype_rail, build_space_rail
 
 if TYPE_CHECKING:
     from dswarm.input import InputState
 
-StageId = Literal["planet", "space"]
+StageId = Literal["planet", "space", "asteroid"]
 
 START_S = 50.0
 END_MARGIN_S = 26.0
@@ -46,6 +46,7 @@ PLANET_HOVER_FLARE_RAD = math.radians(30.0)
 SPACE_RING_RADIUS = 19.25  # Fixed wide radius (1.1x of 17.5) for the deep-space circular formation
 PLAYER_MAX_PLANAR_OFFSET = 6.5  # Max shift from the 12 o'clock base point within the space circle plane
 WINGMAN_MAX_PLANAR_OFFSET = 2.8  # Max autonomous shift from each wingman's base point in the circle plane
+METEOR_DODGE_SLIP_MAX = 5.5  # Subtle forward/back longitudinal dodge assist when steering away from giant meteors
 WINGMAN_ENGAGE_DIST = 105.0
 
 # Camera framing
@@ -74,6 +75,7 @@ class PlayerState:
     base_v: float = 0.0
     offset_u: float = 0.0  # In-plane shift from the 12 o'clock circle slot
     offset_v: float = 0.0
+    dodge_s_offset: float = 0.0  # Subtle temporary longitudinal dodge assist near giant meteors
     u: float = 0.0
     v: float = 0.0
     world_pos: Vec3 = field(default_factory=lambda: Vec3(0.0, 196.0, 0.0))
@@ -135,6 +137,33 @@ class Beacon:
     hp: int = 2
     alive: bool = True
     spin: float = 0.0
+
+
+@dataclass(slots=True)
+class CrossingMeteor:
+    """Large asteroid chunk flying in from off-screen across the player's flight path."""
+
+    meteor_id: int
+    trigger_s: float  # Player s that activates this meteor's approach
+    cross_s: float  # Rail s at which the meteor crosses the corridor
+    s: float
+    u: float
+    v: float
+    start_u: float
+    start_v: float
+    vel_u: float
+    vel_v: float
+    vel_s: float
+    radius: float
+    scale: Vec3
+    position: Vec3
+    color: tuple[float, float, float, float]
+    rot_x: float = 0.0
+    rot_y: float = 0.0
+    spin_x: float = 0.5
+    spin_y: float = 0.7
+    active: bool = False
+    passed: bool = False
 
 
 @dataclass(slots=True)
@@ -252,6 +281,116 @@ def _build_planet_wingmen() -> list[Wingman]:
         )
         for slot, ds, du, dv in v_slots
     ]
+
+
+def _build_asteroid_meteors(rail: RailPath) -> list[CrossingMeteor]:
+    """Build varied-size (including colossal) asteroid chunks crossing organically across the corridor."""
+    total = rail.total_length
+    # (cross_frac, lead_s, start_u, start_v, cross_u, cross_v, radius, color)
+    # Crossing targets (cross_u, cross_v) are distributed broadly across the corridor and flanks
+    # so the stream feels like a natural asteroid belt rather than homing on the player's center.
+    specs: list[tuple[float, float, float, float, float, float, float, tuple[float, float, float, float]]] = [
+        # Medium rock grazing upper-left lane
+        (0.16, 52.0, 102.0, 8.0, -7.5, 4.5, 3.0, (0.58, 0.48, 0.40, 1.0)),
+        # Colossal boulder sweeping left-to-right across lower-center!
+        (0.23, 62.0, -124.0, -5.0, -1.5, -3.5, 8.6, (0.50, 0.41, 0.35, 1.0)),
+        # Smaller fast rock passing high across right flank
+        (0.29, 48.0, 62.0, 68.0, 8.0, 3.0, 2.6, (0.62, 0.52, 0.44, 1.0)),
+        # Staggered pair across upper-right and lower-left
+        (0.36, 54.0, -108.0, 10.0, 7.0, 5.0, 4.0, (0.56, 0.46, 0.38, 1.0)),
+        (0.40, 58.0, 114.0, -10.0, -8.5, -4.5, 5.4, (0.50, 0.42, 0.38, 1.0)),
+        # Enormous asteroid rising diagonally across left-center!
+        (0.49, 64.0, -78.0, -76.0, -4.5, 1.0, 9.8, (0.47, 0.39, 0.35, 1.0)),
+        # Medium rock skimming upper-left to lower-right
+        (0.57, 50.0, -68.0, 66.0, 9.0, -3.5, 3.4, (0.60, 0.50, 0.42, 1.0)),
+        # Large boulder crossing right-to-left along upper corridor
+        (0.63, 58.0, 118.0, 7.0, 2.5, 4.2, 6.2, (0.54, 0.44, 0.38, 1.0)),
+        # Colossal asteroid plunging across right-center from top!
+        (0.72, 64.0, 18.0, 78.0, 5.5, -1.5, 10.4, (0.48, 0.39, 0.34, 1.0)),
+        # Flank boulders passing wide left and right
+        (0.79, 52.0, -106.0, -8.0, -9.0, -3.0, 3.8, (0.58, 0.48, 0.40, 1.0)),
+        (0.83, 56.0, 110.0, 9.0, 8.5, 4.5, 5.0, (0.52, 0.44, 0.38, 1.0)),
+        # Final giant asteroid sweeping across lower-center
+        (0.90, 62.0, 124.0, -4.0, -1.0, -2.5, 9.0, (0.48, 0.39, 0.34, 1.0)),
+    ]
+    meteors: list[CrossingMeteor] = []
+    for idx, (cross_frac, lead_s, su, sv, cu, cv, radius, color) in enumerate(specs, start=1):
+        cross_s = cross_frac * total
+        trigger_s = max(0.0, cross_s - lead_s)
+        travel_time = max(1.8, lead_s / BASE_SPEED)
+        vel_u = (cu - su) / travel_time
+        vel_v = (cv - sv) / travel_time
+        frame = rail.sample(cross_s)
+        scale = Vec3(radius * 1.12, radius * 0.96, radius * 1.06)
+        meteors.append(
+            CrossingMeteor(
+                meteor_id=idx,
+                trigger_s=trigger_s,
+                cross_s=cross_s,
+                s=cross_s,
+                u=su,
+                v=sv,
+                start_u=su,
+                start_v=sv,
+                vel_u=vel_u,
+                vel_v=vel_v,
+                vel_s=-1.8,
+                radius=radius,
+                scale=scale,
+                position=frame.to_world(su, sv),
+                color=color,
+                rot_x=idx * 0.7,
+                rot_y=idx * 1.1,
+                spin_x=0.35 + (idx % 3) * 0.20,
+                spin_y=0.45 + (idx % 4) * 0.18,
+            )
+        )
+    return meteors
+
+
+def _build_asteroid_enemies(rail: RailPath) -> list[Enemy]:
+    """Build occasional enemy interceptors weaving through the asteroid belt (less aggressive focus)."""
+    total = rail.total_length
+    wave_specs: list[tuple[str, float, float, float, float, float, float, float]] = [
+        ("flank", 0.15, 66.0, -3.1, 0.35, -0.45, 0.28, 7.5),
+        ("flank", 0.26, 68.0, 3.1, -0.25, 0.45, -0.22, 8.0),
+        ("swoop", 0.38, 70.0, 0.4, 2.9, 0.35, 0.30, 8.0),
+        ("flank", 0.52, 68.0, -3.2, -0.20, -0.40, -0.18, 8.5),
+        ("swoop", 0.65, 70.0, -0.4, -2.8, -0.30, -0.22, 8.5),
+        ("flank", 0.77, 68.0, 3.2, 0.30, 0.42, 0.22, 8.5),
+        ("swoop", 0.87, 70.0, 0.0, 2.9, 0.15, 0.26, 9.0),
+    ]
+    enemies: list[Enemy] = []
+    for idx, (kind, trig_frac, ahead, su_m, sv_m, tu_r, tv_r, close_spd) in enumerate(wave_specs, start=1):
+        trigger_s = trig_frac * total
+        base_s = min(total - 20.0, trigger_s + ahead)
+        frame = rail.sample(base_s)
+        spawn_u = su_m * frame.u_half
+        spawn_v = sv_m * frame.v_half
+        target_u = tu_r * frame.u_half
+        target_v = tv_r * frame.v_half
+        enemies.append(
+            Enemy(
+                enemy_id=idx,
+                kind=kind,
+                trigger_s=trigger_s,
+                base_s=base_s,
+                s=base_s,
+                u=spawn_u,
+                v=spawn_v,
+                spawn_u=spawn_u,
+                spawn_v=spawn_v,
+                target_u=target_u,
+                target_v=target_v,
+                close_speed=close_spd,
+                position=frame.to_world(spawn_u, spawn_v),
+                facing=frame.forward * -1.0,
+                hp=2,
+                fire_timer=1.8 + (idx % 3) * 0.45,
+                phase=idx * 0.9,
+            )
+        )
+    return enemies
 
 
 def _build_space_beacons(rail: RailPath) -> list[Beacon]:
@@ -448,7 +587,7 @@ def _build_planet_enemies(rail: RailPath, obstacles: list[Obstacle]) -> list[Ene
 
 
 class GameWorld:
-    """Headless 3D rail-shooter simulation supporting both Planet Descent and Deep Space demos."""
+    """Headless 3D rail-shooter simulation supporting Planet, Deep Space, and Asteroid Belt demos."""
 
     def __init__(self, rail: RailPath | None = None, *, stage: StageId = "planet") -> None:
         self.stage: StageId = stage
@@ -456,16 +595,22 @@ class GameWorld:
             self.rail = rail
         elif stage == "space":
             self.rail = build_space_rail()
+        elif stage == "asteroid":
+            self.rail = build_asteroid_rail()
         else:
             self.rail = build_prototype_rail()
 
         self.planet: PlanetSurface | None = PlanetSurface() if stage == "planet" else None
         self.obstacles: list[Obstacle] = build_prototype_obstacles(self.rail) if stage == "planet" else []
         self.beacons: list[Beacon] = _build_space_beacons(self.rail) if stage == "space" else []
-        self.enemies: list[Enemy] = (
-            _build_space_enemies(self.rail) if stage == "space" else _build_planet_enemies(self.rail, self.obstacles)
-        )
-        self.wingmen: list[Wingman] = _build_space_wingmen() if stage == "space" else _build_planet_wingmen()
+        self.meteors: list[CrossingMeteor] = _build_asteroid_meteors(self.rail) if stage == "asteroid" else []
+        if stage == "space":
+            self.enemies = _build_space_enemies(self.rail)
+        elif stage == "asteroid":
+            self.enemies = _build_asteroid_enemies(self.rail)
+        else:
+            self.enemies = _build_planet_enemies(self.rail, self.obstacles)
+        self.wingmen: list[Wingman] = _build_planet_wingmen() if stage == "planet" else _build_space_wingmen()
         self.projectiles: list[Projectile] = []
         self.bursts: list[BurstEffect] = []
         self.elapsed: float = 0.0
@@ -473,7 +618,8 @@ class GameWorld:
 
         self._start_s = min(START_S, self.rail.total_length * 0.12)
         start_frame = self.rail.sample(self._start_s)
-        self.ring_radius = SPACE_RING_RADIUS if stage == "space" else 0.0
+        is_open_space = stage in ("space", "asteroid")
+        self.ring_radius = SPACE_RING_RADIUS if is_open_space else 0.0
         start_player_v = 0.0
         self.ring_center_u = 0.0
         self.ring_center_v = start_player_v - self.ring_radius
@@ -495,9 +641,9 @@ class GameWorld:
             section_name=start_frame.section_name,
         )
 
-        cam_back = SPACE_CAMERA_BACK_DIST if stage == "space" else CAMERA_BACK_DIST
-        cam_above = SPACE_CAMERA_ABOVE_OFFSET if stage == "space" else CAMERA_ABOVE_OFFSET
-        cam_down = SPACE_CAMERA_LOOK_DOWN_OFFSET if stage == "space" else CAMERA_LOOK_DOWN_OFFSET
+        cam_back = SPACE_CAMERA_BACK_DIST if is_open_space else CAMERA_BACK_DIST
+        cam_above = SPACE_CAMERA_ABOVE_OFFSET if is_open_space else CAMERA_ABOVE_OFFSET
+        cam_down = SPACE_CAMERA_LOOK_DOWN_OFFSET if is_open_space else CAMERA_LOOK_DOWN_OFFSET
         cam_frame = self.rail.sample(max(0.0, self._start_s - cam_back))
         look_frame = self.rail.sample(min(self.rail.total_length, self._start_s + CAMERA_LOOK_AHEAD))
         self.camera = CameraState(
@@ -512,20 +658,23 @@ class GameWorld:
         self._update_camera(dt=1.0)
 
     def reset(self) -> None:
-        """Reset player, wingmen, beacons, enemies, and projectiles back to stage start."""
+        """Reset player, wingmen, beacons, meteors, enemies, and projectiles back to stage start."""
         self.projectiles.clear()
         self.bursts.clear()
         self.beacons = _build_space_beacons(self.rail) if self.stage == "space" else []
-        self.enemies = (
-            _build_space_enemies(self.rail)
-            if self.stage == "space"
-            else _build_planet_enemies(self.rail, self.obstacles)
-        )
-        self.wingmen = _build_space_wingmen() if self.stage == "space" else _build_planet_wingmen()
+        self.meteors = _build_asteroid_meteors(self.rail) if self.stage == "asteroid" else []
+        if self.stage == "space":
+            self.enemies = _build_space_enemies(self.rail)
+        elif self.stage == "asteroid":
+            self.enemies = _build_asteroid_enemies(self.rail)
+        else:
+            self.enemies = _build_planet_enemies(self.rail, self.obstacles)
+        self.wingmen = _build_planet_wingmen() if self.stage == "planet" else _build_space_wingmen()
         self.elapsed = 0.0
         self.hit_flash_timer = 0.0
         start_frame = self.rail.sample(self._start_s)
-        self.ring_radius = SPACE_RING_RADIUS if self.stage == "space" else 0.0
+        is_open_space = self.stage in ("space", "asteroid")
+        self.ring_radius = SPACE_RING_RADIUS if is_open_space else 0.0
         start_player_v = 0.0
         self.ring_center_u = 0.0
         self.ring_center_v = start_player_v - self.ring_radius
@@ -613,7 +762,7 @@ class GameWorld:
         self.player.offset_u += inp.move_x * PLAYER_STRAFE_SPEED * dt
         self.player.offset_v += inp.move_y * PLAYER_STRAFE_SPEED * dt
 
-        if self.stage == "space":
+        if self.stage in ("space", "asteroid"):
             max_offset = min(PLAYER_MAX_PLANAR_OFFSET, frame.u_half - PLAYER_RADIUS)
             off_len = math.hypot(self.player.offset_u, self.player.offset_v)
             if off_len > max_offset and off_len > 1e-6:  # noqa: PLR2004
@@ -646,6 +795,8 @@ class GameWorld:
         self.player.bank_angle += (target_bank - self.player.bank_angle) * att_blend
         self.player.pitch_angle += (target_pitch - self.player.pitch_angle) * att_blend
 
+        self._update_meteors(dt)
+        self._update_meteor_dodge_slip(dt, inp)
         self._update_formation(frame, dt)
         self._update_player_frame(frame)
 
@@ -764,13 +915,47 @@ class GameWorld:
             bank_blend = min(1.0, dt * 6.0) if dt > 0.0 else 1.0
             wm.bank_angle += (self.player.bank_angle * 0.85 - wm.bank_angle) * bank_blend
 
-    def _update_player_frame(self, frame: RailFrame) -> None:
-        self.player.world_pos = frame.to_world(self.player.u, self.player.v)
-        self.player.forward = frame.forward
-        self.player.right = frame.right
-        self.player.up = frame.up
+    def _update_meteor_dodge_slip(self, dt: float, inp: InputState) -> None:
+        """Subtle longitudinal dodge assist: steering away from a nearby meteor's center slips
+        the craft slightly forward or back along the rail so huge meteors remain fairly dodgeable."""
+        target_slip = 0.0
+        input_mag = math.hypot(inp.move_x, inp.move_y)
+        if self.meteors and input_mag > 0.15:  # noqa: PLR2004
+            in_u = inp.move_x / input_mag
+            in_v = inp.move_y / input_mag
+            for meteor in self.meteors:
+                if not meteor.active or meteor.passed:
+                    continue
+                ds = meteor.s - self.player.s
+                if abs(ds) > meteor.radius + 18.0:
+                    continue
+                du = self.player.u - meteor.u
+                dv = self.player.v - meteor.v
+                planar_dist = math.hypot(du, dv)
+                if planar_dist > meteor.radius + 9.0:
+                    continue
+                # Check if player is steering away from the meteor's center
+                away_dot = (du / planar_dist) * in_u + (dv / planar_dist) * in_v if planar_dist > 1e-3 else 1.0  # noqa: PLR2004
+                if away_dot > 0.15:  # noqa: PLR2004
+                    # Slip gently behind if meteor is ahead, or slightly forward if meteor is behind
+                    slip_dir = -1.0 if ds >= 0.0 else 1.0
+                    urgency = max(0.25, 1.0 - abs(ds) / (meteor.radius + 18.0))
+                    candidate = slip_dir * METEOR_DODGE_SLIP_MAX * away_dot * urgency
+                    if abs(candidate) > abs(target_slip):
+                        target_slip = candidate
 
-        if self.stage == "space":
+        slip_rate = 7.5 if abs(target_slip) > abs(self.player.dodge_s_offset) else 3.2
+        self.player.dodge_s_offset += (target_slip - self.player.dodge_s_offset) * min(1.0, dt * slip_rate)
+
+    def _update_player_frame(self, frame: RailFrame) -> None:
+        effective_s = self.rail.normalize_s(self.player.s + self.player.dodge_s_offset)
+        p_frame = self.rail.sample(effective_s) if abs(self.player.dodge_s_offset) > 1e-3 else frame  # noqa: PLR2004
+        self.player.world_pos = p_frame.to_world(self.player.u, self.player.v)
+        self.player.forward = p_frame.forward
+        self.player.right = p_frame.right
+        self.player.up = p_frame.up
+
+        if self.stage in ("space", "asteroid"):
             du = self.player.u - self.ring_center_u
             dv = self.player.v - self.ring_center_v
             dist = math.hypot(du, dv)
@@ -822,6 +1007,29 @@ class GameWorld:
         for beacon in self.beacons:
             if beacon.alive:
                 beacon.spin += dt * 1.6
+
+    def _update_meteors(self, dt: float) -> None:
+        """Activate and move crossing meteors from off-screen across the asteroid belt corridor."""
+        for meteor in self.meteors:
+            if meteor.passed:
+                continue
+            if not meteor.active:
+                if self.player.s >= meteor.trigger_s:
+                    meteor.active = True
+                else:
+                    continue
+
+            meteor.u += meteor.vel_u * dt
+            meteor.v += meteor.vel_v * dt
+            meteor.s = max(0.0, meteor.s + meteor.vel_s * dt)
+            meteor.rot_x += meteor.spin_x * dt
+            meteor.rot_y += meteor.spin_y * dt
+
+            frame = self.rail.sample(meteor.s)
+            meteor.position = frame.to_world(meteor.u, meteor.v)
+
+            if meteor.s < self.player.s - 24.0 or math.hypot(meteor.u, meteor.v) > 180.0:  # noqa: PLR2004
+                meteor.passed = True
 
     def _update_wingman_fire(self, dt: float) -> None:
         """Allow nearby wingmen on the ring to provide light covering fire against enemies."""
@@ -877,6 +1085,24 @@ class GameWorld:
                 self.bursts.append(BurstEffect(position=beacon.position, color=(1.0, 0.55, 0.20, 1.0)))
                 self._damage_player(1)
 
+        for meteor in self.meteors:
+            if not meteor.active or meteor.passed:
+                continue
+            delta = self.player.world_pos - meteor.position
+            min_dist = meteor.radius + PLAYER_RADIUS
+            dist = delta.length()
+            if dist < min_dist:
+                push_dir = delta * (1.0 / dist) if dist > 1e-4 else frame.up  # noqa: PLR2004
+                push = (min_dist - dist) + 0.5
+                self.player.u += push_dir.dot(frame.right) * push
+                self.player.v += push_dir.dot(frame.up) * push
+                self.player.u = max(-frame.u_half + PLAYER_RADIUS, min(frame.u_half - PLAYER_RADIUS, self.player.u))
+                self.player.v = max(-frame.v_half + PLAYER_RADIUS, min(frame.v_half - PLAYER_RADIUS, self.player.v))
+                self.player.offset_u = self.player.u - self.player.base_u
+                self.player.offset_v = self.player.v - self.player.base_v
+                self._update_player_frame(frame)
+                self._damage_player(1)
+
     def _damage_player(self, amount: int) -> None:
         if self.player.invuln_timer > 0.0:
             return
@@ -902,6 +1128,14 @@ class GameWorld:
         for beacon in self.beacons:
             beacon.alive = True
             beacon.hp = 2
+        for meteor in self.meteors:
+            meteor.active = False
+            meteor.passed = False
+            meteor.s = meteor.cross_s
+            meteor.u = meteor.start_u
+            meteor.v = meteor.start_v
+            frame = self.rail.sample(meteor.s)
+            meteor.position = frame.to_world(meteor.u, meteor.v)
 
     def _update_enemies(self, dt: float) -> None:
         for enemy in self.enemies:
@@ -942,10 +1176,24 @@ class GameWorld:
                 enemy.fire_timer -= dt
                 if enemy.fire_timer <= 0.0:
                     self._spawn_enemy_shot(enemy)
-                    enemy.fire_timer = 1.15 if enemy.kind == "choke" else 1.55
+                    if self.stage == "asteroid":
+                        enemy.fire_timer = 2.15
+                    else:
+                        enemy.fire_timer = 1.15 if enemy.kind == "choke" else 1.55
 
     def _spawn_enemy_shot(self, enemy: Enemy) -> None:
-        lead_target = self.player.world_pos + self.player.forward * (self.player.speed * 0.30)
+        if self.stage == "asteroid":
+            # Looser non-homing scatter in the asteroid belt so enemies don't focus-fire the player
+            spread_u = math.sin(enemy.phase * 2.3 + self.elapsed) * 5.0
+            spread_v = math.cos(enemy.phase * 1.7 + self.elapsed) * 3.0
+            lead_target = (
+                self.player.world_pos
+                + self.player.forward * (self.player.speed * 0.25)
+                + self.player.right * spread_u
+                + self.player.up * spread_v
+            )
+        else:
+            lead_target = self.player.world_pos + self.player.forward * (self.player.speed * 0.30)
         to_target = lead_target - enemy.position
         dist = to_target.length()
         if dist < 1e-4:  # noqa: PLR2004
@@ -1021,11 +1269,15 @@ class GameWorld:
         self.bursts = alive_bursts
 
     def _hits_obstacle(self, point: Vec3, radius: float) -> bool:
-        return any(point_hits_obstacle(point, radius, obs) for obs in self.obstacles)
+        if any(point_hits_obstacle(point, radius, obs) for obs in self.obstacles):
+            return True
+        return any(
+            m.active and not m.passed and (point - m.position).length() <= m.radius + radius for m in self.meteors
+        )
 
     def _update_camera(self, dt: float) -> None:
         cam_blend = min(1.0, dt * 5.0)
-        if self.stage == "space":
+        if self.stage in ("space", "asteroid"):
             # Center camera on the player near the 12 o'clock arc of the giant 2x fixed ring
             # so flanking wingmen appear near screen edges while the far side extends off-screen.
             self.camera.smooth_u += (self.player.u - self.camera.smooth_u) * cam_blend
