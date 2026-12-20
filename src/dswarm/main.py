@@ -18,8 +18,12 @@ from dswarm.graphics import (
     build_basis_matrix,
     build_beacon_mesh,
     build_box_mesh,
+    build_crater_wall_mesh,
     build_enemy_mesh,
+    build_impact_marker_mesh,
     build_lockon_rect_mesh,
+    build_moon_floor_mesh,
+    build_moon_tower_mesh,
     build_planet_mesh,
     build_player_ship_mesh,
     build_ring_guide_mesh,
@@ -65,7 +69,7 @@ MAX_DT = 0.05
 KEY_TOGGLE_FOG = ord("1")
 KEY_TOGGLE_SHADOW = ord("2")
 KEY_TOGGLE_EDGES = ord("3")
-STAGE_ORDER: tuple[StageId, ...] = ("space", "asteroid", "station", "planet")
+STAGE_ORDER: tuple[StageId, ...] = ("space", "asteroid", "station", "moon", "planet")
 MAX_WARNING_TRIANGLES = 12
 
 
@@ -253,6 +257,8 @@ class GameWindow(pyglet.window.Window):
         self._box_gpu = _GpuMesh(build_box_mesh(), self._lit_program, self._unlit_program)
         self._beacon_gpu = _GpuMesh(build_beacon_mesh(), self._lit_program, self._unlit_program)
         self._turret_gpu = _GpuMesh(build_turret_mesh(), self._lit_program, self._unlit_program)
+        self._crater_wall_gpu = _GpuMesh(build_crater_wall_mesh(), self._lit_program, self._unlit_program)
+        self._moon_tower_gpu = _GpuMesh(build_moon_tower_mesh(), self._lit_program, self._unlit_program)
         self._enemy_gpu = _GpuMesh(build_enemy_mesh(), self._lit_program, self._unlit_program)
 
         ring_guide = build_ring_guide_mesh()
@@ -269,11 +275,18 @@ class GameWindow(pyglet.window.Window):
             position=("f", lockon_rect.positions),
             color=("f", lockon_rect.colors),
         )
+        impact_marker = build_impact_marker_mesh()
+        self._impact_marker_vlist = self._unlit_program.vertex_list(
+            impact_marker.vertex_count,
+            gl.GL_LINES,
+            position=("f", impact_marker.positions),
+            color=("f", impact_marker.colors),
+        )
         self._laser_line_vlist = self._unlit_program.vertex_list(
             2,
             gl.GL_LINES,
             position=("f", (0.0, 0.0, 0.0, 0.0, 0.0, -1.0)),
-            color=("f", (0.85, 1.0, 1.0, 1.0, 0.30, 0.92, 1.0, 0.95)),
+            color=("f", (1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0)),
         )
 
         shot_data = build_shot_mesh()
@@ -321,6 +334,7 @@ class GameWindow(pyglet.window.Window):
         # Stage-dependent world & GPU buffers
         self._planet_gpu: _GpuMesh | None = None
         self._station_gpu: _GpuMesh | None = None
+        self._moon_floor_gpu: _GpuMesh | None = None
         self._dust_vlist: pyglet.graphics.vertexdomain.VertexList | None = None
         self.world = GameWorld(stage=stage)
         self._load_stage(stage)
@@ -384,13 +398,18 @@ class GameWindow(pyglet.window.Window):
 
     def _load_stage(self, stage: StageId) -> None:
         self.world = GameWorld(stage=stage)
+        self._planet_gpu = None
+        self._station_gpu = None
+        self._moon_floor_gpu = None
+        self._dust_vlist = None
+
         if self.world.planet is not None:
             self._planet_gpu = _GpuMesh(build_planet_mesh(self.world.planet), self._lit_program, self._unlit_program)
-            self._station_gpu = None
-            self._dust_vlist = None
             self.set_caption("dswarm - Planet Descent Stage")
+        elif stage == "moon":
+            self._moon_floor_gpu = _GpuMesh(build_moon_floor_mesh(), self._lit_program, self._unlit_program)
+            self.set_caption("dswarm - Moon Stage (Crater Cover & Laser Tower)")
         else:
-            self._planet_gpu = None
             if stage == "station":
                 self._station_gpu = _GpuMesh(
                     build_station_cylinder_mesh(
@@ -400,8 +419,6 @@ class GameWindow(pyglet.window.Window):
                     self._lit_program,
                     self._unlit_program,
                 )
-            else:
-                self._station_gpu = None
             dust = build_spacedust_mesh(tuple(f.position for f in self.world.rail.sample_frames))
             self._dust_vlist = self._unlit_program.vertex_list(
                 dust.vertex_count,
@@ -460,6 +477,9 @@ class GameWindow(pyglet.window.Window):
             hull_dist = self.world.below_distance
             hull_text = f"{hull_dist:4.1f}m" if hull_dist is not None else "OPEN"
             stage_info = f"Turrets: {player.turrets_destroyed}/{total_turrets} | Hull: {hull_text}"
+        elif self.world.stage == "moon":
+            cover_text = "SAFE (IN CRATER)" if self.world.player_in_crater_cover else "EXPOSED!"
+            stage_info = f"ALT: {self.world.altitude:4.1f}m | Tower Cover: {cover_text}"
         else:
             below = self.world.below_distance
             below_text = f"{below:5.1f}m" if below is not None else "  OPEN"
@@ -737,6 +757,11 @@ class GameWindow(pyglet.window.Window):
             build_surface_matrix(t.position - t.normal * STATION_TURRET_HEIGHT, t.normal, scale=1.25)
             for t in alive_turrets
         ]
+        crater_models = [
+            Mat4.from_translation(r.position) @ Mat4.from_scale(Vec3(r.width, r.height, r.depth))
+            for r in self.world.crater_ridges
+        ]
+        moon_tower_model = Mat4.from_translation(self.world.moon_tower_base) if self.world.stage == "moon" else None
         active_meteors = [m for m in self.world.meteors if m.active and not m.passed]
         meteor_models = [self._meteor_model_matrix(m.position, m.rot_x, m.rot_y, m.scale) for m in active_meteors]
         alive_enemies = [e for e in self.world.enemies if e.alive and e.active]
@@ -750,6 +775,25 @@ class GameWindow(pyglet.window.Window):
                 self._lit_program["model"] = Mat4()
                 self._lit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
                 self._planet_gpu.triangles.draw(gl.GL_TRIANGLES)
+
+            if self._moon_floor_gpu is not None:
+                self._configure_fog_uniforms(self._lit_program, fog_on=self.fog_enabled, fog_max=0.72, fog_far=340.0)
+                self._lit_program["model"] = Mat4()
+                self._lit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
+                self._moon_floor_gpu.triangles.draw(gl.GL_TRIANGLES)
+
+                for model in crater_models:
+                    self._lit_program["model"] = model
+                    self._lit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
+                    self._crater_wall_gpu.triangles.draw(gl.GL_TRIANGLES)
+
+                if moon_tower_model is not None:
+                    self._configure_fog_uniforms(
+                        self._lit_program, fog_on=self.fog_enabled, fog_max=0.42, fog_far=640.0
+                    )
+                    self._lit_program["model"] = moon_tower_model
+                    self._lit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
+                    self._moon_tower_gpu.triangles.draw(gl.GL_TRIANGLES)
 
             if self._station_gpu is not None and station_models:
                 self._configure_fog_uniforms(
@@ -831,6 +875,24 @@ class GameWindow(pyglet.window.Window):
                     self._configure_fog_uniforms(self._unlit_program, fog_on=self.fog_enabled, fog_max=PLANET_FOG_MAX)
                     self._unlit_program["model"] = Mat4()
                     self._planet_gpu.edges.draw(gl.GL_LINES)
+
+                if self._moon_floor_gpu is not None:
+                    self._configure_fog_uniforms(
+                        self._unlit_program, fog_on=self.fog_enabled, fog_max=0.72, fog_far=340.0
+                    )
+                    if self._moon_floor_gpu.edges is not None:
+                        self._unlit_program["model"] = Mat4()
+                        self._moon_floor_gpu.edges.draw(gl.GL_LINES)
+                    if self._crater_wall_gpu.edges is not None:
+                        for model in crater_models:
+                            self._unlit_program["model"] = model
+                            self._crater_wall_gpu.edges.draw(gl.GL_LINES)
+                    if moon_tower_model is not None and self._moon_tower_gpu.edges is not None:
+                        self._configure_fog_uniforms(
+                            self._unlit_program, fog_on=self.fog_enabled, fog_max=0.40, fog_far=640.0
+                        )
+                        self._unlit_program["model"] = moon_tower_model
+                        self._moon_tower_gpu.edges.draw(gl.GL_LINES)
 
                 if self._station_gpu is not None and self._station_gpu.edges is not None and station_models:
                     self._configure_fog_uniforms(
@@ -958,7 +1020,85 @@ class GameWindow(pyglet.window.Window):
                 self._unlit_program["tint_color"] = (burst.color[0], burst.color[1], burst.color[2], alpha)
                 self._ring_guide_vlist.draw(gl.GL_LINES)
 
-            if self.shadow_enabled and self.world.stage in ("planet", "station"):
+            # Moon stage: telegraphed laser impact prediction markers & tower beam
+            if self.world.stage == "moon":
+                self._configure_fog_uniforms(self._unlit_program, fog_on=False)
+                p_cur = self.world.player
+                if self.world.tower_strikes:
+                    # Subtle charge flash at the top of the rectangular monolith only while aiming/firing
+                    halo_r = 2.6 + 0.5 * math.sin(self.world.elapsed * 12.0)
+                    self._unlit_program["model"] = build_basis_matrix(
+                        self.world.moon_tower_emitter, p_cur.right, p_cur.up, p_cur.forward, Vec3(halo_r, halo_r, 1.0)
+                    )
+                    self._unlit_program["tint_color"] = (1.0, 0.28, 0.22, 0.78)
+                    gl.glLineWidth(2.0)
+                    self._ring_guide_vlist.draw(gl.GL_LINES)
+
+                for strike in self.world.tower_strikes:
+                    if strike.age < 0.0:
+                        continue
+                    pulse = 0.72 + 0.28 * math.sin(self.world.elapsed * 20.0)
+                    # Outer predicted impact reticle at the crossing spot
+                    self._unlit_program["model"] = build_basis_matrix(
+                        strike.target_pos,
+                        p_cur.right,
+                        p_cur.up,
+                        p_cur.forward,
+                        Vec3(strike.radius, strike.radius, 1.0),
+                    )
+                    self._unlit_program["tint_color"] = (1.0, 0.30, 0.20, 0.95 * pulse)
+                    gl.glLineWidth(2.6)
+                    self._impact_marker_vlist.draw(gl.GL_LINES)
+
+                    if not strike.is_firing:
+                        # Shrinking countdown ring closing toward impact
+                        inner_r = max(0.25, strike.radius * (1.0 - strike.charge_progress * 0.86))
+                        self._unlit_program["model"] = build_basis_matrix(
+                            strike.target_pos, p_cur.right, p_cur.up, p_cur.forward, Vec3(inner_r, inner_r, 1.0)
+                        )
+                        self._unlit_program["tint_color"] = (1.0, 0.78, 0.28, 0.92)
+                        gl.glLineWidth(2.0)
+                        self._ring_guide_vlist.draw(gl.GL_LINES)
+
+                        # Thin crimson targeting sightline from tower peak to impact prediction marker
+                        self._laser_line_vlist.set_attribute_data(
+                            "position",
+                            (
+                                strike.origin.x,
+                                strike.origin.y,
+                                strike.origin.z,
+                                strike.target_pos.x,
+                                strike.target_pos.y,
+                                strike.target_pos.z,
+                            ),
+                        )
+                        self._unlit_program["model"] = Mat4()
+                        self._unlit_program["tint_color"] = (1.0, 0.24, 0.20, 0.28 + 0.42 * strike.charge_progress)
+                        gl.glLineWidth(1.5)
+                        self._laser_line_vlist.draw(gl.GL_LINES)
+                    else:
+                        # Blazing crimson + white-core tower laser beam firing onto the impact marker
+                        self._laser_line_vlist.set_attribute_data(
+                            "position",
+                            (
+                                strike.origin.x,
+                                strike.origin.y,
+                                strike.origin.z,
+                                strike.target_pos.x,
+                                strike.target_pos.y,
+                                strike.target_pos.z,
+                            ),
+                        )
+                        self._unlit_program["model"] = Mat4()
+                        gl.glLineWidth(7.5)
+                        self._unlit_program["tint_color"] = (1.0, 0.16, 0.16, 0.85)
+                        self._laser_line_vlist.draw(gl.GL_LINES)
+                        gl.glLineWidth(2.6)
+                        self._unlit_program["tint_color"] = (1.0, 0.95, 0.90, 1.0)
+                        self._laser_line_vlist.draw(gl.GL_LINES)
+                gl.glLineWidth(1.2)
+
+            if self.shadow_enabled and self.world.stage in ("planet", "station", "moon"):
                 shadow_hit = self.world.player.shadow_hit
                 ahead_hit = self.world.player.obstacle_ahead_hit
                 self._configure_fog_uniforms(self._unlit_program, fog_on=self.fog_enabled, fog_max=0.45)
@@ -1130,7 +1270,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description="dswarm 3D shooter prototype")
     parser.add_argument(
         "--stage",
-        choices=("planet", "space", "asteroid", "station"),
+        choices=("planet", "space", "asteroid", "station", "moon"),
         default="planet",
         help="Initial demo stage to launch (default: planet; press Tab in-game to cycle stages).",
     )

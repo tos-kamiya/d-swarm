@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import math
+import random
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -454,3 +455,57 @@ def build_prototype_obstacles(rail: RailPath) -> list[Obstacle]:
         )
 
     return obstacles
+
+
+@dataclass(frozen=True, slots=True)
+class CraterRidge:
+    """Wide horizontal lunar crater rim wall spanning left-to-right across the flight corridor."""
+
+    ridge_id: int
+    s: float
+    position: Vec3  # Base center (x = peak_offset_x, y=0, z)
+    width: float
+    depth: float
+    height: float
+    peak_offset_x: float = 0.0
+
+    @property
+    def aabb_center(self) -> Vec3:
+        return Vec3(self.position.x, self.position.y + self.height * 0.5, self.position.z)
+
+    @property
+    def half_extents(self) -> Vec3:
+        # Use effective upper-wall thickness (sloped walls taper toward the crest)
+        return Vec3(self.width * 0.5, self.height * 0.5, self.depth * 0.32)
+
+
+def build_moon_crater_ridges(rail: RailPath, rng: random.Random | None = None) -> list[CraterRidge]:
+    """Place 5 wide horizon-spanning crater walls with randomized left/right peak offsets."""
+    gen = rng if rng is not None else random.Random()  # noqa: S311
+    specs: tuple[tuple[float, float, float, float], ...] = (
+        # (s_pos, width, depth, height) — 350m wide so shifted peaks still span past both screen edges
+        (112.0, 350.0, 14.0, 10.8),
+        (204.0, 350.0, 14.5, 11.2),
+        (296.0, 350.0, 15.0, 11.6),
+        (388.0, 350.0, 15.0, 11.4),
+        (478.0, 350.0, 15.5, 12.0),
+    )
+    sign = 1.0 if gen.random() < 0.5 else -1.0  # noqa: PLR2004
+    ridges: list[CraterRidge] = []
+    for rid, (s_pos, width, depth, height) in enumerate(specs, start=1):
+        # Alternate sides with random magnitude so consecutive walls naturally shift left and right
+        peak_x = sign * gen.uniform(12.0, 38.0)
+        sign = -sign
+        frame = rail.sample(min(rail.total_length - 20.0, s_pos))
+        ridges.append(
+            CraterRidge(
+                ridge_id=rid,
+                s=s_pos,
+                position=Vec3(frame.position.x + peak_x, 0.0, frame.position.z),
+                width=width,
+                depth=depth,
+                height=height,
+                peak_offset_x=peak_x,
+            )
+        )
+    return ridges

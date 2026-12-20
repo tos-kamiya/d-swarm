@@ -498,3 +498,41 @@ def test_station_stage_rotates_cylinder_and_occludes_backside_turrets() -> None:
             break
     assert target.alive is False
     assert world.player.turrets_destroyed >= 1
+
+
+def test_moon_stage_crater_cover_and_telegraphed_tower_laser() -> None:
+    world = GameWorld(stage="moon")
+    assert world.stage == "moon"
+    assert len(world.crater_ridges) == 5
+    # Consecutive crater walls vary their peak left and right instead of all centering at x=0
+    assert any(r.peak_offset_x < -10.0 for r in world.crater_ridges)
+    assert any(r.peak_offset_x > 10.0 for r in world.crater_ridges)
+    assert world.ring_radius == 0.0
+    assert len(world.wingmen) == PLANET_WINGMAN_COUNT
+
+    # Flying low behind the first crater wall shelters the player from the distant laser tower
+    first_ridge = world.crater_ridges[0]
+    world.player.s = first_ridge.s - 28.0
+    world.player.offset_v = -2.5  # Low altitude inside crater basin (~5.7m < ridge height 10.8m)
+    world.update(0.05, InputState())
+    assert world.player_in_crater_cover is True
+
+    # Approaching the crater wall spawns a telegraphed impact prediction marker over the ridge crest
+    assert len(world.tower_strikes) >= 1
+    strike = world.tower_strikes[0]
+    assert strike.ridge_id == first_ridge.ridge_id
+    assert strike.is_firing is False
+    assert strike.target_pos.y > first_ridge.height
+
+    # Climbing high above the crater ridge exposes the player to the distant tower's line of sight
+    world.player.offset_v = 7.5
+    world.update(0.05, InputState())
+    assert world.player_in_crater_cover is False
+
+    # Steering away from the predicted impact marker cleanly avoids damage when the tower fires
+    initial_hp = world.player.hp
+    dodge_u = strike.u + 9.0 if strike.u <= 0.0 else strike.u - 9.0
+    for _ in range(45):
+        world.player.offset_u = dodge_u - world.player.base_u
+        world.update(0.05, InputState())
+    assert world.player.hp == initial_hp

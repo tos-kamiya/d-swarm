@@ -13,8 +13,12 @@ from dswarm.graphics import (
     build_basis_matrix,
     build_beacon_mesh,
     build_box_mesh,
+    build_crater_wall_mesh,
     build_enemy_mesh,
+    build_impact_marker_mesh,
     build_lockon_rect_mesh,
+    build_moon_floor_mesh,
+    build_moon_tower_mesh,
     build_pillar_mesh,
     build_planet_mesh,
     build_player_ship_mesh,
@@ -45,6 +49,9 @@ def test_low_poly_meshes_have_unit_normals_and_edges() -> None:
         build_shot_mesh(),
         build_station_cylinder_mesh(segments=12, bays=6),
         build_turret_mesh(),
+        build_moon_floor_mesh(cols=6, rows=8),
+        build_crater_wall_mesh(),
+        build_moon_tower_mesh(),
     ):
         assert mesh.vertex_count > 0
         assert mesh.vertex_count % 3 == 0
@@ -76,6 +83,9 @@ def test_planet_shadow_and_starfield_meshes() -> None:
 
     lock_rect = build_lockon_rect_mesh()
     assert lock_rect.vertex_count == 16
+
+    impact_marker = build_impact_marker_mesh(segments=16)
+    assert impact_marker.vertex_count == 40
 
     dust = build_spacedust_mesh((Vec3(0.0, 0.0, 0.0), Vec3(0.0, 0.0, -10.0), Vec3(0.0, 0.0, -20.0)))
     assert dust.vertex_count > 0

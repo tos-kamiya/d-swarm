@@ -821,6 +821,202 @@ def build_turret_mesh() -> FlatMeshData:
     )
 
 
+def build_moon_floor_mesh(
+    z_start: float = 60.0,
+    z_end: float = -650.0,
+    half_width: float = 135.0,
+    cols: int = 20,
+    rows: int = 44,
+) -> FlatMeshData:
+    """Build a stark low-poly grey-silver lunar surface plain with subtle basin undulations."""
+    xs = [-half_width + (2.0 * half_width * c) / cols for c in range(cols + 1)]
+    zs = [z_start + (z_end - z_start) * r / rows for r in range(rows + 1)]
+
+    def moon_y(x: float, z: float) -> float:
+        # Flat-ish lunar basins along the corridor, gently rising rim hills outside |x| > 26
+        valley = max(0.0, abs(x) - 26.0) * 0.14
+        ripples = math.sin(x * 0.08 + z * 0.04) * 0.55 + math.cos(z * 0.07 - x * 0.05) * 0.45
+        return max(0.0, valley + ripples * 0.55)
+
+    grid = [[Vec3(x, moon_y(x, z), z) for x in xs] for z in zs]
+    triangles: list[tuple[Vec3, Vec3, Vec3, tuple[float, float, float, float]]] = []
+    edge_positions: list[float] = []
+    edge_colors: list[float] = []
+    edge_col = (0.42, 0.46, 0.54, 1.0)
+
+    for r in range(rows):
+        for c in range(cols):
+            p00 = grid[r][c]
+            p10 = grid[r][c + 1]
+            p01 = grid[r + 1][c]
+            p11 = grid[r + 1][c + 1]
+            shade = 0.25 + 0.07 * (((r * 3 + c * 5) % 4) / 3.0)
+            col1 = (shade, shade * 1.02, shade * 1.08, 1.0)
+            col2 = (shade * 0.92, shade * 0.95, shade * 1.02, 1.0)
+            # Upward +Y CCW winding (z decreases from r to r+1, x increases from c to c+1)
+            triangles.append((p00, p10, p11, col1))
+            triangles.append((p00, p11, p01, col2))
+            edge_positions.extend((p00.x, p00.y, p00.z, p10.x, p10.y, p10.z))
+            edge_colors.extend(edge_col * 2)
+            edge_positions.extend((p00.x, p00.y, p00.z, p01.x, p01.y, p01.z))
+            edge_colors.extend(edge_col * 2)
+
+    packed = _pack_flat_triangles(triangles, edge_color=edge_col)
+    return FlatMeshData(
+        positions=packed.positions,
+        normals=packed.normals,
+        colors=packed.colors,
+        edge_positions=tuple(edge_positions),
+        edge_colors=tuple(edge_colors),
+    )
+
+
+def build_crater_wall_mesh(
+    width: float = 1.0,
+    depth: float = 1.0,
+    height: float = 1.0,
+) -> FlatMeshData:
+    """Build a simple, wide lunar crater wall with a gently raised center arch."""
+    hz_base = depth * 0.5
+    hz_top = depth * 0.18
+
+    # 5 clean symmetric segments: slightly taller broad arch near center, sloping gently toward both edges
+    profile: tuple[tuple[float, float], ...] = (
+        (-0.50, 0.62),
+        (-0.22, 0.84),
+        (-0.06, 1.08),
+        (0.06, 1.08),
+        (0.22, 0.84),
+        (0.50, 0.62),
+    )
+
+    front_base = [Vec3(rx * width, 0.0, hz_base) for rx, _ in profile]
+    front_top = [Vec3(rx * width, rh * height, hz_top) for rx, rh in profile]
+    back_top = [Vec3(rx * width, rh * height, -hz_top) for rx, rh in profile]
+    back_base = [Vec3(rx * width, 0.0, -hz_base) for rx, _ in profile]
+
+    front_col = (0.44, 0.46, 0.52, 1.0)
+    top_col = (0.62, 0.65, 0.70, 1.0)
+    back_col = (0.34, 0.36, 0.42, 1.0)
+    side_col = (0.38, 0.40, 0.46, 1.0)
+    crest_edge = (0.82, 0.88, 0.96, 1.0)
+    base_edge = (0.54, 0.58, 0.66, 1.0)
+
+    triangles: list[tuple[Vec3, Vec3, Vec3, tuple[float, float, float, float]]] = []
+    edge_positions: list[float] = []
+    edge_colors: list[float] = []
+
+    seg_count = len(profile) - 1
+    for i in range(seg_count):
+        # Front slope (+Z / +Y)
+        triangles.append((front_base[i], front_base[i + 1], front_top[i + 1], front_col))
+        triangles.append((front_base[i], front_top[i + 1], front_top[i], front_col))
+        # Sunlit crest (+Y)
+        triangles.append((front_top[i], front_top[i + 1], back_top[i + 1], top_col))
+        triangles.append((front_top[i], back_top[i + 1], back_top[i], top_col))
+        # Back slope (-Z / +Y)
+        triangles.append((back_top[i], back_top[i + 1], back_base[i + 1], back_col))
+        triangles.append((back_top[i], back_base[i + 1], back_base[i], back_col))
+
+        for p, q, col in (
+            (front_top[i], front_top[i + 1], crest_edge),
+            (back_top[i], back_top[i + 1], crest_edge),
+            (front_base[i], front_base[i + 1], base_edge),
+            (back_base[i], back_base[i + 1], base_edge),
+        ):
+            edge_positions.extend((p.x, p.y, p.z, q.x, q.y, q.z))
+            edge_colors.extend(col * 2)
+
+    # Left & right end caps
+    triangles.extend(
+        (
+            (back_base[0], front_base[0], front_top[0], side_col),
+            (back_base[0], front_top[0], back_top[0], side_col),
+            (front_base[-1], back_base[-1], back_top[-1], side_col),
+            (front_base[-1], back_top[-1], front_top[-1], side_col),
+        )
+    )
+
+    packed = _pack_flat_triangles(triangles, edge_color=base_edge)
+    return FlatMeshData(
+        positions=packed.positions,
+        normals=packed.normals,
+        colors=packed.colors,
+        edge_positions=tuple(edge_positions),
+        edge_colors=tuple(edge_colors),
+    )
+
+
+def build_moon_tower_mesh() -> FlatMeshData:
+    """Build a simple tall rectangular prism monolith in the same grey palette as the lunar ground."""
+    hw = 6.2
+    hd = 6.2
+    height = 45.0
+
+    # Match the lunar ground's stark grey-silver faces and slate-blue edges
+    side_col = (0.30, 0.31, 0.34, 1.0)
+    top_col = (0.36, 0.37, 0.40, 1.0)
+    edge_col = (0.48, 0.52, 0.60, 1.0)
+
+    b = (
+        Vec3(-hw, 0.0, hd),
+        Vec3(hw, 0.0, hd),
+        Vec3(hw, 0.0, -hd),
+        Vec3(-hw, 0.0, -hd),
+    )
+    t = (
+        Vec3(-hw, height, hd),
+        Vec3(hw, height, hd),
+        Vec3(hw, height, -hd),
+        Vec3(-hw, height, -hd),
+    )
+
+    triangles: list[tuple[Vec3, Vec3, Vec3, tuple[float, float, float, float]]] = []
+    edge_positions: list[float] = []
+    edge_colors: list[float] = []
+
+    for k in range(4):
+        kn = (k + 1) % 4
+        triangles.append((b[k], b[kn], t[kn], side_col))
+        triangles.append((b[k], t[kn], t[k], side_col))
+        for p, q in ((b[k], b[kn]), (t[k], t[kn]), (b[k], t[k])):
+            edge_positions.extend((p.x, p.y, p.z, q.x, q.y, q.z))
+            edge_colors.extend(edge_col * 2)
+
+    triangles.append((t[0], t[1], t[2], top_col))
+    triangles.append((t[0], t[2], t[3], top_col))
+
+    packed = _pack_flat_triangles(triangles, edge_color=edge_col)
+    return FlatMeshData(
+        positions=packed.positions,
+        normals=packed.normals,
+        colors=packed.colors,
+        edge_positions=tuple(edge_positions),
+        edge_colors=tuple(edge_colors),
+    )
+
+
+def build_impact_marker_mesh(segments: int = 24) -> LineMeshData:
+    """Build a unit-radius XY-plane warning target ring + crosshair for predicted laser impacts."""
+    ring_col = (1.0, 0.28, 0.20, 0.95)
+    tick_col = (1.0, 0.72, 0.30, 1.0)
+    positions: list[float] = []
+    colors: list[float] = []
+
+    for i in range(segments):
+        a0 = (2.0 * math.pi * i) / segments
+        a1 = (2.0 * math.pi * (i + 1)) / segments
+        positions.extend((math.cos(a0), math.sin(a0), 0.0, math.cos(a1), math.sin(a1), 0.0))
+        colors.extend(ring_col * 2)
+
+    # 4 crisp crosshair ticks extending inward & outward
+    for dx, dy in ((1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)):
+        positions.extend((dx * 0.45, dy * 0.45, 0.0, dx * 1.28, dy * 1.28, 0.0))
+        colors.extend(tick_col * 2)
+
+    return LineMeshData(positions=tuple(positions), colors=tuple(colors))
+
+
 def build_spacedust_mesh(rail_samples: tuple[Vec3, ...], count_per_sample: int = 4) -> LineMeshData:
     """Build subtle 3D parallax dust points scattered around a space rail for motion perception."""
     positions: list[float] = []

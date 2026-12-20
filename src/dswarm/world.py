@@ -10,9 +10,11 @@ from typing import TYPE_CHECKING, Literal
 from pyglet.math import Vec3
 
 from dswarm.geometry import (
+    CraterRidge,
     Obstacle,
     PlanetSurface,
     RayHit,
+    build_moon_crater_ridges,
     build_prototype_obstacles,
     point_hits_obstacle,
     ray_aabb_intersect,
@@ -23,6 +25,7 @@ from dswarm.rail import (
     RailFrame,
     RailPath,
     build_asteroid_rail,
+    build_moon_rail,
     build_prototype_rail,
     build_space_rail,
     build_station_rail,
@@ -31,7 +34,7 @@ from dswarm.rail import (
 if TYPE_CHECKING:
     from dswarm.input import InputState
 
-StageId = Literal["planet", "space", "asteroid", "station"]
+StageId = Literal["planet", "space", "asteroid", "station", "moon"]
 TargetKind = Literal["enemy", "beacon", "turret"]
 
 START_S = 50.0
@@ -79,6 +82,13 @@ STATION_SPIN_RATE = 0.24  # Slow axial rotation (rad/s) so hull turrets continuo
 STATION_TURRET_HEIGHT = 0.55
 STATION_HULL_CLEARANCE = 1.25
 StationLane = Literal["bottom", "upper_left", "upper_right"]
+
+# Moon crater-cover & distant laser tower parameters
+MOON_TOWER_EMITTER_HEIGHT = 44.0
+TOWER_STRIKE_CHARGE_TIME = 1.55
+TOWER_STRIKE_FIRE_TIME = 0.55
+TOWER_STRIKE_RADIUS = 3.2
+MOON_FLOOR_CLEARANCE = 1.8
 
 # Camera framing
 CAMERA_BACK_DIST = 26.5
@@ -250,6 +260,37 @@ class BurstEffect:
     age: float = 0.0
     duration: float = 0.42
     color: tuple[float, float, float, float] = (1.0, 0.78, 0.30, 1.0)
+
+
+@dataclass(slots=True)
+class TowerLaserStrike:
+    """Telegraphed laser cannon strike from the distant lunar tower onto a crossing prediction marker."""
+
+    strike_id: int
+    ridge_id: int
+    origin: Vec3
+    target_pos: Vec3
+    s: float
+    u: float
+    v: float
+    radius: float = TOWER_STRIKE_RADIUS
+    age: float = 0.0
+    charge_duration: float = TOWER_STRIKE_CHARGE_TIME
+    fire_duration: float = TOWER_STRIKE_FIRE_TIME
+    hit_player: bool = False
+    burst_spawned: bool = False
+
+    @property
+    def is_firing(self) -> bool:
+        return self.charge_duration <= self.age < self.charge_duration + self.fire_duration
+
+    @property
+    def is_done(self) -> bool:
+        return self.age >= self.charge_duration + self.fire_duration
+
+    @property
+    def charge_progress(self) -> float:
+        return max(0.0, min(1.0, self.age / self.charge_duration))
 
 
 @dataclass(slots=True)
@@ -777,6 +818,37 @@ def _build_station_enemies(rail: RailPath) -> list[Enemy]:
     return enemies
 
 
+def _build_moon_enemies(rail: RailPath) -> list[Enemy]:
+    """Build compact enemy patrol formations skimming above the lunar crater basins."""
+    formation_specs: list[tuple[str, str, float, float, float, float, float, float, float]] = [
+        ("tri_wing", "flank", 0.16, 66.0, -3.1, 0.35, -0.22, 0.25, 7.5),
+        ("echelon_right", "flank", 0.36, 68.0, 3.1, 0.30, 0.20, 0.22, 8.0),
+        ("tri_wing", "swoop", 0.58, 68.0, 0.20, 2.8, 0.12, 0.24, 8.0),
+        ("echelon_left", "flank", 0.78, 68.0, -3.1, 0.30, -0.18, 0.22, 8.5),
+    ]
+    enemies: list[Enemy] = []
+    for fid, (pattern, kind, trig_frac, ahead, su_m, sv_m, tu_r, tv_r, close_spd) in enumerate(
+        formation_specs, start=1
+    ):
+        _append_enemy_formation(
+            enemies,
+            rail,
+            formation_id=fid,
+            pattern=pattern,
+            kind=kind,
+            trig_frac=trig_frac,
+            ahead=ahead,
+            su_m=su_m,
+            sv_m=sv_m,
+            tu_r=tu_r,
+            tv_r=tv_r,
+            close_spd=close_spd,
+            base_fire_delay=1.6,
+            fire_stagger=0.60,
+        )
+    return enemies
+
+
 def _build_space_beacons(rail: RailPath) -> list[Beacon]:
     """Place destructible enemy beacons sparsely as intermittent landmarks along the space course."""
     total = rail.total_length
@@ -928,7 +1000,7 @@ def _build_planet_enemies(rail: RailPath, obstacles: list[Obstacle]) -> list[Ene
 
 
 class GameWorld:
-    """Headless 3D rail-shooter simulation supporting Space, Asteroid Belt, Space Station, and Planet demos."""
+    """Headless 3D rail-shooter simulation supporting Space, Asteroid, Station, Moon, and Planet demos."""
 
     def __init__(self, rail: RailPath | None = None, *, stage: StageId = "planet") -> None:
         self.stage: StageId = stage
@@ -940,6 +1012,8 @@ class GameWorld:
             self.rail = build_asteroid_rail()
         elif stage == "station":
             self.rail = build_station_rail()
+        elif stage == "moon":
+            self.rail = build_moon_rail()
         else:
             self.rail = build_prototype_rail()
 
@@ -947,7 +1021,7 @@ class GameWorld:
         start_frame = self.rail.sample(self._start_s)
         is_open_space = stage in ("space", "asteroid", "station")
         self.ring_radius = SPACE_RING_RADIUS if is_open_space else 0.0
-        start_player_v = 0.0
+        start_player_v = -2.4 if stage == "moon" else 0.0
         self.ring_center_u = 0.0
         self.ring_center_v = start_player_v - self.ring_radius
 
@@ -956,6 +1030,17 @@ class GameWorld:
             _build_station_cylinders(self.rail, self.ring_center_v) if stage == "station" else []
         )
         self._station_cyl_by_id: dict[int, StationCylinder] = {c.cylinder_id: c for c in self.station_cylinders}
+
+        # Lunar crater rim walls & distant enemy laser tower
+        self.crater_ridges: list[CraterRidge] = build_moon_crater_ridges(self.rail) if stage == "moon" else []
+        end_frame = self.rail.sample(self.rail.total_length)
+        self.moon_tower_base: Vec3 = Vec3(end_frame.position.x, 0.0, end_frame.position.z - 42.0)
+        self.moon_tower_emitter: Vec3 = Vec3(self.moon_tower_base.x, MOON_TOWER_EMITTER_HEIGHT, self.moon_tower_base.z)
+        self.tower_strikes: list[TowerLaserStrike] = []
+        self.player_in_crater_cover: bool = False
+        self._triggered_ridge_ids: set[int] = set()
+        self._next_strike_id: int = 1
+        self._exposed_strike_cooldown: float = 1.6
 
         self.planet: PlanetSurface | None = PlanetSurface() if stage == "planet" else None
         self.obstacles: list[Obstacle] = build_prototype_obstacles(self.rail) if stage == "planet" else []
@@ -968,9 +1053,11 @@ class GameWorld:
             self.enemies = _build_asteroid_enemies(self.rail)
         elif stage == "station":
             self.enemies = _build_station_enemies(self.rail)
+        elif stage == "moon":
+            self.enemies = _build_moon_enemies(self.rail)
         else:
             self.enemies = _build_planet_enemies(self.rail, self.obstacles)
-        self.wingmen: list[Wingman] = _build_planet_wingmen() if stage == "planet" else _build_space_wingmen()
+        self.wingmen: list[Wingman] = _build_planet_wingmen() if stage in ("planet", "moon") else _build_space_wingmen()
         self.projectiles: list[Projectile] = []
         self.lasers: list[LaserBeam] = []
         self.missiles: list[Missile] = []
@@ -1010,15 +1097,20 @@ class GameWorld:
         )
         self._update_formation(start_frame, dt=0.0)
         self._update_player_frame(start_frame)
+        self._update_moon_cover()
         self._update_camera(dt=1.0)
 
     def reset(self) -> None:
-        """Reset player, wingmen, beacons, meteors, turrets, enemies, and projectiles back to stage start."""
+        """Reset player, wingmen, beacons, meteors, turrets, craters, enemies, and projectiles."""
         self.projectiles.clear()
         self.lasers.clear()
         self.missiles.clear()
         self.locked_targets.clear()
         self.bursts.clear()
+        self.tower_strikes.clear()
+        self._triggered_ridge_ids.clear()
+        self._next_strike_id = 1
+        self._exposed_strike_cooldown = 1.6
         self.beacons = _build_space_beacons(self.rail) if self.stage == "space" else []
         self.meteors = _build_asteroid_meteors(self.rail) if self.stage == "asteroid" else []
         self.station_cylinders = (
@@ -1026,21 +1118,24 @@ class GameWorld:
         )
         self._station_cyl_by_id = {c.cylinder_id: c for c in self.station_cylinders}
         self.turrets = _build_station_turrets(self.station_cylinders) if self.stage == "station" else []
+        self.crater_ridges = build_moon_crater_ridges(self.rail) if self.stage == "moon" else []
         if self.stage == "space":
             self.enemies = _build_space_enemies(self.rail)
         elif self.stage == "asteroid":
             self.enemies = _build_asteroid_enemies(self.rail)
         elif self.stage == "station":
             self.enemies = _build_station_enemies(self.rail)
+        elif self.stage == "moon":
+            self.enemies = _build_moon_enemies(self.rail)
         else:
             self.enemies = _build_planet_enemies(self.rail, self.obstacles)
-        self.wingmen = _build_planet_wingmen() if self.stage == "planet" else _build_space_wingmen()
+        self.wingmen = _build_planet_wingmen() if self.stage in ("planet", "moon") else _build_space_wingmen()
         self.elapsed = 0.0
         self.hit_flash_timer = 0.0
         start_frame = self.rail.sample(self._start_s)
         is_open_space = self.stage in ("space", "asteroid", "station")
         self.ring_radius = SPACE_RING_RADIUS if is_open_space else 0.0
-        start_player_v = 0.0
+        start_player_v = -2.4 if self.stage == "moon" else 0.0
         self.ring_center_u = 0.0
         self.ring_center_v = start_player_v - self.ring_radius
 
@@ -1064,6 +1159,7 @@ class GameWorld:
         self.camera.smooth_v = 0.0
         self._update_formation(start_frame, dt=0.0)
         self._update_player_frame(start_frame)
+        self._update_moon_cover()
         self._update_camera(dt=1.0)
 
     @property
@@ -1131,6 +1227,8 @@ class GameWorld:
             self.lasers.clear()
             self.missiles.clear()
             self.locked_targets.clear()
+            self.tower_strikes.clear()
+            self._triggered_ridge_ids.clear()
             self._respawn_stage_entities()
         else:
             self.player.s = next_s
@@ -1193,6 +1291,7 @@ class GameWorld:
         self._update_formation(frame, dt)
         self._update_player_frame(frame)
         self._update_station_turrets(dt)
+        self._update_moon_stage(dt)
         self._update_enemies(dt)
         self._update_beacons(dt)
         self._update_lockon_targets()
@@ -1214,8 +1313,8 @@ class GameWorld:
         self._update_camera(dt)
 
     def _update_formation(self, frame: RailFrame, dt: float) -> None:
-        """Update stage-specific formation: fixed 2x circle in space, gentle V-chevron in planet."""
-        if self.stage == "planet":
+        """Update stage-specific formation: fixed 2x circle in space, gentle V-chevron on planet/moon."""
+        if self.stage in ("planet", "moon"):
             self._update_planet_v_formation(frame, dt)
             return
 
@@ -1411,12 +1510,41 @@ class GameWorld:
                         break
             self.player.shadow_hit = shadow_hit
             self.player.obstacle_ahead_hit = None
+        elif self.stage == "moon":
+            # Cast downward onto crater ridges or lunar regolith floor (y = 0)
+            p_pos = self.player.world_pos
+            down_dir = Vec3(0.0, -1.0, 0.0)
+            best_down: RayHit | None = None
+            for ridge in self.crater_ridges:
+                r_hit = ray_aabb_intersect(p_pos, down_dir, ridge.aabb_center, ridge.half_extents)
+                if r_hit is not None and (best_down is None or r_hit.distance < best_down.distance):
+                    best_down = r_hit
+            if p_pos.y > 0.01 and (best_down is None or p_pos.y < best_down.distance):  # noqa: PLR2004
+                best_down = RayHit(
+                    point=Vec3(p_pos.x, 0.0, p_pos.z),
+                    normal=Vec3(0.0, 1.0, 0.0),
+                    distance=p_pos.y,
+                    is_obstacle=False,
+                )
+            self.player.shadow_hit = best_down
+
+            # Cast ahead toward upcoming crater wall so low-flying players see exact wall distance
+            best_ahead: RayHit | None = None
+            for ridge in self.crater_ridges:
+                a_hit = ray_aabb_intersect(p_pos, frame.forward, ridge.aabb_center, ridge.half_extents)
+                if (
+                    a_hit is not None
+                    and a_hit.distance <= 80.0  # noqa: PLR2004
+                    and (best_ahead is None or a_hit.distance < best_ahead.distance)
+                ):
+                    best_ahead = a_hit
+            self.player.obstacle_ahead_hit = best_ahead
         else:
             self.player.shadow_hit = None
             self.player.obstacle_ahead_hit = None
 
     def _raycast_blocker_distance(self, origin: Vec3, direction: Vec3, max_dist: float) -> float:
-        """Return distance to the nearest solid obstacle, meteor, station hull, or planet surface along ray."""
+        """Return distance to the nearest solid obstacle, meteor, ridge, station hull, or planet."""
         nearest = max_dist
         for obs in self.obstacles:
             hit = (
@@ -1426,6 +1554,10 @@ class GameWorld:
             )
             if hit is not None and hit.distance < nearest:
                 nearest = hit.distance
+        for ridge in self.crater_ridges:
+            r_hit = ray_aabb_intersect(origin, direction, ridge.aabb_center, ridge.half_extents)
+            if r_hit is not None and r_hit.distance < nearest:
+                nearest = r_hit.distance
         for meteor in self.meteors:
             if not meteor.active or meteor.passed:
                 continue
@@ -1749,6 +1881,103 @@ class GameWorld:
                     )
                 turret.fire_timer = 2.15
 
+    def _is_point_sheltered_from_tower(self, point: Vec3) -> bool:
+        """Return True if any crater ridge blocks the line of sight between point and moon_tower_emitter."""
+        to_tower = self.moon_tower_emitter - point
+        dist = to_tower.length()
+        if dist < 1e-4:  # noqa: PLR2004
+            return False
+        direction = to_tower * (1.0 / dist)
+        for ridge in self.crater_ridges:
+            hit = ray_aabb_intersect(point, direction, ridge.aabb_center, ridge.half_extents)
+            if hit is not None and hit.distance < dist:
+                return True
+        return False
+
+    def _update_moon_cover(self) -> None:
+        if self.stage != "moon":
+            self.player_in_crater_cover = False
+            return
+        self.player_in_crater_cover = self._is_point_sheltered_from_tower(self.player.world_pos)
+
+    def _spawn_tower_strike(
+        self, ridge_id: int, target_s: float, target_u: float, target_y: float, delay: float = 0.0
+    ) -> None:
+        frame = self.rail.sample(min(self.rail.total_length - 4.0, target_s))
+        clamped_u = max(-frame.u_half * 0.78, min(frame.u_half * 0.78, target_u))
+        target_v = target_y - frame.position.y
+        target_pos = frame.to_world(clamped_u, target_v)
+        self.tower_strikes.append(
+            TowerLaserStrike(
+                strike_id=self._next_strike_id,
+                ridge_id=ridge_id,
+                origin=self.moon_tower_emitter,
+                target_pos=target_pos,
+                s=target_s,
+                u=clamped_u,
+                v=target_v,
+                age=-delay,
+            )
+        )
+        self._next_strike_id += 1
+
+    def _update_moon_stage(self, dt: float) -> None:
+        """Evaluate crater-wall cover and telegraph/fire distant tower laser strikes."""
+        if self.stage != "moon":
+            return
+
+        self._update_moon_cover()
+
+        # Trigger predicted impact markers over each crater wall as the player approaches to hop over it
+        for ridge in self.crater_ridges:
+            if ridge.ridge_id in self._triggered_ridge_ids:
+                continue
+            ahead = ridge.s - self.player.s
+            if 12.0 <= ahead <= 66.0:  # noqa: PLR2004
+                self._triggered_ridge_ids.add(ridge.ridge_id)
+                crest_y = ridge.height + 2.2
+                self._spawn_tower_strike(ridge.ridge_id, ridge.s, self.player.u, crest_y, delay=0.0)
+                if ridge.ridge_id >= 3:  # noqa: PLR2004
+                    # Add a second offset marker on later ridges to narrow the safe crossing lane
+                    alt_u = self.player.u + (8.2 if self.player.u <= 0.0 else -8.2)
+                    self._spawn_tower_strike(ridge.ridge_id, ridge.s, alt_u, crest_y + 0.4, delay=0.35)
+
+        # Punish staying exposed high above the craters between walls with a telegraphed intercept strike
+        self._exposed_strike_cooldown = max(0.0, self._exposed_strike_cooldown - dt)
+        if (
+            not self.player_in_crater_cover
+            and self._exposed_strike_cooldown <= 0.0
+            and not self.tower_strikes
+            and self.player.s < self.rail.total_length - 65.0
+        ):
+            ahead_s = min(self.rail.total_length - 20.0, self.player.s + 42.0)
+            self._spawn_tower_strike(0, ahead_s, self.player.u, max(10.5, self.player.world_pos.y), delay=0.0)
+            self._exposed_strike_cooldown = 3.2
+
+        # Advance active telegraphed tower strikes
+        remaining: list[TowerLaserStrike] = []
+        for strike in self.tower_strikes:
+            strike.age += dt
+            if strike.is_done:
+                continue
+
+            if strike.is_firing:
+                if not strike.burst_spawned:
+                    strike.burst_spawned = True
+                    self.bursts.append(
+                        BurstEffect(position=strike.target_pos, duration=0.45, color=(1.0, 0.28, 0.20, 1.0))
+                    )
+
+                if not strike.hit_player and not self.player_in_crater_cover:
+                    dist_to_zone = (self.player.world_pos - strike.target_pos).length()
+                    beam_dist = _point_to_segment_distance(self.player.world_pos, strike.origin, strike.target_pos)
+                    if dist_to_zone <= strike.radius + PLAYER_RADIUS or beam_dist <= strike.radius * 0.55:
+                        strike.hit_player = True
+                        self._damage_player(1)
+
+            remaining.append(strike)
+        self.tower_strikes = remaining
+
     def _update_lasers(self, dt: float) -> None:
         alive_lasers: list[LaserBeam] = []
         for beam in self.lasers:
@@ -1859,6 +2088,29 @@ class GameWorld:
                 beacon.alive = False
                 self.bursts.append(BurstEffect(position=beacon.position, color=(1.0, 0.55, 0.20, 1.0)))
                 self._damage_player(1)
+
+        if self.stage == "moon":
+            # Prevent diving below the lunar floor
+            min_v = MOON_FLOOR_CLEARANCE - frame.position.y
+            if self.player.v < min_v:
+                self.player.v = min_v
+                self.player.offset_v = self.player.v - self.player.base_v
+                self._update_player_frame(frame)
+
+            # Check collision with horizontal crater rim walls (must climb over them)
+            for ridge in self.crater_ridges:
+                half = ridge.half_extents
+                center = ridge.aabb_center
+                px, py, pz = self.player.world_pos.x, self.player.world_pos.y, self.player.world_pos.z
+                cx = max(center.x - half.x, min(px, center.x + half.x))
+                cy = max(center.y - half.y, min(py, center.y + half.y))
+                cz = max(center.z - half.z, min(pz, center.z + half.z))
+                if math.hypot(px - cx, py - cy, pz - cz) <= PLAYER_RADIUS:
+                    self.player.v = max(self.player.v + 1.6, (ridge.height + 1.8) - frame.position.y)
+                    self.player.v = min(frame.v_half - PLAYER_RADIUS, self.player.v)
+                    self.player.offset_v = self.player.v - self.player.base_v
+                    self._update_player_frame(frame)
+                    self._damage_player(1)
 
         for meteor in self.meteors:
             if not meteor.active or meteor.passed:
@@ -2051,6 +2303,14 @@ class GameWorld:
     def _hits_obstacle(self, point: Vec3, radius: float) -> bool:
         if any(point_hits_obstacle(point, radius, obs) for obs in self.obstacles):
             return True
+        for ridge in self.crater_ridges:
+            half = ridge.half_extents
+            center = ridge.aabb_center
+            cx = max(center.x - half.x, min(point.x, center.x + half.x))
+            cy = max(center.y - half.y, min(point.y, center.y + half.y))
+            cz = max(center.z - half.z, min(point.z, center.z + half.z))
+            if math.hypot(point.x - cx, point.y - cy, point.z - cz) <= radius:
+                return True
         for cyl in self.station_cylinders:
             rel = point - cyl.axis_origin
             axial = rel.dot(cyl.axis_dir)
