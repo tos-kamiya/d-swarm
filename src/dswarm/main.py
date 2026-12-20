@@ -138,6 +138,30 @@ def compute_edge_warning(
     )
 
 
+def compute_ring_projection_segment(
+    target_pos: Vec3,
+    ring_center: Vec3,
+    ring_right: Vec3,
+    ring_up: Vec3,
+    ring_radius: float,
+) -> tuple[Vec3, Vec3] | None:
+    """Project target_pos onto the ring plane and return the radial segment outside ring_radius.
+
+    Returns (rim_point, projected_point), omitting the inner segment [0, ring_radius].
+    Returns None if the projected point falls inside or on the circle.
+    """
+    rel = target_pos - ring_center
+    proj_u = rel.dot(ring_right)
+    proj_v = rel.dot(ring_up)
+    dist = math.hypot(proj_u, proj_v)
+    if dist <= ring_radius + 1e-4:
+        return None
+    dir_plane = ring_right * (proj_u / dist) + ring_up * (proj_v / dist)
+    rim_pt = ring_center + dir_plane * ring_radius
+    proj_pt = ring_center + dir_plane * dist
+    return (rim_pt, proj_pt)
+
+
 def _project_to_screen(
     world_pos: Vec3,
     projection: Mat4,
@@ -253,6 +277,12 @@ class GameWindow(pyglet.window.Window):
             gl.GL_LINES,
             position=("f", (0.0, 0.0, 0.0, 0.0, -1.0, 0.0)),
             color=("f", (0.85, 0.95, 1.0, 0.65, 0.85, 0.95, 1.0, 0.18)),
+        )
+        self._radial_line_vlist = self._unlit_program.vertex_list(
+            2,
+            gl.GL_LINES,
+            position=("f", (0.0, 0.0, 0.0, 1.0, 0.0, 0.0)),
+            color=("f", (0.35, 0.85, 0.95, 0.45, 0.35, 0.85, 0.95, 0.72)),
         )
 
         stars = build_starfield_mesh()
@@ -710,6 +740,46 @@ class GameWindow(pyglet.window.Window):
                 self._unlit_program["model"] = self._ring_guide_model_matrix()
                 self._unlit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
                 self._ring_guide_vlist.draw(gl.GL_LINES)
+
+                # Piloting guide lines on the circle plane (same cyan as the ring) with a circle marker at proj_pt
+                if active_meteors:
+                    ring_center = self.world.ring_center_world
+                    p_cur = self.world.player
+                    marker_r = 0.90
+                    gl.glLineWidth(1.5)
+                    for meteor in active_meteors:
+                        if meteor.s < p_cur.s - meteor.radius - 4.0:
+                            continue
+                        seg = compute_ring_projection_segment(
+                            meteor.position,
+                            ring_center,
+                            p_cur.right,
+                            p_cur.up,
+                            self.world.ring_radius,
+                        )
+                        if seg is None:
+                            continue
+                        rim_pt, proj_pt = seg
+                        delta = proj_pt - rim_pt
+                        seg_len = delta.length()
+                        if seg_len > marker_r:
+                            line_end = proj_pt - delta * (marker_r / seg_len)
+                            self._unlit_program["model"] = Mat4()
+                            self._unlit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
+                            self._radial_line_vlist.set_attribute_data(
+                                "position",
+                                (rim_pt.x, rim_pt.y, rim_pt.z, line_end.x, line_end.y, line_end.z),
+                            )
+                            self._radial_line_vlist.draw(gl.GL_LINES)
+
+                        # Emphasized cyan single-circle marker at the meteor-side projected endpoint
+                        self._unlit_program["tint_color"] = (1.4, 1.4, 1.4, 2.2)
+                        self._unlit_program["model"] = build_basis_matrix(
+                            proj_pt, p_cur.right, p_cur.up, p_cur.forward, scale=Vec3(marker_r, marker_r, 1.0)
+                        )
+                        self._ring_guide_vlist.draw(gl.GL_LINES)
+                    self._unlit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
+                    gl.glLineWidth(1.2)
 
             # Expanding burst rings on destroyed beacons / enemies
             self._configure_fog_uniforms(self._unlit_program, fog_on=False)

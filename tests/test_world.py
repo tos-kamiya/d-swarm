@@ -8,7 +8,7 @@ import math
 from pyglet.math import Mat4, Vec3
 
 from dswarm.input import InputState
-from dswarm.main import compute_edge_warning
+from dswarm.main import compute_edge_warning, compute_ring_projection_segment
 from dswarm.world import (
     BASE_SPEED,
     PLANET_WINGMAN_COUNT,
@@ -246,3 +246,26 @@ def test_meteor_dodge_slip_assists_when_steering_away_from_giant_meteor() -> Non
     for _ in range(40):
         world.update(0.05, InputState())
     assert abs(world.player.dodge_s_offset) < 0.15
+
+
+def test_ring_projection_segment_omits_inner_radius() -> None:
+    center = Vec3(0.0, 0.0, 0.0)
+    right = Vec3(1.0, 0.0, 0.0)
+    up = Vec3(0.0, 1.0, 0.0)
+    radius = 10.0
+
+    # Target projecting inside the circle returns None (inner segment [0, R] omitted)
+    inside = compute_ring_projection_segment(Vec3(3.0, 4.0, -50.0), center, right, up, radius)
+    assert inside is None
+
+    # Target projecting outside the circle returns segment from rim (dist=R) to projection (dist=20)
+    outside = compute_ring_projection_segment(Vec3(12.0, 16.0, -40.0), center, right, up, radius)
+    assert outside is not None
+    rim_pt, proj_pt = outside
+    # Both points lie strictly in the ring plane (z == 0)
+    assert math.isclose(rim_pt.z, 0.0, abs_tol=1e-5)
+    assert math.isclose(proj_pt.z, 0.0, abs_tol=1e-5)
+    # Start is on the circle rim (dist == 10), end is at projected center (dist == 20)
+    assert math.isclose((rim_pt - center).length(), radius, abs_tol=1e-5)
+    assert math.isclose(proj_pt.x, 12.0, abs_tol=1e-5)
+    assert math.isclose(proj_pt.y, 16.0, abs_tol=1e-5)
