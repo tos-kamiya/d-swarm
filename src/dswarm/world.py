@@ -15,6 +15,8 @@ from dswarm.geometry import (
     RayHit,
     build_prototype_obstacles,
     point_hits_obstacle,
+    ray_aabb_intersect,
+    ray_sphere_intersect,
 )
 from dswarm.rail import RailFrame, RailPath, build_asteroid_rail, build_prototype_rail, build_space_rail
 
@@ -32,6 +34,17 @@ PLAYER_STRAFE_SPEED = 17.0
 PLAYER_RADIUS = 0.90
 PLAYER_FIRE_INTERVAL = 0.14
 PLAYER_SHOT_SPEED = 140.0
+LASER_RANGE = 170.0
+LASER_DURATION = 0.11
+MISSILE_COOLDOWN = 0.55
+MISSILE_SPEED = 82.0
+MISSILE_DAMAGE = 3
+LOCKON_FRAME_DIST = 12.0  # Distance of the tilted 3D lock-on rectangle ahead of the player
+LOCKON_HALF_W = 4.8  # Half-width of the lock-on rectangle / prism cross-section
+LOCKON_HALF_H = 3.2  # Half-height of the lock-on rectangle / prism cross-section
+LOCKON_MIN_DIST = 4.0
+LOCKON_MAX_DIST = 115.0  # Maximum lock-on range limit along the prism
+MAX_LOCKONS = 6
 WINGMAN_SHOT_SPEED = 120.0
 ENEMY_SHOT_SPEED = 40.0
 CHOKE_WIDTH_THRESHOLD = 8.2
@@ -86,6 +99,9 @@ class PlayerState:
     aim_u: float = 0.0
     aim_v: float = 0.0
     aim_dir: Vec3 = field(default_factory=lambda: Vec3(0.0, -0.5, -0.866))
+    lock_right: Vec3 = field(default_factory=lambda: Vec3(1.0, 0.0, 0.0))
+    lock_up: Vec3 = field(default_factory=lambda: Vec3(0.0, 1.0, 0.0))
+    lock_forward: Vec3 = field(default_factory=lambda: Vec3(0.0, -0.5, -0.866))
     bank_angle: float = 0.0
     pitch_angle: float = 0.0
     speed: float = BASE_SPEED
@@ -93,6 +109,7 @@ class PlayerState:
     max_hp: int = 5
     invuln_timer: float = 0.0
     fire_cooldown: float = 0.0
+    missile_cooldown: float = 0.0
     score: int = 0
     kills: int = 0
     beacons_destroyed: int = 0
@@ -178,6 +195,40 @@ class BurstEffect:
 
 
 @dataclass(slots=True)
+class LaserBeam:
+    """Instant-hit forward laser beam visual effect."""
+
+    start: Vec3
+    end: Vec3
+    hit_target: bool = False
+    age: float = 0.0
+    duration: float = LASER_DURATION
+
+
+@dataclass(frozen=True, slots=True)
+class LockedTarget:
+    """Enemy or beacon currently locked inside the player's tilted rectangular lock-on prism."""
+
+    target_kind: Literal["enemy", "beacon"]
+    target_id: int
+    position: Vec3
+    distance: float
+
+
+@dataclass(slots=True)
+class Missile:
+    """Homing missile fired toward a locked target."""
+
+    position: Vec3
+    prev_position: Vec3
+    velocity: Vec3
+    target_kind: Literal["enemy", "beacon"]
+    target_id: int
+    ttl: float = 3.2
+    radius: float = 0.55
+
+
+@dataclass(slots=True)
 class Enemy:
     """Low-poly enemy unit that swoops in from off-screen or ambushes from behind terrain."""
 
@@ -244,6 +295,51 @@ def compute_outward_ship_frame(
     ship_right = ship_forward.cross(ship_up).normalize()
     ship_up = ship_right.cross(ship_forward).normalize()
     return (ship_right, ship_up, ship_forward)
+
+
+def compute_lockon_frame(
+    aim_forward: Vec3,
+    ref_up: Vec3,
+    bank_angle: float,
+) -> tuple[Vec3, Vec3, Vec3]:
+    """Compute (lock_right, lock_up, lock_forward) tilted by the player's bank_angle."""
+    fwd = aim_forward.normalize()
+    base_right = fwd.cross(ref_up)
+    base_right = Vec3(1.0, 0.0, 0.0) if base_right.length() < 1e-4 else base_right.normalize()  # noqa: PLR2004
+    base_up = base_right.cross(fwd).normalize()
+
+    # Roll around local +Z (-fwd) by bank_angle so the lock-on rectangle tilts in unison with the ship's wings
+    cos_b = math.cos(bank_angle)
+    sin_b = math.sin(bank_angle)
+    lock_right = (base_right * cos_b + base_up * sin_b).normalize()
+    lock_up = (base_right * -sin_b + base_up * cos_b).normalize()
+    return (lock_right, lock_up, fwd)
+
+
+def is_inside_lockon_prism(
+    origin: Vec3,
+    lock_right: Vec3,
+    lock_up: Vec3,
+    lock_forward: Vec3,
+    target_pos: Vec3,
+    target_radius: float = 0.0,
+    *,
+    half_w: float = LOCKON_HALF_W,
+    half_h: float = LOCKON_HALF_H,
+    min_dist: float = LOCKON_MIN_DIST,
+    max_dist: float = LOCKON_MAX_DIST,
+) -> float | None:
+    """Return depth along lock_forward if target_pos lies inside the tilted rectangular prism, else None."""
+    rel = target_pos - origin
+    depth = rel.dot(lock_forward)
+    if depth < min_dist or depth > max_dist:
+        return None
+    local_x = rel.dot(lock_right)
+    local_y = rel.dot(lock_up)
+    pad = target_radius * 0.5
+    if abs(local_x) <= half_w + pad and abs(local_y) <= half_h + pad:
+        return depth
+    return None
 
 
 def _build_space_wingmen() -> list[Wingman]:
@@ -607,6 +703,9 @@ class GameWorld:
             self.enemies = _build_planet_enemies(self.rail, self.obstacles)
         self.wingmen: list[Wingman] = _build_planet_wingmen() if stage == "planet" else _build_space_wingmen()
         self.projectiles: list[Projectile] = []
+        self.lasers: list[LaserBeam] = []
+        self.missiles: list[Missile] = []
+        self.locked_targets: list[LockedTarget] = []
         self.bursts: list[BurstEffect] = []
         self.elapsed: float = 0.0
         self.hit_flash_timer: float = 0.0
@@ -655,6 +754,9 @@ class GameWorld:
     def reset(self) -> None:
         """Reset player, wingmen, beacons, meteors, enemies, and projectiles back to stage start."""
         self.projectiles.clear()
+        self.lasers.clear()
+        self.missiles.clear()
+        self.locked_targets.clear()
         self.bursts.clear()
         self.beacons = _build_space_beacons(self.rail) if self.stage == "space" else []
         self.meteors = _build_asteroid_meteors(self.rail) if self.stage == "asteroid" else []
@@ -702,6 +804,11 @@ class GameWorld:
         return self.player.world_pos + self.player.aim_dir * AIM_AHEAD_DIST
 
     @property
+    def lockon_rect_center(self) -> Vec3:
+        """World-space center of the tilted 3D lock-on rectangle floating ahead of the craft."""
+        return self.player.world_pos + self.player.lock_forward * LOCKON_FRAME_DIST
+
+    @property
     def altitude(self) -> float:
         """Current altitude above y = 0 (meaningful for planet descent)."""
         return max(0.0, self.player.world_pos.y)
@@ -730,6 +837,7 @@ class GameWorld:
         self.hit_flash_timer = max(0.0, self.hit_flash_timer - dt)
         self.player.invuln_timer = max(0.0, self.player.invuln_timer - dt)
         self.player.fire_cooldown = max(0.0, self.player.fire_cooldown - dt)
+        self.player.missile_cooldown = max(0.0, self.player.missile_cooldown - dt)
 
         target_speed = BASE_SPEED
         if inp.boost and not inp.brake:
@@ -745,6 +853,9 @@ class GameWorld:
             self.player.lap += 1
             self.player.s = self._start_s
             self.projectiles.clear()
+            self.lasers.clear()
+            self.missiles.clear()
+            self.locked_targets.clear()
             self._respawn_stage_entities()
         else:
             self.player.s = next_s
@@ -794,16 +905,23 @@ class GameWorld:
         self._update_meteor_dodge_slip(dt, inp)
         self._update_formation(frame, dt)
         self._update_player_frame(frame)
+        self._update_enemies(dt)
+        self._update_beacons(dt)
+        self._update_lockon_targets()
 
         if inp.fire and self.player.fire_cooldown <= 0.0:
-            self._spawn_player_shot()
+            self._fire_instant_laser()
             self.player.fire_cooldown = PLAYER_FIRE_INTERVAL
 
+        if inp.missile and self.player.missile_cooldown <= 0.0 and self.locked_targets:
+            self._fire_missile_salvo()
+            self.player.missile_cooldown = MISSILE_COOLDOWN
+
         self._check_player_collisions(frame)
-        self._update_beacons(dt)
-        self._update_enemies(dt)
         self._update_wingman_fire(dt)
         self._update_projectiles(dt)
+        self._update_missiles(dt)
+        self._update_lasers(dt)
         self._update_bursts(dt)
         self._update_camera(dt)
 
@@ -963,8 +1081,12 @@ class GameWorld:
         else:
             self.player.outward_dir = frame.up
 
-        raw_aim = frame.forward + frame.right * self.player.aim_u + frame.up * self.player.aim_v
+        raw_aim = p_frame.forward + p_frame.right * self.player.aim_u + p_frame.up * self.player.aim_v
         self.player.aim_dir = raw_aim.normalize()
+        lock_r, lock_u, lock_f = compute_lockon_frame(self.player.aim_dir, p_frame.up, self.player.bank_angle)
+        self.player.lock_right = lock_r
+        self.player.lock_up = lock_u
+        self.player.lock_forward = lock_f
 
         if self.planet is not None:
             self.player.shadow_hit = self.planet.raycast(
@@ -984,19 +1106,211 @@ class GameWorld:
             self.player.shadow_hit = None
             self.player.obstacle_ahead_hit = None
 
-    def _spawn_player_shot(self) -> None:
-        spawn_pos = self.player.world_pos + self.player.aim_dir * 1.9
-        velocity = self.player.aim_dir * PLAYER_SHOT_SPEED
-        self.projectiles.append(
-            Projectile(
-                position=spawn_pos,
-                velocity=velocity,
-                friendly=True,
-                ttl=2.0,
-                radius=0.45,
-                from_wingman=False,
+    def _raycast_blocker_distance(self, origin: Vec3, direction: Vec3, max_dist: float) -> float:
+        """Return distance to the nearest solid obstacle, meteor, or planet surface along ray."""
+        nearest = max_dist
+        for obs in self.obstacles:
+            hit = (
+                ray_sphere_intersect(origin, direction, obs.position, obs.radius)
+                if obs.kind == "rock"
+                else ray_aabb_intersect(origin, direction, obs.position, obs.half_extents)
             )
-        )
+            if hit is not None and hit.distance < nearest:
+                nearest = hit.distance
+        for meteor in self.meteors:
+            if not meteor.active or meteor.passed:
+                continue
+            hit = ray_sphere_intersect(origin, direction, meteor.position, meteor.radius)
+            if hit is not None and hit.distance < nearest:
+                nearest = hit.distance
+        if self.planet is not None:
+            p_hit = self.planet.raycast(origin, direction, max_distance=nearest)
+            if p_hit is not None and p_hit.distance < nearest:
+                nearest = p_hit.distance
+        return nearest
+
+    def _fire_instant_laser(self) -> None:
+        """Fire an instant-hit forward laser beam along player.aim_dir."""
+        origin = self.player.world_pos + self.player.aim_dir * 1.8
+        direction = self.player.aim_dir
+        max_dist = self._raycast_blocker_distance(origin, direction, LASER_RANGE)
+
+        best_dist = max_dist
+        best_point = origin + direction * max_dist
+        best_enemy: Enemy | None = None
+        best_beacon: Beacon | None = None
+        hit_padding = 0.60
+
+        for enemy in self.enemies:
+            if not enemy.alive or not enemy.active:
+                continue
+            hit = ray_sphere_intersect(origin, direction, enemy.position, enemy.radius + hit_padding)
+            if hit is not None and hit.distance < best_dist:
+                best_dist = hit.distance
+                best_point = hit.point
+                best_enemy = enemy
+                best_beacon = None
+
+        for beacon in self.beacons:
+            if not beacon.alive:
+                continue
+            hit = ray_sphere_intersect(origin, direction, beacon.position, beacon.radius + hit_padding)
+            if hit is not None and hit.distance < best_dist:
+                best_dist = hit.distance
+                best_point = hit.point
+                best_beacon = beacon
+                best_enemy = None
+
+        hit_something = False
+        if best_enemy is not None:
+            self._apply_damage_to_enemy(best_enemy, damage=1, from_wingman=False)
+            hit_something = True
+        elif best_beacon is not None:
+            self._apply_damage_to_beacon(best_beacon, damage=1, from_wingman=False)
+            hit_something = True
+
+        self.lasers.append(LaserBeam(start=origin, end=best_point, hit_target=hit_something))
+
+    def _update_lockon_targets(self) -> None:
+        """Scan enemies and beacons inside the tilted rectangular lock-on prism within LOCKON_MAX_DIST."""
+        p = self.player
+        candidates: list[LockedTarget] = []
+
+        for enemy in self.enemies:
+            if not enemy.alive or not enemy.active:
+                continue
+            depth = is_inside_lockon_prism(
+                p.world_pos,
+                p.lock_right,
+                p.lock_up,
+                p.lock_forward,
+                enemy.position,
+                enemy.radius,
+            )
+            if depth is not None:
+                candidates.append(LockedTarget("enemy", enemy.enemy_id, enemy.position, depth))
+
+        for beacon in self.beacons:
+            if not beacon.alive:
+                continue
+            depth = is_inside_lockon_prism(
+                p.world_pos,
+                p.lock_right,
+                p.lock_up,
+                p.lock_forward,
+                beacon.position,
+                beacon.radius,
+            )
+            if depth is not None:
+                candidates.append(LockedTarget("beacon", beacon.beacon_id, beacon.position, depth))
+
+        candidates.sort(key=lambda t: t.distance)
+        self.locked_targets = candidates[:MAX_LOCKONS]
+
+    def _fire_missile_salvo(self) -> None:
+        """Launch homing missiles toward all currently locked targets."""
+        p = self.player
+        count = len(self.locked_targets)
+        for idx, locked in enumerate(self.locked_targets):
+            spread = (idx - (count - 1) * 0.5) * 0.45
+            side_sign = 1.0 if idx % 2 == 0 else -1.0
+            spawn_pos = p.world_pos + p.lock_right * (side_sign * 1.1) + p.lock_forward * 1.2
+            launch_dir = (p.lock_forward + p.lock_right * (spread * 0.65) + p.lock_up * (0.28 + 0.08 * idx)).normalize()
+            self.missiles.append(
+                Missile(
+                    position=spawn_pos,
+                    prev_position=spawn_pos,
+                    velocity=launch_dir * MISSILE_SPEED,
+                    target_kind=locked.target_kind,
+                    target_id=locked.target_id,
+                )
+            )
+
+    def _find_locked_position(self, kind: Literal["enemy", "beacon"], target_id: int) -> tuple[Vec3, float] | None:
+        if kind == "enemy":
+            for enemy in self.enemies:
+                if enemy.enemy_id == target_id and enemy.alive and enemy.active:
+                    return (enemy.position, enemy.radius)
+            return None
+        for beacon in self.beacons:
+            if beacon.beacon_id == target_id and beacon.alive:
+                return (beacon.position, beacon.radius)
+        return None
+
+    def _update_missiles(self, dt: float) -> None:
+        remaining: list[Missile] = []
+        for missile in self.missiles:
+            missile.ttl -= dt
+            if missile.ttl <= 0.0:
+                continue
+
+            missile.prev_position = missile.position
+            target_info = self._find_locked_position(missile.target_kind, missile.target_id)
+            if target_info is not None:
+                target_pos, _ = target_info
+                to_target = target_pos - missile.position
+                dist = to_target.length()
+                if dist > 1e-3:  # noqa: PLR2004
+                    desired = to_target * (1.0 / dist)
+                    cur_dir = missile.velocity.normalize()
+                    blended = (cur_dir + (desired - cur_dir) * min(1.0, dt * 8.5)).normalize()
+                    missile.velocity = blended * MISSILE_SPEED
+
+            missile.position = missile.position + missile.velocity * dt
+
+            if self._hits_obstacle(missile.position, missile.radius):
+                self.bursts.append(BurstEffect(position=missile.position, duration=0.28, color=(1.0, 0.55, 0.25, 1.0)))
+                continue
+
+            if self._try_missile_hit(missile):
+                continue
+
+            remaining.append(missile)
+        self.missiles = remaining
+
+    def _try_missile_hit(self, missile: Missile) -> bool:
+        for enemy in self.enemies:
+            if not enemy.alive or not enemy.active:
+                continue
+            if (missile.position - enemy.position).length() <= enemy.radius + missile.radius + 0.6:
+                self._apply_damage_to_enemy(enemy, damage=MISSILE_DAMAGE, from_wingman=False)
+                return True
+        for beacon in self.beacons:
+            if not beacon.alive:
+                continue
+            if (missile.position - beacon.position).length() <= beacon.radius + missile.radius + 0.6:
+                self._apply_damage_to_beacon(beacon, damage=MISSILE_DAMAGE, from_wingman=False)
+                return True
+        return False
+
+    def _update_lasers(self, dt: float) -> None:
+        alive_lasers: list[LaserBeam] = []
+        for beam in self.lasers:
+            beam.age += dt
+            if beam.age < beam.duration:
+                alive_lasers.append(beam)
+        self.lasers = alive_lasers
+
+    def _apply_damage_to_beacon(self, beacon: Beacon, *, damage: int, from_wingman: bool) -> None:
+        beacon.hp -= damage
+        if beacon.hp <= 0:
+            beacon.alive = False
+            self.player.beacons_destroyed += 1
+            self.player.score += 200 if not from_wingman else 100
+            self.bursts.append(BurstEffect(position=beacon.position, color=(1.0, 0.80, 0.30, 1.0)))
+        else:
+            self.bursts.append(BurstEffect(position=beacon.position, duration=0.20, color=(0.55, 0.95, 1.0, 1.0)))
+
+    def _apply_damage_to_enemy(self, enemy: Enemy, *, damage: int, from_wingman: bool) -> None:
+        enemy.hp -= damage
+        if enemy.hp <= 0:
+            enemy.alive = False
+            self.player.kills += 1
+            bonus = 150 if enemy.kind in ("ambush", "choke") else 100
+            self.player.score += bonus if not from_wingman else bonus // 2
+            self.bursts.append(BurstEffect(position=enemy.position, color=(1.0, 0.45, 0.25, 1.0)))
+        else:
+            self.bursts.append(BurstEffect(position=enemy.position, duration=0.18, color=(0.55, 0.95, 1.0, 1.0)))
 
     def _update_beacons(self, dt: float) -> None:
         for beacon in self.beacons:
@@ -1231,12 +1545,7 @@ class GameWorld:
             if not beacon.alive:
                 continue
             if (proj.position - beacon.position).length() <= beacon.radius + proj.radius:
-                beacon.hp -= 1
-                if beacon.hp <= 0:
-                    beacon.alive = False
-                    self.player.beacons_destroyed += 1
-                    self.player.score += 200 if not proj.from_wingman else 100
-                    self.bursts.append(BurstEffect(position=beacon.position, color=(1.0, 0.80, 0.30, 1.0)))
+                self._apply_damage_to_beacon(beacon, damage=1, from_wingman=proj.from_wingman)
                 return True
         return False
 
@@ -1245,13 +1554,7 @@ class GameWorld:
             if not enemy.alive or not enemy.active:
                 continue
             if (proj.position - enemy.position).length() <= enemy.radius + proj.radius:
-                enemy.hp -= 1
-                if enemy.hp <= 0:
-                    enemy.alive = False
-                    self.player.kills += 1
-                    bonus = 150 if enemy.kind in ("ambush", "choke") else 100
-                    self.player.score += bonus if not proj.from_wingman else bonus // 2
-                    self.bursts.append(BurstEffect(position=enemy.position, color=(1.0, 0.45, 0.25, 1.0)))
+                self._apply_damage_to_enemy(enemy, damage=1, from_wingman=proj.from_wingman)
                 return True
         return False
 

@@ -37,6 +37,7 @@ def test_input_state_defaults() -> None:
     assert state.aim_x == 0.0
     assert state.aim_y == 0.0
     assert state.fire is False
+    assert state.missile is False
     assert state.boost is False
     assert state.brake is False
     assert state.device_name == "Keyboard"
@@ -53,6 +54,8 @@ def test_controller_stick_down_moves_down() -> None:
             rightx=0.0,
             righty=1.0,
             a=False,
+            b=True,
+            x=False,
             righttrigger=0.0,
             rightshoulder=False,
             leftshoulder=False,
@@ -63,6 +66,7 @@ def test_controller_stick_down_moves_down() -> None:
         state = mgr.poll()
         assert state.move_y < -0.9
         assert state.aim_y < -0.9
+        assert state.missile is True
 
         # Pushing stick UP (lefty = -1.0) moves UP (+1.0)
         fake_ctrl.lefty = -1.0

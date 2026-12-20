@@ -41,7 +41,8 @@ hatch run types:check
 
 - **Move (Screen Plane)**: Left Stick / `W` `A` `S` `D`
 - **Diagonal Aim**: Right Stick / Arrow keys
-- **Fire**: `A` / Right Trigger / `Space` / `Z` / `Enter`
+- **Instant Laser**: `A` / Right Trigger / `Space` / `Z` / `Enter`
+- **Homing Missile (Locked Targets)**: `B` / `X` / `E` / `M` / `V`
 - **Boost / Brake**: `RB` / `LB` (or Left Trigger) / `Shift` / `Ctrl`
 - **Switch Demo Stage**: `Tab` (`space` → `asteroid` → `planet`)
 - **Visual Toggles**: `1` (Distance Fog) / `2` (Drop Shadow) / `3` (Edge Highlights) / `I` (Invert Y)

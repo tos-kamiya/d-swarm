@@ -19,6 +19,7 @@ from dswarm.graphics import (
     build_beacon_mesh,
     build_box_mesh,
     build_enemy_mesh,
+    build_lockon_rect_mesh,
     build_planet_mesh,
     build_player_ship_mesh,
     build_ring_guide_mesh,
@@ -34,6 +35,9 @@ from dswarm.graphics import (
 from dswarm.input import InputManager
 from dswarm.world import (
     AIM_AHEAD_DIST,
+    LOCKON_HALF_H,
+    LOCKON_HALF_W,
+    MAX_LOCKONS,
     OUTWARD_FLARE_RAD,
     PLANET_HOVER_FLARE_RAD,
     GameWorld,
@@ -250,6 +254,19 @@ class GameWindow(pyglet.window.Window):
             position=("f", ring_guide.positions),
             color=("f", ring_guide.colors),
         )
+        lockon_rect = build_lockon_rect_mesh()
+        self._lockon_rect_vlist = self._unlit_program.vertex_list(
+            lockon_rect.vertex_count,
+            gl.GL_LINES,
+            position=("f", lockon_rect.positions),
+            color=("f", lockon_rect.colors),
+        )
+        self._laser_line_vlist = self._unlit_program.vertex_list(
+            2,
+            gl.GL_LINES,
+            position=("f", (0.0, 0.0, 0.0, 0.0, 0.0, -1.0)),
+            color=("f", (0.85, 1.0, 1.0, 1.0, 0.30, 0.92, 1.0, 0.95)),
+        )
 
         shot_data = build_shot_mesh()
         self._shot_vlist = self._unlit_program.vertex_list(
@@ -319,7 +336,7 @@ class GameWindow(pyglet.window.Window):
             batch=self._hud_batch,
         )
         self._help_label = pyglet.text.Label(
-            "Move: L-Stick/WASD | Aim: R-Stick/Arrows | Fire: A/Space | Tab:Switch Stage | 1:Fog 2:Shadow 3:Edges I:InvertY R:Reset Esc:Quit",
+            "Move: L-Stick/WASD | Aim: R-Stick/Arrows | Laser: A/Space | Missile: B/E | Tab:Stage | 1:Fog 2:Shadow 3:Edges I:InvertY R:Reset Esc:Quit",
             x=12,
             y=14,
             font_size=10,
@@ -334,6 +351,17 @@ class GameWindow(pyglet.window.Window):
             pyglet.shapes.Line(0, 0, 0, 0, thickness=1, color=(150, 245, 255, 130), batch=self._hud_batch)
             for _ in range(4)
         ]
+        # 2D HUD lock-on diamond marks over enemies/beacons inside the tilted lock-on prism
+        self._lockon_mark_lines: list[list[pyglet.shapes.Line]] = [
+            [
+                pyglet.shapes.Line(0, 0, 0, 0, thickness=2, color=(115, 255, 165, 235), batch=self._hud_batch)
+                for _ in range(4)
+            ]
+            for _ in range(MAX_LOCKONS)
+        ]
+        for group in self._lockon_mark_lines:
+            for line in group:
+                line.visible = False
         # Translucent screen-edge warning triangles for incoming off-screen meteors
         self._warning_triangles = [
             pyglet.shapes.Triangle(0, 0, 0, 0, 0, 0, color=(255, 140, 45, 120), batch=self._hud_batch)
@@ -409,9 +437,10 @@ class GameWindow(pyglet.window.Window):
             below_text = f"{below:5.1f}m" if below is not None else "  OPEN"
             stage_info = f"ALT: {self.world.altitude:5.0f}m | Below: {below_text}"
 
+        lock_count = len(self.world.locked_targets)
         self._status_label.text = (
             f"[{self.world.stage.upper()}] HP: {player.hp}/{player.max_hp} | Score: {player.score:5d} | "
-            f"Kills: {player.kills:2d} | {stage_info} | {player.section_name} | {inp.device_name}"
+            f"Lock: {lock_count}/{MAX_LOCKONS} | {stage_info} | {player.section_name} | {inp.device_name}"
         )
         self._visual_label.text = (
             f"[Tab] Stage: {self.world.stage.upper()}  "
@@ -450,6 +479,16 @@ class GameWindow(pyglet.window.Window):
         p = self.world.player
         r = self.world.ring_radius
         return build_basis_matrix(self.world.ring_center_world, p.right, p.up, p.forward, scale=Vec3(r, r, 1.0))
+
+    def _lockon_rect_model_matrix(self) -> Mat4:
+        p = self.world.player
+        return build_basis_matrix(
+            self.world.lockon_rect_center,
+            p.lock_right,
+            p.lock_up,
+            p.lock_forward,
+            scale=Vec3(LOCKON_HALF_W, LOCKON_HALF_H, 1.0),
+        )
 
     def _obstacle_model_matrix(self, obs_index: int) -> Mat4:
         obs = self.world.obstacles[obs_index]
@@ -505,6 +544,35 @@ class GameWindow(pyglet.window.Window):
                 tri.color = w.color
             else:
                 tri.visible = False
+
+    def _update_lockon_marks(self, projection: Mat4, view: Mat4) -> None:
+        pulse_r = 15.0 + 3.0 * math.sin(self.world.elapsed * 10.0)
+        spin = self.world.elapsed * 1.4
+        locked = self.world.locked_targets
+        for idx, group in enumerate(self._lockon_mark_lines):
+            if idx >= len(locked):
+                for line in group:
+                    line.visible = False
+                continue
+            screen_pt = _project_to_screen(locked[idx].position, projection, view, self.width, self.height)
+            if screen_pt is None:
+                for line in group:
+                    line.visible = False
+                continue
+            cx, cy = screen_pt
+            # Rotating lock-on diamond around the locked target
+            pts = [
+                (
+                    cx + math.cos(spin + i * math.pi * 0.5) * pulse_r,
+                    cy + math.sin(spin + i * math.pi * 0.5) * pulse_r,
+                )
+                for i in range(4)
+            ]
+            for i, line in enumerate(group):
+                p0 = pts[i]
+                p1 = pts[(i + 1) % 4]
+                line.visible = True
+                line.x, line.y, line.x2, line.y2 = p0[0], p0[1], p1[0], p1[1]
 
     def _enemy_model_matrix(self, enemy_pos: Vec3, enemy_facing: Vec3) -> Mat4:
         fwd = enemy_facing.normalize() if enemy_facing.length() > 1e-4 else Vec3(0.0, 0.0, 1.0)  # noqa: PLR2004
@@ -735,6 +803,15 @@ class GameWindow(pyglet.window.Window):
         gl.glDisable(gl.GL_CULL_FACE)
 
         with self._unlit_program:
+            # Tilted 3D lock-on rectangle floating slightly ahead of the player craft
+            self._configure_fog_uniforms(self._unlit_program, fog_on=False)
+            self._unlit_program["model"] = self._lockon_rect_model_matrix()
+            has_lock = len(self.world.locked_targets) > 0
+            self._unlit_program["tint_color"] = (1.15, 1.30, 0.90, 1.0) if has_lock else (1.0, 1.0, 1.0, 0.85)
+            gl.glLineWidth(2.0 if has_lock else 1.5)
+            self._lockon_rect_vlist.draw(gl.GL_LINES)
+            gl.glLineWidth(1.2)
+
             if self.world.stage in ("space", "asteroid"):
                 self._configure_fog_uniforms(self._unlit_program, fog_on=False)
                 self._unlit_program["model"] = self._ring_guide_model_matrix()
@@ -867,7 +944,67 @@ class GameWindow(pyglet.window.Window):
             gl.glDepthMask(gl.GL_TRUE)
             gl.glDisable(gl.GL_BLEND)
 
-        # Pass 5: Unlit projectiles
+        # Pass 5: Instant laser beams, homing missiles, and enemy/wingman projectiles
+        if self.world.lasers:
+            gl.glEnable(gl.GL_BLEND)
+            gl.glBlendFunc(gl.GL_SRC_ALPHA, gl.GL_ONE_MINUS_SRC_ALPHA)
+            with self._unlit_program:
+                self._configure_fog_uniforms(self._unlit_program, fog_on=False)
+                self._unlit_program["model"] = Mat4()
+                for beam in self.world.lasers:
+                    fade = max(0.0, 1.0 - beam.age / beam.duration)
+                    self._laser_line_vlist.set_attribute_data(
+                        "position",
+                        (beam.start.x, beam.start.y, beam.start.z, beam.end.x, beam.end.y, beam.end.z),
+                    )
+                    # Outer cyan glow
+                    gl.glLineWidth(4.0)
+                    self._unlit_program["tint_color"] = (0.35, 0.95, 1.0, 0.55 * fade)
+                    self._laser_line_vlist.draw(gl.GL_LINES)
+                    # Bright core
+                    gl.glLineWidth(1.6)
+                    self._unlit_program["tint_color"] = (1.0, 1.0, 1.0, fade)
+                    self._laser_line_vlist.draw(gl.GL_LINES)
+                gl.glLineWidth(1.2)
+            gl.glDisable(gl.GL_BLEND)
+
+        if self.world.missiles:
+            gl.glEnable(gl.GL_BLEND)
+            gl.glBlendFunc(gl.GL_SRC_ALPHA, gl.GL_ONE_MINUS_SRC_ALPHA)
+            with self._unlit_program:
+                self._configure_fog_uniforms(self._unlit_program, fog_on=self.fog_enabled, fog_max=OBJECT_FOG_MAX)
+                for missile in self.world.missiles:
+                    speed = missile.velocity.length()
+                    fwd = missile.velocity * (1.0 / speed) if speed > 1e-4 else self.world.player.forward  # noqa: PLR2004
+                    ref_up = Vec3(0.0, 1.0, 0.0) if abs(fwd.y) < 0.9 else Vec3(1.0, 0.0, 0.0)  # noqa: PLR2004
+                    right = fwd.cross(ref_up).normalize()
+                    up = right.cross(fwd).normalize()
+                    self._unlit_program["model"] = build_basis_matrix(
+                        missile.position, right, up, fwd, Vec3(0.90, 0.90, 2.4)
+                    )
+                    self._unlit_program["tint_color"] = (1.0, 0.85, 0.30, 1.0)
+                    self._shot_vlist.draw(gl.GL_TRIANGLES)
+
+                    # Short glowing exhaust trail
+                    tail_end = missile.prev_position - fwd * 4.0
+                    self._laser_line_vlist.set_attribute_data(
+                        "position",
+                        (
+                            missile.position.x,
+                            missile.position.y,
+                            missile.position.z,
+                            tail_end.x,
+                            tail_end.y,
+                            tail_end.z,
+                        ),
+                    )
+                    self._unlit_program["model"] = Mat4()
+                    self._unlit_program["tint_color"] = (1.0, 0.62, 0.20, 0.85)
+                    gl.glLineWidth(2.8)
+                    self._laser_line_vlist.draw(gl.GL_LINES)
+                gl.glLineWidth(1.2)
+            gl.glDisable(gl.GL_BLEND)
+
         if self.world.projectiles:
             with self._unlit_program:
                 self._configure_fog_uniforms(self._unlit_program, fog_on=self.fog_enabled, fog_max=OBJECT_FOG_MAX)
@@ -888,8 +1025,9 @@ class GameWindow(pyglet.window.Window):
                     self._unlit_program["tint_color"] = tint
                     self._shot_vlist.draw(gl.GL_TRIANGLES)
 
-        # Pass 6: 2D HUD, dual-depth diagonal aim reticle, and translucent edge meteor warnings
+        # Pass 6: 2D HUD, aim reticle, lock-on marks, and translucent edge meteor warnings
         self._update_reticle(projection, view)
+        self._update_lockon_marks(projection, view)
         self._update_meteor_warnings(projection, view)
         gl.glDisable(gl.GL_DEPTH_TEST)
         gl.glDisable(gl.GL_CULL_FACE)

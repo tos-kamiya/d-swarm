@@ -614,6 +614,35 @@ def build_ring_guide_mesh(segments: int = 36) -> LineMeshData:
     return LineMeshData(positions=tuple(positions), colors=tuple(colors))
 
 
+def build_lockon_rect_mesh() -> LineMeshData:
+    """Build a unit [-1, 1] x [-1, 1] lock-on rectangle frame with corner brackets on the XY plane."""
+    col = (0.45, 0.95, 0.72, 0.72)
+    corner_col = (0.65, 1.0, 0.82, 0.95)
+    positions: list[float] = []
+    colors: list[float] = []
+
+    # Outer rectangle perimeter
+    corners = (
+        (-1.0, -1.0, 0.0),
+        (1.0, -1.0, 0.0),
+        (1.0, 1.0, 0.0),
+        (-1.0, 1.0, 0.0),
+    )
+    for i in range(4):
+        p = corners[i]
+        q = corners[(i + 1) % 4]
+        positions.extend((*p, *q))
+        colors.extend(col * 2)
+
+    # Subtle short depth ticks extending slightly forward (-Z) from the 4 corners to suggest the 3D prism
+    tick_z = -0.35
+    for cx, cy, _ in corners:
+        positions.extend((cx, cy, 0.0, cx, cy, tick_z))
+        colors.extend((*corner_col, col[0], col[1], col[2], 0.15))
+
+    return LineMeshData(positions=tuple(positions), colors=tuple(colors))
+
+
 def build_beacon_mesh() -> FlatMeshData:
     """Build a low-poly enemy space beacon (core octahedron + 4 radial antenna fins)."""
     # Glowing core octahedron

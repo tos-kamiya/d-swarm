@@ -14,6 +14,7 @@ from dswarm.graphics import (
     build_beacon_mesh,
     build_box_mesh,
     build_enemy_mesh,
+    build_lockon_rect_mesh,
     build_pillar_mesh,
     build_planet_mesh,
     build_player_ship_mesh,
@@ -68,6 +69,9 @@ def test_planet_shadow_and_starfield_meshes() -> None:
 
     ring = build_ring_guide_mesh(segments=24)
     assert ring.vertex_count == 48
+
+    lock_rect = build_lockon_rect_mesh()
+    assert lock_rect.vertex_count == 16
 
     dust = build_spacedust_mesh((Vec3(0.0, 0.0, 0.0), Vec3(0.0, 0.0, -10.0), Vec3(0.0, 0.0, -20.0)))
     assert dust.vertex_count > 0

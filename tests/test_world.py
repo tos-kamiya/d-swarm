@@ -11,6 +11,9 @@ from dswarm.input import InputState
 from dswarm.main import compute_edge_warning, compute_ring_projection_segment
 from dswarm.world import (
     BASE_SPEED,
+    LOCKON_HALF_H,
+    LOCKON_HALF_W,
+    LOCKON_MAX_DIST,
     PLANET_WINGMAN_COUNT,
     PLAYER_MAX_PLANAR_OFFSET,
     SPACE_RING_RADIUS,
@@ -18,7 +21,9 @@ from dswarm.world import (
     WINGMAN_MAX_PLANAR_OFFSET,
     GameWorld,
     Projectile,
+    compute_lockon_frame,
     compute_outward_ship_frame,
+    is_inside_lockon_prism,
 )
 
 
@@ -55,17 +60,83 @@ def test_world_boost_and_brake() -> None:
     assert world.player.speed < BASE_SPEED
 
 
-def test_world_diagonal_aim_deflects_shots() -> None:
+def test_world_diagonal_aim_fires_instant_laser() -> None:
     world = GameWorld()
     for _ in range(15):
         world.update(0.05, InputState(aim_x=1.0, aim_y=0.5, fire=False))
     world.update(0.05, InputState(aim_x=1.0, aim_y=0.5, fire=True))
 
-    friendly = [p for p in world.projectiles if p.friendly]
-    assert friendly
-    shot_dir = friendly[-1].velocity.normalize()
-    assert shot_dir.dot(world.player.forward) > 0.75
-    assert shot_dir.dot(world.player.right) > 0.25
+    assert len(world.lasers) == 1
+    beam = world.lasers[-1]
+    beam_dir = (beam.end - beam.start).normalize()
+    assert beam_dir.dot(world.player.forward) > 0.75
+    assert beam_dir.dot(world.player.right) > 0.25
+
+
+def test_instant_laser_hits_enemy_in_single_tick() -> None:
+    world = GameWorld(stage="space")
+    enemy = world.enemies[0]
+    enemy.active = True
+    enemy.alive = True
+    enemy.hp = 1
+    # Place enemy directly along the player's forward laser line
+    enemy.s = world.player.s + 35.0
+    enemy.position = world.player.world_pos + world.player.aim_dir * 35.0
+    enemy.spawn_u = world.player.u
+    enemy.target_u = world.player.u
+    enemy.spawn_v = world.player.v
+    enemy.target_v = world.player.v
+    enemy.close_speed = 0.0
+
+    # Keep enemy pinned right on laser line during the tick
+    world._fire_instant_laser()  # noqa: SLF001
+    assert enemy.alive is False
+    assert world.player.kills == 1
+    assert world.lasers[-1].hit_target is True
+
+
+def test_lockon_prism_respects_range_limit_and_bank_tilt() -> None:
+    origin = Vec3(0.0, 0.0, 0.0)
+    fwd = Vec3(0.0, 0.0, -1.0)
+    up = Vec3(0.0, 1.0, 0.0)
+
+    # Unbanked frame: wide along X (half_w), shorter along Y (half_h)
+    r0, u0, f0 = compute_lockon_frame(fwd, up, bank_angle=0.0)
+    # Point within half_w on X and inside range locks on
+    assert is_inside_lockon_prism(origin, r0, u0, f0, Vec3(LOCKON_HALF_W - 0.5, 0.0, -40.0)) is not None
+    # Point beyond LOCKON_MAX_DIST does NOT lock on
+    assert is_inside_lockon_prism(origin, r0, u0, f0, Vec3(0.0, 0.0, -(LOCKON_MAX_DIST + 10.0))) is None
+    # Point at Y = LOCKON_HALF_W - 0.5 (> LOCKON_HALF_H) is OUTSIDE unbanked rectangle
+    tall_pt = Vec3(0.0, LOCKON_HALF_W - 0.5, -40.0)
+    assert LOCKON_HALF_W - 0.5 > LOCKON_HALF_H
+    assert is_inside_lockon_prism(origin, r0, u0, f0, tall_pt) is None
+
+    # Banking 90 degrees rotates the wide axis onto Y so tall_pt now falls INSIDE the tilted prism!
+    r90, u90, f90 = compute_lockon_frame(fwd, up, bank_angle=math.pi * 0.5)
+    assert is_inside_lockon_prism(origin, r90, u90, f90, tall_pt) is not None
+
+
+def test_homing_missile_salvo_locks_and_destroys_target() -> None:
+    world = GameWorld(stage="space")
+    beacon = world.beacons[0]
+    beacon.alive = True
+    beacon.hp = 2
+    beacon.s = world.player.s + 38.0
+    beacon.position = world.player.world_pos + world.player.lock_forward * 38.0
+
+    world._update_lockon_targets()  # noqa: SLF001
+    assert any(t.target_kind == "beacon" and t.target_id == beacon.beacon_id for t in world.locked_targets)
+
+    world._fire_missile_salvo()  # noqa: SLF001
+    assert len(world.missiles) >= 1
+
+    # Advance missiles until impact
+    for _ in range(30):
+        world._update_missiles(0.05)  # noqa: SLF001
+        if not beacon.alive:
+            break
+    assert beacon.alive is False
+    assert world.player.beacons_destroyed == 1
 
 
 def test_world_offscreen_enemies_activate_and_swoop_inward() -> None:
