@@ -3,8 +3,19 @@
 # SPDX-License-Identifier: MIT
 from __future__ import annotations
 
+import math
+
+from pyglet.math import Vec3
+
 from dswarm.input import InputState
-from dswarm.world import BASE_SPEED, GameWorld
+from dswarm.world import (
+    BASE_SPEED,
+    SPACE_RING_RADIUS,
+    WINGMAN_COUNT,
+    GameWorld,
+    Projectile,
+    compute_outward_ship_frame,
+)
 
 
 def test_world_descends_toward_planet() -> None:
@@ -69,3 +80,69 @@ def test_world_offscreen_enemies_activate_and_swoop_inward() -> None:
     assert enemy.active is True
     assert abs(enemy.u) < initial_abs_u
     assert enemy.s < enemy.base_s
+
+
+def test_wide_ring_formation_wingmen() -> None:
+    world = GameWorld()
+    assert len(world.wingmen) == WINGMAN_COUNT
+    assert world.ring_radius > 8.0
+
+    # Player starts directly on the 12 o'clock (1/6) vertex of the circle
+    player_dist = math.hypot(world.player.u - world.ring_center_u, world.player.v - world.ring_center_v)
+    assert math.isclose(player_dist, world.ring_radius, abs_tol=1e-3)
+
+    for _ in range(20):
+        world.update(0.05, InputState())
+
+    # All wingmen sit on the wide circle perpendicular to travel direction and face radially outward
+    for wm in world.wingmen:
+        dist_from_center = math.hypot(wm.u - world.ring_center_u, wm.v - world.ring_center_v)
+        assert abs(dist_from_center - world.ring_radius) < 0.4
+        assert abs(wm.outward_dir.dot(world.player.forward)) < 1e-3
+
+
+def test_outward_ship_frame_angles_travel_diagonally_below_nose() -> None:
+    travel = Vec3(0.0, 0.0, -1.0)
+    outward = Vec3(1.0, 0.0, 0.0)
+    r, u, f = compute_outward_ship_frame(travel, outward, flare_rad=math.radians(35.0))
+    # Orthonormal right-handed basis
+    assert math.isclose(r.length(), 1.0, abs_tol=1e-4)
+    assert math.isclose(u.length(), 1.0, abs_tol=1e-4)
+    assert math.isclose(f.length(), 1.0, abs_tol=1e-4)
+    # Travel direction is forward (+f) AND below the ship's belly (-u)
+    assert travel.dot(f) > 0.7
+    assert travel.dot(u * -1.0) > 0.5
+    # Nose angles outward from the ring center
+    assert f.dot(outward) > 0.5
+
+
+def test_space_stage_has_fixed_double_ring_and_destructible_beacons() -> None:
+    world = GameWorld(stage="space")
+    assert world.stage == "space"
+    assert world.planet is None
+    assert len(world.obstacles) == 0
+    assert len(world.beacons) >= 10
+    assert math.isclose(world.ring_radius, SPACE_RING_RADIUS)
+
+    # Ring stays fixed at SPACE_RING_RADIUS as player flies along the space course
+    for _ in range(30):
+        world.update(0.05, InputState())
+    assert math.isclose(world.ring_radius, SPACE_RING_RADIUS)
+
+    # Shooting a beacon destroys it and increments beacons_destroyed & score
+    target = world.beacons[0]
+    target.hp = 1
+    world.projectiles.append(
+        Projectile(
+            position=target.position - Vec3(0.0, 0.0, -0.5),
+            velocity=Vec3(0.0, 0.0, -10.0),
+            friendly=True,
+            ttl=1.0,
+            radius=0.5,
+        )
+    )
+    world.update(0.05, InputState())
+    assert target.alive is False
+    assert world.player.beacons_destroyed == 1
+    assert world.player.score >= 200
+    assert len(world.bursts) >= 1

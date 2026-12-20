@@ -43,6 +43,8 @@ path = "src/dswarm/__about__.py"
 
 [tool.hatch.envs.default.scripts]
 start = "python -m dswarm {args}"
+space-demo = "python -m dswarm --stage space {args}"
+planet-demo = "python -m dswarm --stage planet {args}"
 joystick-check = "python -m dswarm.input {args}"
 
 [tool.hatch.envs.types]

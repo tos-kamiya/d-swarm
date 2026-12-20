@@ -11,14 +11,17 @@ import dswarm
 from dswarm.geometry import PlanetSurface
 from dswarm.graphics import (
     build_basis_matrix,
+    build_beacon_mesh,
     build_box_mesh,
     build_enemy_mesh,
     build_pillar_mesh,
     build_planet_mesh,
     build_player_ship_mesh,
+    build_ring_guide_mesh,
     build_rock_mesh,
     build_shadow_disc_mesh,
     build_shot_mesh,
+    build_spacedust_mesh,
     build_starfield_mesh,
 )
 
@@ -31,6 +34,7 @@ def test_package_version() -> None:
 def test_low_poly_meshes_have_unit_normals_and_edges() -> None:
     for mesh in (
         build_player_ship_mesh(),
+        build_beacon_mesh(),
         build_rock_mesh(),
         build_box_mesh(),
         build_pillar_mesh(),
@@ -61,6 +65,12 @@ def test_planet_shadow_and_starfield_meshes() -> None:
 
     stars = build_starfield_mesh(count=64)
     assert stars.vertex_count == 64
+
+    ring = build_ring_guide_mesh(segments=24)
+    assert ring.vertex_count == 48
+
+    dust = build_spacedust_mesh((Vec3(0.0, 0.0, 0.0), Vec3(0.0, 0.0, -10.0), Vec3(0.0, 0.0, -20.0)))
+    assert dust.vertex_count > 0
 
 
 def test_build_basis_matrix_maps_neg_z_to_forward() -> None:

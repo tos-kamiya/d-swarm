@@ -3,7 +3,8 @@
 # SPDX-License-Identifier: MIT
 from __future__ import annotations
 
-import math
+import argparse
+from typing import TYPE_CHECKING
 
 import pyglet
 from pyglet import gl
@@ -13,20 +14,26 @@ from pyglet.window import key
 from dswarm.graphics import (
     FlatMeshData,
     build_basis_matrix,
+    build_beacon_mesh,
     build_box_mesh,
     build_enemy_mesh,
     build_planet_mesh,
     build_player_ship_mesh,
+    build_ring_guide_mesh,
     build_rock_mesh,
     build_shadow_disc_mesh,
     build_shot_mesh,
+    build_spacedust_mesh,
     build_starfield_mesh,
     build_surface_matrix,
     create_lit_fog_program,
     create_unlit_fog_program,
 )
 from dswarm.input import InputManager
-from dswarm.world import AIM_AHEAD_DIST, GameWorld
+from dswarm.world import AIM_AHEAD_DIST, OUTWARD_FLARE_RAD, GameWorld, StageId, compute_outward_ship_frame
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
 
 FOG_COLOR = (0.02, 0.04, 0.08)
 FOG_NEAR = 28.0
@@ -34,7 +41,6 @@ FOG_FAR = 260.0
 PLANET_FOG_MAX = 0.68
 OBJECT_FOG_MAX = 0.90
 LIGHT_DIR = (0.45, 0.82, 0.35)
-HOVER_PITCH_RAD = math.radians(30.0)  # Keep hovering craft nearly level while descending shallowly (~32 deg)
 MAX_DT = 0.05
 KEY_TOGGLE_FOG = ord("1")
 KEY_TOGGLE_SHADOW = ord("2")
@@ -88,9 +94,16 @@ class _GpuMesh:
 
 
 class GameWindow(pyglet.window.Window):
-    """Low-poly orbit-to-planet vertical-descent 3D shooter prototype."""
+    """Low-poly 3D shooter prototype supporting Deep Space and Planet Descent stages."""
 
-    def __init__(self, width: int = 1280, height: int = 720, caption: str = "dswarm - Orbit Descent Prototype") -> None:
+    def __init__(
+        self,
+        width: int = 1280,
+        height: int = 720,
+        caption: str = "dswarm - 3D Shooter Prototype",
+        *,
+        stage: StageId = "planet",
+    ) -> None:
         config = gl.Config(double_buffer=True, depth_size=24, sample_buffers=1, samples=4)  # type: ignore[abstract]
         try:
             super().__init__(width=width, height=height, caption=caption, resizable=True, config=config)
@@ -98,9 +111,8 @@ class GameWindow(pyglet.window.Window):
             super().__init__(width=width, height=height, caption=caption, resizable=True)
 
         self.input_manager = InputManager(window=self)
-        self.world = GameWorld()
 
-        # Visual cue toggles (1: Fog, 2: Shadow/Depth Guide, 3: Edges)
+        # Visual toggles (1: Fog, 2: Shadow/Depth, 3: Edges)
         self.fog_enabled = True
         self.shadow_enabled = True
         self.edges_enabled = True
@@ -109,12 +121,20 @@ class GameWindow(pyglet.window.Window):
         self._lit_program = create_lit_fog_program()
         self._unlit_program = create_unlit_fog_program()
 
-        # Upload static low-poly GPU meshes
-        self._planet_gpu = _GpuMesh(build_planet_mesh(self.world.planet), self._lit_program, self._unlit_program)
+        # Upload shared low-poly GPU meshes
         self._ship_gpu = _GpuMesh(build_player_ship_mesh(), self._lit_program, self._unlit_program)
         self._rock_gpu = _GpuMesh(build_rock_mesh(), self._lit_program, self._unlit_program)
         self._box_gpu = _GpuMesh(build_box_mesh(), self._lit_program, self._unlit_program)
+        self._beacon_gpu = _GpuMesh(build_beacon_mesh(), self._lit_program, self._unlit_program)
         self._enemy_gpu = _GpuMesh(build_enemy_mesh(), self._lit_program, self._unlit_program)
+
+        ring_guide = build_ring_guide_mesh()
+        self._ring_guide_vlist = self._unlit_program.vertex_list(
+            ring_guide.vertex_count,
+            gl.GL_LINES,
+            position=("f", ring_guide.positions),
+            color=("f", ring_guide.colors),
+        )
 
         shot_data = build_shot_mesh()
         self._shot_vlist = self._unlit_program.vertex_list(
@@ -152,6 +172,12 @@ class GameWindow(pyglet.window.Window):
             color=("f", stars.colors),
         )
 
+        # Stage-dependent world & GPU buffers
+        self._planet_gpu: _GpuMesh | None = None
+        self._dust_vlist: pyglet.graphics.vertexdomain.VertexList | None = None
+        self.world = GameWorld(stage=stage)
+        self._load_stage(stage)
+
         # 2D HUD
         self._hud_batch = pyglet.graphics.Batch()
         self._fps_display = pyglet.window.FPSDisplay(self)
@@ -172,7 +198,7 @@ class GameWindow(pyglet.window.Window):
             batch=self._hud_batch,
         )
         self._help_label = pyglet.text.Label(
-            "Move: L-Stick/WASD | Aim: R-Stick/Arrows | Fire: A/Space | Boost/Brake: RB/LB or Shift/Ctrl | 1:Fog 2:Shadow 3:Edges I:InvertY R:Reset Esc:Quit",
+            "Move: L-Stick/WASD | Aim: R-Stick/Arrows | Fire: A/Space | Tab:Switch Stage | 1:Fog 2:Shadow 3:Edges I:InvertY R:Reset Esc:Quit",
             x=12,
             y=14,
             font_size=10,
@@ -191,6 +217,23 @@ class GameWindow(pyglet.window.Window):
         gl.glClearColor(FOG_COLOR[0], FOG_COLOR[1], FOG_COLOR[2], 1.0)
         pyglet.clock.schedule_interval(self.update, 1.0 / 60.0)
 
+    def _load_stage(self, stage: StageId) -> None:
+        self.world = GameWorld(stage=stage)
+        if self.world.planet is not None:
+            self._planet_gpu = _GpuMesh(build_planet_mesh(self.world.planet), self._lit_program, self._unlit_program)
+            self._dust_vlist = None
+            self.set_caption("dswarm - Planet Descent Stage")
+        else:
+            self._planet_gpu = None
+            dust = build_spacedust_mesh(tuple(f.position for f in self.world.rail.sample_frames))
+            self._dust_vlist = self._unlit_program.vertex_list(
+                dust.vertex_count,
+                gl.GL_POINTS,
+                position=("f", dust.positions),
+                color=("f", dust.colors),
+            )
+            self.set_caption("dswarm - Deep Space Stage (Beacon Run)")
+
     def on_resize(self, width: int, height: int) -> None:
         super().on_resize(width, height)
         self._status_label.y = height - 24
@@ -205,6 +248,9 @@ class GameWindow(pyglet.window.Window):
             self.shadow_enabled = not self.shadow_enabled
         elif symbol == KEY_TOGGLE_EDGES:
             self.edges_enabled = not self.edges_enabled
+        elif symbol == key.TAB:
+            next_stage: StageId = "planet" if self.world.stage == "space" else "space"
+            self._load_stage(next_stage)
         elif symbol == key.I:
             self.input_manager.invert_y = not self.input_manager.invert_y
         elif symbol == key.R:
@@ -220,30 +266,52 @@ class GameWindow(pyglet.window.Window):
         self.world.update(clamped_dt, inp)
 
         player = self.world.player
-        below = self.world.below_distance
-        below_text = f"{below:5.1f}m" if below is not None else "  OPEN"
+        if self.world.stage == "space":
+            total_beacons = len(self.world.beacons)
+            stage_info = f"Beacons: {player.beacons_destroyed}/{total_beacons} | Ring R={self.world.ring_radius:.1f}"
+        else:
+            below = self.world.below_distance
+            below_text = f"{below:5.1f}m" if below is not None else "  OPEN"
+            stage_info = f"ALT: {self.world.altitude:5.0f}m | Below: {below_text}"
+
         self._status_label.text = (
-            f"HP: {player.hp}/{player.max_hp} | Score: {player.score:5d} | Kills: {player.kills:2d} | "
-            f"ALT: {self.world.altitude:5.0f}m | Below: {below_text} | {player.section_name} | {inp.device_name}"
+            f"[{self.world.stage.upper()}] HP: {player.hp}/{player.max_hp} | Score: {player.score:5d} | "
+            f"Kills: {player.kills:2d} | {stage_info} | {player.section_name} | {inp.device_name}"
         )
         self._visual_label.text = (
+            f"[Tab] Stage: {self.world.stage.upper()}  "
             f"[1] Fog: {'ON' if self.fog_enabled else 'OFF'}  "
-            f"[2] Shadow/Depth: {'ON' if self.shadow_enabled else 'OFF'}  "
+            f"[2] Shadow: {'ON' if self.shadow_enabled else 'OFF'}  "
             f"[3] Edges: {'ON' if self.edges_enabled else 'OFF'}  "
             f"[I] InvertY: {'ON' if self.input_manager.invert_y else 'OFF'}"
         )
 
     def _player_model_matrix(self) -> Mat4:
         p = self.world.player
-        basis = build_basis_matrix(p.world_pos, p.right, p.up, p.forward)
-        # Pitch the aircraft nose up from the dive axis so the descent direction is diagonally below the nose
-        hover_pitch = HOVER_PITCH_RAD + p.pitch_angle
-        attitude = (
-            Mat4.from_rotation(hover_pitch, Vec3(1.0, 0.0, 0.0))
-            @ Mat4.from_rotation(-p.aim_u * 0.35, Vec3(0.0, 1.0, 0.0))
-            @ Mat4.from_rotation(p.bank_angle, Vec3(0.0, 0.0, 1.0))
+        ship_r, ship_u, ship_f = compute_outward_ship_frame(
+            p.forward,
+            p.outward_dir,
+            flare_rad=OUTWARD_FLARE_RAD + p.pitch_angle,
+        )
+        basis = build_basis_matrix(p.world_pos, ship_r, ship_u, ship_f)
+        attitude = Mat4.from_rotation(-p.aim_u * 0.28, Vec3(0.0, 1.0, 0.0)) @ Mat4.from_rotation(
+            p.bank_angle, Vec3(0.0, 0.0, 1.0)
         )
         return basis @ attitude
+
+    def _wingman_model_matrix(self, position: Vec3, outward_dir: Vec3) -> Mat4:
+        p = self.world.player
+        ship_r, ship_u, ship_f = compute_outward_ship_frame(
+            p.forward,
+            outward_dir,
+            flare_rad=OUTWARD_FLARE_RAD,
+        )
+        return build_basis_matrix(position, ship_r, ship_u, ship_f)
+
+    def _ring_guide_model_matrix(self) -> Mat4:
+        p = self.world.player
+        r = self.world.ring_radius
+        return build_basis_matrix(self.world.ring_center_world, p.right, p.up, p.forward, scale=Vec3(r, r, 1.0))
 
     def _obstacle_model_matrix(self, obs_index: int) -> Mat4:
         obs = self.world.obstacles[obs_index]
@@ -253,12 +321,18 @@ class GameWindow(pyglet.window.Window):
             @ Mat4.from_scale(obs.scale)
         )
 
+    def _beacon_model_matrix(self, pos: Vec3, spin: float) -> Mat4:
+        return (
+            Mat4.from_translation(pos)
+            @ Mat4.from_rotation(spin, Vec3(0.0, 1.0, 0.0))
+            @ Mat4.from_rotation(spin * 0.4, Vec3(1.0, 0.0, 0.0))
+        )
+
     def _enemy_model_matrix(self, enemy_pos: Vec3, enemy_facing: Vec3) -> Mat4:
         fwd = enemy_facing.normalize() if enemy_facing.length() > 1e-4 else Vec3(0.0, 0.0, 1.0)  # noqa: PLR2004
         ref_up = Vec3(0.0, 1.0, 0.0) if abs(fwd.y) < 0.9 else Vec3(1.0, 0.0, 0.0)  # noqa: PLR2004
         right = fwd.cross(ref_up).normalize()
         up = right.cross(fwd).normalize()
-        # Enemy mesh nose points along +Z, so map -forward -> +Z by passing -fwd
         return build_basis_matrix(enemy_pos, right, up, fwd * -1.0)
 
     def _configure_fog_uniforms(
@@ -328,7 +402,7 @@ class GameWindow(pyglet.window.Window):
         self.projection = projection
         self.view = view
 
-        # Pass 1: Infinite unfogged starfield
+        # Pass 1: Infinite unfogged starfield + space parallax dust
         gl.glDisable(gl.GL_DEPTH_TEST)
         gl.glPointSize(2.0)
         with self._unlit_program:
@@ -337,33 +411,47 @@ class GameWindow(pyglet.window.Window):
             self._unlit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
             self._stars_vlist.draw(gl.GL_POINTS)
 
-        # Pass 2: Flat-shaded + distance-fogged planet, asteroids, station decks, towers, enemies, player
+            if self._dust_vlist is not None:
+                gl.glPointSize(2.5)
+                self._configure_fog_uniforms(self._unlit_program, fog_on=self.fog_enabled, fog_max=0.95)
+                self._unlit_program["model"] = Mat4()
+                self._dust_vlist.draw(gl.GL_POINTS)
+
+        # Pass 2: Flat-shaded + distance-fogged 3D scene
         gl.glEnable(gl.GL_DEPTH_TEST)
         gl.glEnable(gl.GL_CULL_FACE)
         gl.glEnable(gl.GL_POLYGON_OFFSET_FILL)
         gl.glPolygonOffset(1.0, 1.0)
 
         player_model = self._player_model_matrix()
+        wingman_models = [self._wingman_model_matrix(wm.position, wm.outward_dir) for wm in self.world.wingmen]
         obs_models = [self._obstacle_model_matrix(i) for i in range(len(self.world.obstacles))]
+        alive_beacons = [b for b in self.world.beacons if b.alive]
+        beacon_models = [self._beacon_model_matrix(b.position, b.spin) for b in alive_beacons]
         alive_enemies = [e for e in self.world.enemies if e.alive and e.active]
         enemy_models = [self._enemy_model_matrix(e.position, e.facing) for e in alive_enemies]
 
         with self._lit_program:
             self._lit_program["light_dir"] = LIGHT_DIR
 
-            # Huge curved planet looming below (kept dimly visible even from high orbit)
-            self._configure_fog_uniforms(self._lit_program, fog_on=self.fog_enabled, fog_max=PLANET_FOG_MAX)
-            self._lit_program["model"] = Mat4()
-            self._lit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
-            self._planet_gpu.triangles.draw(gl.GL_TRIANGLES)
+            if self._planet_gpu is not None:
+                self._configure_fog_uniforms(self._lit_program, fog_on=self.fog_enabled, fog_max=PLANET_FOG_MAX)
+                self._lit_program["model"] = Mat4()
+                self._lit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
+                self._planet_gpu.triangles.draw(gl.GL_TRIANGLES)
 
-            # Floating asteroids, orbital decks, planetary towers, enemies, player
             self._configure_fog_uniforms(self._lit_program, fog_on=self.fog_enabled, fog_max=OBJECT_FOG_MAX)
+
             for obs, model in zip(self.world.obstacles, obs_models, strict=True):
                 self._lit_program["model"] = model
                 self._lit_program["tint_color"] = obs.color
                 gpu_mesh = self._rock_gpu if obs.kind == "rock" else self._box_gpu
                 gpu_mesh.triangles.draw(gl.GL_TRIANGLES)
+
+            for model in beacon_models:
+                self._lit_program["model"] = model
+                self._lit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
+                self._beacon_gpu.triangles.draw(gl.GL_TRIANGLES)
 
             for enemy, model in zip(alive_enemies, enemy_models, strict=True):
                 self._lit_program["model"] = model
@@ -377,6 +465,11 @@ class GameWindow(pyglet.window.Window):
                     tint = (0.95, 0.45, 0.30, 1.0)
                 self._lit_program["tint_color"] = tint
                 self._enemy_gpu.triangles.draw(gl.GL_TRIANGLES)
+
+            for model in wingman_models:
+                self._lit_program["model"] = model
+                self._lit_program["tint_color"] = (0.68, 0.92, 0.88, 1.0)
+                self._ship_gpu.triangles.draw(gl.GL_TRIANGLES)
 
             invuln = self.world.player.invuln_timer
             blink_visible = invuln <= 0.0 or int(invuln * 16.0) % 2 == 0
@@ -393,17 +486,23 @@ class GameWindow(pyglet.window.Window):
             with self._unlit_program:
                 self._unlit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
 
-                if self._planet_gpu.edges is not None:
+                if self._planet_gpu is not None and self._planet_gpu.edges is not None:
                     self._configure_fog_uniforms(self._unlit_program, fog_on=self.fog_enabled, fog_max=PLANET_FOG_MAX)
                     self._unlit_program["model"] = Mat4()
                     self._planet_gpu.edges.draw(gl.GL_LINES)
 
                 self._configure_fog_uniforms(self._unlit_program, fog_on=self.fog_enabled, fog_max=OBJECT_FOG_MAX)
+
                 for obs, model in zip(self.world.obstacles, obs_models, strict=True):
                     self._unlit_program["model"] = model
                     gpu_mesh = self._rock_gpu if obs.kind == "rock" else self._box_gpu
                     if gpu_mesh.edges is not None:
                         gpu_mesh.edges.draw(gl.GL_LINES)
+
+                if self._beacon_gpu.edges is not None:
+                    for model in beacon_models:
+                        self._unlit_program["model"] = model
+                        self._beacon_gpu.edges.draw(gl.GL_LINES)
 
                 for model in enemy_models:
                     self._unlit_program["model"] = model
@@ -411,18 +510,38 @@ class GameWindow(pyglet.window.Window):
                         self._enemy_gpu.edges.draw(gl.GL_LINES)
 
                 if self._ship_gpu.edges is not None:
+                    for model in wingman_models:
+                        self._unlit_program["model"] = model
+                        self._ship_gpu.edges.draw(gl.GL_LINES)
                     self._unlit_program["model"] = player_model
                     self._ship_gpu.edges.draw(gl.GL_LINES)
 
-        # Pass 4: Vertical hover drop shadow below craft + forward glide-path obstacle warning
-        shadow_hit = self.world.player.shadow_hit
-        ahead_hit = self.world.player.obstacle_ahead_hit
-        if self.shadow_enabled and (shadow_hit is not None or ahead_hit is not None):
-            gl.glEnable(gl.GL_BLEND)
-            gl.glBlendFunc(gl.GL_SRC_ALPHA, gl.GL_ONE_MINUS_SRC_ALPHA)
-            gl.glDisable(gl.GL_CULL_FACE)
+        # Pass 4: Formation ring guide, destruction bursts, and hover shadows
+        gl.glEnable(gl.GL_BLEND)
+        gl.glBlendFunc(gl.GL_SRC_ALPHA, gl.GL_ONE_MINUS_SRC_ALPHA)
+        gl.glDisable(gl.GL_CULL_FACE)
 
-            with self._unlit_program:
+        with self._unlit_program:
+            self._configure_fog_uniforms(self._unlit_program, fog_on=False)
+            self._unlit_program["model"] = self._ring_guide_model_matrix()
+            self._unlit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
+            self._ring_guide_vlist.draw(gl.GL_LINES)
+
+            # Expanding burst rings on destroyed beacons / enemies
+            p = self.world.player
+            for burst in self.world.bursts:
+                progress = burst.age / burst.duration
+                radius = 1.2 + progress * 5.2
+                alpha = max(0.0, 1.0 - progress)
+                self._unlit_program["model"] = build_basis_matrix(
+                    burst.position, p.right, p.up, p.forward, scale=Vec3(radius, radius, 1.0)
+                )
+                self._unlit_program["tint_color"] = (burst.color[0], burst.color[1], burst.color[2], alpha)
+                self._ring_guide_vlist.draw(gl.GL_LINES)
+
+            if self.shadow_enabled and self.world.stage == "planet":
+                shadow_hit = self.world.player.shadow_hit
+                ahead_hit = self.world.player.obstacle_ahead_hit
                 self._configure_fog_uniforms(self._unlit_program, fog_on=self.fog_enabled, fog_max=0.45)
                 p_pos = self.world.player.world_pos
                 for hit, ring_tint in (
@@ -449,8 +568,8 @@ class GameWindow(pyglet.window.Window):
                     self._unlit_program["tint_color"] = ring_tint
                     self._depth_line_vlist.draw(gl.GL_LINES)
 
-            gl.glDisable(gl.GL_BLEND)
-            gl.glEnable(gl.GL_CULL_FACE)
+        gl.glDisable(gl.GL_BLEND)
+        gl.glEnable(gl.GL_CULL_FACE)
 
         # Pass 5: Unlit projectiles
         if self.world.projectiles:
@@ -464,9 +583,13 @@ class GameWindow(pyglet.window.Window):
                     up = right.cross(fwd).normalize()
                     scale = Vec3(0.55, 0.55, 1.6) if proj.friendly else Vec3(0.85, 0.85, 0.85)
                     self._unlit_program["model"] = build_basis_matrix(proj.position, right, up, fwd, scale)
-                    self._unlit_program["tint_color"] = (
-                        (0.35, 0.95, 1.0, 1.0) if proj.friendly else (1.0, 0.42, 0.18, 1.0)
-                    )
+                    if not proj.friendly:
+                        tint = (1.0, 0.42, 0.18, 1.0)
+                    elif proj.from_wingman:
+                        tint = (0.45, 0.95, 0.72, 1.0)
+                    else:
+                        tint = (0.35, 0.95, 1.0, 1.0)
+                    self._unlit_program["tint_color"] = tint
                     self._shot_vlist.draw(gl.GL_TRIANGLES)
 
         # Pass 6: 2D HUD & dual-depth diagonal aim reticle
@@ -479,9 +602,18 @@ class GameWindow(pyglet.window.Window):
         self._fps_display.draw()
 
 
-def main() -> None:
-    """Launch the orbit-to-planet vertical-descent 3D prototype."""
-    GameWindow()
+def main(argv: Sequence[str] | None = None) -> None:
+    """Launch the 3D shooter prototype (planet descent or deep space stage)."""
+    parser = argparse.ArgumentParser(description="dswarm 3D shooter prototype")
+    parser.add_argument(
+        "--stage",
+        choices=("planet", "space"),
+        default="planet",
+        help="Initial demo stage to launch (default: planet; press Tab in-game to switch).",
+    )
+    args = parser.parse_args(argv)
+    stage: StageId = args.stage
+    GameWindow(stage=stage)
     pyglet.app.run()
 
 

@@ -551,3 +551,81 @@ def build_starfield_mesh(count: int = 380, radius: float = 360.0) -> LineMeshDat
         colors.extend((bright * 0.9, bright * 0.95, bright, 1.0))
 
     return LineMeshData(positions=tuple(positions), colors=tuple(colors))
+
+
+def build_ring_guide_mesh(segments: int = 36) -> LineMeshData:
+    """Build a unit-radius circle on the XY plane (perpendicular to -Z travel) for formation visualization."""
+    positions: list[float] = []
+    colors: list[float] = []
+    ring_col = (0.35, 0.85, 0.95, 0.40)
+
+    for i in range(segments):
+        a0 = (2.0 * math.pi * i) / segments
+        a1 = (2.0 * math.pi * (i + 1)) / segments
+        positions.extend((math.cos(a0), math.sin(a0), 0.0, math.cos(a1), math.sin(a1), 0.0))
+        colors.extend(ring_col * 2)
+
+    return LineMeshData(positions=tuple(positions), colors=tuple(colors))
+
+
+def build_beacon_mesh() -> FlatMeshData:
+    """Build a low-poly enemy space beacon (core octahedron + 4 radial antenna fins)."""
+    # Glowing core octahedron
+    top = Vec3(0.0, 1.55, 0.0)
+    bot = Vec3(0.0, -1.55, 0.0)
+    px = Vec3(0.85, 0.0, 0.0)
+    nx = Vec3(-0.85, 0.0, 0.0)
+    pz = Vec3(0.0, 0.0, 0.85)
+    nz = Vec3(0.0, 0.0, -0.85)
+
+    core_hi = (1.0, 0.72, 0.22, 1.0)
+    core_lo = (0.92, 0.36, 0.18, 1.0)
+    fin_c = (0.62, 0.68, 0.78, 1.0)
+
+    triangles: list[tuple[Vec3, Vec3, Vec3, tuple[float, float, float, float]]] = [
+        (top, pz, px, core_hi),
+        (top, px, nz, core_lo),
+        (top, nz, nx, core_hi),
+        (top, nx, pz, core_lo),
+        (bot, px, pz, core_lo),
+        (bot, nz, px, core_hi),
+        (bot, nx, nz, core_lo),
+        (bot, pz, nx, core_hi),
+    ]
+
+    # 4 protruding antenna blades around the equator (double-sided for clean silhouette)
+    fin_dirs = (
+        (Vec3(1.0, 0.0, 0.0), Vec3(0.0, 0.0, 1.0)),
+        (Vec3(-1.0, 0.0, 0.0), Vec3(0.0, 0.0, -1.0)),
+        (Vec3(0.0, 0.0, 1.0), Vec3(-1.0, 0.0, 0.0)),
+        (Vec3(0.0, 0.0, -1.0), Vec3(1.0, 0.0, 0.0)),
+    )
+    for radial, _ in fin_dirs:
+        tip = radial * 2.15
+        root_t = radial * 0.75 + Vec3(0.0, 0.55, 0.0)
+        root_b = radial * 0.75 + Vec3(0.0, -0.55, 0.0)
+        triangles.append((root_t, root_b, tip, fin_c))
+        triangles.append((root_b, root_t, tip, fin_c))
+
+    return _pack_flat_triangles(triangles, edge_color=(1.0, 0.86, 0.45, 1.0))
+
+
+def build_spacedust_mesh(rail_samples: tuple[Vec3, ...], count_per_sample: int = 4) -> LineMeshData:
+    """Build subtle 3D parallax dust points scattered around a space rail for motion perception."""
+    positions: list[float] = []
+    colors: list[float] = []
+    idx = 0
+    for sample_idx, pt in enumerate(rail_samples):
+        if sample_idx % 2 != 0:
+            continue
+        for k in range(count_per_sample):
+            idx += 1
+            angle = idx * 2.3999632
+            radius = 8.0 + ((idx * 17) % 24)
+            ox = math.cos(angle) * radius
+            oy = math.sin(angle) * radius * 0.75
+            oz = (((idx * 13) % 11) - 5.0) * 1.2
+            positions.extend((pt.x + ox, pt.y + oy, pt.z + oz))
+            bright = 0.40 + 0.35 * ((idx * 7 + k) % 5) / 4.0
+            colors.extend((bright * 0.75, bright * 0.88, bright, 0.85))
+    return LineMeshData(positions=tuple(positions), colors=tuple(colors))
