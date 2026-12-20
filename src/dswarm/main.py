@@ -489,12 +489,19 @@ class GameWindow(pyglet.window.Window):
         *,
         fog_on: bool,
         fog_max: float = OBJECT_FOG_MAX,
+        clip_mode: float = 0.0,
+        near_alpha: float = 1.0,
     ) -> None:
+        p = self.world.player
         program["fog_color"] = FOG_COLOR
         program["fog_near"] = FOG_NEAR
         program["fog_far"] = FOG_FAR
         program["fog_max"] = fog_max
         program["fog_enabled"] = 1.0 if fog_on else 0.0
+        program["plane_origin"] = (p.world_pos.x, p.world_pos.y, p.world_pos.z)
+        program["plane_normal"] = (p.forward.x, p.forward.y, p.forward.z)
+        program["clip_mode"] = clip_mode
+        program["near_alpha"] = near_alpha
 
     def _update_reticle(self, projection: Mat4, view: Mat4) -> None:
         p = self.world.player
@@ -605,10 +612,18 @@ class GameWindow(pyglet.window.Window):
                 self._lit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
                 self._beacon_gpu.triangles.draw(gl.GL_TRIANGLES)
 
-            for meteor, model in zip(active_meteors, meteor_models, strict=True):
-                self._lit_program["model"] = model
-                self._lit_program["tint_color"] = meteor.color
-                self._rock_gpu.triangles.draw(gl.GL_TRIANGLES)
+            # Meteors (far half only: parts ahead of the player's plane stay solid opaque)
+            if active_meteors:
+                self._configure_fog_uniforms(
+                    self._lit_program, fog_on=self.fog_enabled, fog_max=OBJECT_FOG_MAX, clip_mode=1.0
+                )
+                for meteor, model in zip(active_meteors, meteor_models, strict=True):
+                    self._lit_program["model"] = model
+                    self._lit_program["tint_color"] = meteor.color
+                    self._rock_gpu.triangles.draw(gl.GL_TRIANGLES)
+                self._configure_fog_uniforms(
+                    self._lit_program, fog_on=self.fog_enabled, fog_max=OBJECT_FOG_MAX, clip_mode=0.0
+                )
 
             for enemy, model in zip(alive_enemies, enemy_models, strict=True):
                 self._lit_program["model"] = model
@@ -661,10 +676,16 @@ class GameWindow(pyglet.window.Window):
                         self._unlit_program["model"] = model
                         self._beacon_gpu.edges.draw(gl.GL_LINES)
 
-                if self._rock_gpu.edges is not None:
+                if self._rock_gpu.edges is not None and active_meteors:
+                    self._configure_fog_uniforms(
+                        self._unlit_program, fog_on=self.fog_enabled, fog_max=OBJECT_FOG_MAX, clip_mode=1.0
+                    )
                     for model in meteor_models:
                         self._unlit_program["model"] = model
                         self._rock_gpu.edges.draw(gl.GL_LINES)
+                    self._configure_fog_uniforms(
+                        self._unlit_program, fog_on=self.fog_enabled, fog_max=OBJECT_FOG_MAX, clip_mode=0.0
+                    )
 
                 for model in enemy_models:
                     self._unlit_program["model"] = model
@@ -734,6 +755,47 @@ class GameWindow(pyglet.window.Window):
 
         gl.glDisable(gl.GL_BLEND)
         gl.glEnable(gl.GL_CULL_FACE)
+
+        # Pass 4b: Translucent near-half of meteors (any face closer to camera than the player plane)
+        if active_meteors:
+            gl.glEnable(gl.GL_BLEND)
+            gl.glBlendFunc(gl.GL_SRC_ALPHA, gl.GL_ONE_MINUS_SRC_ALPHA)
+            gl.glDepthMask(gl.GL_FALSE)
+            gl.glEnable(gl.GL_POLYGON_OFFSET_FILL)
+            gl.glPolygonOffset(1.0, 1.0)
+
+            with self._lit_program:
+                self._lit_program["light_dir"] = LIGHT_DIR
+                self._configure_fog_uniforms(
+                    self._lit_program,
+                    fog_on=self.fog_enabled,
+                    fog_max=OBJECT_FOG_MAX,
+                    clip_mode=-1.0,
+                    near_alpha=0.26,
+                )
+                for meteor, model in zip(active_meteors, meteor_models, strict=True):
+                    self._lit_program["model"] = model
+                    self._lit_program["tint_color"] = meteor.color
+                    self._rock_gpu.triangles.draw(gl.GL_TRIANGLES)
+
+            gl.glDisable(gl.GL_POLYGON_OFFSET_FILL)
+
+            if self.edges_enabled and self._rock_gpu.edges is not None:
+                with self._unlit_program:
+                    self._configure_fog_uniforms(
+                        self._unlit_program,
+                        fog_on=self.fog_enabled,
+                        fog_max=OBJECT_FOG_MAX,
+                        clip_mode=-1.0,
+                        near_alpha=0.38,
+                    )
+                    self._unlit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
+                    for model in meteor_models:
+                        self._unlit_program["model"] = model
+                        self._rock_gpu.edges.draw(gl.GL_LINES)
+
+            gl.glDepthMask(gl.GL_TRUE)
+            gl.glDisable(gl.GL_BLEND)
 
         # Pass 5: Unlit projectiles
         if self.world.projectiles:

@@ -25,6 +25,7 @@ in vec4 color;
 out vec3 v_normal;
 out vec4 v_color;
 out float v_view_dist;
+out float v_plane_dist;
 
 uniform WindowBlock
 {
@@ -33,6 +34,8 @@ uniform WindowBlock
 } window;
 
 uniform mat4 model;
+uniform vec3 plane_origin;
+uniform vec3 plane_normal;
 
 void main()
 {
@@ -44,6 +47,7 @@ void main()
     v_normal = normalize(normal_matrix * normal);
     v_color = color;
     v_view_dist = length(view_pos.xyz);
+    v_plane_dist = dot(world_pos.xyz - plane_origin, plane_normal);
 }
 """
 
@@ -51,6 +55,7 @@ LIT_FOG_FRAGMENT_SHADER = """#version 330 core
 in vec3 v_normal;
 in vec4 v_color;
 in float v_view_dist;
+in float v_plane_dist;
 
 out vec4 frag_color;
 
@@ -61,9 +66,18 @@ uniform float fog_near;
 uniform float fog_far;
 uniform float fog_max;
 uniform float fog_enabled;
+uniform float clip_mode;   // 0 = full, +1 = far side only (opaque), -1 = near side only (translucent)
+uniform float near_alpha;
 
 void main()
 {
+    if (clip_mode > 0.5 && v_plane_dist < 0.0) {
+        discard;
+    }
+    if (clip_mode < -0.5 && v_plane_dist >= 0.0) {
+        discard;
+    }
+
     vec3 n = normalize(v_normal);
     vec3 l = normalize(light_dir);
     float diffuse = max(dot(n, l), 0.0);
@@ -72,11 +86,23 @@ void main()
     float lighting = min(ambient + diffuse * 0.76 + back_fill, 1.0);
 
     vec3 base_rgb = v_color.rgb * tint_color.rgb * lighting;
+    float alpha = v_color.a * tint_color.a;
+
+    if (clip_mode > 0.5) {
+        // Subtle glowing seam right where a meteor slices through the player's plane
+        float seam = 1.0 - smoothstep(0.0, 0.38, v_plane_dist);
+        base_rgb = mix(base_rgb, vec3(1.0, 0.58, 0.22), seam * 0.65);
+    } else if (clip_mode < -0.5) {
+        // Cool slightly desaturated translucent look for parts closer to the camera than the player
+        base_rgb = mix(base_rgb, vec3(0.45, 0.62, 0.80), 0.25);
+        alpha *= near_alpha;
+    }
+
     float fog_factor = clamp((v_view_dist - fog_near) / max(fog_far - fog_near, 0.001), 0.0, 1.0);
     fog_factor = min(fog_factor * fog_factor, fog_max) * fog_enabled;
 
     vec3 final_rgb = mix(base_rgb, fog_color, fog_factor);
-    frag_color = vec4(final_rgb, v_color.a * tint_color.a);
+    frag_color = vec4(final_rgb, alpha);
 }
 """
 
@@ -86,6 +112,7 @@ in vec4 color;
 
 out vec4 v_color;
 out float v_view_dist;
+out float v_plane_dist;
 
 uniform WindowBlock
 {
@@ -94,19 +121,24 @@ uniform WindowBlock
 } window;
 
 uniform mat4 model;
+uniform vec3 plane_origin;
+uniform vec3 plane_normal;
 
 void main()
 {
-    vec4 view_pos = window.view * model * vec4(position, 1.0);
+    vec4 world_pos = model * vec4(position, 1.0);
+    vec4 view_pos = window.view * world_pos;
     gl_Position = window.projection * view_pos;
     v_color = color;
     v_view_dist = length(view_pos.xyz);
+    v_plane_dist = dot(world_pos.xyz - plane_origin, plane_normal);
 }
 """
 
 UNLIT_FOG_FRAGMENT_SHADER = """#version 330 core
 in vec4 v_color;
 in float v_view_dist;
+in float v_plane_dist;
 
 out vec4 frag_color;
 
@@ -116,15 +148,29 @@ uniform float fog_near;
 uniform float fog_far;
 uniform float fog_max;
 uniform float fog_enabled;
+uniform float clip_mode;
+uniform float near_alpha;
 
 void main()
 {
+    if (clip_mode > 0.5 && v_plane_dist < 0.0) {
+        discard;
+    }
+    if (clip_mode < -0.5 && v_plane_dist >= 0.0) {
+        discard;
+    }
+
     vec3 base_rgb = v_color.rgb * tint_color.rgb;
+    float alpha = v_color.a * tint_color.a;
+    if (clip_mode < -0.5) {
+        alpha *= near_alpha;
+    }
+
     float fog_factor = clamp((v_view_dist - fog_near) / max(fog_far - fog_near, 0.001), 0.0, 1.0);
     fog_factor = min(fog_factor * fog_factor, fog_max) * fog_enabled;
 
     vec3 final_rgb = mix(base_rgb, fog_color, fog_factor);
-    frag_color = vec4(final_rgb, v_color.a * tint_color.a);
+    frag_color = vec4(final_rgb, alpha);
 }
 """
 

@@ -1,25 +1,28 @@
 # dswarm
 
-Pyglet-based 3D game project managed with [Hatch](https://hatch.pypa.io/).
+Pyglet-based 3D rail shooter project managed with [Hatch](https://hatch.pypa.io/).
+
+See [docs/specification.md](docs/specification.md) for the game design and architecture specification.
 
 ## Requirements & Libraries
 
 - **Python**: `>=3.10` (managed by Hatch)
-- **pyglet** (`>=2.1.0`): OpenGL 3.3+ 3D rendering, windowing, audio, and built-in controller/joystick input (`pyglet.input.ControllerManager` / `pyglet.input.get_joysticks`)
+- **pyglet** (`>=2.1.0`): OpenGL 3.3 Core 3D rendering, windowing, audio, and built-in controller/joystick input (`pyglet.input.ControllerManager` / `pyglet.input.get_joysticks`)
 - **numpy** (`>=2.0.0`): 3D math, vertex/instance buffers, physics, and simulation
 - **pillow** (`>=10.0.0`): Texture and image loading
 
-## Usage (Hatch)
+## Prototype Demos (Hatch)
 
-Start the 3D starter app:
+Launch any of the current stage prototypes:
 
 ```console
-hatch run start
+hatch run space-demo      # Stage 1: Deep Space (fixed wide ring formation & enemy beacons)
+hatch run asteroid-demo   # Stage 2: Asteroid Belt (crossing meteors, edge warnings, plane-split translucency)
+hatch run planet-demo     # Stage 5: Planet Descent (V-chevron formation & crater/tower approach)
+hatch run start           # Default launch (same as `hatch run dswarm`)
 ```
 
-(Or directly via the entry point: `hatch run dswarm`)
-
-Check detected game controllers and joysticks:
+Inspect connected controllers and joysticks:
 
 ```console
 hatch run joystick-check
@@ -34,13 +37,15 @@ hatch check fmt
 hatch run types:check
 ```
 
-## Controls (Starter Scene)
+## Controls
 
-- **Move**: Left Stick / `W` `A` `S` `D`
-- **Ascend / Descend**: Right & Left Triggers / `E` & `Q` (or `Space` & `Left Ctrl`)
-- **Camera**: Right Stick / Arrow keys
-- **Boost**: Shoulder buttons / `Shift`
-- **Quit**: `Esc`
+- **Move (Screen Plane)**: Left Stick / `W` `A` `S` `D`
+- **Diagonal Aim**: Right Stick / Arrow keys
+- **Fire**: `A` / Right Trigger / `Space` / `Z` / `Enter`
+- **Boost / Brake**: `RB` / `LB` (or Left Trigger) / `Shift` / `Ctrl`
+- **Switch Demo Stage**: `Tab` (`space` → `asteroid` → `planet`)
+- **Visual Toggles**: `1` (Distance Fog) / `2` (Drop Shadow) / `3` (Edge Highlights) / `I` (Invert Y)
+- **Reset / Quit**: `R` / `Esc`
 
 ## Linux Joystick Note
 
