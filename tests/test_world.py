@@ -139,6 +139,57 @@ def test_homing_missile_salvo_locks_and_destroys_target() -> None:
     assert world.player.beacons_destroyed == 1
 
 
+def test_enemy_formations_multi_lock_and_salvo_wipeout() -> None:
+    world = GameWorld(stage="space")
+    # Every space wave is a cohesive multi-ship formation (3 to 6 ships sharing formation_id, trigger_s, phase)
+    formations: dict[int, list[int]] = {}
+    for enemy in world.enemies:
+        assert enemy.formation_id > 0
+        formations.setdefault(enemy.formation_id, []).append(enemy.enemy_id)
+    assert len(formations) >= 6
+    assert all(len(members) >= 3 for members in formations.values())
+
+    # Pick the first formation (5-ship v_wedge) and advance until it swoops into the combat corridor
+    first_fid = 1
+    squad = [e for e in world.enemies if e.formation_id == first_fid]
+    assert len(squad) >= 4
+    assert len({e.trigger_s for e in squad}) == 1
+    assert len({e.phase for e in squad}) == 1
+
+    # Position player just past trigger and step until squad enters lock-on range in front of player
+    world.player.s = squad[0].trigger_s + 1.0
+    for _ in range(28):
+        world.update(0.05, InputState())
+    assert all(e.active and e.alive for e in squad)
+
+    # Center player aim directly toward the formation centroid and update lock-on prism
+    centroid = Vec3(
+        sum(e.position.x for e in squad) / len(squad),
+        sum(e.position.y for e in squad) / len(squad),
+        sum(e.position.z for e in squad) / len(squad),
+    )
+    aim_dir = (centroid - world.player.world_pos).normalize()
+    world.player.aim_dir = aim_dir
+    world.player.lock_right, world.player.lock_up, world.player.lock_forward = compute_lockon_frame(
+        aim_dir, world.player.up, bank_angle=0.0
+    )
+    world._update_lockon_targets()  # noqa: SLF001
+
+    locked_ids = {t.target_id for t in world.locked_targets if t.target_kind == "enemy"}
+    squad_ids = {e.enemy_id for e in squad}
+    # All (or nearly all) members of the tight formation fit inside the prism at once
+    assert len(locked_ids & squad_ids) == len(squad)
+
+    # Single missile salvo wipes out every locked enemy in the formation cleanly
+    world._fire_missile_salvo()  # noqa: SLF001
+    assert len(world.missiles) >= len(squad)
+    for _ in range(45):
+        world._update_missiles(0.04)  # noqa: SLF001
+        if all(not e.alive for e in squad):
+            break
+    assert all(not e.alive for e in squad)
+
+
 def test_world_offscreen_enemies_activate_and_swoop_inward() -> None:
     world = GameWorld()
     flankers = [e for e in world.enemies if e.kind == "flank"]

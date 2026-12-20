@@ -253,6 +253,129 @@ class Enemy:
     entry_t: float = 0.0
     fire_timer: float = 0.9
     phase: float = 0.0
+    formation_id: int = 0
+
+
+ENEMY_FORMATIONS: dict[str, tuple[tuple[float, float, float], ...]] = {
+    # Tight (ds, du, dv) offsets sized to fit inside the tilted lock-on prism for multi-lock salvos
+    "tri_wing": (
+        (0.0, 0.0, 1.1),
+        (3.0, -2.5, -0.9),
+        (3.0, 2.5, -0.9),
+    ),
+    "v_wedge": (
+        (0.0, 0.0, -0.6),
+        (2.8, -2.0, 0.3),
+        (2.8, 2.0, 0.3),
+        (5.6, -3.8, 1.2),
+        (5.6, 3.8, 1.2),
+    ),
+    "diamond": (
+        (0.0, 0.0, 1.7),
+        (2.8, -2.9, 0.0),
+        (2.8, 2.9, 0.0),
+        (5.6, 0.0, -1.7),
+    ),
+    "echelon_right": (
+        (0.0, -3.3, -1.6),
+        (2.4, -1.1, -0.53),
+        (4.8, 1.1, 0.53),
+        (7.2, 3.3, 1.6),
+    ),
+    "echelon_left": (
+        (0.0, -3.3, 1.6),
+        (2.4, -1.1, 0.53),
+        (4.8, 1.1, -0.53),
+        (7.2, 3.3, -1.6),
+    ),
+    "line_abreast": (
+        (0.0, -3.75, 0.0),
+        (0.0, -1.25, 0.0),
+        (0.0, 1.25, 0.0),
+        (0.0, 3.75, 0.0),
+    ),
+    "wall_box": (
+        (0.0, -3.2, 1.4),
+        (0.0, 0.0, 1.4),
+        (0.0, 3.2, 1.4),
+        (3.0, -3.2, -1.4),
+        (3.0, 0.0, -1.4),
+        (3.0, 3.2, -1.4),
+    ),
+}
+
+
+def _point_to_segment_distance(point: Vec3, seg_a: Vec3, seg_b: Vec3) -> float:
+    """Return shortest Euclidean distance from point to segment [seg_a, seg_b]."""
+    ab = seg_b - seg_a
+    ab_len_sq = ab.dot(ab)
+    if ab_len_sq <= 1e-8:  # noqa: PLR2004
+        return (point - seg_a).length()
+    t = max(0.0, min(1.0, (point - seg_a).dot(ab) / ab_len_sq))
+    closest = seg_a + ab * t
+    return (point - closest).length()
+
+
+def _append_enemy_formation(
+    enemies: list[Enemy],
+    rail: RailPath,
+    *,
+    formation_id: int,
+    pattern: str,
+    kind: str,
+    trig_frac: float,
+    ahead: float,
+    su_m: float,
+    sv_m: float,
+    tu_r: float,
+    tv_r: float,
+    close_spd: float,
+    base_fire_delay: float,
+    fire_stagger: float,
+    hp: int = 2,
+) -> None:
+    """Append a cohesive multi-ship enemy squadron sharing trigger_s, phase, and close_speed."""
+    total = rail.total_length
+    trigger_s = trig_frac * total
+    leader_base_s = min(total - 24.0, trigger_s + ahead)
+    leader_frame = rail.sample(leader_base_s)
+    leader_spawn_u = su_m * leader_frame.u_half
+    leader_spawn_v = sv_m * leader_frame.v_half
+    leader_target_u = tu_r * leader_frame.u_half
+    leader_target_v = tv_r * leader_frame.v_half
+    shared_phase = formation_id * 1.15
+
+    offsets = ENEMY_FORMATIONS[pattern]
+    for member_idx, (ds, du, dv) in enumerate(offsets):
+        enemy_id = len(enemies) + 1
+        member_s = min(total - 14.0, leader_base_s + ds)
+        frame = rail.sample(member_s)
+        spawn_u = leader_spawn_u + du
+        spawn_v = leader_spawn_v + dv
+        target_u = leader_target_u + du
+        target_v = leader_target_v + dv
+        enemies.append(
+            Enemy(
+                enemy_id=enemy_id,
+                kind=kind,
+                trigger_s=trigger_s,
+                base_s=member_s,
+                s=member_s,
+                u=spawn_u,
+                v=spawn_v,
+                spawn_u=spawn_u,
+                spawn_v=spawn_v,
+                target_u=target_u,
+                target_v=target_v,
+                close_speed=close_spd,
+                position=frame.to_world(spawn_u, spawn_v),
+                facing=frame.forward * -1.0,
+                hp=hp,
+                fire_timer=base_fire_delay + member_idx * fire_stagger,
+                phase=shared_phase,
+                formation_id=formation_id,
+            )
+        )
 
 
 @dataclass(slots=True)
@@ -440,46 +563,35 @@ def _build_asteroid_meteors(rail: RailPath) -> list[CrossingMeteor]:
 
 
 def _build_asteroid_enemies(rail: RailPath) -> list[Enemy]:
-    """Build occasional enemy interceptors weaving through the asteroid belt (less aggressive focus)."""
-    total = rail.total_length
-    wave_specs: list[tuple[str, float, float, float, float, float, float, float]] = [
-        ("flank", 0.15, 66.0, -3.1, 0.35, -0.45, 0.28, 7.5),
-        ("flank", 0.26, 68.0, 3.1, -0.25, 0.45, -0.22, 8.0),
-        ("swoop", 0.38, 70.0, 0.4, 2.9, 0.35, 0.30, 8.0),
-        ("flank", 0.52, 68.0, -3.2, -0.20, -0.40, -0.18, 8.5),
-        ("swoop", 0.65, 70.0, -0.4, -2.8, -0.30, -0.22, 8.5),
-        ("flank", 0.77, 68.0, 3.2, 0.30, 0.42, 0.22, 8.5),
-        ("swoop", 0.87, 70.0, 0.0, 2.9, 0.15, 0.26, 9.0),
+    """Build compact enemy formations weaving through the asteroid belt (relaxed scatter fire)."""
+    # (pattern, kind, trig_frac, ahead, su_m, sv_m, tu_r, tv_r, close_spd)
+    formation_specs: list[tuple[str, str, float, float, float, float, float, float, float]] = [
+        ("tri_wing", "flank", 0.14, 66.0, -3.1, 0.30, -0.25, 0.22, 7.5),
+        ("echelon_right", "flank", 0.27, 68.0, 3.1, -0.20, 0.22, -0.14, 8.0),
+        ("tri_wing", "swoop", 0.40, 70.0, 0.35, 2.9, 0.18, 0.22, 8.0),
+        ("echelon_left", "flank", 0.54, 68.0, -3.2, -0.15, -0.20, -0.12, 8.5),
+        ("diamond", "swoop", 0.68, 70.0, -0.35, -2.8, -0.15, -0.14, 8.5),
+        ("tri_wing", "flank", 0.82, 68.0, 3.2, 0.25, 0.20, 0.18, 8.5),
     ]
     enemies: list[Enemy] = []
-    for idx, (kind, trig_frac, ahead, su_m, sv_m, tu_r, tv_r, close_spd) in enumerate(wave_specs, start=1):
-        trigger_s = trig_frac * total
-        base_s = min(total - 20.0, trigger_s + ahead)
-        frame = rail.sample(base_s)
-        spawn_u = su_m * frame.u_half
-        spawn_v = sv_m * frame.v_half
-        target_u = tu_r * frame.u_half
-        target_v = tv_r * frame.v_half
-        enemies.append(
-            Enemy(
-                enemy_id=idx,
-                kind=kind,
-                trigger_s=trigger_s,
-                base_s=base_s,
-                s=base_s,
-                u=spawn_u,
-                v=spawn_v,
-                spawn_u=spawn_u,
-                spawn_v=spawn_v,
-                target_u=target_u,
-                target_v=target_v,
-                close_speed=close_spd,
-                position=frame.to_world(spawn_u, spawn_v),
-                facing=frame.forward * -1.0,
-                hp=2,
-                fire_timer=1.8 + (idx % 3) * 0.45,
-                phase=idx * 0.9,
-            )
+    for fid, (pattern, kind, trig_frac, ahead, su_m, sv_m, tu_r, tv_r, close_spd) in enumerate(
+        formation_specs, start=1
+    ):
+        _append_enemy_formation(
+            enemies,
+            rail,
+            formation_id=fid,
+            pattern=pattern,
+            kind=kind,
+            trig_frac=trig_frac,
+            ahead=ahead,
+            su_m=su_m,
+            sv_m=sv_m,
+            tu_r=tu_r,
+            tv_r=tv_r,
+            close_spd=close_spd,
+            base_fire_delay=1.9,
+            fire_stagger=0.65,
         )
     return enemies
 
@@ -516,75 +628,47 @@ def _build_space_beacons(rail: RailPath) -> list[Beacon]:
 
 
 def _build_space_enemies(rail: RailPath) -> list[Enemy]:
-    """Build multi-ship off-screen enemy waves defending the deep-space corridor."""
-    total = rail.total_length
-    wave_specs: list[tuple[str, float, float, float, float, float, float, float]] = [
-        # Wave 1: Left & right pincer pair
-        ("flank", 0.11, 60.0, -3.0, 0.35, -0.40, 0.22, 8.0),
-        ("flank", 0.12, 66.0, -3.2, -0.10, -0.18, -0.05, 8.0),
-        ("flank", 0.14, 64.0, 3.0, 0.20, 0.36, 0.15, 8.0),
-        # Wave 2: Beacon 1 escort (top dive + right flank)
-        ("swoop", 0.18, 66.0, -0.5, 2.9, -0.30, 0.30, 8.5),
-        ("swoop", 0.19, 72.0, 0.4, 3.0, 0.15, 0.22, 8.5),
-        ("flank", 0.21, 66.0, 3.1, -0.35, 0.35, -0.20, 8.5),
-        # Wave 3: 3-ship cross sweep from bottom & sides
-        ("swoop", 0.26, 68.0, -0.6, -2.8, -0.35, -0.18, 9.0),
-        ("swoop", 0.27, 72.0, 0.6, -2.8, 0.30, -0.12, 9.0),
-        ("flank", 0.29, 64.0, -3.2, 0.40, -0.10, 0.28, 9.0),
-        # Wave 4: Beacon 2 heavy defense (4-ship pincer)
-        ("flank", 0.33, 62.0, 3.1, 0.45, 0.42, 0.24, 9.0),
-        ("flank", 0.34, 68.0, 3.3, -0.25, 0.18, -0.18, 9.0),
-        ("flank", 0.36, 64.0, -3.1, 0.20, -0.36, 0.12, 9.0),
-        ("swoop", 0.38, 70.0, 0.0, 2.9, 0.00, 0.32, 9.5),
-        # Wave 5: Mid-sector high-speed interceptors
-        ("flank", 0.44, 64.0, -3.2, -0.30, -0.32, -0.22, 9.5),
-        ("flank", 0.45, 70.0, 3.2, 0.30, 0.32, 0.22, 9.5),
-        ("swoop", 0.48, 68.0, -0.5, -2.8, -0.22, -0.10, 9.5),
-        ("swoop", 0.50, 72.0, 0.5, 2.9, 0.24, 0.18, 9.5),
-        # Wave 6: Beacon 4 defense squadron
-        ("flank", 0.56, 62.0, 3.2, 0.10, 0.38, 0.05, 9.5),
-        ("flank", 0.57, 68.0, 3.3, -0.40, 0.16, -0.26, 9.5),
-        ("flank", 0.59, 66.0, -3.2, 0.35, -0.30, 0.24, 9.5),
-        ("swoop", 0.62, 70.0, -0.3, 2.9, -0.12, 0.26, 10.0),
-        # Wave 7: Late-sector crossfire
-        ("flank", 0.68, 64.0, -3.1, -0.20, -0.38, -0.15, 10.0),
-        ("flank", 0.69, 68.0, 3.1, 0.25, 0.36, 0.18, 10.0),
-        ("swoop", 0.72, 68.0, 0.4, -2.8, 0.20, -0.20, 10.0),
-        ("flank", 0.75, 64.0, -3.2, 0.40, -0.20, 0.25, 10.0),
-        # Wave 8: Final beacon swarm
-        ("flank", 0.80, 62.0, 3.2, 0.35, 0.34, 0.22, 10.0),
-        ("flank", 0.82, 66.0, -3.2, -0.25, -0.32, -0.18, 10.0),
-        ("swoop", 0.85, 68.0, 0.0, 2.9, 0.05, 0.20, 10.0),
+    """Build cohesive multi-ship enemy formations sized for multi-target missile lock-ons."""
+    # (pattern, kind, trig_frac, ahead, su_m, sv_m, tu_r, tv_r, close_spd)
+    formation_specs: list[tuple[str, str, float, float, float, float, float, float, float]] = [
+        # Wave 1: 5-ship V-wedge sweeping in from the left
+        ("v_wedge", "flank", 0.11, 64.0, -3.1, 0.25, -0.18, 0.10, 7.5),
+        # Wave 2: 4-ship right-tilted echelon diving from top-right (great for banked lock-on!)
+        ("echelon_right", "flank", 0.20, 66.0, 3.1, 0.35, 0.20, 0.14, 8.0),
+        # Wave 3: 4-ship diamond surging up from below
+        ("diamond", "swoop", 0.29, 68.0, -0.35, -2.8, -0.14, -0.10, 8.5),
+        # Wave 4: 4-ship left-tilted echelon flanking from left
+        ("echelon_left", "flank", 0.38, 66.0, -3.2, 0.20, -0.16, 0.12, 8.5),
+        # Wave 5: 6-ship 2x3 box squadron (full 6/6 multi-lock!)
+        ("wall_box", "swoop", 0.48, 70.0, 0.25, 2.9, 0.08, 0.08, 8.5),
+        # Wave 6: 4-ship horizontal line sweeping in from right
+        ("line_abreast", "flank", 0.58, 66.0, 3.2, -0.15, 0.14, -0.08, 9.0),
+        # Wave 7: 5-ship V-wedge diving from top
+        ("v_wedge", "swoop", 0.68, 68.0, -0.20, 2.9, -0.10, 0.12, 9.0),
+        # Wave 8: 4-ship right echelon sweeping from bottom-left
+        ("echelon_right", "flank", 0.77, 66.0, -3.2, -0.25, -0.12, -0.06, 9.0),
+        # Wave 9: Final 6-ship box squadron guarding the sector exit
+        ("wall_box", "flank", 0.85, 68.0, 3.2, 0.15, 0.06, 0.06, 9.0),
     ]
     enemies: list[Enemy] = []
-    for idx, (kind, trig_frac, ahead, su_m, sv_m, tu_r, tv_r, close_spd) in enumerate(wave_specs, start=1):
-        trigger_s = trig_frac * total
-        base_s = min(total - 20.0, trigger_s + ahead)
-        frame = rail.sample(base_s)
-        spawn_u = su_m * frame.u_half
-        spawn_v = sv_m * frame.v_half
-        target_u = tu_r * frame.u_half
-        target_v = tv_r * frame.v_half
-        enemies.append(
-            Enemy(
-                enemy_id=idx,
-                kind=kind,
-                trigger_s=trigger_s,
-                base_s=base_s,
-                s=base_s,
-                u=spawn_u,
-                v=spawn_v,
-                spawn_u=spawn_u,
-                spawn_v=spawn_v,
-                target_u=target_u,
-                target_v=target_v,
-                close_speed=close_spd,
-                position=frame.to_world(spawn_u, spawn_v),
-                facing=frame.forward * -1.0,
-                hp=2,
-                fire_timer=1.05 + (idx % 4) * 0.30,
-                phase=idx * 0.9,
-            )
+    for fid, (pattern, kind, trig_frac, ahead, su_m, sv_m, tu_r, tv_r, close_spd) in enumerate(
+        formation_specs, start=1
+    ):
+        _append_enemy_formation(
+            enemies,
+            rail,
+            formation_id=fid,
+            pattern=pattern,
+            kind=kind,
+            trig_frac=trig_frac,
+            ahead=ahead,
+            su_m=su_m,
+            sv_m=sv_m,
+            tu_r=tu_r,
+            tv_r=tv_r,
+            close_spd=close_spd,
+            base_fire_delay=1.25,
+            fire_stagger=0.48,
         )
     return enemies
 
@@ -592,54 +676,38 @@ def _build_space_enemies(rail: RailPath) -> list[Enemy]:
 def _build_planet_enemies(rail: RailPath, obstacles: list[Obstacle]) -> list[Enemy]:
     total = rail.total_length
     enemies: list[Enemy] = []
-    next_id = 1
 
-    wave_specs: list[tuple[str, float, float, float, float, float, float, float]] = [
-        ("flank", 0.14, 62.0, -3.2, 0.4, -0.35, 0.15, 7.5),
-        ("flank", 0.16, 68.0, 3.2, -0.2, 0.35, -0.10, 7.5),
-        ("swoop", 0.22, 66.0, -0.4, 3.0, -0.20, 0.25, 8.5),
-        ("swoop", 0.26, 70.0, 0.6, -2.9, 0.30, -0.15, 8.5),
-        ("flank", 0.32, 66.0, -3.3, -0.3, -0.15, 0.05, 9.0),
-        ("flank", 0.34, 72.0, 3.3, 0.4, 0.25, 0.20, 9.0),
-        ("choke", 0.44, 60.0, 3.0, 0.1, 0.20, 0.10, 6.5),
-        ("choke", 0.51, 60.0, -3.0, 0.2, -0.20, 0.18, 6.5),
-        ("choke", 0.58, 62.0, 3.0, -0.2, 0.05, -0.12, 6.5),
-        ("flank", 0.67, 65.0, -3.2, 0.5, -0.30, 0.18, 8.5),
-        ("swoop", 0.71, 66.0, 0.5, -2.8, 0.28, -0.10, 9.0),
-        ("flank", 0.76, 65.0, 3.2, 0.3, 0.20, 0.15, 9.0),
-        ("choke", 0.82, 58.0, -2.9, -0.1, -0.15, 0.05, 7.0),
-        ("choke", 0.85, 58.0, 2.9, 0.1, 0.18, -0.10, 7.0),
+    # (pattern, kind, trig_frac, ahead, su_m, sv_m, tu_r, tv_r, close_spd)
+    formation_specs: list[tuple[str, str, float, float, float, float, float, float, float]] = [
+        ("v_wedge", "flank", 0.14, 64.0, -3.2, 0.30, -0.18, 0.10, 7.5),
+        ("echelon_right", "flank", 0.23, 66.0, 3.2, 0.15, 0.20, 0.12, 8.0),
+        ("diamond", "swoop", 0.33, 68.0, -0.35, 2.9, -0.12, 0.14, 8.0),
+        ("tri_wing", "choke", 0.45, 62.0, 3.0, 0.12, 0.12, 0.08, 6.5),
+        ("echelon_left", "choke", 0.55, 62.0, -3.0, 0.18, -0.10, 0.10, 6.5),
+        ("line_abreast", "flank", 0.67, 66.0, -3.2, 0.35, -0.14, 0.12, 8.5),
+        ("tri_wing", "swoop", 0.76, 66.0, 0.40, -2.8, 0.15, -0.06, 8.5),
+        ("v_wedge", "choke", 0.84, 62.0, 3.0, 0.10, 0.06, 0.04, 7.0),
     ]
-    for kind, trig_frac, ahead, su_m, sv_m, tu_r, tv_r, close_spd in wave_specs:
-        trigger_s = trig_frac * total
-        base_s = min(total - 20.0, trigger_s + ahead)
-        frame = rail.sample(base_s)
-        spawn_u = su_m * frame.u_half
-        spawn_v = sv_m * frame.v_half
-        target_u = tu_r * frame.u_half
-        target_v = tv_r * frame.v_half
-        enemies.append(
-            Enemy(
-                enemy_id=next_id,
-                kind=kind,
-                trigger_s=trigger_s,
-                base_s=base_s,
-                s=base_s,
-                u=spawn_u,
-                v=spawn_v,
-                spawn_u=spawn_u,
-                spawn_v=spawn_v,
-                target_u=target_u,
-                target_v=target_v,
-                close_speed=close_spd,
-                position=frame.to_world(spawn_u, spawn_v),
-                facing=frame.forward * -1.0,
-                hp=3 if kind == "choke" else 2,
-                fire_timer=0.85,
-                phase=next_id * 0.9,
-            )
+    for fid, (pattern, kind, trig_frac, ahead, su_m, sv_m, tu_r, tv_r, close_spd) in enumerate(
+        formation_specs, start=1
+    ):
+        _append_enemy_formation(
+            enemies,
+            rail,
+            formation_id=fid,
+            pattern=pattern,
+            kind=kind,
+            trig_frac=trig_frac,
+            ahead=ahead,
+            su_m=su_m,
+            sv_m=sv_m,
+            tu_r=tu_r,
+            tv_r=tv_r,
+            close_spd=close_spd,
+            base_fire_delay=1.15,
+            fire_stagger=0.52,
+            hp=3 if kind == "choke" else 2,
         )
-        next_id += 1
 
     ambush_obs_indices = [0, 2, 4, 6, 8]
     for obs_idx in ambush_obs_indices:
@@ -651,9 +719,10 @@ def _build_planet_enemies(rail: RailPath, obstacles: list[Obstacle]) -> list[Ene
         pop_dir = -1.0 if obs.u >= 0.0 else 1.0
         target_u = max(-frame.u_half * 0.65, min(frame.u_half * 0.65, obs.u + pop_dir * 4.5))
         target_v = max(-frame.v_half * 0.60, min(frame.v_half * 0.60, obs.v + 0.5))
+        enemy_id = len(enemies) + 1
         enemies.append(
             Enemy(
-                enemy_id=next_id,
+                enemy_id=enemy_id,
                 kind="ambush",
                 trigger_s=max(0.0, ambush_s - 82.0),
                 base_s=ambush_s,
@@ -669,10 +738,10 @@ def _build_planet_enemies(rail: RailPath, obstacles: list[Obstacle]) -> list[Ene
                 facing=frame.forward * -1.0,
                 hp=2,
                 fire_timer=0.65,
-                phase=next_id * 0.8,
+                phase=enemy_id * 0.8,
+                formation_id=0,
             )
         )
-        next_id += 1
 
     return enemies
 
@@ -1212,10 +1281,11 @@ class GameWorld:
         p = self.player
         count = len(self.locked_targets)
         for idx, locked in enumerate(self.locked_targets):
-            spread = (idx - (count - 1) * 0.5) * 0.45
+            spread = (idx - (count - 1) * 0.5) * 0.42
             side_sign = 1.0 if idx % 2 == 0 else -1.0
+            up_kick = 0.28 if idx % 2 == 0 else 0.08
             spawn_pos = p.world_pos + p.lock_right * (side_sign * 1.1) + p.lock_forward * 1.2
-            launch_dir = (p.lock_forward + p.lock_right * (spread * 0.65) + p.lock_up * (0.28 + 0.08 * idx)).normalize()
+            launch_dir = (p.lock_forward + p.lock_right * (spread * 0.60) + p.lock_up * up_kick).normalize()
             self.missiles.append(
                 Missile(
                     position=spawn_pos,
@@ -1253,7 +1323,7 @@ class GameWorld:
                 if dist > 1e-3:  # noqa: PLR2004
                     desired = to_target * (1.0 / dist)
                     cur_dir = missile.velocity.normalize()
-                    blended = (cur_dir + (desired - cur_dir) * min(1.0, dt * 8.5)).normalize()
+                    blended = (cur_dir + (desired - cur_dir) * min(1.0, dt * 9.5)).normalize()
                     missile.velocity = blended * MISSILE_SPEED
 
             missile.position = missile.position + missile.velocity * dt
@@ -1269,16 +1339,37 @@ class GameWorld:
         self.missiles = remaining
 
     def _try_missile_hit(self, missile: Missile) -> bool:
+        # Prioritize the missile's locked target so tight formations don't cause early cross-detonation
+        if missile.target_kind == "enemy":
+            for enemy in self.enemies:
+                if enemy.enemy_id == missile.target_id and enemy.alive and enemy.active:
+                    hit_dist = _point_to_segment_distance(enemy.position, missile.prev_position, missile.position)
+                    if hit_dist <= enemy.radius + missile.radius + 0.65:
+                        self._apply_damage_to_enemy(enemy, damage=MISSILE_DAMAGE, from_wingman=False)
+                        return True
+                    return False
+        else:
+            for beacon in self.beacons:
+                if beacon.beacon_id == missile.target_id and beacon.alive:
+                    hit_dist = _point_to_segment_distance(beacon.position, missile.prev_position, missile.position)
+                    if hit_dist <= beacon.radius + missile.radius + 0.65:
+                        self._apply_damage_to_beacon(beacon, damage=MISSILE_DAMAGE, from_wingman=False)
+                        return True
+                    return False
+
+        # Fallback if the original locked target was already destroyed mid-flight
         for enemy in self.enemies:
             if not enemy.alive or not enemy.active:
                 continue
-            if (missile.position - enemy.position).length() <= enemy.radius + missile.radius + 0.6:
+            hit_dist = _point_to_segment_distance(enemy.position, missile.prev_position, missile.position)
+            if hit_dist <= enemy.radius + missile.radius + 0.60:
                 self._apply_damage_to_enemy(enemy, damage=MISSILE_DAMAGE, from_wingman=False)
                 return True
         for beacon in self.beacons:
             if not beacon.alive:
                 continue
-            if (missile.position - beacon.position).length() <= beacon.radius + missile.radius + 0.6:
+            hit_dist = _point_to_segment_distance(beacon.position, missile.prev_position, missile.position)
+            if hit_dist <= beacon.radius + missile.radius + 0.60:
                 self._apply_damage_to_beacon(beacon, damage=MISSILE_DAMAGE, from_wingman=False)
                 return True
         return False
@@ -1469,8 +1560,10 @@ class GameWorld:
                 continue
 
             frame = self.rail.sample(enemy.s)
-            weave_u = math.sin(self.elapsed * 2.1 + enemy.phase) * 1.6 * ease
-            weave_v = math.cos(self.elapsed * 1.6 + enemy.phase) * 0.9 * ease
+            weave_amp_u = 1.15 if enemy.formation_id > 0 else 1.6
+            weave_amp_v = 0.65 if enemy.formation_id > 0 else 0.9
+            weave_u = math.sin(self.elapsed * 1.85 + enemy.phase) * weave_amp_u * ease
+            weave_v = math.cos(self.elapsed * 1.45 + enemy.phase) * weave_amp_v * ease
             enemy.u = enemy.spawn_u + (enemy.target_u - enemy.spawn_u) * ease + weave_u
             enemy.v = enemy.spawn_v + (enemy.target_v - enemy.spawn_v) * ease + weave_v
             enemy.position = frame.to_world(enemy.u, enemy.v)
@@ -1486,7 +1579,9 @@ class GameWorld:
                 if enemy.fire_timer <= 0.0:
                     self._spawn_enemy_shot(enemy)
                     if self.stage == "asteroid":
-                        enemy.fire_timer = 2.15
+                        enemy.fire_timer = 2.65
+                    elif enemy.formation_id > 0:
+                        enemy.fire_timer = 1.95 if enemy.kind == "choke" else 2.25
                     else:
                         enemy.fire_timer = 1.15 if enemy.kind == "choke" else 1.55
 
