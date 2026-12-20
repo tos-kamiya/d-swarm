@@ -111,6 +111,45 @@ def ray_sphere_intersect(origin: Vec3, direction: Vec3, center: Vec3, radius: fl
     return RayHit(point=hit_point, normal=unit_n, distance=t, is_obstacle=True)
 
 
+def ray_cylinder_intersect(
+    origin: Vec3,
+    direction: Vec3,
+    axis_origin: Vec3,
+    axis_dir: Vec3,
+    radius: float,
+    length: float,
+) -> RayHit | None:
+    """Intersect a ray with the outer wall of a finite cylinder along axis_dir in [0, length]."""
+    oc = origin - axis_origin
+    d_dot_a = direction.dot(axis_dir)
+    oc_dot_a = oc.dot(axis_dir)
+    d_perp = direction - axis_dir * d_dot_a
+    oc_perp = oc - axis_dir * oc_dot_a
+
+    a = d_perp.dot(d_perp)
+    if a < EPSILON:
+        return None
+    b = oc_perp.dot(d_perp)
+    c = oc_perp.dot(oc_perp) - radius * radius
+    disc = b * b - a * c
+    if disc < 0.0:
+        return None
+
+    t = (-b - math.sqrt(disc)) / a
+    if t <= EPSILON:
+        return None
+
+    hit_point = origin + direction * t
+    axial = (hit_point - axis_origin).dot(axis_dir)
+    if axial < 0.0 or axial > length:
+        return None
+
+    radial = (hit_point - axis_origin) - axis_dir * axial
+    r_len = radial.length()
+    unit_n = radial * (1.0 / r_len) if r_len > EPSILON else direction * -1.0
+    return RayHit(point=hit_point, normal=unit_n, distance=t, is_obstacle=True)
+
+
 def ray_aabb_intersect(
     origin: Vec3,
     direction: Vec3,

@@ -24,6 +24,8 @@ from dswarm.graphics import (
     build_shot_mesh,
     build_spacedust_mesh,
     build_starfield_mesh,
+    build_station_cylinder_mesh,
+    build_turret_mesh,
 )
 
 
@@ -41,6 +43,8 @@ def test_low_poly_meshes_have_unit_normals_and_edges() -> None:
         build_pillar_mesh(),
         build_enemy_mesh(),
         build_shot_mesh(),
+        build_station_cylinder_mesh(segments=12, bays=6),
+        build_turret_mesh(),
     ):
         assert mesh.vertex_count > 0
         assert mesh.vertex_count % 3 == 0

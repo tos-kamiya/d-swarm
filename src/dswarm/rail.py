@@ -252,6 +252,38 @@ def build_asteroid_rail() -> RailPath:
     return RailPath(nodes, closed=False, samples_per_segment=18)
 
 
+def build_station_rail() -> RailPath:
+    """Create a straight orbital run parallel to the 3 disjoint rotating station cylinders."""
+    # Straight rail along (0, -0.22, -0.975) spanning ~960m for 3 non-overlapping cylinder modules
+    step_y = -17.6
+    step_z = -78.0
+    sections = (
+        "LOWER DRUM",
+        "LOWER DRUM",
+        "LOWER DRUM",
+        "TRANSIT GAP A",
+        "TRANSIT GAP A",
+        "UPPER-LEFT DRUM",
+        "UPPER-LEFT DRUM",
+        "TRANSIT GAP B",
+        "TRANSIT GAP B",
+        "UPPER-RIGHT DRUM",
+        "UPPER-RIGHT DRUM",
+        "EXIT CORRIDOR",
+        "EXIT CORRIDOR",
+    )
+    nodes = [
+        RailNode(
+            Vec3(0.0, 24.0 + i * step_y, 40.0 + i * step_z),
+            u_half=13.5,
+            v_half=8.5,
+            section_name=section,
+        )
+        for i, section in enumerate(sections)
+    ]
+    return RailPath(nodes, closed=False, samples_per_segment=12)
+
+
 def build_space_rail() -> RailPath:
     """Create a sweeping open deep-space course with gentle 3D curves and altitude shifts."""
     nodes = [

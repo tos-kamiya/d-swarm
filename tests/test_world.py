@@ -18,8 +18,11 @@ from dswarm.world import (
     PLAYER_MAX_PLANAR_OFFSET,
     SPACE_RING_RADIUS,
     SPACE_WINGMAN_COUNT,
+    STATION_RADIUS,
+    STATION_TURRET_HEIGHT,
     WINGMAN_MAX_PLANAR_OFFSET,
     GameWorld,
+    Missile,
     Projectile,
     compute_lockon_frame,
     compute_outward_ship_frame,
@@ -130,8 +133,8 @@ def test_homing_missile_salvo_locks_and_destroys_target() -> None:
     world._fire_missile_salvo()  # noqa: SLF001
     assert len(world.missiles) >= 1
 
-    # Advance missiles until impact
-    for _ in range(30):
+    # Advance missiles until impact (1/3 missile speed takes longer to travel)
+    for _ in range(70):
         world._update_missiles(0.05)  # noqa: SLF001
         if not beacon.alive:
             break
@@ -183,11 +186,48 @@ def test_enemy_formations_multi_lock_and_salvo_wipeout() -> None:
     # Single missile salvo wipes out every locked enemy in the formation cleanly
     world._fire_missile_salvo()  # noqa: SLF001
     assert len(world.missiles) >= len(squad)
-    for _ in range(45):
+    for _ in range(110):
         world._update_missiles(0.04)  # noqa: SLF001
         if all(not e.alive for e in squad):
             break
     assert all(not e.alive for e in squad)
+
+
+def test_missile_disappears_when_target_lost_or_overshot() -> None:
+    world = GameWorld(stage="space")
+    beacon = world.beacons[0]
+    beacon.alive = True
+    beacon.position = world.player.world_pos + world.player.forward * 40.0
+
+    # Case 1: Locked target is destroyed mid-flight -> missile disappears immediately
+    world.missiles.append(
+        Missile(
+            position=world.player.world_pos + world.player.forward * 10.0,
+            prev_position=world.player.world_pos + world.player.forward * 9.0,
+            velocity=world.player.forward * 27.0,
+            target_kind="beacon",
+            target_id=beacon.beacon_id,
+        )
+    )
+    beacon.alive = False
+    world._update_missiles(0.05)  # noqa: SLF001
+    assert len(world.missiles) == 0
+
+    # Case 2: Missile has flown past its live target (overshot) -> missile disappears immediately
+    beacon.alive = True
+    world.missiles.append(
+        Missile(
+            position=beacon.position + world.player.forward * 12.0,
+            prev_position=beacon.position + world.player.forward * 10.0,
+            velocity=world.player.forward * 27.0,
+            target_kind="beacon",
+            target_id=beacon.beacon_id,
+            age=0.5,
+            min_target_dist=4.0,
+        )
+    )
+    world._update_missiles(0.05)  # noqa: SLF001
+    assert len(world.missiles) == 0
 
 
 def test_world_offscreen_enemies_activate_and_swoop_inward() -> None:
@@ -391,3 +431,70 @@ def test_ring_projection_segment_omits_inner_radius() -> None:
     assert math.isclose((rim_pt - center).length(), radius, abs_tol=1e-5)
     assert math.isclose(proj_pt.x, 12.0, abs_tol=1e-5)
     assert math.isclose(proj_pt.y, 16.0, abs_tol=1e-5)
+
+
+def test_station_stage_rotates_cylinder_and_occludes_backside_turrets() -> None:
+    world = GameWorld(stage="station")
+    assert world.stage == "station"
+    assert len(world.station_cylinders) == 3
+    assert [c.lane for c in world.station_cylinders] == ["bottom", "upper_left", "upper_right"]
+    assert all(math.isclose(c.radius, STATION_RADIUS) for c in world.station_cylinders)
+    assert len(world.turrets) >= 40
+
+    # All 3 cylinder axes are strictly parallel to flight direction, and strictly <= 1 cylinder is ever visible at once
+    for cyl in world.station_cylinders:
+        assert math.isclose(cyl.axis_dir.dot(world.player.forward), 1.0, abs_tol=1e-4)
+    for sample_s in range(0, int(world.rail.total_length), 10):
+        vis = world.visible_station_cylinders(camera_s=float(sample_s))
+        assert len(vis) <= 1
+
+    # Hull drop shadow projects cleanly onto the bottom cylinder below the player at start
+    assert world.player.shadow_hit is not None
+    assert world.player.shadow_hit.distance < world.ring_radius
+
+    # Place one turret on the top face (facing player) and one on the hidden bottom face of cylinder 1
+    cyl1 = world.station_cylinders[0]
+    cyl1_turrets = [t for t in world.turrets if t.cylinder_id == cyl1.cylinder_id]
+    top_t = cyl1_turrets[0]
+    bot_t = cyl1_turrets[1]
+    top_t.s = world.player.s + 38.0
+    top_t.base_angle = math.pi * 0.5  # 12 o'clock (top face, visible)
+    bot_t.s = world.player.s + 38.0
+    bot_t.base_angle = -math.pi * 0.5  # 6 o'clock (bottom face, occluded by solid cylinder)
+
+    world._update_station_turrets(0.01)  # noqa: SLF001
+    assert world._is_turret_visible_to_player(top_t) is True  # noqa: SLF001
+    assert world._is_turret_visible_to_player(bot_t) is False  # noqa: SLF001
+
+    # Rotating the station over time shifts every turret continuously around its cylinder axis
+    start_pos = top_t.position
+    for _ in range(40):
+        world.update(0.05, InputState())
+    assert cyl1.angle < -0.3
+    assert (top_t.position - start_pos).length() > 2.0
+
+    # Lock onto a visible top turret on cylinder 1 and destroy it with a homing missile
+    target = cyl1_turrets[0]
+    target.alive = True
+    target.hp = 2
+    target.s = world.player.s + 34.0
+    target.base_angle = math.pi * 0.5 - cyl1.angle
+    axis_pt = cyl1.axis_origin + cyl1.axis_dir * (target.s - cyl1.s_start)
+    target.normal = cyl1.up
+    target.position = axis_pt + target.normal * (STATION_RADIUS + STATION_TURRET_HEIGHT)
+
+    aim_dir = (target.position - world.player.world_pos).normalize()
+    world.player.aim_dir = aim_dir
+    world.player.lock_right, world.player.lock_up, world.player.lock_forward = compute_lockon_frame(
+        aim_dir, world.player.up, bank_angle=0.0
+    )
+    world._update_lockon_targets()  # noqa: SLF001
+    assert any(t.target_kind == "turret" and t.target_id == target.turret_id for t in world.locked_targets)
+
+    world._fire_missile_salvo()  # noqa: SLF001
+    for _ in range(80):
+        world._update_missiles(0.04)  # noqa: SLF001
+        if not target.alive:
+            break
+    assert target.alive is False
+    assert world.player.turrets_destroyed >= 1

@@ -28,7 +28,9 @@ from dswarm.graphics import (
     build_shot_mesh,
     build_spacedust_mesh,
     build_starfield_mesh,
+    build_station_cylinder_mesh,
     build_surface_matrix,
+    build_turret_mesh,
     create_lit_fog_program,
     create_unlit_fog_program,
 )
@@ -40,8 +42,13 @@ from dswarm.world import (
     MAX_LOCKONS,
     OUTWARD_FLARE_RAD,
     PLANET_HOVER_FLARE_RAD,
+    STATION_RADIUS,
+    STATION_SEGMENT_LENGTH,
+    STATION_TURRET_HEIGHT,
+    STATION_VIS_RANGE,
     GameWorld,
     StageId,
+    StationCylinder,
     compute_outward_ship_frame,
 )
 
@@ -58,7 +65,7 @@ MAX_DT = 0.05
 KEY_TOGGLE_FOG = ord("1")
 KEY_TOGGLE_SHADOW = ord("2")
 KEY_TOGGLE_EDGES = ord("3")
-STAGE_ORDER: tuple[StageId, ...] = ("space", "asteroid", "planet")
+STAGE_ORDER: tuple[StageId, ...] = ("space", "asteroid", "station", "planet")
 MAX_WARNING_TRIANGLES = 12
 
 
@@ -245,6 +252,7 @@ class GameWindow(pyglet.window.Window):
         self._rock_gpu = _GpuMesh(build_rock_mesh(), self._lit_program, self._unlit_program)
         self._box_gpu = _GpuMesh(build_box_mesh(), self._lit_program, self._unlit_program)
         self._beacon_gpu = _GpuMesh(build_beacon_mesh(), self._lit_program, self._unlit_program)
+        self._turret_gpu = _GpuMesh(build_turret_mesh(), self._lit_program, self._unlit_program)
         self._enemy_gpu = _GpuMesh(build_enemy_mesh(), self._lit_program, self._unlit_program)
 
         ring_guide = build_ring_guide_mesh()
@@ -312,6 +320,7 @@ class GameWindow(pyglet.window.Window):
 
         # Stage-dependent world & GPU buffers
         self._planet_gpu: _GpuMesh | None = None
+        self._station_gpu: _GpuMesh | None = None
         self._dust_vlist: pyglet.graphics.vertexdomain.VertexList | None = None
         self.world = GameWorld(stage=stage)
         self._load_stage(stage)
@@ -377,10 +386,22 @@ class GameWindow(pyglet.window.Window):
         self.world = GameWorld(stage=stage)
         if self.world.planet is not None:
             self._planet_gpu = _GpuMesh(build_planet_mesh(self.world.planet), self._lit_program, self._unlit_program)
+            self._station_gpu = None
             self._dust_vlist = None
             self.set_caption("dswarm - Planet Descent Stage")
         else:
             self._planet_gpu = None
+            if stage == "station":
+                self._station_gpu = _GpuMesh(
+                    build_station_cylinder_mesh(
+                        radius=STATION_RADIUS,
+                        length=STATION_SEGMENT_LENGTH,
+                    ),
+                    self._lit_program,
+                    self._unlit_program,
+                )
+            else:
+                self._station_gpu = None
             dust = build_spacedust_mesh(tuple(f.position for f in self.world.rail.sample_frames))
             self._dust_vlist = self._unlit_program.vertex_list(
                 dust.vertex_count,
@@ -390,6 +411,8 @@ class GameWindow(pyglet.window.Window):
             )
             if stage == "asteroid":
                 self.set_caption("dswarm - Asteroid Belt Stage (Meteor Crossing)")
+            elif stage == "station":
+                self.set_caption("dswarm - Space Station Stage (Rotating Cylinder)")
             else:
                 self.set_caption("dswarm - Deep Space Stage (Beacon Run)")
 
@@ -432,6 +455,11 @@ class GameWindow(pyglet.window.Window):
         elif self.world.stage == "asteroid":
             active_meteors = sum(1 for m in self.world.meteors if m.active and not m.passed)
             stage_info = f"Incoming Meteors: {active_meteors} | Ring R={self.world.ring_radius:.1f}"
+        elif self.world.stage == "station":
+            total_turrets = len(self.world.turrets)
+            hull_dist = self.world.below_distance
+            hull_text = f"{hull_dist:4.1f}m" if hull_dist is not None else "OPEN"
+            stage_info = f"Turrets: {player.turrets_destroyed}/{total_turrets} | Hull: {hull_text}"
         else:
             below = self.world.below_distance
             below_text = f"{below:5.1f}m" if below is not None else "  OPEN"
@@ -452,7 +480,9 @@ class GameWindow(pyglet.window.Window):
 
     def _player_model_matrix(self) -> Mat4:
         p = self.world.player
-        base_flare = OUTWARD_FLARE_RAD if self.world.stage in ("space", "asteroid") else PLANET_HOVER_FLARE_RAD
+        base_flare = (
+            OUTWARD_FLARE_RAD if self.world.stage in ("space", "asteroid", "station") else PLANET_HOVER_FLARE_RAD
+        )
         ship_r, ship_u, ship_f = compute_outward_ship_frame(
             p.forward,
             p.outward_dir,
@@ -466,7 +496,9 @@ class GameWindow(pyglet.window.Window):
 
     def _wingman_model_matrix(self, position: Vec3, outward_dir: Vec3, bank_angle: float) -> Mat4:
         p = self.world.player
-        base_flare = OUTWARD_FLARE_RAD if self.world.stage in ("space", "asteroid") else PLANET_HOVER_FLARE_RAD
+        base_flare = (
+            OUTWARD_FLARE_RAD if self.world.stage in ("space", "asteroid", "station") else PLANET_HOVER_FLARE_RAD
+        )
         ship_r, ship_u, ship_f = compute_outward_ship_frame(
             p.forward,
             outward_dir,
@@ -474,6 +506,19 @@ class GameWindow(pyglet.window.Window):
         )
         basis = build_basis_matrix(position, ship_r, ship_u, ship_f)
         return basis @ Mat4.from_rotation(bank_angle, Vec3(0.0, 0.0, 1.0))
+
+    def _station_model_matrix(self, cyl: StationCylinder) -> Mat4:
+        ang = cyl.angle
+        cos_a = math.cos(ang)
+        sin_a = math.sin(ang)
+        rot_r = cyl.right * cos_a + cyl.up * sin_a
+        rot_u = cyl.right * (-sin_a) + cyl.up * cos_a
+        return build_basis_matrix(
+            cyl.axis_origin,
+            rot_r,
+            rot_u,
+            cyl.axis_dir,
+        )
 
     def _ring_guide_model_matrix(self) -> Mat4:
         p = self.world.player
@@ -587,13 +632,14 @@ class GameWindow(pyglet.window.Window):
         *,
         fog_on: bool,
         fog_max: float = OBJECT_FOG_MAX,
+        fog_far: float = FOG_FAR,
         clip_mode: float = 0.0,
         near_alpha: float = 1.0,
     ) -> None:
         p = self.world.player
         program["fog_color"] = FOG_COLOR
         program["fog_near"] = FOG_NEAR
-        program["fog_far"] = FOG_FAR
+        program["fog_far"] = fog_far
         program["fog_max"] = fog_max
         program["fog_enabled"] = 1.0 if fog_on else 0.0
         program["plane_origin"] = (p.world_pos.x, p.world_pos.y, p.world_pos.z)
@@ -683,6 +729,14 @@ class GameWindow(pyglet.window.Window):
         obs_models = [self._obstacle_model_matrix(i) for i in range(len(self.world.obstacles))]
         alive_beacons = [b for b in self.world.beacons if b.alive]
         beacon_models = [self._beacon_model_matrix(b.position, b.spin) for b in alive_beacons]
+        visible_cyls = self.world.visible_station_cylinders() if self._station_gpu is not None else []
+        station_models = [self._station_model_matrix(c) for c in visible_cyls]
+        visible_cyl_ids = {c.cylinder_id for c in visible_cyls}
+        alive_turrets = [t for t in self.world.turrets if t.alive and t.cylinder_id in visible_cyl_ids]
+        turret_models = [
+            build_surface_matrix(t.position - t.normal * STATION_TURRET_HEIGHT, t.normal, scale=1.25)
+            for t in alive_turrets
+        ]
         active_meteors = [m for m in self.world.meteors if m.active and not m.passed]
         meteor_models = [self._meteor_model_matrix(m.position, m.rot_x, m.rot_y, m.scale) for m in active_meteors]
         alive_enemies = [e for e in self.world.enemies if e.alive and e.active]
@@ -696,6 +750,23 @@ class GameWindow(pyglet.window.Window):
                 self._lit_program["model"] = Mat4()
                 self._lit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
                 self._planet_gpu.triangles.draw(gl.GL_TRIANGLES)
+
+            if self._station_gpu is not None and station_models:
+                self._configure_fog_uniforms(
+                    self._lit_program,
+                    fog_on=self.fog_enabled,
+                    fog_max=1.0,
+                    fog_far=STATION_VIS_RANGE,
+                )
+                for model in station_models:
+                    self._lit_program["model"] = model
+                    self._lit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
+                    self._station_gpu.triangles.draw(gl.GL_TRIANGLES)
+
+                for model in turret_models:
+                    self._lit_program["model"] = model
+                    self._lit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
+                    self._turret_gpu.triangles.draw(gl.GL_TRIANGLES)
 
             self._configure_fog_uniforms(self._lit_program, fog_on=self.fog_enabled, fog_max=OBJECT_FOG_MAX)
 
@@ -761,6 +832,22 @@ class GameWindow(pyglet.window.Window):
                     self._unlit_program["model"] = Mat4()
                     self._planet_gpu.edges.draw(gl.GL_LINES)
 
+                if self._station_gpu is not None and self._station_gpu.edges is not None and station_models:
+                    self._configure_fog_uniforms(
+                        self._unlit_program,
+                        fog_on=self.fog_enabled,
+                        fog_max=1.0,
+                        fog_far=STATION_VIS_RANGE,
+                    )
+                    for model in station_models:
+                        self._unlit_program["model"] = model
+                        self._station_gpu.edges.draw(gl.GL_LINES)
+
+                    if self._turret_gpu.edges is not None:
+                        for model in turret_models:
+                            self._unlit_program["model"] = model
+                            self._turret_gpu.edges.draw(gl.GL_LINES)
+
                 self._configure_fog_uniforms(self._unlit_program, fog_on=self.fog_enabled, fog_max=OBJECT_FOG_MAX)
 
                 for obs, model in zip(self.world.obstacles, obs_models, strict=True):
@@ -812,7 +899,7 @@ class GameWindow(pyglet.window.Window):
             self._lockon_rect_vlist.draw(gl.GL_LINES)
             gl.glLineWidth(1.2)
 
-            if self.world.stage in ("space", "asteroid"):
+            if self.world.stage in ("space", "asteroid", "station"):
                 self._configure_fog_uniforms(self._unlit_program, fog_on=False)
                 self._unlit_program["model"] = self._ring_guide_model_matrix()
                 self._unlit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
@@ -871,7 +958,7 @@ class GameWindow(pyglet.window.Window):
                 self._unlit_program["tint_color"] = (burst.color[0], burst.color[1], burst.color[2], alpha)
                 self._ring_guide_vlist.draw(gl.GL_LINES)
 
-            if self.shadow_enabled and self.world.stage == "planet":
+            if self.shadow_enabled and self.world.stage in ("planet", "station"):
                 shadow_hit = self.world.player.shadow_hit
                 ahead_hit = self.world.player.obstacle_ahead_hit
                 self._configure_fog_uniforms(self._unlit_program, fog_on=self.fog_enabled, fog_max=0.45)
@@ -883,7 +970,8 @@ class GameWindow(pyglet.window.Window):
                     if hit is None:
                         continue
                     marker_scale = max(1.1, min(3.2, 1.2 + hit.distance * 0.014))
-                    marker_pos = hit.point + hit.normal * 0.12
+                    surface_offset = 0.72 if self.world.stage == "station" else 0.12
+                    marker_pos = hit.point + hit.normal * surface_offset
                     marker_model = build_surface_matrix(marker_pos, hit.normal, scale=marker_scale)
                     self._unlit_program["model"] = marker_model
                     self._unlit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
@@ -1042,7 +1130,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description="dswarm 3D shooter prototype")
     parser.add_argument(
         "--stage",
-        choices=("planet", "space", "asteroid"),
+        choices=("planet", "space", "asteroid", "station"),
         default="planet",
         help="Initial demo stage to launch (default: planet; press Tab in-game to cycle stages).",
     )

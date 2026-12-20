@@ -16,14 +16,23 @@ from dswarm.geometry import (
     build_prototype_obstacles,
     point_hits_obstacle,
     ray_aabb_intersect,
+    ray_cylinder_intersect,
     ray_sphere_intersect,
 )
-from dswarm.rail import RailFrame, RailPath, build_asteroid_rail, build_prototype_rail, build_space_rail
+from dswarm.rail import (
+    RailFrame,
+    RailPath,
+    build_asteroid_rail,
+    build_prototype_rail,
+    build_space_rail,
+    build_station_rail,
+)
 
 if TYPE_CHECKING:
     from dswarm.input import InputState
 
-StageId = Literal["planet", "space", "asteroid"]
+StageId = Literal["planet", "space", "asteroid", "station"]
+TargetKind = Literal["enemy", "beacon", "turret"]
 
 START_S = 50.0
 END_MARGIN_S = 26.0
@@ -37,7 +46,7 @@ PLAYER_SHOT_SPEED = 140.0
 LASER_RANGE = 170.0
 LASER_DURATION = 0.11
 MISSILE_COOLDOWN = 0.55
-MISSILE_SPEED = 82.0
+MISSILE_SPEED = 82.0 / 3.0
 MISSILE_DAMAGE = 3
 LOCKON_FRAME_DIST = 12.0  # Distance of the tilted 3D lock-on rectangle ahead of the player
 LOCKON_HALF_W = 4.8  # Half-width of the lock-on rectangle / prism cross-section
@@ -46,7 +55,7 @@ LOCKON_MIN_DIST = 4.0
 LOCKON_MAX_DIST = 115.0  # Maximum lock-on range limit along the prism
 MAX_LOCKONS = 6
 WINGMAN_SHOT_SPEED = 120.0
-ENEMY_SHOT_SPEED = 40.0
+ENEMY_SHOT_SPEED = 32.0
 CHOKE_WIDTH_THRESHOLD = 8.2
 INVULN_DURATION = 1.1
 ENEMY_DESPAWN_BEHIND = 12.0
@@ -61,6 +70,15 @@ PLAYER_MAX_PLANAR_OFFSET = 6.5  # Max shift from the 12 o'clock base point withi
 WINGMAN_MAX_PLANAR_OFFSET = 2.8  # Max autonomous shift from each wingman's base point in the circle plane
 METEOR_DODGE_SLIP_MAX = 5.5  # Subtle forward/back longitudinal dodge assist when steering away from giant meteors
 WINGMAN_ENGAGE_DIST = 105.0
+
+# Cylindrical space station parameters (3 disjoint lanes: bottom, upper-left, upper-right)
+STATION_RADIUS = 12.0
+STATION_SEGMENT_LENGTH = 155.0
+STATION_VIS_RANGE = 145.0  # Fog-out / draw range (< 155m gap) so strictly at most 1 cylinder is ever on screen
+STATION_SPIN_RATE = 0.24  # Slow axial rotation (rad/s) so hull turrets continuously crest the horizon
+STATION_TURRET_HEIGHT = 0.55
+STATION_HULL_CLEARANCE = 1.25
+StationLane = Literal["bottom", "upper_left", "upper_right"]
 
 # Camera framing
 CAMERA_BACK_DIST = 26.5
@@ -113,6 +131,7 @@ class PlayerState:
     score: int = 0
     kills: int = 0
     beacons_destroyed: int = 0
+    turrets_destroyed: int = 0
     lap: int = 1
     in_choke_zone: bool = False
     section_name: str = "HIGH ORBIT"
@@ -139,6 +158,45 @@ class Wingman:
     position: Vec3 = field(default_factory=lambda: Vec3(0.0, 0.0, 0.0))
     outward_dir: Vec3 = field(default_factory=lambda: Vec3(1.0, 0.0, 0.0))
     fire_cooldown: float = 0.6
+
+
+@dataclass(slots=True)
+class StationCylinder:
+    """Finite coaxial rotating cylindrical station module placed along one of 3 screen lanes."""
+
+    cylinder_id: int
+    lane: StationLane
+    s_start: float
+    s_end: float
+    center_u: float
+    center_v: float
+    radius: float
+    spin_rate: float
+    axis_origin: Vec3
+    axis_dir: Vec3
+    right: Vec3
+    up: Vec3
+    angle: float = 0.0
+
+    @property
+    def length(self) -> float:
+        return self.s_end - self.s_start
+
+
+@dataclass(slots=True)
+class StationTurret:
+    """Surface-mounted single-barrel turret bolted to a rotating cylindrical space station hull."""
+
+    turret_id: int
+    cylinder_id: int
+    s: float
+    base_angle: float  # Circumferential angle at t=0 (pi/2 = top/+up, pi = left, 0 = right)
+    position: Vec3
+    normal: Vec3
+    radius: float = 1.55
+    hp: int = 2
+    alive: bool = True
+    fire_timer: float = 1.5
 
 
 @dataclass(slots=True)
@@ -207,9 +265,9 @@ class LaserBeam:
 
 @dataclass(frozen=True, slots=True)
 class LockedTarget:
-    """Enemy or beacon currently locked inside the player's tilted rectangular lock-on prism."""
+    """Enemy, beacon, or station turret currently locked inside the tilted rectangular prism."""
 
-    target_kind: Literal["enemy", "beacon"]
+    target_kind: TargetKind
     target_id: int
     position: Vec3
     distance: float
@@ -222,10 +280,12 @@ class Missile:
     position: Vec3
     prev_position: Vec3
     velocity: Vec3
-    target_kind: Literal["enemy", "beacon"]
+    target_kind: TargetKind
     target_id: int
-    ttl: float = 3.2
+    ttl: float = 5.5
     radius: float = 0.55
+    age: float = 0.0
+    min_target_dist: float = float("inf")
 
 
 @dataclass(slots=True)
@@ -596,6 +656,127 @@ def _build_asteroid_enemies(rail: RailPath) -> list[Enemy]:
     return enemies
 
 
+def _build_station_cylinders(rail: RailPath, ring_center_v: float) -> list[StationCylinder]:
+    """Build 3 disjoint rotating cylindrical station modules: bottom, upper-left, and upper-right.
+
+    Gap between consecutive modules (155m) exceeds STATION_VIS_RANGE (145m), guaranteeing
+    at most one cylinder is ever visible on screen at a time with smooth fog fade-in.
+    """
+    specs: tuple[tuple[StationLane, float, float, float, float, float], ...] = (
+        ("bottom", 35.0, 35.0 + STATION_SEGMENT_LENGTH, 0.0, ring_center_v, -STATION_SPIN_RATE),
+        ("upper_left", 345.0, 345.0 + STATION_SEGMENT_LENGTH, -17.2, 11.0, STATION_SPIN_RATE),
+        ("upper_right", 655.0, 655.0 + STATION_SEGMENT_LENGTH, 17.2, 11.0, -STATION_SPIN_RATE),
+    )
+    cylinders: list[StationCylinder] = []
+    for cid, (lane, s_start, s_end, cu, cv, spin_rate) in enumerate(specs, start=1):
+        frame = rail.sample(s_start)
+        cylinders.append(
+            StationCylinder(
+                cylinder_id=cid,
+                lane=lane,
+                s_start=s_start,
+                s_end=s_end,
+                center_u=cu,
+                center_v=cv,
+                radius=STATION_RADIUS,
+                spin_rate=spin_rate,
+                axis_origin=frame.to_world(cu, cv),
+                axis_dir=frame.forward,
+                right=frame.right,
+                up=frame.up,
+            )
+        )
+    return cylinders
+
+
+def _build_station_turrets(cylinders: list[StationCylinder]) -> list[StationTurret]:
+    """Place helical and clustered surface turrets around each rotating station cylinder."""
+    turrets: list[StationTurret] = []
+    next_id = 1
+    batteries_per_cylinder = 6
+
+    for cyl in cylinders:
+        # Direction from cylinder axis toward the player's flight corridor (0, 0)
+        face_angle = math.atan2(-cyl.center_v, -cyl.center_u)
+        spin_sign = 1.0 if cyl.spin_rate >= 0.0 else -1.0
+        s_lo = cyl.s_start + 12.0
+        s_hi = cyl.s_end - 18.0
+
+        for b_idx in range(batteries_per_cylinder):
+            frac = b_idx / max(1, batteries_per_cylinder - 1)
+            base_s = s_lo + frac * (s_hi - s_lo)
+            est_t = max(0.0, (base_s - 50.0 - START_S) / BASE_SPEED)
+            # Offset on the approaching horizon side so turrets roll steadily across face_angle
+            arrival_angle = face_angle - spin_sign * math.radians(24.0 + ((b_idx % 3) - 1) * 14.0)
+            base_lead_angle = arrival_angle - cyl.spin_rate * est_t
+
+            offsets: tuple[tuple[float, float], ...]
+            if b_idx % 2 == 0:
+                offsets = (
+                    (0.0, 0.0),
+                    (5.2, -spin_sign * math.radians(16.0)),
+                    (10.4, -spin_sign * math.radians(32.0)),
+                    (3.0, math.radians(180.0)),
+                )
+            else:
+                offsets = (
+                    (0.0, spin_sign * math.radians(8.0)),
+                    (5.5, -spin_sign * math.radians(12.0)),
+                    (2.5, math.radians(165.0)),
+                )
+
+            for m_idx, (ds, d_ang) in enumerate(offsets):
+                s = min(cyl.s_end - 6.0, base_s + ds)
+                angle = base_lead_angle + d_ang
+                axis_pt = cyl.axis_origin + cyl.axis_dir * (s - cyl.s_start)
+                normal = (cyl.right * math.cos(angle) + cyl.up * math.sin(angle)).normalize()
+                pos = axis_pt + normal * (cyl.radius + STATION_TURRET_HEIGHT)
+                turrets.append(
+                    StationTurret(
+                        turret_id=next_id,
+                        cylinder_id=cyl.cylinder_id,
+                        s=s,
+                        base_angle=angle,
+                        position=pos,
+                        normal=normal,
+                        fire_timer=1.2 + m_idx * 0.55 + (b_idx % 3) * 0.25,
+                    )
+                )
+                next_id += 1
+
+    return turrets
+
+
+def _build_station_enemies(rail: RailPath) -> list[Enemy]:
+    """Build occasional escort fighter formations in the open gaps between station drums."""
+    formation_specs: list[tuple[str, str, float, float, float, float, float, float, float]] = [
+        ("tri_wing", "flank", 0.22, 66.0, -3.1, 0.25, -0.16, 0.14, 7.5),
+        ("echelon_right", "flank", 0.54, 68.0, 3.1, -0.15, 0.16, -0.06, 8.0),
+        ("tri_wing", "swoop", 0.85, 68.0, 0.0, 2.9, 0.00, 0.16, 8.0),
+    ]
+    enemies: list[Enemy] = []
+    for fid, (pattern, kind, trig_frac, ahead, su_m, sv_m, tu_r, tv_r, close_spd) in enumerate(
+        formation_specs, start=1
+    ):
+        _append_enemy_formation(
+            enemies,
+            rail,
+            formation_id=fid,
+            pattern=pattern,
+            kind=kind,
+            trig_frac=trig_frac,
+            ahead=ahead,
+            su_m=su_m,
+            sv_m=sv_m,
+            tu_r=tu_r,
+            tv_r=tv_r,
+            close_spd=close_spd,
+            base_fire_delay=1.6,
+            fire_stagger=0.60,
+        )
+    return enemies
+
+
 def _build_space_beacons(rail: RailPath) -> list[Beacon]:
     """Place destructible enemy beacons sparsely as intermittent landmarks along the space course."""
     total = rail.total_length
@@ -747,7 +928,7 @@ def _build_planet_enemies(rail: RailPath, obstacles: list[Obstacle]) -> list[Ene
 
 
 class GameWorld:
-    """Headless 3D rail-shooter simulation supporting Planet, Deep Space, and Asteroid Belt demos."""
+    """Headless 3D rail-shooter simulation supporting Space, Asteroid Belt, Space Station, and Planet demos."""
 
     def __init__(self, rail: RailPath | None = None, *, stage: StageId = "planet") -> None:
         self.stage: StageId = stage
@@ -757,17 +938,36 @@ class GameWorld:
             self.rail = build_space_rail()
         elif stage == "asteroid":
             self.rail = build_asteroid_rail()
+        elif stage == "station":
+            self.rail = build_station_rail()
         else:
             self.rail = build_prototype_rail()
+
+        self._start_s = min(START_S, self.rail.total_length * 0.12)
+        start_frame = self.rail.sample(self._start_s)
+        is_open_space = stage in ("space", "asteroid", "station")
+        self.ring_radius = SPACE_RING_RADIUS if is_open_space else 0.0
+        start_player_v = 0.0
+        self.ring_center_u = 0.0
+        self.ring_center_v = start_player_v - self.ring_radius
+
+        # Coaxial disjoint rotating cylindrical space station modules (bottom, upper-left, upper-right)
+        self.station_cylinders: list[StationCylinder] = (
+            _build_station_cylinders(self.rail, self.ring_center_v) if stage == "station" else []
+        )
+        self._station_cyl_by_id: dict[int, StationCylinder] = {c.cylinder_id: c for c in self.station_cylinders}
 
         self.planet: PlanetSurface | None = PlanetSurface() if stage == "planet" else None
         self.obstacles: list[Obstacle] = build_prototype_obstacles(self.rail) if stage == "planet" else []
         self.beacons: list[Beacon] = _build_space_beacons(self.rail) if stage == "space" else []
         self.meteors: list[CrossingMeteor] = _build_asteroid_meteors(self.rail) if stage == "asteroid" else []
+        self.turrets: list[StationTurret] = _build_station_turrets(self.station_cylinders) if stage == "station" else []
         if stage == "space":
             self.enemies = _build_space_enemies(self.rail)
         elif stage == "asteroid":
             self.enemies = _build_asteroid_enemies(self.rail)
+        elif stage == "station":
+            self.enemies = _build_station_enemies(self.rail)
         else:
             self.enemies = _build_planet_enemies(self.rail, self.obstacles)
         self.wingmen: list[Wingman] = _build_planet_wingmen() if stage == "planet" else _build_space_wingmen()
@@ -778,14 +978,6 @@ class GameWorld:
         self.bursts: list[BurstEffect] = []
         self.elapsed: float = 0.0
         self.hit_flash_timer: float = 0.0
-
-        self._start_s = min(START_S, self.rail.total_length * 0.12)
-        start_frame = self.rail.sample(self._start_s)
-        is_open_space = stage in ("space", "asteroid")
-        self.ring_radius = SPACE_RING_RADIUS if is_open_space else 0.0
-        start_player_v = 0.0
-        self.ring_center_u = 0.0
-        self.ring_center_v = start_player_v - self.ring_radius
 
         self.player = PlayerState(
             s=self._start_s,
@@ -821,7 +1013,7 @@ class GameWorld:
         self._update_camera(dt=1.0)
 
     def reset(self) -> None:
-        """Reset player, wingmen, beacons, meteors, enemies, and projectiles back to stage start."""
+        """Reset player, wingmen, beacons, meteors, turrets, enemies, and projectiles back to stage start."""
         self.projectiles.clear()
         self.lasers.clear()
         self.missiles.clear()
@@ -829,17 +1021,24 @@ class GameWorld:
         self.bursts.clear()
         self.beacons = _build_space_beacons(self.rail) if self.stage == "space" else []
         self.meteors = _build_asteroid_meteors(self.rail) if self.stage == "asteroid" else []
+        self.station_cylinders = (
+            _build_station_cylinders(self.rail, self.ring_center_v) if self.stage == "station" else []
+        )
+        self._station_cyl_by_id = {c.cylinder_id: c for c in self.station_cylinders}
+        self.turrets = _build_station_turrets(self.station_cylinders) if self.stage == "station" else []
         if self.stage == "space":
             self.enemies = _build_space_enemies(self.rail)
         elif self.stage == "asteroid":
             self.enemies = _build_asteroid_enemies(self.rail)
+        elif self.stage == "station":
+            self.enemies = _build_station_enemies(self.rail)
         else:
             self.enemies = _build_planet_enemies(self.rail, self.obstacles)
         self.wingmen = _build_planet_wingmen() if self.stage == "planet" else _build_space_wingmen()
         self.elapsed = 0.0
         self.hit_flash_timer = 0.0
         start_frame = self.rail.sample(self._start_s)
-        is_open_space = self.stage in ("space", "asteroid")
+        is_open_space = self.stage in ("space", "asteroid", "station")
         self.ring_radius = SPACE_RING_RADIUS if is_open_space else 0.0
         start_player_v = 0.0
         self.ring_center_u = 0.0
@@ -897,6 +1096,13 @@ class GameWorld:
         frame = self.rail.sample(self.player.s)
         return frame.to_world(self.ring_center_u, self.ring_center_v)
 
+    def visible_station_cylinders(self, camera_s: float | None = None) -> list[StationCylinder]:
+        """Return station cylinder segments currently within the camera's forward visibility window."""
+        if not self.station_cylinders:
+            return []
+        cam_s = max(0.0, self.player.s - SPACE_CAMERA_BACK_DIST) if camera_s is None else camera_s
+        return [c for c in self.station_cylinders if c.s_end > cam_s and c.s_start < cam_s + STATION_VIS_RANGE]
+
     def update(self, dt: float, inp: InputState) -> None:
         """Advance the stage simulation by dt seconds."""
         if dt <= 0.0:
@@ -937,7 +1143,7 @@ class GameWorld:
         self.player.offset_u += inp.move_x * PLAYER_STRAFE_SPEED * dt
         self.player.offset_v += inp.move_y * PLAYER_STRAFE_SPEED * dt
 
-        if self.stage in ("space", "asteroid"):
+        if self.stage in ("space", "asteroid", "station"):
             max_offset = min(PLAYER_MAX_PLANAR_OFFSET, frame.u_half - PLAYER_RADIUS)
             off_len = math.hypot(self.player.offset_u, self.player.offset_v)
             if off_len > max_offset and off_len > 1e-6:  # noqa: PLR2004
@@ -949,6 +1155,18 @@ class GameWorld:
         max_v = max(1.0, frame.v_half - PLAYER_RADIUS)
         self.player.u = max(-max_u, min(max_u, self.player.base_u + self.player.offset_u))
         self.player.v = max(-max_v, min(max_v, self.player.base_v + self.player.offset_v))
+        if self.stage == "station":
+            # Keep player safely outside whichever rotating cylindrical drum overlaps player.s
+            for cyl in self.station_cylinders:
+                if not (cyl.s_start - 2.0 <= self.player.s <= cyl.s_end + 2.0):
+                    continue
+                du_c = self.player.u - cyl.center_u
+                dv_c = self.player.v - cyl.center_v
+                dist_c = math.hypot(du_c, dv_c)
+                min_r = cyl.radius + PLAYER_RADIUS + STATION_HULL_CLEARANCE
+                if dist_c < min_r and dist_c > 1e-6:  # noqa: PLR2004
+                    self.player.u = cyl.center_u + (du_c / dist_c) * min_r
+                    self.player.v = cyl.center_v + (dv_c / dist_c) * min_r
         self.player.offset_u = self.player.u - self.player.base_u
         self.player.offset_v = self.player.v - self.player.base_v
 
@@ -974,6 +1192,7 @@ class GameWorld:
         self._update_meteor_dodge_slip(dt, inp)
         self._update_formation(frame, dt)
         self._update_player_frame(frame)
+        self._update_station_turrets(dt)
         self._update_enemies(dt)
         self._update_beacons(dt)
         self._update_lockon_targets()
@@ -1137,7 +1356,7 @@ class GameWorld:
         self.player.right = p_frame.right
         self.player.up = p_frame.up
 
-        if self.stage in ("space", "asteroid"):
+        if self.stage in ("space", "asteroid", "station"):
             du = self.player.u - self.ring_center_u
             dv = self.player.v - self.ring_center_v
             dist = math.hypot(du, dv)
@@ -1171,12 +1390,33 @@ class GameWorld:
                 max_distance=110.0,
             )
             self.player.obstacle_ahead_hit = ahead_hit if (ahead_hit is not None and ahead_hit.is_obstacle) else None
+        elif self.stage == "station":
+            # Project drop-shadow marker radially onto the currently adjacent cylinder hull (if any)
+            shadow_hit: RayHit | None = None
+            for cyl in self.station_cylinders:
+                if not (cyl.s_start <= self.player.s <= cyl.s_end):
+                    continue
+                axis_pt = cyl.axis_origin + cyl.axis_dir * (self.player.s - cyl.s_start)
+                to_axis = axis_pt - self.player.world_pos
+                if to_axis.length() > 1e-4:  # noqa: PLR2004
+                    shadow_hit = ray_cylinder_intersect(
+                        self.player.world_pos,
+                        to_axis.normalize(),
+                        cyl.axis_origin,
+                        cyl.axis_dir,
+                        cyl.radius,
+                        cyl.length,
+                    )
+                    if shadow_hit is not None:
+                        break
+            self.player.shadow_hit = shadow_hit
+            self.player.obstacle_ahead_hit = None
         else:
             self.player.shadow_hit = None
             self.player.obstacle_ahead_hit = None
 
     def _raycast_blocker_distance(self, origin: Vec3, direction: Vec3, max_dist: float) -> float:
-        """Return distance to the nearest solid obstacle, meteor, or planet surface along ray."""
+        """Return distance to the nearest solid obstacle, meteor, station hull, or planet surface along ray."""
         nearest = max_dist
         for obs in self.obstacles:
             hit = (
@@ -1192,11 +1432,45 @@ class GameWorld:
             hit = ray_sphere_intersect(origin, direction, meteor.position, meteor.radius)
             if hit is not None and hit.distance < nearest:
                 nearest = hit.distance
+        for cyl in self.station_cylinders:
+            s_hit = ray_cylinder_intersect(
+                origin,
+                direction,
+                cyl.axis_origin,
+                cyl.axis_dir,
+                cyl.radius * 0.98,
+                cyl.length,
+            )
+            if s_hit is not None and s_hit.distance < nearest:
+                nearest = s_hit.distance
         if self.planet is not None:
             p_hit = self.planet.raycast(origin, direction, max_distance=nearest)
             if p_hit is not None and p_hit.distance < nearest:
                 nearest = p_hit.distance
         return nearest
+
+    def _is_turret_visible_to_player(self, turret: StationTurret) -> bool:
+        """Return True only when a hull turret has rotated over its cylinder's horizon into line-of-sight."""
+        cyl = self._station_cyl_by_id.get(turret.cylinder_id)
+        if cyl is None:
+            return False
+        to_player = self.player.world_pos - turret.position
+        dist = to_player.length()
+        if dist < 1e-4:  # noqa: PLR2004
+            return True
+        if turret.normal.dot(to_player * (1.0 / dist)) <= 0.02:  # noqa: PLR2004
+            return False
+        # Verify the solid cylinder does not block the ray from player to turret
+        ray_dir = (turret.position - self.player.world_pos) * (1.0 / dist)
+        hull_hit = ray_cylinder_intersect(
+            self.player.world_pos,
+            ray_dir,
+            cyl.axis_origin,
+            cyl.axis_dir,
+            cyl.radius * 0.97,
+            cyl.length,
+        )
+        return hull_hit is None or hull_hit.distance >= dist - 0.5
 
     def _fire_instant_laser(self) -> None:
         """Fire an instant-hit forward laser beam along player.aim_dir."""
@@ -1208,6 +1482,7 @@ class GameWorld:
         best_point = origin + direction * max_dist
         best_enemy: Enemy | None = None
         best_beacon: Beacon | None = None
+        best_turret: StationTurret | None = None
         hit_padding = 0.60
 
         for enemy in self.enemies:
@@ -1219,6 +1494,7 @@ class GameWorld:
                 best_point = hit.point
                 best_enemy = enemy
                 best_beacon = None
+                best_turret = None
 
         for beacon in self.beacons:
             if not beacon.alive:
@@ -1229,6 +1505,18 @@ class GameWorld:
                 best_point = hit.point
                 best_beacon = beacon
                 best_enemy = None
+                best_turret = None
+
+        for turret in self.turrets:
+            if not turret.alive:
+                continue
+            hit = ray_sphere_intersect(origin, direction, turret.position, turret.radius + hit_padding)
+            if hit is not None and hit.distance < best_dist:
+                best_dist = hit.distance
+                best_point = hit.point
+                best_turret = turret
+                best_enemy = None
+                best_beacon = None
 
         hit_something = False
         if best_enemy is not None:
@@ -1237,11 +1525,14 @@ class GameWorld:
         elif best_beacon is not None:
             self._apply_damage_to_beacon(best_beacon, damage=1, from_wingman=False)
             hit_something = True
+        elif best_turret is not None:
+            self._apply_damage_to_turret(best_turret, damage=1, from_wingman=False)
+            hit_something = True
 
         self.lasers.append(LaserBeam(start=origin, end=best_point, hit_target=hit_something))
 
     def _update_lockon_targets(self) -> None:
-        """Scan enemies and beacons inside the tilted rectangular lock-on prism within LOCKON_MAX_DIST."""
+        """Scan visible enemies, beacons, and hull turrets inside the tilted rectangular lock-on prism."""
         p = self.player
         candidates: list[LockedTarget] = []
 
@@ -1273,6 +1564,20 @@ class GameWorld:
             if depth is not None:
                 candidates.append(LockedTarget("beacon", beacon.beacon_id, beacon.position, depth))
 
+        for turret in self.turrets:
+            if not turret.alive:
+                continue
+            depth = is_inside_lockon_prism(
+                p.world_pos,
+                p.lock_right,
+                p.lock_up,
+                p.lock_forward,
+                turret.position,
+                turret.radius,
+            )
+            if depth is not None and self._is_turret_visible_to_player(turret):
+                candidates.append(LockedTarget("turret", turret.turret_id, turret.position, depth))
+
         candidates.sort(key=lambda t: t.distance)
         self.locked_targets = candidates[:MAX_LOCKONS]
 
@@ -1296,35 +1601,49 @@ class GameWorld:
                 )
             )
 
-    def _find_locked_position(self, kind: Literal["enemy", "beacon"], target_id: int) -> tuple[Vec3, float] | None:
+    def _find_locked_position(self, kind: TargetKind, target_id: int) -> tuple[Vec3, float] | None:
         if kind == "enemy":
             for enemy in self.enemies:
                 if enemy.enemy_id == target_id and enemy.alive and enemy.active:
                     return (enemy.position, enemy.radius)
             return None
-        for beacon in self.beacons:
-            if beacon.beacon_id == target_id and beacon.alive:
-                return (beacon.position, beacon.radius)
+        if kind == "beacon":
+            for beacon in self.beacons:
+                if beacon.beacon_id == target_id and beacon.alive:
+                    return (beacon.position, beacon.radius)
+            return None
+        for turret in self.turrets:
+            if turret.turret_id == target_id and turret.alive:
+                return (turret.position, turret.radius)
         return None
 
     def _update_missiles(self, dt: float) -> None:
         remaining: list[Missile] = []
         for missile in self.missiles:
             missile.ttl -= dt
+            missile.age += dt
             if missile.ttl <= 0.0:
                 continue
 
-            missile.prev_position = missile.position
             target_info = self._find_locked_position(missile.target_kind, missile.target_id)
-            if target_info is not None:
-                target_pos, _ = target_info
-                to_target = target_pos - missile.position
-                dist = to_target.length()
-                if dist > 1e-3:  # noqa: PLR2004
-                    desired = to_target * (1.0 / dist)
-                    cur_dir = missile.velocity.normalize()
-                    blended = (cur_dir + (desired - cur_dir) * min(1.0, dt * 9.5)).normalize()
-                    missile.velocity = blended * MISSILE_SPEED
+            if target_info is None:
+                # Target was destroyed or left the area; discard the stray missile
+                continue
+
+            target_pos, _ = target_info
+            missile.prev_position = missile.position
+            to_target = target_pos - missile.position
+            dist = to_target.length()
+            missile.min_target_dist = min(missile.min_target_dist, dist)
+
+            if dist > 1e-3:  # noqa: PLR2004
+                desired = to_target * (1.0 / dist)
+                cur_dir = missile.velocity.normalize()
+                # Discard missiles that overshot / flew past their target
+                if missile.age >= 0.25 and desired.dot(cur_dir) < 0.0 and dist > missile.min_target_dist + 2.5:  # noqa: PLR2004
+                    continue
+                blended = (cur_dir + (desired - cur_dir) * min(1.0, dt * 6.5)).normalize()
+                missile.velocity = blended * MISSILE_SPEED
 
             missile.position = missile.position + missile.velocity * dt
 
@@ -1335,11 +1654,13 @@ class GameWorld:
             if self._try_missile_hit(missile):
                 continue
 
+            if (missile.position - self.player.world_pos).dot(self.player.forward) < -4.0:  # noqa: PLR2004
+                continue
+
             remaining.append(missile)
         self.missiles = remaining
 
     def _try_missile_hit(self, missile: Missile) -> bool:
-        # Prioritize the missile's locked target so tight formations don't cause early cross-detonation
         if missile.target_kind == "enemy":
             for enemy in self.enemies:
                 if enemy.enemy_id == missile.target_id and enemy.alive and enemy.active:
@@ -1348,7 +1669,9 @@ class GameWorld:
                         self._apply_damage_to_enemy(enemy, damage=MISSILE_DAMAGE, from_wingman=False)
                         return True
                     return False
-        else:
+            return False
+
+        if missile.target_kind == "beacon":
             for beacon in self.beacons:
                 if beacon.beacon_id == missile.target_id and beacon.alive:
                     hit_dist = _point_to_segment_distance(beacon.position, missile.prev_position, missile.position)
@@ -1356,23 +1679,75 @@ class GameWorld:
                         self._apply_damage_to_beacon(beacon, damage=MISSILE_DAMAGE, from_wingman=False)
                         return True
                     return False
+            return False
 
-        # Fallback if the original locked target was already destroyed mid-flight
-        for enemy in self.enemies:
-            if not enemy.alive or not enemy.active:
-                continue
-            hit_dist = _point_to_segment_distance(enemy.position, missile.prev_position, missile.position)
-            if hit_dist <= enemy.radius + missile.radius + 0.60:
-                self._apply_damage_to_enemy(enemy, damage=MISSILE_DAMAGE, from_wingman=False)
-                return True
-        for beacon in self.beacons:
-            if not beacon.alive:
-                continue
-            hit_dist = _point_to_segment_distance(beacon.position, missile.prev_position, missile.position)
-            if hit_dist <= beacon.radius + missile.radius + 0.60:
-                self._apply_damage_to_beacon(beacon, damage=MISSILE_DAMAGE, from_wingman=False)
-                return True
+        for turret in self.turrets:
+            if turret.turret_id == missile.target_id and turret.alive:
+                hit_dist = _point_to_segment_distance(turret.position, missile.prev_position, missile.position)
+                if hit_dist <= turret.radius + missile.radius + 0.65:
+                    self._apply_damage_to_turret(turret, damage=MISSILE_DAMAGE, from_wingman=False)
+                    return True
+                return False
         return False
+
+    def _apply_damage_to_turret(self, turret: StationTurret, *, damage: int, from_wingman: bool) -> None:
+        turret.hp -= damage
+        if turret.hp <= 0:
+            turret.alive = False
+            self.player.turrets_destroyed += 1
+            self.player.score += 180 if not from_wingman else 90
+            self.bursts.append(BurstEffect(position=turret.position, color=(1.0, 0.58, 0.22, 1.0)))
+        else:
+            self.bursts.append(BurstEffect(position=turret.position, duration=0.18, color=(0.55, 0.95, 1.0, 1.0)))
+
+    def _update_station_turrets(self, dt: float) -> None:
+        """Rotate each cylindrical station drum slowly around its axis and fire visible hull turrets."""
+        if not self.station_cylinders:
+            return
+        for cyl in self.station_cylinders:
+            cyl.angle = self.elapsed * cyl.spin_rate
+
+        for turret in self.turrets:
+            if not turret.alive:
+                continue
+            t_cyl = self._station_cyl_by_id.get(turret.cylinder_id)
+            if t_cyl is None:
+                continue
+            angle = turret.base_angle + t_cyl.angle
+            axis_pt = t_cyl.axis_origin + t_cyl.axis_dir * (turret.s - t_cyl.s_start)
+            normal = (t_cyl.right * math.cos(angle) + t_cyl.up * math.sin(angle)).normalize()
+            turret.normal = normal
+            turret.position = axis_pt + normal * (t_cyl.radius + STATION_TURRET_HEIGHT)
+
+            ahead = turret.s - self.player.s
+            if not (14.0 < ahead < 105.0):  # noqa: PLR2004
+                continue
+            to_player = self.player.world_pos - turret.position
+            dist = to_player.length()
+            if dist < 1e-4:  # noqa: PLR2004
+                continue
+            dir_to_player = to_player * (1.0 / dist)
+            # Only fire once the turret has rotated clearly over the cylinder horizon into view
+            if normal.dot(dir_to_player) <= 0.16:  # noqa: PLR2004
+                continue
+
+            turret.fire_timer -= dt
+            if turret.fire_timer <= 0.0:
+                lead = self.player.world_pos + self.player.forward * (self.player.speed * 0.28)
+                aim = lead - turret.position
+                aim_len = aim.length()
+                if aim_len > 1e-4:  # noqa: PLR2004
+                    shot_dir = aim * (1.0 / aim_len)
+                    self.projectiles.append(
+                        Projectile(
+                            position=turret.position + normal * 1.45,
+                            velocity=shot_dir * ENEMY_SHOT_SPEED,
+                            friendly=False,
+                            ttl=3.8,
+                            radius=0.45,
+                        )
+                    )
+                turret.fire_timer = 2.15
 
     def _update_lasers(self, dt: float) -> None:
         alive_lasers: list[LaserBeam] = []
@@ -1536,6 +1911,9 @@ class GameWorld:
             meteor.v = meteor.start_v
             frame = self.rail.sample(meteor.s)
             meteor.position = frame.to_world(meteor.u, meteor.v)
+        for turret in self.turrets:
+            turret.alive = True
+            turret.hp = 2
 
     def _update_enemies(self, dt: float) -> None:
         for enemy in self.enemies:
@@ -1608,7 +1986,7 @@ class GameWorld:
                 position=enemy.position + direction * (enemy.radius + 0.5),
                 velocity=direction * ENEMY_SHOT_SPEED,
                 friendly=False,
-                ttl=3.2,
+                ttl=3.8,
                 radius=0.45,
             )
         )
@@ -1625,7 +2003,7 @@ class GameWorld:
                 continue
 
             if proj.friendly:
-                if self._try_hit_beacon(proj) or self._try_hit_enemy(proj):
+                if self._try_hit_beacon(proj) or self._try_hit_turret(proj) or self._try_hit_enemy(proj):
                     continue
             elif (proj.position - self.player.world_pos).length() <= PLAYER_RADIUS + proj.radius:
                 self._damage_player(1)
@@ -1634,6 +2012,15 @@ class GameWorld:
             remaining.append(proj)
 
         self.projectiles = remaining
+
+    def _try_hit_turret(self, proj: Projectile) -> bool:
+        for turret in self.turrets:
+            if not turret.alive:
+                continue
+            if (proj.position - turret.position).length() <= turret.radius + proj.radius:
+                self._apply_damage_to_turret(turret, damage=1, from_wingman=proj.from_wingman)
+                return True
+        return False
 
     def _try_hit_beacon(self, proj: Projectile) -> bool:
         for beacon in self.beacons:
@@ -1664,13 +2051,20 @@ class GameWorld:
     def _hits_obstacle(self, point: Vec3, radius: float) -> bool:
         if any(point_hits_obstacle(point, radius, obs) for obs in self.obstacles):
             return True
+        for cyl in self.station_cylinders:
+            rel = point - cyl.axis_origin
+            axial = rel.dot(cyl.axis_dir)
+            if 0.0 <= axial <= cyl.length:
+                radial = rel - cyl.axis_dir * axial
+                if radial.length() <= cyl.radius + radius:
+                    return True
         return any(
             m.active and not m.passed and (point - m.position).length() <= m.radius + radius for m in self.meteors
         )
 
     def _update_camera(self, dt: float) -> None:
         cam_blend = min(1.0, dt * 5.0)
-        if self.stage in ("space", "asteroid"):
+        if self.stage in ("space", "asteroid", "station"):
             # Center camera on the player near the 12 o'clock arc of the giant 2x fixed ring
             # so flanking wingmen appear near screen edges while the far side extends off-screen.
             self.camera.smooth_u += (self.player.u - self.camera.smooth_u) * cam_blend
