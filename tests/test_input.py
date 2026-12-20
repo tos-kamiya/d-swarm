@@ -4,8 +4,10 @@
 from __future__ import annotations
 
 import math
+from types import SimpleNamespace
+from typing import Any
 
-from dswarm.input import InputState, apply_deadzone, clamp
+from dswarm.input import InputManager, InputState, apply_deadzone, clamp
 
 
 def test_clamp() -> None:
@@ -38,3 +40,35 @@ def test_input_state_defaults() -> None:
     assert state.boost is False
     assert state.brake is False
     assert state.device_name == "Keyboard"
+
+
+def test_controller_stick_down_moves_down() -> None:
+    mgr = InputManager(window=None)
+    try:
+        # In pyglet Controller, pulling stick DOWN sets lefty / righty to +1.0
+        fake_ctrl: Any = SimpleNamespace(
+            name="FakePad",
+            leftx=0.0,
+            lefty=1.0,
+            rightx=0.0,
+            righty=1.0,
+            a=False,
+            righttrigger=0.0,
+            rightshoulder=False,
+            leftshoulder=False,
+            lefttrigger=0.0,
+            close=lambda: None,
+        )
+        mgr._controller = fake_ctrl  # noqa: SLF001
+        state = mgr.poll()
+        assert state.move_y < -0.9
+        assert state.aim_y < -0.9
+
+        # Pushing stick UP (lefty = -1.0) moves UP (+1.0)
+        fake_ctrl.lefty = -1.0
+        fake_ctrl.righty = -1.0
+        state_up = mgr.poll()
+        assert state_up.move_y > 0.9
+        assert state_up.aim_y > 0.9
+    finally:
+        mgr.close()

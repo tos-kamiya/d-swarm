@@ -163,12 +163,14 @@ class InputManager:
             brake = True
 
         # Game controller (left stick = move, right stick = diagonal aim)
+        # Note: pyglet Controller.lefty / righty follow raw SDL/evdev sign (down = +1, up = -1),
+        # so negate Y to map stick-up -> +1 (screen up) and stick-down -> -1 (screen down).
         if self._controller is not None:
             ctrl = self._controller
             move_x += apply_deadzone(ctrl.leftx, self.deadzone)
-            move_y += apply_deadzone(ctrl.lefty, self.deadzone)
+            move_y += apply_deadzone(-ctrl.lefty, self.deadzone)
             aim_x += apply_deadzone(ctrl.rightx, self.deadzone)
-            aim_y += apply_deadzone(ctrl.righty, self.deadzone)
+            aim_y += apply_deadzone(-ctrl.righty, self.deadzone)
             fire = fire or bool(ctrl.a or ctrl.righttrigger > TRIGGER_FIRE_THRESHOLD)
             boost = boost or bool(ctrl.rightshoulder)
             brake = brake or bool(ctrl.leftshoulder or ctrl.lefttrigger > TRIGGER_FIRE_THRESHOLD)
