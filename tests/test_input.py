@@ -32,9 +32,9 @@ def test_input_state_defaults() -> None:
     state = InputState()
     assert state.move_x == 0.0
     assert state.move_y == 0.0
-    assert state.move_z == 0.0
-    assert state.look_x == 0.0
-    assert state.look_y == 0.0
+    assert state.aim_x == 0.0
+    assert state.aim_y == 0.0
+    assert state.fire is False
     assert state.boost is False
-    assert state.action is False
+    assert state.brake is False
     assert state.device_name == "Keyboard"

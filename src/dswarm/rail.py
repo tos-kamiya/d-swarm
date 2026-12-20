@@ -1,0 +1,264 @@
+# SPDX-FileCopyrightText: 2026-present Toshihiro Kamiya <kamiya@mbj.nifty.com>
+#
+# SPDX-License-Identifier: MIT
+from __future__ import annotations
+
+import bisect
+import math
+from dataclasses import dataclass
+
+from pyglet.math import Vec3
+
+EPSILON = 1e-6
+
+
+@dataclass(frozen=True, slots=True)
+class RailNode:
+    """Control point along a shallowly descending 3D orbit-to-planet rail."""
+
+    position: Vec3
+    u_half: float = 11.5
+    v_half: float = 6.8
+    section_name: str = "HIGH ORBIT"
+
+
+@dataclass(frozen=True, slots=True)
+class RailFrame:
+    """Orthonormal coordinate frame at arc-length s along the descent rail."""
+
+    s: float
+    position: Vec3
+    forward: Vec3  # Shallow downward travel direction (forward -Z and down -Y)
+    right: Vec3  # Screen right (+u)
+    up: Vec3  # Screen up (+v)
+    u_half: float
+    v_half: float
+    section_name: str = "HIGH ORBIT"
+
+    def to_world(self, u: float, v: float) -> Vec3:
+        """Convert screen-plane offset (u, v) into world coordinates."""
+        return self.position + self.right * u + self.up * v
+
+
+def _catmull_rom(p0: Vec3, p1: Vec3, p2: Vec3, p3: Vec3, t: float) -> Vec3:
+    t2 = t * t
+    t3 = t2 * t
+    return Vec3(
+        0.5
+        * (
+            (2.0 * p1.x)
+            + (-p0.x + p2.x) * t
+            + (2.0 * p0.x - 5.0 * p1.x + 4.0 * p2.x - p3.x) * t2
+            + (-p0.x + 3.0 * p1.x - 3.0 * p2.x + p3.x) * t3
+        ),
+        0.5
+        * (
+            (2.0 * p1.y)
+            + (-p0.y + p2.y) * t
+            + (2.0 * p0.y - 5.0 * p1.y + 4.0 * p2.y - p3.y) * t2
+            + (-p0.y + 3.0 * p1.y - 3.0 * p2.y + p3.y) * t3
+        ),
+        0.5
+        * (
+            (2.0 * p1.z)
+            + (-p0.z + p2.z) * t
+            + (2.0 * p0.z - 5.0 * p1.z + 4.0 * p2.z - p3.z) * t2
+            + (-p0.z + 3.0 * p1.z - 3.0 * p2.z + p3.z) * t3
+        ),
+    )
+
+
+def _normalize_or(vec: Vec3, fallback: Vec3) -> Vec3:
+    length = vec.length()
+    if length < EPSILON:
+        return fallback
+    return vec * (1.0 / length)
+
+
+def _rotate_vector_between(v: Vec3, from_dir: Vec3, to_dir: Vec3) -> Vec3:
+    """Rotate vector v by the minimal rotation aligning from_dir to to_dir (Parallel Transport)."""
+    dot = max(-1.0, min(1.0, from_dir.dot(to_dir)))
+    if dot > 1.0 - EPSILON:
+        return v
+    axis = from_dir.cross(to_dir)
+    axis_len = axis.length()
+    if axis_len < EPSILON:
+        return v
+    k = axis * (1.0 / axis_len)
+    angle = math.acos(dot)
+    cos_a = math.cos(angle)
+    sin_a = math.sin(angle)
+    return v * cos_a + k.cross(v) * sin_a + k * (k.dot(v) * (1.0 - cos_a))
+
+
+class RailPath:
+    """3D Catmull-Rom spline rail with arc-length sampling and twist-free frames."""
+
+    def __init__(
+        self,
+        nodes: list[RailNode],
+        *,
+        closed: bool = False,
+        samples_per_segment: int = 20,
+    ) -> None:
+        min_nodes = 2
+        if len(nodes) < min_nodes:
+            msg = "RailPath requires at least 2 control nodes."
+            raise ValueError(msg)
+
+        self.closed = closed
+        self._frames: list[RailFrame] = []
+        self._arc_lengths: list[float] = []
+        self._build_samples(nodes, samples_per_segment)
+
+    def _build_samples(self, nodes: list[RailNode], samples_per_segment: int) -> None:
+        n = len(nodes)
+        seg_count = n if self.closed else n - 1
+
+        raw_positions: list[Vec3] = []
+        raw_u_half: list[float] = []
+        raw_v_half: list[float] = []
+        raw_sections: list[str] = []
+
+        for seg in range(seg_count):
+            if self.closed:
+                n0 = nodes[(seg - 1) % n]
+                n1 = nodes[seg % n]
+                n2 = nodes[(seg + 1) % n]
+                n3 = nodes[(seg + 2) % n]
+            else:
+                n0 = nodes[max(0, seg - 1)]
+                n1 = nodes[seg]
+                n2 = nodes[min(n - 1, seg + 1)]
+                n3 = nodes[min(n - 1, seg + 2)]
+
+            steps = samples_per_segment if seg < seg_count - 1 or self.closed else samples_per_segment + 1
+            for step in range(steps):
+                t = step / samples_per_segment
+                raw_positions.append(_catmull_rom(n0.position, n1.position, n2.position, n3.position, t))
+                raw_u_half.append(n1.u_half + (n2.u_half - n1.u_half) * t)
+                raw_v_half.append(n1.v_half + (n2.v_half - n1.v_half) * t)
+                raw_sections.append(n1.section_name if t < 0.5 else n2.section_name)  # noqa: PLR2004
+
+        if self.closed:
+            raw_positions.append(raw_positions[0])
+            raw_u_half.append(raw_u_half[0])
+            raw_v_half.append(raw_v_half[0])
+            raw_sections.append(raw_sections[0])
+
+        total_samples = len(raw_positions)
+        distance = 0.0
+        prev_forward = _normalize_or(raw_positions[1] - raw_positions[0], Vec3(0.0, -0.5, -0.866))
+
+        init_right = Vec3(1.0, 0.0, 0.0)
+        init_right = _normalize_or(init_right - prev_forward * init_right.dot(prev_forward), Vec3(1.0, 0.0, 0.0))
+        prev_right = init_right
+
+        for i in range(total_samples):
+            pos = raw_positions[i]
+            if i > 0:
+                distance += (pos - raw_positions[i - 1]).length()
+
+            if i == 0:
+                forward = prev_forward
+            elif i == total_samples - 1:
+                forward = _normalize_or(raw_positions[i] - raw_positions[i - 1], prev_forward)
+            else:
+                forward = _normalize_or(raw_positions[i + 1] - raw_positions[i - 1], prev_forward)
+
+            right = _rotate_vector_between(prev_right, prev_forward, forward)
+            horiz_right = Vec3(right.x, 0.0, right.z)
+            if horiz_right.length() > 0.35:  # noqa: PLR2004
+                right = _normalize_or(right * 0.88 + horiz_right.normalize() * 0.12, right)
+            right = _normalize_or(right - forward * right.dot(forward), prev_right)
+            up = _normalize_or(right.cross(forward), Vec3(0.0, 1.0, 0.0))
+            right = _normalize_or(forward.cross(up), right)
+
+            self._arc_lengths.append(distance)
+            self._frames.append(
+                RailFrame(
+                    s=distance,
+                    position=pos,
+                    forward=forward,
+                    right=right,
+                    up=up,
+                    u_half=raw_u_half[i],
+                    v_half=raw_v_half[i],
+                    section_name=raw_sections[i],
+                )
+            )
+            prev_forward = forward
+            prev_right = right
+
+    @property
+    def total_length(self) -> float:
+        return self._arc_lengths[-1]
+
+    @property
+    def sample_frames(self) -> tuple[RailFrame, ...]:
+        return tuple(self._frames)
+
+    def normalize_s(self, s: float) -> float:
+        total = self.total_length
+        if total <= EPSILON:
+            return 0.0
+        if self.closed:
+            return s % total
+        return max(0.0, min(total, s))
+
+    def sample(self, s: float) -> RailFrame:
+        """Sample an interpolated orthonormal frame at arc-length distance s."""
+        target_s = self.normalize_s(s)
+        idx = bisect.bisect_right(self._arc_lengths, target_s) - 1
+        idx = max(0, min(idx, len(self._frames) - 2))
+
+        f0 = self._frames[idx]
+        f1 = self._frames[idx + 1]
+        span = f1.s - f0.s
+        t = 0.0 if span <= EPSILON else (target_s - f0.s) / span
+
+        pos = f0.position + (f1.position - f0.position) * t
+        forward = _normalize_or(f0.forward + (f1.forward - f0.forward) * t, f0.forward)
+        right = _normalize_or(f0.right + (f1.right - f0.right) * t, f0.right)
+        up = _normalize_or(right.cross(forward), f0.up)
+        right = _normalize_or(forward.cross(up), right)
+
+        return RailFrame(
+            s=target_s,
+            position=pos,
+            forward=forward,
+            right=right,
+            up=up,
+            u_half=f0.u_half + (f1.u_half - f0.u_half) * t,
+            v_half=f0.v_half + (f1.v_half - f0.v_half) * t,
+            section_name=f0.section_name if t < 0.5 else f1.section_name,  # noqa: PLR2004
+        )
+
+
+def build_prototype_rail() -> RailPath:
+    """Create a shallow (~30-42 deg) hovering descent path sweeping forward-and-down toward the planet.
+
+    1) High Orbit Approach (~30 deg shallow descent toward the curved planet horizon)
+    2) Asteroid Layer (gentle lateral weave while descending)
+    3) Orbital Station Gate (slightly steeper ~36 deg drop through narrow structural openings)
+    4) Crater Approach & Planet Surface (~28 deg low-altitude sweep between rising towers)
+    5) Core Pit Drop (~42 deg final descent into the planetary crater basin)
+    """
+    nodes = [
+        # Lead-in behind start for smooth initial camera tangent
+        RailNode(Vec3(0.0, 224.0, 42.0), u_half=12.0, v_half=7.0, section_name="HIGH ORBIT"),
+        # 1. Shallow orbit approach over the planet horizon
+        RailNode(Vec3(0.0, 196.0, 0.0), u_half=12.0, v_half=7.0, section_name="HIGH ORBIT"),
+        RailNode(Vec3(6.0, 166.0, -52.0), u_half=11.5, v_half=6.8, section_name="ASTEROID LAYER"),
+        RailNode(Vec3(12.0, 136.0, -104.0), u_half=10.5, v_half=6.4, section_name="ASTEROID LAYER"),
+        # 2. Orbital station structures (choke openings)
+        RailNode(Vec3(4.0, 102.0, -154.0), u_half=8.0, v_half=5.4, section_name="ORBITAL STATION"),
+        RailNode(Vec3(-8.0, 72.0, -206.0), u_half=7.5, v_half=5.0, section_name="ORBITAL STATION"),
+        # 3. Shallow sweep over crater rim & rising planetary towers
+        RailNode(Vec3(-16.0, 48.0, -260.0), u_half=9.0, v_half=5.8, section_name="CRATER APPROACH"),
+        RailNode(Vec3(-6.0, 28.0, -312.0), u_half=8.0, v_half=5.2, section_name="PLANET SURFACE"),
+        # 4. Final angled drop into the central fortress crater pit
+        RailNode(Vec3(0.0, 12.0, -356.0), u_half=6.8, v_half=4.6, section_name="CORE PIT"),
+        RailNode(Vec3(0.0, -14.0, -396.0), u_half=6.8, v_half=4.6, section_name="CORE PIT"),
+    ]
+    return RailPath(nodes, closed=False, samples_per_segment=18)

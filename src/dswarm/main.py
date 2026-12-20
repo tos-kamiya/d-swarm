@@ -7,24 +7,90 @@ import math
 
 import pyglet
 from pyglet import gl
-from pyglet.math import Mat4, Vec3
+from pyglet.math import Mat4, Vec3, Vec4
 from pyglet.window import key
 
 from dswarm.graphics import (
-    build_cube_mesh,
-    build_grid_mesh,
-    create_lit_program,
-    create_unlit_program,
+    FlatMeshData,
+    build_basis_matrix,
+    build_box_mesh,
+    build_enemy_mesh,
+    build_planet_mesh,
+    build_player_ship_mesh,
+    build_rock_mesh,
+    build_shadow_disc_mesh,
+    build_shot_mesh,
+    build_starfield_mesh,
+    build_surface_matrix,
+    create_lit_fog_program,
+    create_unlit_fog_program,
 )
 from dswarm.input import InputManager
+from dswarm.world import AIM_AHEAD_DIST, GameWorld
 
-TURN_THRESHOLD = 0.05
+FOG_COLOR = (0.02, 0.04, 0.08)
+FOG_NEAR = 28.0
+FOG_FAR = 260.0
+PLANET_FOG_MAX = 0.68
+OBJECT_FOG_MAX = 0.90
+LIGHT_DIR = (0.45, 0.82, 0.35)
+HOVER_PITCH_RAD = math.radians(30.0)  # Keep hovering craft nearly level while descending shallowly (~32 deg)
+MAX_DT = 0.05
+KEY_TOGGLE_FOG = ord("1")
+KEY_TOGGLE_SHADOW = ord("2")
+KEY_TOGGLE_EDGES = ord("3")
+
+
+def _project_to_screen(
+    world_pos: Vec3,
+    projection: Mat4,
+    view: Mat4,
+    width: int,
+    height: int,
+) -> tuple[float, float] | None:
+    """Project a 3D world position to 2D window coordinates, returning None if behind camera."""
+    clip = projection @ (view @ Vec4(world_pos.x, world_pos.y, world_pos.z, 1.0))
+    if clip.w <= 1e-4:  # noqa: PLR2004
+        return None
+    ndc_x = clip.x / clip.w
+    ndc_y = clip.y / clip.w
+    screen_x = (ndc_x * 0.5 + 0.5) * width
+    screen_y = (ndc_y * 0.5 + 0.5) * height
+    return (screen_x, screen_y)
+
+
+class _GpuMesh:
+    """Uploaded flat-shaded triangle list + optional edge-highlight line list."""
+
+    def __init__(
+        self,
+        data: FlatMeshData,
+        lit_program: pyglet.graphics.shader.ShaderProgram,
+        unlit_program: pyglet.graphics.shader.ShaderProgram,
+    ) -> None:
+        self.triangles = lit_program.vertex_list(
+            data.vertex_count,
+            gl.GL_TRIANGLES,
+            position=("f", data.positions),
+            normal=("f", data.normals),
+            color=("f", data.colors),
+        )
+        self.edges = (
+            unlit_program.vertex_list(
+                data.edge_vertex_count,
+                gl.GL_LINES,
+                position=("f", data.edge_positions),
+                color=("f", data.edge_colors),
+            )
+            if data.edge_vertex_count > 0
+            else None
+        )
 
 
 class GameWindow(pyglet.window.Window):
-    """Minimal 3D pyglet game window with joystick/controller and keyboard input."""
+    """Low-poly orbit-to-planet vertical-descent 3D shooter prototype."""
 
-    def __init__(self, width: int = 1280, height: int = 720, caption: str = "dswarm") -> None:
+    def __init__(self, width: int = 1280, height: int = 720, caption: str = "dswarm - Orbit Descent Prototype") -> None:
         config = gl.Config(double_buffer=True, depth_size=24, sample_buffers=1, samples=4)  # type: ignore[abstract]
         try:
             super().__init__(width=width, height=height, caption=caption, resizable=True, config=config)
@@ -32,35 +98,59 @@ class GameWindow(pyglet.window.Window):
             super().__init__(width=width, height=height, caption=caption, resizable=True)
 
         self.input_manager = InputManager(window=self)
+        self.world = GameWorld()
 
-        # Shaders & geometry
-        self._lit_program = create_lit_program()
-        self._unlit_program = create_unlit_program()
+        # Visual cue toggles (1: Fog, 2: Shadow/Depth Guide, 3: Edges)
+        self.fog_enabled = True
+        self.shadow_enabled = True
+        self.edges_enabled = True
 
-        cube = build_cube_mesh(size=1.0)
-        self._cube_vlist = self._lit_program.vertex_list_indexed(
-            cube.vertex_count,
+        # Shaders
+        self._lit_program = create_lit_fog_program()
+        self._unlit_program = create_unlit_fog_program()
+
+        # Upload static low-poly GPU meshes
+        self._planet_gpu = _GpuMesh(build_planet_mesh(self.world.planet), self._lit_program, self._unlit_program)
+        self._ship_gpu = _GpuMesh(build_player_ship_mesh(), self._lit_program, self._unlit_program)
+        self._rock_gpu = _GpuMesh(build_rock_mesh(), self._lit_program, self._unlit_program)
+        self._box_gpu = _GpuMesh(build_box_mesh(), self._lit_program, self._unlit_program)
+        self._enemy_gpu = _GpuMesh(build_enemy_mesh(), self._lit_program, self._unlit_program)
+
+        shot_data = build_shot_mesh()
+        self._shot_vlist = self._unlit_program.vertex_list(
+            shot_data.vertex_count,
             gl.GL_TRIANGLES,
-            cube.indices,
-            position=("f", cube.positions),
-            normal=("f", cube.normals),
-            color=("f", cube.colors),
+            position=("f", shot_data.positions),
+            color=("f", shot_data.colors),
         )
 
-        grid = build_grid_mesh(half_extent=16, step=1.0)
-        self._grid_vlist = self._unlit_program.vertex_list(
-            grid.vertex_count,
+        shadow_disc, shadow_ring = build_shadow_disc_mesh()
+        self._shadow_disc_vlist = self._unlit_program.vertex_list(
+            shadow_disc.vertex_count,
+            gl.GL_TRIANGLES,
+            position=("f", shadow_disc.positions),
+            color=("f", shadow_disc.colors),
+        )
+        self._shadow_ring_vlist = self._unlit_program.vertex_list(
+            shadow_ring.vertex_count,
             gl.GL_LINES,
-            position=("f", grid.positions),
-            color=("f", grid.colors),
+            position=("f", shadow_ring.positions),
+            color=("f", shadow_ring.colors),
+        )
+        self._depth_line_vlist = self._unlit_program.vertex_list(
+            2,
+            gl.GL_LINES,
+            position=("f", (0.0, 0.0, 0.0, 0.0, -1.0, 0.0)),
+            color=("f", (0.85, 0.95, 1.0, 0.65, 0.85, 0.95, 1.0, 0.18)),
         )
 
-        # Player & camera state
-        self._player_pos = Vec3(0.0, 1.0, 0.0)
-        self._player_yaw = 0.0
-        self._camera_yaw = 0.0
-        self._camera_pitch = -0.35
-        self._camera_distance = 6.5
+        stars = build_starfield_mesh()
+        self._stars_vlist = self._unlit_program.vertex_list(
+            stars.vertex_count,
+            gl.GL_POINTS,
+            position=("f", stars.positions),
+            color=("f", stars.colors),
+        )
 
         # 2D HUD
         self._hud_batch = pyglet.graphics.Batch()
@@ -69,98 +159,320 @@ class GameWindow(pyglet.window.Window):
             "",
             x=12,
             y=height - 24,
-            color=(230, 235, 245, 255),
+            font_size=12,
+            color=(230, 238, 250, 255),
             batch=self._hud_batch,
         )
-        self._help_label = pyglet.text.Label(
-            "Move: Left Stick / WASD | Up/Down: Triggers / E,Q | Camera: Right Stick / Arrows | Esc: Quit",
+        self._visual_label = pyglet.text.Label(
+            "",
             x=12,
             y=height - 46,
             font_size=10,
-            color=(175, 185, 200, 255),
+            color=(155, 205, 240, 255),
             batch=self._hud_batch,
         )
+        self._help_label = pyglet.text.Label(
+            "Move: L-Stick/WASD | Aim: R-Stick/Arrows | Fire: A/Space | Boost/Brake: RB/LB or Shift/Ctrl | 1:Fog 2:Shadow 3:Edges I:InvertY R:Reset Esc:Quit",
+            x=12,
+            y=14,
+            font_size=10,
+            color=(170, 182, 200, 255),
+            batch=self._hud_batch,
+        )
+        self._far_reticle_lines = [
+            pyglet.shapes.Line(0, 0, 0, 0, thickness=2, color=(95, 235, 255, 230), batch=self._hud_batch)
+            for _ in range(4)
+        ]
+        self._near_reticle_lines = [
+            pyglet.shapes.Line(0, 0, 0, 0, thickness=1, color=(150, 245, 255, 130), batch=self._hud_batch)
+            for _ in range(4)
+        ]
 
-        gl.glClearColor(0.08, 0.10, 0.14, 1.0)
+        gl.glClearColor(FOG_COLOR[0], FOG_COLOR[1], FOG_COLOR[2], 1.0)
         pyglet.clock.schedule_interval(self.update, 1.0 / 60.0)
 
     def on_resize(self, width: int, height: int) -> None:
         super().on_resize(width, height)
         self._status_label.y = height - 24
-        self._help_label.y = height - 46
+        self._visual_label.y = height - 46
 
     def on_key_press(self, symbol: int, _modifiers: int) -> None:
         if symbol == key.ESCAPE:
             self.close()
+        elif symbol == KEY_TOGGLE_FOG:
+            self.fog_enabled = not self.fog_enabled
+        elif symbol == KEY_TOGGLE_SHADOW:
+            self.shadow_enabled = not self.shadow_enabled
+        elif symbol == KEY_TOGGLE_EDGES:
+            self.edges_enabled = not self.edges_enabled
+        elif symbol == key.I:
+            self.input_manager.invert_y = not self.input_manager.invert_y
+        elif symbol == key.R:
+            self.world.reset()
 
     def on_close(self) -> None:
         self.input_manager.close()
         super().on_close()
 
     def update(self, dt: float) -> None:
-        state = self.input_manager.poll()
+        clamped_dt = min(dt, MAX_DT)
+        inp = self.input_manager.poll()
+        self.world.update(clamped_dt, inp)
 
-        # Rotate camera with right stick / arrow keys
-        look_speed = 1.8
-        self._camera_yaw -= state.look_x * look_speed * dt
-        self._camera_pitch = max(
-            -1.2,
-            min(0.6, self._camera_pitch + state.look_y * look_speed * dt),
-        )
-
-        # Move relative to camera horizontal facing
-        move_speed = 9.0 if state.boost else 4.5
-        forward = Vec3(-math.sin(self._camera_yaw), 0.0, -math.cos(self._camera_yaw))
-        right = Vec3(math.cos(self._camera_yaw), 0.0, -math.sin(self._camera_yaw))
-
-        velocity = (right * state.move_x + forward * state.move_z + Vec3(0.0, state.move_y, 0.0)) * move_speed
-
-        self._player_pos = Vec3(
-            self._player_pos.x + velocity.x * dt,
-            max(0.5, self._player_pos.y + velocity.y * dt),
-            self._player_pos.z + velocity.z * dt,
-        )
-
-        if abs(state.move_x) > TURN_THRESHOLD or abs(state.move_z) > TURN_THRESHOLD:
-            self._player_yaw = math.atan2(velocity.x, velocity.z)
-
+        player = self.world.player
+        below = self.world.below_distance
+        below_text = f"{below:5.1f}m" if below is not None else "  OPEN"
         self._status_label.text = (
-            f"Input: {state.device_name} | "
-            f"Pos: ({self._player_pos.x:+.1f}, {self._player_pos.y:+.1f}, {self._player_pos.z:+.1f})"
+            f"HP: {player.hp}/{player.max_hp} | Score: {player.score:5d} | Kills: {player.kills:2d} | "
+            f"ALT: {self.world.altitude:5.0f}m | Below: {below_text} | {player.section_name} | {inp.device_name}"
         )
+        self._visual_label.text = (
+            f"[1] Fog: {'ON' if self.fog_enabled else 'OFF'}  "
+            f"[2] Shadow/Depth: {'ON' if self.shadow_enabled else 'OFF'}  "
+            f"[3] Edges: {'ON' if self.edges_enabled else 'OFF'}  "
+            f"[I] InvertY: {'ON' if self.input_manager.invert_y else 'OFF'}"
+        )
+
+    def _player_model_matrix(self) -> Mat4:
+        p = self.world.player
+        basis = build_basis_matrix(p.world_pos, p.right, p.up, p.forward)
+        # Pitch the aircraft nose up from the dive axis so the descent direction is diagonally below the nose
+        hover_pitch = HOVER_PITCH_RAD + p.pitch_angle
+        attitude = (
+            Mat4.from_rotation(hover_pitch, Vec3(1.0, 0.0, 0.0))
+            @ Mat4.from_rotation(-p.aim_u * 0.35, Vec3(0.0, 1.0, 0.0))
+            @ Mat4.from_rotation(p.bank_angle, Vec3(0.0, 0.0, 1.0))
+        )
+        return basis @ attitude
+
+    def _obstacle_model_matrix(self, obs_index: int) -> Mat4:
+        obs = self.world.obstacles[obs_index]
+        return (
+            Mat4.from_translation(obs.position)
+            @ Mat4.from_rotation(obs.yaw, Vec3(0.0, 1.0, 0.0))
+            @ Mat4.from_scale(obs.scale)
+        )
+
+    def _enemy_model_matrix(self, enemy_pos: Vec3, enemy_facing: Vec3) -> Mat4:
+        fwd = enemy_facing.normalize() if enemy_facing.length() > 1e-4 else Vec3(0.0, 0.0, 1.0)  # noqa: PLR2004
+        ref_up = Vec3(0.0, 1.0, 0.0) if abs(fwd.y) < 0.9 else Vec3(1.0, 0.0, 0.0)  # noqa: PLR2004
+        right = fwd.cross(ref_up).normalize()
+        up = right.cross(fwd).normalize()
+        # Enemy mesh nose points along +Z, so map -forward -> +Z by passing -fwd
+        return build_basis_matrix(enemy_pos, right, up, fwd * -1.0)
+
+    def _configure_fog_uniforms(
+        self,
+        program: pyglet.graphics.shader.ShaderProgram,
+        *,
+        fog_on: bool,
+        fog_max: float = OBJECT_FOG_MAX,
+    ) -> None:
+        program["fog_color"] = FOG_COLOR
+        program["fog_near"] = FOG_NEAR
+        program["fog_far"] = FOG_FAR
+        program["fog_max"] = fog_max
+        program["fog_enabled"] = 1.0 if fog_on else 0.0
+
+    def _update_reticle(self, projection: Mat4, view: Mat4) -> None:
+        p = self.world.player
+        far_pt = _project_to_screen(self.world.aim_point, projection, view, self.width, self.height)
+        near_world = p.world_pos + p.aim_dir * (AIM_AHEAD_DIST * 0.45)
+        near_pt = _project_to_screen(near_world, projection, view, self.width, self.height)
+
+        if far_pt is None:
+            for line in self._far_reticle_lines:
+                line.visible = False
+        else:
+            cx, cy = far_pt
+            gap = 7.0
+            arm = 16.0
+            coords = (
+                (cx - arm, cy, cx - gap, cy),
+                (cx + gap, cy, cx + arm, cy),
+                (cx, cy - arm, cx, cy - gap),
+                (cx, cy + gap, cx, cy + arm),
+            )
+            for line, (x1, y1, x2, y2) in zip(self._far_reticle_lines, coords, strict=True):
+                line.visible = True
+                line.x, line.y, line.x2, line.y2 = x1, y1, x2, y2
+
+        if near_pt is None:
+            for line in self._near_reticle_lines:
+                line.visible = False
+        else:
+            nx, ny = near_pt
+            r = 8.0
+            diamond = (
+                (nx, ny + r, nx + r, ny),
+                (nx + r, ny, nx, ny - r),
+                (nx, ny - r, nx - r, ny),
+                (nx - r, ny, nx, ny + r),
+            )
+            for line, (x1, y1, x2, y2) in zip(self._near_reticle_lines, diamond, strict=True):
+                line.visible = True
+                line.x, line.y, line.x2, line.y2 = x1, y1, x2, y2
 
     def on_draw(self) -> None:
+        if self.world.hit_flash_timer > 0.0:
+            flash = self.world.hit_flash_timer * 1.4
+            gl.glClearColor(min(1.0, FOG_COLOR[0] + flash), FOG_COLOR[1], FOG_COLOR[2], 1.0)
+        else:
+            gl.glClearColor(FOG_COLOR[0], FOG_COLOR[1], FOG_COLOR[2], 1.0)
         self.clear()
 
-        # --- 3D pass ---
+        aspect = self.width / max(self.height, 1)
+        projection = Mat4.perspective_projection(aspect, z_near=0.2, z_far=850.0, fov=62.0)
+        cam = self.world.camera
+        view = Mat4.look_at(cam.position, cam.target, cam.up)
+        self.projection = projection
+        self.view = view
+
+        # Pass 1: Infinite unfogged starfield
+        gl.glDisable(gl.GL_DEPTH_TEST)
+        gl.glPointSize(2.0)
+        with self._unlit_program:
+            self._configure_fog_uniforms(self._unlit_program, fog_on=False)
+            self._unlit_program["model"] = Mat4.from_translation(cam.position)
+            self._unlit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
+            self._stars_vlist.draw(gl.GL_POINTS)
+
+        # Pass 2: Flat-shaded + distance-fogged planet, asteroids, station decks, towers, enemies, player
         gl.glEnable(gl.GL_DEPTH_TEST)
         gl.glEnable(gl.GL_CULL_FACE)
+        gl.glEnable(gl.GL_POLYGON_OFFSET_FILL)
+        gl.glPolygonOffset(1.0, 1.0)
 
-        aspect = self.width / max(self.height, 1)
-        self.projection = Mat4.perspective_projection(aspect, z_near=0.1, z_far=200.0, fov=60.0)
-
-        cam_offset = Vec3(
-            math.sin(self._camera_yaw) * math.cos(self._camera_pitch) * self._camera_distance,
-            -math.sin(self._camera_pitch) * self._camera_distance,
-            math.cos(self._camera_yaw) * math.cos(self._camera_pitch) * self._camera_distance,
-        )
-        cam_pos = self._player_pos + cam_offset
-        self.view = Mat4.look_at(cam_pos, self._player_pos, Vec3(0.0, 1.0, 0.0))
-
-        with self._unlit_program:
-            self._unlit_program["model"] = Mat4()
-            self._grid_vlist.draw(gl.GL_LINES)
+        player_model = self._player_model_matrix()
+        obs_models = [self._obstacle_model_matrix(i) for i in range(len(self.world.obstacles))]
+        alive_enemies = [e for e in self.world.enemies if e.alive and e.active]
+        enemy_models = [self._enemy_model_matrix(e.position, e.facing) for e in alive_enemies]
 
         with self._lit_program:
-            model = Mat4.from_translation(self._player_pos) @ Mat4.from_rotation(self._player_yaw, Vec3(0.0, 1.0, 0.0))
-            self._lit_program["model"] = model
-            self._lit_program["light_dir"] = (0.5, 0.9, 0.4)
-            self._cube_vlist.draw(gl.GL_TRIANGLES)
+            self._lit_program["light_dir"] = LIGHT_DIR
 
-        # --- 2D HUD pass ---
+            # Huge curved planet looming below (kept dimly visible even from high orbit)
+            self._configure_fog_uniforms(self._lit_program, fog_on=self.fog_enabled, fog_max=PLANET_FOG_MAX)
+            self._lit_program["model"] = Mat4()
+            self._lit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
+            self._planet_gpu.triangles.draw(gl.GL_TRIANGLES)
+
+            # Floating asteroids, orbital decks, planetary towers, enemies, player
+            self._configure_fog_uniforms(self._lit_program, fog_on=self.fog_enabled, fog_max=OBJECT_FOG_MAX)
+            for obs, model in zip(self.world.obstacles, obs_models, strict=True):
+                self._lit_program["model"] = model
+                self._lit_program["tint_color"] = obs.color
+                gpu_mesh = self._rock_gpu if obs.kind == "rock" else self._box_gpu
+                gpu_mesh.triangles.draw(gl.GL_TRIANGLES)
+
+            for enemy, model in zip(alive_enemies, enemy_models, strict=True):
+                self._lit_program["model"] = model
+                if enemy.kind == "ambush":
+                    tint = (1.0, 0.72, 0.25, 1.0)
+                elif enemy.kind == "choke":
+                    tint = (1.0, 0.30, 0.35, 1.0)
+                elif enemy.kind == "swoop":
+                    tint = (0.95, 0.42, 0.85, 1.0)
+                else:
+                    tint = (0.95, 0.45, 0.30, 1.0)
+                self._lit_program["tint_color"] = tint
+                self._enemy_gpu.triangles.draw(gl.GL_TRIANGLES)
+
+            invuln = self.world.player.invuln_timer
+            blink_visible = invuln <= 0.0 or int(invuln * 16.0) % 2 == 0
+            if blink_visible:
+                self._lit_program["model"] = player_model
+                self._lit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
+                self._ship_gpu.triangles.draw(gl.GL_TRIANGLES)
+
+        gl.glDisable(gl.GL_POLYGON_OFFSET_FILL)
+
+        # Pass 3: Distance-fogged edge highlights
+        if self.edges_enabled:
+            gl.glLineWidth(1.2)
+            with self._unlit_program:
+                self._unlit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
+
+                if self._planet_gpu.edges is not None:
+                    self._configure_fog_uniforms(self._unlit_program, fog_on=self.fog_enabled, fog_max=PLANET_FOG_MAX)
+                    self._unlit_program["model"] = Mat4()
+                    self._planet_gpu.edges.draw(gl.GL_LINES)
+
+                self._configure_fog_uniforms(self._unlit_program, fog_on=self.fog_enabled, fog_max=OBJECT_FOG_MAX)
+                for obs, model in zip(self.world.obstacles, obs_models, strict=True):
+                    self._unlit_program["model"] = model
+                    gpu_mesh = self._rock_gpu if obs.kind == "rock" else self._box_gpu
+                    if gpu_mesh.edges is not None:
+                        gpu_mesh.edges.draw(gl.GL_LINES)
+
+                for model in enemy_models:
+                    self._unlit_program["model"] = model
+                    if self._enemy_gpu.edges is not None:
+                        self._enemy_gpu.edges.draw(gl.GL_LINES)
+
+                if self._ship_gpu.edges is not None:
+                    self._unlit_program["model"] = player_model
+                    self._ship_gpu.edges.draw(gl.GL_LINES)
+
+        # Pass 4: Vertical hover drop shadow below craft + forward glide-path obstacle warning
+        shadow_hit = self.world.player.shadow_hit
+        ahead_hit = self.world.player.obstacle_ahead_hit
+        if self.shadow_enabled and (shadow_hit is not None or ahead_hit is not None):
+            gl.glEnable(gl.GL_BLEND)
+            gl.glBlendFunc(gl.GL_SRC_ALPHA, gl.GL_ONE_MINUS_SRC_ALPHA)
+            gl.glDisable(gl.GL_CULL_FACE)
+
+            with self._unlit_program:
+                self._configure_fog_uniforms(self._unlit_program, fog_on=self.fog_enabled, fog_max=0.45)
+                p_pos = self.world.player.world_pos
+                for hit, ring_tint in (
+                    (shadow_hit, (0.40, 0.90, 1.0, 0.85)),
+                    (ahead_hit, (1.0, 0.45, 0.18, 0.95)),
+                ):
+                    if hit is None:
+                        continue
+                    marker_scale = max(1.1, min(3.2, 1.2 + hit.distance * 0.014))
+                    marker_pos = hit.point + hit.normal * 0.12
+                    marker_model = build_surface_matrix(marker_pos, hit.normal, scale=marker_scale)
+                    self._unlit_program["model"] = marker_model
+                    self._unlit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
+                    self._shadow_disc_vlist.draw(gl.GL_TRIANGLES)
+
+                    self._unlit_program["tint_color"] = ring_tint
+                    self._shadow_ring_vlist.draw(gl.GL_LINES)
+
+                    self._depth_line_vlist.set_attribute_data(
+                        "position",
+                        (p_pos.x, p_pos.y, p_pos.z, marker_pos.x, marker_pos.y, marker_pos.z),
+                    )
+                    self._unlit_program["model"] = Mat4()
+                    self._unlit_program["tint_color"] = ring_tint
+                    self._depth_line_vlist.draw(gl.GL_LINES)
+
+            gl.glDisable(gl.GL_BLEND)
+            gl.glEnable(gl.GL_CULL_FACE)
+
+        # Pass 5: Unlit projectiles
+        if self.world.projectiles:
+            with self._unlit_program:
+                self._configure_fog_uniforms(self._unlit_program, fog_on=self.fog_enabled, fog_max=OBJECT_FOG_MAX)
+                for proj in self.world.projectiles:
+                    speed = proj.velocity.length()
+                    fwd = proj.velocity * (1.0 / speed) if speed > 1e-4 else self.world.player.forward  # noqa: PLR2004
+                    ref_up = Vec3(0.0, 1.0, 0.0) if abs(fwd.y) < 0.9 else Vec3(1.0, 0.0, 0.0)  # noqa: PLR2004
+                    right = fwd.cross(ref_up).normalize()
+                    up = right.cross(fwd).normalize()
+                    scale = Vec3(0.55, 0.55, 1.6) if proj.friendly else Vec3(0.85, 0.85, 0.85)
+                    self._unlit_program["model"] = build_basis_matrix(proj.position, right, up, fwd, scale)
+                    self._unlit_program["tint_color"] = (
+                        (0.35, 0.95, 1.0, 1.0) if proj.friendly else (1.0, 0.42, 0.18, 1.0)
+                    )
+                    self._shot_vlist.draw(gl.GL_TRIANGLES)
+
+        # Pass 6: 2D HUD & dual-depth diagonal aim reticle
+        self._update_reticle(projection, view)
         gl.glDisable(gl.GL_DEPTH_TEST)
         gl.glDisable(gl.GL_CULL_FACE)
-
         self.projection = Mat4.orthogonal_projection(0, self.width, 0, self.height, -1, 1)
         self.view = Mat4()
         self._hud_batch.draw()
@@ -168,7 +480,7 @@ class GameWindow(pyglet.window.Window):
 
 
 def main() -> None:
-    """Launch the 3D pyglet application."""
+    """Launch the orbit-to-planet vertical-descent 3D prototype."""
     GameWindow()
     pyglet.app.run()
 

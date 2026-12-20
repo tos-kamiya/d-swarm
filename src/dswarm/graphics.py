@@ -3,17 +3,28 @@
 # SPDX-License-Identifier: MIT
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 from pyglet.graphics.shader import Shader, ShaderProgram
+from pyglet.math import Mat4, Vec3
 
-LIT_VERTEX_SHADER = """#version 330 core
+from dswarm.geometry import compute_face_normal
+
+if TYPE_CHECKING:
+    from dswarm.geometry import PlanetSurface
+
+# --- Shaders (OpenGL 3.3 Core, WindowBlock UBO) ---
+
+LIT_FOG_VERTEX_SHADER = """#version 330 core
 in vec3 position;
 in vec3 normal;
 in vec4 color;
 
 out vec3 v_normal;
 out vec4 v_color;
+out float v_view_dist;
 
 uniform WindowBlock
 {
@@ -25,37 +36,56 @@ uniform mat4 model;
 
 void main()
 {
-    gl_Position = window.projection * window.view * model * vec4(position, 1.0);
+    vec4 world_pos = model * vec4(position, 1.0);
+    vec4 view_pos = window.view * world_pos;
+    gl_Position = window.projection * view_pos;
+
     mat3 normal_matrix = transpose(inverse(mat3(model)));
     v_normal = normalize(normal_matrix * normal);
     v_color = color;
+    v_view_dist = length(view_pos.xyz);
 }
 """
 
-LIT_FRAGMENT_SHADER = """#version 330 core
+LIT_FOG_FRAGMENT_SHADER = """#version 330 core
 in vec3 v_normal;
 in vec4 v_color;
+in float v_view_dist;
 
 out vec4 frag_color;
 
 uniform vec3 light_dir;
+uniform vec4 tint_color;
+uniform vec3 fog_color;
+uniform float fog_near;
+uniform float fog_far;
+uniform float fog_max;
+uniform float fog_enabled;
 
 void main()
 {
     vec3 n = normalize(v_normal);
     vec3 l = normalize(light_dir);
     float diffuse = max(dot(n, l), 0.0);
-    float ambient = 0.28;
-    float lighting = min(ambient + diffuse * 0.72, 1.0);
-    frag_color = vec4(v_color.rgb * lighting, v_color.a);
+    float back_fill = max(dot(n, -l), 0.0) * 0.14;
+    float ambient = 0.24;
+    float lighting = min(ambient + diffuse * 0.76 + back_fill, 1.0);
+
+    vec3 base_rgb = v_color.rgb * tint_color.rgb * lighting;
+    float fog_factor = clamp((v_view_dist - fog_near) / max(fog_far - fog_near, 0.001), 0.0, 1.0);
+    fog_factor = min(fog_factor * fog_factor, fog_max) * fog_enabled;
+
+    vec3 final_rgb = mix(base_rgb, fog_color, fog_factor);
+    frag_color = vec4(final_rgb, v_color.a * tint_color.a);
 }
 """
 
-UNLIT_VERTEX_SHADER = """#version 330 core
+UNLIT_FOG_VERTEX_SHADER = """#version 330 core
 in vec3 position;
 in vec4 color;
 
 out vec4 v_color;
+out float v_view_dist;
 
 uniform WindowBlock
 {
@@ -67,40 +97,60 @@ uniform mat4 model;
 
 void main()
 {
-    gl_Position = window.projection * window.view * model * vec4(position, 1.0);
+    vec4 view_pos = window.view * model * vec4(position, 1.0);
+    gl_Position = window.projection * view_pos;
     v_color = color;
+    v_view_dist = length(view_pos.xyz);
 }
 """
 
-UNLIT_FRAGMENT_SHADER = """#version 330 core
+UNLIT_FOG_FRAGMENT_SHADER = """#version 330 core
 in vec4 v_color;
+in float v_view_dist;
 
 out vec4 frag_color;
 
+uniform vec4 tint_color;
+uniform vec3 fog_color;
+uniform float fog_near;
+uniform float fog_far;
+uniform float fog_max;
+uniform float fog_enabled;
+
 void main()
 {
-    frag_color = v_color;
+    vec3 base_rgb = v_color.rgb * tint_color.rgb;
+    float fog_factor = clamp((v_view_dist - fog_near) / max(fog_far - fog_near, 0.001), 0.0, 1.0);
+    fog_factor = min(fog_factor * fog_factor, fog_max) * fog_enabled;
+
+    vec3 final_rgb = mix(base_rgb, fog_color, fog_factor);
+    frag_color = vec4(final_rgb, v_color.a * tint_color.a);
 }
 """
 
 
 @dataclass(frozen=True, slots=True)
-class IndexedMeshData:
-    """CPU-side indexed mesh buffers ready for OpenGL upload."""
+class FlatMeshData:
+    """CPU-side flat-shaded triangle mesh plus optional crisp edge line segments."""
 
     positions: tuple[float, ...]
     normals: tuple[float, ...]
     colors: tuple[float, ...]
-    indices: tuple[int, ...]
+    edge_positions: tuple[float, ...]
+    edge_colors: tuple[float, ...]
 
     @property
     def vertex_count(self) -> int:
         return len(self.positions) // 3
 
+    @property
+    def edge_vertex_count(self) -> int:
+        return len(self.edge_positions) // 3
+
 
 @dataclass(frozen=True, slots=True)
 class LineMeshData:
-    """CPU-side line mesh buffers for GL_LINES rendering."""
+    """CPU-side line/point mesh buffers."""
 
     positions: tuple[float, ...]
     colors: tuple[float, ...]
@@ -110,84 +160,394 @@ class LineMeshData:
         return len(self.positions) // 3
 
 
-def create_lit_program() -> ShaderProgram:
-    """Compile and link the directional-lit 3D shader program."""
+def create_lit_fog_program() -> ShaderProgram:
+    """Compile and link the flat-shaded + distance-fog 3D shader program."""
     return ShaderProgram(
-        Shader(LIT_VERTEX_SHADER, "vertex"),
-        Shader(LIT_FRAGMENT_SHADER, "fragment"),
+        Shader(LIT_FOG_VERTEX_SHADER, "vertex"),
+        Shader(LIT_FOG_FRAGMENT_SHADER, "fragment"),
     )
 
 
-def create_unlit_program() -> ShaderProgram:
-    """Compile and link the unlit 3D shader program (for grids/wireframes)."""
+def create_unlit_fog_program() -> ShaderProgram:
+    """Compile and link the unlit (edges / shadows / projectiles / stars) shader program."""
     return ShaderProgram(
-        Shader(UNLIT_VERTEX_SHADER, "vertex"),
-        Shader(UNLIT_FRAGMENT_SHADER, "fragment"),
+        Shader(UNLIT_FOG_VERTEX_SHADER, "vertex"),
+        Shader(UNLIT_FOG_FRAGMENT_SHADER, "fragment"),
     )
 
 
-def build_cube_mesh(size: float = 1.0) -> IndexedMeshData:
-    """Build a unit-normal colored cube centered at the origin (CCW outward winding)."""
-    h = size * 0.5
-    faces: list[
-        tuple[tuple[tuple[float, float, float], ...], tuple[float, float, float], tuple[float, float, float, float]]
-    ] = [
-        # +Z (front)
-        (((-h, -h, h), (h, -h, h), (h, h, h), (-h, h, h)), (0.0, 0.0, 1.0), (0.25, 0.70, 0.95, 1.0)),
-        # -Z (back)
-        (((h, -h, -h), (-h, -h, -h), (-h, h, -h), (h, h, -h)), (0.0, 0.0, -1.0), (0.18, 0.52, 0.80, 1.0)),
-        # +X (right)
-        (((h, -h, h), (h, -h, -h), (h, h, -h), (h, h, h)), (1.0, 0.0, 0.0), (0.95, 0.45, 0.28, 1.0)),
-        # -X (left)
-        (((-h, -h, -h), (-h, -h, h), (-h, h, h), (-h, h, -h)), (-1.0, 0.0, 0.0), (0.85, 0.35, 0.25, 1.0)),
-        # +Y (top)
-        (((-h, h, h), (h, h, h), (h, h, -h), (-h, h, -h)), (0.0, 1.0, 0.0), (0.35, 0.85, 0.55, 1.0)),
-        # -Y (bottom)
-        (((-h, -h, -h), (h, -h, -h), (h, -h, h), (-h, -h, h)), (0.0, -1.0, 0.0), (0.25, 0.55, 0.40, 1.0)),
-    ]
+def build_basis_matrix(
+    position: Vec3,
+    right: Vec3,
+    up: Vec3,
+    forward: Vec3,
+    scale: Vec3 | None = None,
+) -> Mat4:
+    """Build a right-handed column-major Mat4 where -Z maps to forward."""
+    sx, sy, sz = (scale.x, scale.y, scale.z) if scale is not None else (1.0, 1.0, 1.0)
+    back = forward * -1.0
+    return Mat4(
+        right.x * sx,
+        right.y * sx,
+        right.z * sx,
+        0.0,
+        up.x * sy,
+        up.y * sy,
+        up.z * sy,
+        0.0,
+        back.x * sz,
+        back.y * sz,
+        back.z * sz,
+        0.0,
+        position.x,
+        position.y,
+        position.z,
+        1.0,
+    )
 
+
+def build_surface_matrix(position: Vec3, normal: Vec3, scale: float = 1.0) -> Mat4:
+    """Build a transform matrix aligned to a terrain surface normal (local +Y = normal)."""
+    n = normal.normalize() if normal.length() > 1e-6 else Vec3(0.0, 1.0, 0.0)  # noqa: PLR2004
+    ref = Vec3(0.0, 0.0, -1.0) if abs(n.z) < 0.9 else Vec3(1.0, 0.0, 0.0)  # noqa: PLR2004
+    right = ref.cross(n).normalize()
+    forward = n.cross(right).normalize()
+    return build_basis_matrix(position, right, n, forward, Vec3(scale, scale, scale))
+
+
+def _pack_flat_triangles(
+    triangles: list[tuple[Vec3, Vec3, Vec3, tuple[float, float, float, float]]],
+    edge_color: tuple[float, float, float, float],
+) -> FlatMeshData:
     positions: list[float] = []
     normals: list[float] = []
     colors: list[float] = []
-    indices: list[int] = []
+    edge_positions: list[float] = []
+    edge_colors: list[float] = []
+    seen_edges: set[tuple[tuple[float, float, float], tuple[float, float, float]]] = set()
 
-    for face_idx, (verts, normal, color) in enumerate(faces):
-        base = face_idx * 4
-        for vx, vy, vz in verts:
-            positions.extend((vx, vy, vz))
-            normals.extend(normal)
+    for a, b, c, color in triangles:
+        normal = compute_face_normal(a, b, c)
+        for v in (a, b, c):
+            positions.extend((v.x, v.y, v.z))
+            normals.extend((normal.x, normal.y, normal.z))
             colors.extend(color)
-        indices.extend((base, base + 1, base + 2, base, base + 2, base + 3))
 
-    return IndexedMeshData(
+        for p, q in ((a, b), (b, c), (c, a)):
+            kp = (round(p.x, 4), round(p.y, 4), round(p.z, 4))
+            kq = (round(q.x, 4), round(q.y, 4), round(q.z, 4))
+            key_pair = (kp, kq) if kp <= kq else (kq, kp)
+            if key_pair not in seen_edges:
+                seen_edges.add(key_pair)
+                edge_positions.extend((p.x, p.y, p.z, q.x, q.y, q.z))
+                edge_colors.extend(edge_color * 2)
+
+    return FlatMeshData(
         positions=tuple(positions),
         normals=tuple(normals),
         colors=tuple(colors),
-        indices=tuple(indices),
+        edge_positions=tuple(edge_positions),
+        edge_colors=tuple(edge_colors),
     )
 
 
-def build_grid_mesh(half_extent: int = 12, step: float = 1.0) -> LineMeshData:
-    """Build a ground reference grid on the XZ plane (y = 0)."""
+def build_planet_mesh(planet: PlanetSurface) -> FlatMeshData:
+    """Convert a PlanetSurface into flat-shaded triangles and edge-highlight lines."""
+    positions: list[float] = []
+    normals: list[float] = []
+    colors: list[float] = []
+
+    for tri in planet.triangles:
+        for v in (tri.a, tri.b, tri.c):
+            positions.extend((v.x, v.y, v.z))
+            normals.extend((tri.normal.x, tri.normal.y, tri.normal.z))
+            colors.extend(tri.color)
+
+    edge_color = (0.45, 0.68, 0.92, 1.0)
+    edge_positions: list[float] = []
+    edge_colors: list[float] = []
+    for p, q in planet.edge_segments:
+        edge_positions.extend((p.x, p.y, p.z, q.x, q.y, q.z))
+        edge_colors.extend(edge_color * 2)
+
+    return FlatMeshData(
+        positions=tuple(positions),
+        normals=tuple(normals),
+        colors=tuple(colors),
+        edge_positions=tuple(edge_positions),
+        edge_colors=tuple(edge_colors),
+    )
+
+
+def build_box_mesh() -> FlatMeshData:
+    """Build a unit flat-shaded box ([-0.5, 0.5]^3) with clean 12-edge perimeter wireframe."""
+    h = 0.5
+    v000 = Vec3(-h, -h, -h)
+    v100 = Vec3(h, -h, -h)
+    v110 = Vec3(h, h, -h)
+    v010 = Vec3(-h, h, -h)
+    v001 = Vec3(-h, -h, h)
+    v101 = Vec3(h, -h, h)
+    v111 = Vec3(h, h, h)
+    v011 = Vec3(-h, h, h)
+
+    top_c = (0.96, 0.98, 1.0, 1.0)
+    side_c = (0.82, 0.86, 0.92, 1.0)
+    bot_c = (0.62, 0.66, 0.72, 1.0)
+
+    triangles = [
+        # +Y top
+        (v011, v111, v110, top_c),
+        (v011, v110, v010, top_c),
+        # -Y bottom
+        (v000, v100, v101, bot_c),
+        (v000, v101, v001, bot_c),
+        # +Z front
+        (v001, v101, v111, side_c),
+        (v001, v111, v011, side_c),
+        # -Z back
+        (v100, v000, v010, side_c),
+        (v100, v010, v110, side_c),
+        # +X right
+        (v101, v100, v110, side_c),
+        (v101, v110, v111, side_c),
+        # -X left
+        (v000, v001, v011, side_c),
+        (v000, v011, v010, side_c),
+    ]
+    packed = _pack_flat_triangles(triangles, edge_color=(0.68, 0.86, 1.0, 1.0))
+
+    # Replace triangulated edges with only the 12 clean cube perimeter edges
+    perimeter = (
+        (v000, v100),
+        (v100, v110),
+        (v110, v010),
+        (v010, v000),
+        (v001, v101),
+        (v101, v111),
+        (v111, v011),
+        (v011, v001),
+        (v000, v001),
+        (v100, v101),
+        (v110, v111),
+        (v010, v011),
+    )
+    edge_col = (0.68, 0.86, 1.0, 1.0)
+    edge_positions: list[float] = []
+    edge_colors: list[float] = []
+    for p, q in perimeter:
+        edge_positions.extend((p.x, p.y, p.z, q.x, q.y, q.z))
+        edge_colors.extend(edge_col * 2)
+
+    return FlatMeshData(
+        positions=packed.positions,
+        normals=packed.normals,
+        colors=packed.colors,
+        edge_positions=tuple(edge_positions),
+        edge_colors=tuple(edge_colors),
+    )
+
+
+def build_player_ship_mesh() -> FlatMeshData:
+    """Build a crisp low-poly delta-wing starfighter facing -Z."""
+    nose = Vec3(0.0, 0.0, -1.65)
+    top_mid = Vec3(0.0, 0.36, 0.15)
+    bot_mid = Vec3(0.0, -0.22, 0.25)
+    tail_top = Vec3(0.0, 0.68, 1.05)
+    tail_rear = Vec3(0.0, 0.06, 1.10)
+    wing_l = Vec3(-1.35, -0.06, 0.85)
+    wing_r = Vec3(1.35, -0.06, 0.85)
+    inner_l = Vec3(-0.34, 0.04, 0.85)
+    inner_r = Vec3(0.34, 0.04, 0.85)
+
+    hull = (0.86, 0.90, 0.96, 1.0)
+    wing = (0.28, 0.64, 0.95, 1.0)
+    belly = (0.45, 0.52, 0.62, 1.0)
+    accent = (0.98, 0.52, 0.22, 1.0)
+
+    triangles = [
+        # Upper fuselage & wings
+        (nose, wing_l, top_mid, wing),
+        (nose, top_mid, wing_r, wing),
+        (top_mid, wing_l, inner_l, hull),
+        (top_mid, inner_r, wing_r, hull),
+        (top_mid, inner_l, tail_rear, hull),
+        (top_mid, tail_rear, inner_r, hull),
+        # Lower hull
+        (nose, bot_mid, wing_l, belly),
+        (nose, wing_r, bot_mid, belly),
+        (bot_mid, inner_l, wing_l, belly),
+        (bot_mid, wing_r, inner_r, belly),
+        (bot_mid, tail_rear, inner_l, belly),
+        (bot_mid, inner_r, tail_rear, belly),
+        # Rear transom
+        (inner_l, tail_rear, bot_mid, accent),
+        (inner_r, bot_mid, tail_rear, accent),
+        # Dorsal fin (double-sided for clean visibility)
+        (top_mid, tail_rear, tail_top, accent),
+        (top_mid, tail_top, tail_rear, accent),
+    ]
+    return _pack_flat_triangles(triangles, edge_color=(0.75, 0.92, 1.0, 1.0))
+
+
+def build_rock_mesh() -> FlatMeshData:
+    """Build a low-poly faceted asteroid/rock (asymmetrical octahedron)."""
+    top = Vec3(0.0, 1.05, 0.05)
+    bot = Vec3(0.05, -0.95, -0.05)
+    front = Vec3(0.05, 0.05, 1.0)
+    back = Vec3(-0.08, -0.05, -1.02)
+    right = Vec3(1.04, -0.06, 0.04)
+    left = Vec3(-0.98, 0.08, -0.06)
+
+    c1 = (0.88, 0.84, 0.80, 1.0)
+    c2 = (0.76, 0.72, 0.68, 1.0)
+
+    triangles = [
+        (top, front, right, c1),
+        (top, right, back, c2),
+        (top, back, left, c1),
+        (top, left, front, c2),
+        (bot, right, front, c2),
+        (bot, back, right, c1),
+        (bot, left, back, c2),
+        (bot, front, left, c1),
+    ]
+    return _pack_flat_triangles(triangles, edge_color=(0.82, 0.74, 0.66, 1.0))
+
+
+def build_pillar_mesh() -> FlatMeshData:
+    """Build a low-poly 6-sided structural column centered at origin."""
+    sides = 6
+    half_h = 0.5
+    top_ring: list[Vec3] = []
+    bot_ring: list[Vec3] = []
+    for i in range(sides):
+        angle = (2.0 * math.pi * i) / sides
+        x = math.cos(angle) * 0.5
+        z = math.sin(angle) * 0.5
+        top_ring.append(Vec3(x, half_h, z))
+        bot_ring.append(Vec3(x, -half_h, z))
+
+    top_center = Vec3(0.0, half_h, 0.0)
+    bot_center = Vec3(0.0, -half_h, 0.0)
+    side_color = (0.84, 0.88, 0.94, 1.0)
+    cap_color = (0.68, 0.74, 0.82, 1.0)
+
+    triangles: list[tuple[Vec3, Vec3, Vec3, tuple[float, float, float, float]]] = []
+    for i in range(sides):
+        j = (i + 1) % sides
+        # Outward side quad (CCW from outside)
+        triangles.append((bot_ring[i], top_ring[i], top_ring[j], side_color))
+        triangles.append((bot_ring[i], top_ring[j], bot_ring[j], side_color))
+        # Top cap (+Y)
+        triangles.append((top_center, top_ring[j], top_ring[i], cap_color))
+        # Bottom cap (-Y)
+        triangles.append((bot_center, bot_ring[i], bot_ring[j], cap_color))
+
+    return _pack_flat_triangles(triangles, edge_color=(0.64, 0.82, 0.98, 1.0))
+
+
+def build_enemy_mesh() -> FlatMeshData:
+    """Build an angular low-poly enemy interceptor."""
+    front = Vec3(0.0, 0.0, 1.35)
+    rear = Vec3(0.0, 0.0, -1.15)
+    top = Vec3(0.0, 0.68, -0.15)
+    bot = Vec3(0.0, -0.68, -0.15)
+    left = Vec3(-1.35, 0.0, -0.25)
+    right = Vec3(1.35, 0.0, -0.25)
+
+    body = (0.95, 0.30, 0.24, 1.0)
+    dark = (0.68, 0.18, 0.20, 1.0)
+
+    triangles = [
+        (front, right, top, body),
+        (front, top, left, body),
+        (front, bot, right, dark),
+        (front, left, bot, dark),
+        (rear, top, right, dark),
+        (rear, left, top, dark),
+        (rear, right, bot, body),
+        (rear, bot, left, body),
+    ]
+    return _pack_flat_triangles(triangles, edge_color=(1.0, 0.72, 0.45, 1.0))
+
+
+def build_shot_mesh() -> FlatMeshData:
+    """Build a small low-poly diamond bolt for player and enemy projectiles."""
+    tip = Vec3(0.0, 0.0, -1.0)
+    tail = Vec3(0.0, 0.0, 1.0)
+    w = 0.24
+    r = Vec3(w, 0.0, 0.0)
+    l_v = Vec3(-w, 0.0, 0.0)
+    u = Vec3(0.0, w, 0.0)
+    d = Vec3(0.0, -w, 0.0)
+    white = (1.0, 1.0, 1.0, 1.0)
+
+    triangles = [
+        (tip, u, r, white),
+        (tip, l_v, u, white),
+        (tip, d, l_v, white),
+        (tip, r, d, white),
+        (tail, r, u, white),
+        (tail, u, l_v, white),
+        (tail, l_v, d, white),
+        (tail, d, r, white),
+    ]
+    return _pack_flat_triangles(triangles, edge_color=white)
+
+
+def build_shadow_disc_mesh(segments: int = 12, radius: float = 1.0) -> tuple[FlatMeshData, LineMeshData]:
+    """Build a low-poly projected drop shadow disc and outer ring on the XZ plane."""
+    center = Vec3(0.0, 0.0, 0.0)
+    ring_pts = [
+        Vec3(math.cos(2.0 * math.pi * i / segments) * radius, 0.0, math.sin(2.0 * math.pi * i / segments) * radius)
+        for i in range(segments)
+    ]
+
+    disc_color = (0.02, 0.04, 0.08, 0.65)
+    triangles: list[tuple[Vec3, Vec3, Vec3, tuple[float, float, float, float]]] = []
+    ring_positions: list[float] = []
+    ring_colors: list[float] = []
+    ring_col = (0.35, 0.85, 1.0, 0.85)
+
+    for i in range(segments):
+        j = (i + 1) % segments
+        # +Y facing triangle
+        triangles.append((center, ring_pts[j], ring_pts[i], disc_color))
+        ring_positions.extend(
+            (
+                ring_pts[i].x,
+                0.02,
+                ring_pts[i].z,
+                ring_pts[j].x,
+                0.02,
+                ring_pts[j].z,
+            )
+        )
+        ring_colors.extend(ring_col * 2)
+
+    disc = _pack_flat_triangles(triangles, edge_color=(0.35, 0.85, 1.0, 0.6))
+    ring = LineMeshData(positions=tuple(ring_positions), colors=tuple(ring_colors))
+    return disc, ring
+
+
+def build_starfield_mesh(count: int = 380, radius: float = 360.0) -> LineMeshData:
+    """Build deterministic unfogged background star points centered at the origin (render at camera pos)."""
     positions: list[float] = []
     colors: list[float] = []
-    max_coord = half_extent * step
+    golden_angle = math.pi * (3.0 - math.sqrt(5.0))
 
-    for i in range(-half_extent, half_extent + 1):
-        coord = i * step
-        if i == 0:
-            z_color = (0.25, 0.45, 0.85, 1.0)
-            x_color = (0.85, 0.30, 0.30, 1.0)
-        else:
-            z_color = (0.32, 0.36, 0.42, 1.0)
-            x_color = (0.32, 0.36, 0.42, 1.0)
+    for i in range(count):
+        y_unit = 1.0 - (2.0 * (i + 0.5)) / count
+        r_xz = math.sqrt(max(0.0, 1.0 - y_unit * y_unit))
+        theta = golden_angle * i
+        dist = radius * (0.78 + 0.22 * ((i * 37) % 13) / 12.0)
+        x = math.cos(theta) * r_xz * dist
+        y = y_unit * dist
+        z = math.sin(theta) * r_xz * dist
+        positions.extend((x, y, z))
 
-        # Line parallel to Z axis
-        positions.extend((coord, 0.0, -max_coord, coord, 0.0, max_coord))
-        colors.extend(z_color * 2)
-
-        # Line parallel to X axis
-        positions.extend((-max_coord, 0.0, coord, max_coord, 0.0, coord))
-        colors.extend(x_color * 2)
+        bright = 0.55 + 0.45 * ((i * 19) % 7) / 6.0
+        colors.extend((bright * 0.9, bright * 0.95, bright, 1.0))
 
     return LineMeshData(positions=tuple(positions), colors=tuple(colors))

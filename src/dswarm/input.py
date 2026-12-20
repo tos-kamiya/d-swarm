@@ -15,6 +15,8 @@ if TYPE_CHECKING:
     from pyglet.input.base import Controller, Joystick
     from pyglet.window import Window
 
+TRIGGER_FIRE_THRESHOLD = 0.25
+
 
 def clamp(value: float, low: float = -1.0, high: float = 1.0) -> float:
     """Clamp a numeric value to the inclusive range [low, high]."""
@@ -39,21 +41,28 @@ def apply_deadzone(value: float, deadzone: float = 0.15) -> float:
 class InputState:
     """Unified polled input state combining joystick/controller and keyboard."""
 
-    move_x: float = 0.0  # Strafe right (+1) / left (-1)
-    move_y: float = 0.0  # Ascend (+1) / descend (-1)
-    move_z: float = 0.0  # Forward (+1) / backward (-1)
-    look_x: float = 0.0  # Yaw right (+1) / left (-1)
-    look_y: float = 0.0  # Pitch up (+1) / down (-1)
+    move_x: float = 0.0  # Screen-plane right (+1) / left (-1)
+    move_y: float = 0.0  # Screen-plane up (+1) / down (-1)
+    aim_x: float = 0.0  # Diagonal aim right (+1) / left (-1)
+    aim_y: float = 0.0  # Diagonal aim up (+1) / down (-1)
+    fire: bool = False
     boost: bool = False
-    action: bool = False
+    brake: bool = False
     device_name: str = "Keyboard"
 
 
 class InputManager:
     """Manages pyglet game controllers, raw joysticks, and keyboard fallback."""
 
-    def __init__(self, window: Window | None = None, deadzone: float = 0.15) -> None:
+    def __init__(
+        self,
+        window: Window | None = None,
+        deadzone: float = 0.15,
+        *,
+        invert_y: bool = False,
+    ) -> None:
         self.deadzone = deadzone
+        self.invert_y = invert_y
         self._window = window
         self._keys = key.KeyStateHandler()
         if window is not None:
@@ -123,70 +132,73 @@ class InputManager:
         """Return the current combined input state."""
         move_x = 0.0
         move_y = 0.0
-        move_z = 0.0
-        look_x = 0.0
-        look_y = 0.0
+        aim_x = 0.0
+        aim_y = 0.0
+        fire = False
         boost = False
-        action = False
+        brake = False
 
-        # Keyboard input
+        # Keyboard: WASD moves across screen plane, Arrow keys aim diagonally into depth
         if self._keys[key.D]:
             move_x += 1.0
         if self._keys[key.A]:
             move_x -= 1.0
         if self._keys[key.W]:
-            move_z += 1.0
-        if self._keys[key.S]:
-            move_z -= 1.0
-        if self._keys[key.SPACE] or self._keys[key.E]:
             move_y += 1.0
-        if self._keys[key.LCTRL] or self._keys[key.Q]:
+        if self._keys[key.S]:
             move_y -= 1.0
         if self._keys[key.RIGHT]:
-            look_x += 1.0
+            aim_x += 1.0
         if self._keys[key.LEFT]:
-            look_x -= 1.0
+            aim_x -= 1.0
         if self._keys[key.UP]:
-            look_y += 1.0
+            aim_y += 1.0
         if self._keys[key.DOWN]:
-            look_y -= 1.0
-        if self._keys[key.LSHIFT] or self._keys[key.RSHIFT]:
+            aim_y -= 1.0
+        if self._keys[key.SPACE] or self._keys[key.Z] or self._keys[key.ENTER]:
+            fire = True
+        if self._keys[key.LSHIFT] or self._keys[key.RSHIFT] or self._keys[key.X]:
             boost = True
-        if self._keys[key.ENTER]:
-            action = True
+        if self._keys[key.LCTRL] or self._keys[key.RCTRL] or self._keys[key.C]:
+            brake = True
 
-        # Game controller (mapped via pyglet ControllerManager)
+        # Game controller (left stick = move, right stick = diagonal aim)
         if self._controller is not None:
             ctrl = self._controller
             move_x += apply_deadzone(ctrl.leftx, self.deadzone)
-            move_z += apply_deadzone(ctrl.lefty, self.deadzone)
-            move_y += apply_deadzone(ctrl.righttrigger - ctrl.lefttrigger, self.deadzone)
-            look_x += apply_deadzone(ctrl.rightx, self.deadzone)
-            look_y += apply_deadzone(ctrl.righty, self.deadzone)
-            boost = boost or bool(ctrl.leftshoulder or ctrl.rightshoulder)
-            action = action or bool(ctrl.a)
-        # Raw joystick fallback (e.g., flight sticks not in controller DB)
+            move_y += apply_deadzone(ctrl.lefty, self.deadzone)
+            aim_x += apply_deadzone(ctrl.rightx, self.deadzone)
+            aim_y += apply_deadzone(ctrl.righty, self.deadzone)
+            fire = fire or bool(ctrl.a or ctrl.righttrigger > TRIGGER_FIRE_THRESHOLD)
+            boost = boost or bool(ctrl.rightshoulder)
+            brake = brake or bool(ctrl.leftshoulder or ctrl.lefttrigger > TRIGGER_FIRE_THRESHOLD)
+        # Raw joystick fallback (x/y = move, rx/ry = diagonal aim)
         elif self._joystick is not None:
             joy: Any = self._joystick
             move_x += apply_deadzone(float(joy.x), self.deadzone)
-            move_z += apply_deadzone(-float(joy.y), self.deadzone)
-            move_y += apply_deadzone(-float(joy.z), self.deadzone)
-            look_x += apply_deadzone(float(joy.rx), self.deadzone)
-            look_y += apply_deadzone(-float(joy.ry), self.deadzone)
+            move_y += apply_deadzone(-float(joy.y), self.deadzone)
+            aim_x += apply_deadzone(float(joy.rx), self.deadzone)
+            aim_y += apply_deadzone(-float(joy.ry), self.deadzone)
             buttons = getattr(joy, "buttons", [])
             if len(buttons) > 0:
-                action = action or bool(buttons[0])
+                fire = fire or bool(buttons[0])
             if len(buttons) > 1:
                 boost = boost or bool(buttons[1])
+            if len(buttons) > 2:  # noqa: PLR2004
+                brake = brake or bool(buttons[2])
+
+        if self.invert_y:
+            move_y = -move_y
+            aim_y = -aim_y
 
         return InputState(
             move_x=clamp(move_x),
             move_y=clamp(move_y),
-            move_z=clamp(move_z),
-            look_x=clamp(look_x),
-            look_y=clamp(look_y),
+            aim_x=clamp(aim_x),
+            aim_y=clamp(aim_y),
+            fire=fire,
             boost=boost,
-            action=action,
+            brake=brake,
             device_name=self.active_device_name,
         )
 

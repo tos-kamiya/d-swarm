@@ -5,8 +5,22 @@ from __future__ import annotations
 
 import math
 
+from pyglet.math import Vec3, Vec4
+
 import dswarm
-from dswarm.graphics import build_cube_mesh, build_grid_mesh
+from dswarm.geometry import PlanetSurface
+from dswarm.graphics import (
+    build_basis_matrix,
+    build_box_mesh,
+    build_enemy_mesh,
+    build_pillar_mesh,
+    build_planet_mesh,
+    build_player_ship_mesh,
+    build_rock_mesh,
+    build_shadow_disc_mesh,
+    build_shot_mesh,
+    build_starfield_mesh,
+)
 
 
 def test_package_version() -> None:
@@ -14,24 +28,49 @@ def test_package_version() -> None:
     assert dswarm.__version__
 
 
-def test_build_cube_mesh() -> None:
-    mesh = build_cube_mesh(size=2.0)
-    assert mesh.vertex_count == 24
-    assert len(mesh.positions) == 24 * 3
-    assert len(mesh.normals) == 24 * 3
-    assert len(mesh.colors) == 24 * 4
-    assert len(mesh.indices) == 36
-    assert max(mesh.indices) == 23
-    assert min(mesh.indices) == 0
+def test_low_poly_meshes_have_unit_normals_and_edges() -> None:
+    for mesh in (
+        build_player_ship_mesh(),
+        build_rock_mesh(),
+        build_box_mesh(),
+        build_pillar_mesh(),
+        build_enemy_mesh(),
+        build_shot_mesh(),
+    ):
+        assert mesh.vertex_count > 0
+        assert mesh.vertex_count % 3 == 0
+        assert len(mesh.positions) == mesh.vertex_count * 3
+        assert len(mesh.normals) == mesh.vertex_count * 3
+        assert len(mesh.colors) == mesh.vertex_count * 4
+        assert mesh.edge_vertex_count > 0
+        assert mesh.edge_vertex_count % 2 == 0
 
-    for i in range(0, len(mesh.normals), 3):
-        nx, ny, nz = mesh.normals[i : i + 3]
-        assert math.isclose(math.sqrt(nx * nx + ny * ny + nz * nz), 1.0)
+        for i in range(0, len(mesh.normals), 3):
+            nx, ny, nz = mesh.normals[i : i + 3]
+            assert math.isclose(math.sqrt(nx * nx + ny * ny + nz * nz), 1.0, abs_tol=1e-4)
 
 
-def test_build_grid_mesh() -> None:
-    grid = build_grid_mesh(half_extent=4, step=1.0)
-    # 9 lines along Z + 9 lines along X = 18 lines = 36 vertices
-    assert grid.vertex_count == 36
-    assert len(grid.positions) == 36 * 3
-    assert len(grid.colors) == 36 * 4
+def test_planet_shadow_and_starfield_meshes() -> None:
+    planet_mesh = build_planet_mesh(PlanetSurface())
+    assert planet_mesh.vertex_count > 300
+    assert planet_mesh.edge_vertex_count > 300
+
+    disc, ring = build_shadow_disc_mesh()
+    assert disc.vertex_count == 36
+    assert ring.vertex_count == 24
+
+    stars = build_starfield_mesh(count=64)
+    assert stars.vertex_count == 64
+
+
+def test_build_basis_matrix_maps_neg_z_to_forward() -> None:
+    m = build_basis_matrix(
+        position=Vec3(10.0, 2.0, -5.0),
+        right=Vec3(1.0, 0.0, 0.0),
+        up=Vec3(0.0, 1.0, 0.0),
+        forward=Vec3(0.0, 0.0, -1.0),
+    )
+    nose = m @ Vec4(0.0, 0.0, -2.0, 1.0)
+    assert math.isclose(nose.x, 10.0, abs_tol=1e-5)
+    assert math.isclose(nose.y, 2.0, abs_tol=1e-5)
+    assert math.isclose(nose.z, -7.0, abs_tol=1e-5)

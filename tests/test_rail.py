@@ -1,0 +1,55 @@
+# SPDX-FileCopyrightText: 2026-present Toshihiro Kamiya <kamiya@mbj.nifty.com>
+#
+# SPDX-License-Identifier: MIT
+from __future__ import annotations
+
+import math
+
+from pyglet.math import Vec3
+
+from dswarm.rail import RailNode, RailPath, build_prototype_rail
+
+
+def test_rail_frames_are_orthonormal_and_shallowly_descending() -> None:
+    rail = build_prototype_rail()
+    assert rail.total_length > 400.0
+
+    for step in range(25):
+        s = (step / 24.0) * rail.total_length
+        frame = rail.sample(s)
+        assert math.isclose(frame.forward.length(), 1.0, abs_tol=1e-4)
+        assert math.isclose(frame.right.length(), 1.0, abs_tol=1e-4)
+        assert math.isclose(frame.up.length(), 1.0, abs_tol=1e-4)
+        assert abs(frame.forward.dot(frame.right)) < 1e-4
+        assert abs(frame.forward.dot(frame.up)) < 1e-4
+        assert abs(frame.right.dot(frame.up)) < 1e-4
+        # Shallow forward-and-down descent (~20 to ~50 degrees downward)
+        assert -0.78 < frame.forward.y < -0.25
+        assert frame.forward.z < -0.55
+
+
+def test_rail_vertical_plunge_stays_twist_free() -> None:
+    rail = RailPath(
+        [
+            RailNode(Vec3(0.0, 200.0, 0.0)),
+            RailNode(Vec3(0.0, 100.0, -2.0)),
+            RailNode(Vec3(0.0, 0.0, -4.0)),
+        ],
+        closed=False,
+    )
+    frame = rail.sample(100.0)
+    assert frame.forward.y < -0.99
+    assert math.isclose(frame.right.x, 1.0, abs_tol=1e-2)
+    assert abs(frame.forward.dot(frame.up)) < 1e-4
+
+
+def test_prototype_rail_descends_from_orbit_to_planet_pit() -> None:
+    rail = build_prototype_rail()
+    first = rail.sample(0.0)
+    last = rail.sample(rail.total_length)
+    assert first.position.y > 200.0
+    assert last.position.y < 0.0
+    assert last.position.z < -350.0
+    u_halves = [f.u_half for f in rail.sample_frames]
+    assert min(u_halves) < 7.5
+    assert max(u_halves) > 11.0
