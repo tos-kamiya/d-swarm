@@ -1,0 +1,92 @@
+# AGENTS.md
+
+Guidelines for coding agents working on `dswarm`.
+
+## Project Overview
+
+- **dswarm** is a Python 3D game built on **pyglet 2.1+** (OpenGL 3.3 Core) with joystick / game controller and keyboard input support.
+- Dependencies, virtual environments, testing, linting, formatting, and type checking are managed with **Hatch** (`pyproject.toml`).
+
+## Repository Layout
+
+- `pyproject.toml` — Project metadata, dependencies, and Hatch environments/scripts.
+- `src/dswarm/__about__.py` — Package version (`__version__`).
+- `src/dswarm/main.py` — `GameWindow`, main loop, 3D scene pass, and 2D HUD pass.
+- `src/dswarm/graphics.py` — OpenGL 3.3 Core shaders (`WindowBlock` UBO) and CPU-side mesh builders.
+- `src/dswarm/input.py` — `InputManager` (`ControllerManager` with hot-plug, raw `Joystick` fallback, keyboard fallback), deadzone math, and CLI joystick checker.
+- `tests/` — Headless unit tests (`pytest`).
+
+## Hatch Commands
+
+Always run commands and manage dependencies through Hatch (edit `pyproject.toml` rather than running bare `pip install`):
+
+```bash
+hatch run start            # Launch the 3D application
+hatch run joystick-check   # Inspect connected controllers / joysticks
+hatch test                 # Run pytest unit tests
+hatch check code           # Run ruff linter (add --fix to auto-fix)
+hatch check fmt            # Check ruff formatting (add --fix to format)
+hatch run types:check      # Run mypy type checker
+```
+
+## Coding & Architecture Guidelines
+
+- **Python & Typing**: Target Python `>=3.10`. Include `from __future__ import annotations`, SPDX MIT license headers on new `.py` files, and complete type annotations so `hatch run types:check` passes cleanly.
+- **Modern pyglet 2.x / OpenGL 3.3+**: Use `ShaderProgram`, `WindowBlock` (`window.projection` / `window.view`), `pyglet.math`, and `VertexList` / `Batch`. Do not use legacy fixed-function OpenGL (`glBegin`, `glEnd`, `glMatrixMode`, etc.).
+- **Headless Testability**: Keep pure math, game state, mesh generation, and input processing decoupled from OpenGL window creation so `hatch test` runs without a display.
+- **Input Support**: Whenever adding or modifying player controls, keep both controller/joystick (`pyglet.input`) and keyboard fallback working in `src/dswarm/input.py`.
+- **Lint Rules**: `hatch check code` enforces strict Ruff rules (including `T201` no `print`, `ARG` unused args, `PLR2004` magic numbers). Use `logging` for runtime logs or `sys.stdout.write` for intentional CLI output.
+
+## Verification Checklist
+
+Before finishing a task or committing, run:
+
+```bash
+hatch check code
+hatch check fmt
+hatch run types:check
+hatch test
+```
+
+When modifying rendering or window initialization, also perform a brief runtime smoke check of `GameWindow` if a display is available.
+
+## Commit Messages (Semantic / Conventional Commits)
+
+Use **Conventional Commits** for all commit messages:
+
+```text
+<type>(<optional scope>): <short imperative summary>
+
+[optional body explaining why]
+
+[optional footer(s), e.g., BREAKING CHANGE: ...]
+```
+
+### Allowed Types
+
+- `feat`: A new feature
+- `fix`: A bug fix
+- `refactor`: Code restructuring without changing behavior
+- `perf`: Performance improvement
+- `docs`: Documentation changes only
+- `test`: Adding or updating tests
+- `style`: Formatting / whitespace changes with no logic impact
+- `build`: Build system, Hatch config, or dependency changes
+- `ci`: CI/CD configuration changes
+- `chore`: Maintenance tasks not affecting `src/` or `tests/`
+- `revert`: Reverting a previous commit
+
+### Rules & Examples
+
+- Write the summary in the imperative mood, lowercase, concise (<= 72 chars), with no trailing period.
+- Use `<type>!:` or a `BREAKING CHANGE:` footer for breaking changes.
+- Suggested scopes: `graphics`, `input`, `camera`, `physics`, `audio`, `hud`, `deps`, `hatch`.
+
+Examples:
+
+- `feat(input): add configurable trigger deadzone for gamepads`
+- `fix(graphics): restore depth test state before 3d render pass`
+- `refactor(main): extract camera controller into dedicated module`
+- `test(input): cover raw joystick fallback when no controller is mapped`
+- `build(deps): pin pyglet>=2.1.0 and numpy>=2.0.0 in pyproject.toml`
+- `docs: add hatch workflow and linux joystick setup instructions`
