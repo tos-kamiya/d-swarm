@@ -801,10 +801,16 @@ def test_asteroid_stage_mining_boss_offscreen_entry_rocks_and_pyramid_barrier() 
     assert boss.is_pod_shielded(robot) is False
     assert boss.is_pod_shielded(driver) is True
 
+    crabs_before = sum(1 for e in world.enemies if e.kind == "crab" and e.host_meteor_id == 0)
     world._apply_damage_to_boss_pod(robot, damage=robot.hp, from_wingman=False)  # noqa: SLF001
     assert robot.alive is False
     assert boss.alive is True
     assert world.asteroid_cleared is False
+    # Destroying the giant Mining Crab Robot releases 4 normal-sized crab robots flying out from underneath!
+    released_crabs = [e for e in world.enemies if e.kind == "crab" and e.host_meteor_id == 0]
+    assert len(released_crabs) - crabs_before == 4
+    assert all(c.alive and c.active and c.crab_state == "leaping" and c.hp == 1 for c in released_crabs)
+    assert all(c.crab_velocity.length() > 10.0 for c in released_crabs)
 
     # Destroying all 5 generators of Pyramid #2 exposes the Mass Driver, and defeating it clears Stage 2!
     for gen in driver_gens:

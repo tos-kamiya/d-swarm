@@ -2459,6 +2459,9 @@ class GameWorld:
                     for rock in self.boss_rocks:
                         if rock.alive:
                             rock.position = rock.position + shift
+                    for enemy in self.enemies:
+                        if enemy.alive and enemy.active:
+                            enemy.position = enemy.position + shift
                     if self.active_boss is not None:
                         self.active_boss.position = self.active_boss.position + shift
                         self.active_boss.asteroid_pos = self.active_boss.asteroid_pos + shift
@@ -3753,6 +3756,8 @@ class GameWorld:
                 else:
                     self.player.score += 650 if not from_wingman else 325
                     self.bursts.append(BurstEffect(position=pod.position, duration=0.65, color=(1.0, 0.45, 0.20, 1.0)))
+                    if pod.pod_kind == "mining_robot":
+                        self._spawn_mining_robot_crabs(pod.position)
                     boss.hp = sum(
                         max(0, u.hp) for u in boss.pods if u.alive and u.pod_kind in ("mining_robot", "mass_driver")
                     )
@@ -4081,6 +4086,55 @@ class GameWorld:
                     pod.fire_timer = ASTEROID_BOSS_FAST_ROCK_INTERVAL
         if not driver_alive:
             boss.mass_driver_charge = 0.0
+
+    def _spawn_mining_robot_crabs(self, origin: Vec3) -> None:
+        """Launch 4 normal-sized 6-legged crab hoppers from underneath the destroyed giant Mining Robot."""
+        frame = self.rail.sample(self.player.s)
+        next_id = max((e.enemy_id for e in self.enemies), default=0) + 1
+        # (spawn_du, spawn_dv, target_du, target_dv, flight_time)
+        layouts: tuple[tuple[float, float, float, float, float], ...] = (
+            (-1.5, -1.3, 0.0, 0.0, 1.55),
+            (1.5, -1.3, 2.6, 1.2, 1.75),
+            (-1.3, 1.2, -2.6, 1.4, 1.95),
+            (1.3, 1.2, 0.0, -2.2, 2.15),
+        )
+        for idx, (sdu, sdv, tdu, tdv, flight_time) in enumerate(layouts):
+            spawn_pos = origin + frame.right * sdu + frame.up * sdv - frame.forward * 0.6
+            future_s = min(self.rail.total_length - 2.0, self.player.s + self.player.speed * flight_time)
+            intercept = self.rail.sample(future_s).to_world(self.player.u + tdu, self.player.v + tdv)
+            v_crab = (intercept - spawn_pos) * (1.0 / flight_time)
+            rel_vel = v_crab - self.player.forward * self.player.speed
+            facing = rel_vel.normalize() if rel_vel.length() > 1e-4 else frame.forward * -1.0  # noqa: PLR2004
+            self.enemies.append(
+                Enemy(
+                    enemy_id=next_id + idx,
+                    kind="crab",
+                    trigger_s=self.player.s,
+                    base_s=self.player.s + ASTEROID_BOSS_CENTER_AHEAD,
+                    s=self.player.s + (spawn_pos - self.player.world_pos).dot(self.player.forward),
+                    u=sdu,
+                    v=sdv,
+                    spawn_u=sdu,
+                    spawn_v=sdv,
+                    target_u=tdu,
+                    target_v=tdv,
+                    close_speed=0.0,
+                    position=spawn_pos,
+                    facing=facing,
+                    radius=CRAB_RADIUS,
+                    hp=1,
+                    max_hp=1,
+                    alive=True,
+                    active=True,
+                    fire_timer=999.0,
+                    phase=float(idx * 1.1),
+                    formation_id=0,
+                    host_meteor_id=0,
+                    crab_state="leaping",
+                    crab_velocity=v_crab,
+                    crab_leap_age=0.0,
+                )
+            )
 
     def _launch_boss_rock(self, origin: Vec3, frame: RailFrame, *, fast: bool) -> None:
         """Hurl a slow boulder (Mining Robot) or high-speed rock (Mass Driver) toward the player."""
@@ -4493,6 +4547,7 @@ class GameWorld:
     def _respawn_stage_entities(self) -> None:
         if self.moon_blade_laser is not None:
             self.moon_blade_laser.trail_uv.clear()
+        self.enemies = [e for e in self.enemies if not (e.kind == "crab" and e.host_meteor_id == 0)]
         for enemy in self.enemies:
             enemy.alive = True
             enemy.active = False
