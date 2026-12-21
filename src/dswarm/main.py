@@ -28,6 +28,7 @@ from dswarm.graphics import (
     build_box_mesh,
     build_chain_drone_mesh,
     build_charger_mesh,
+    build_crab_mesh,
     build_crater_wall_mesh,
     build_dome_mesh,
     build_enemy_mesh,
@@ -209,6 +210,11 @@ def enemy_tint_color(enemy: Enemy, elapsed: float = 0.0) -> tuple[float, float, 
         return (1.0, 1.0, 1.0, 1.0)
     if enemy.kind == "chain":
         return (1.0, 1.0, 1.0, 1.0)
+    if enemy.kind == "crab":
+        if enemy.crab_state == "leaping":
+            pulse = 0.90 + 0.14 * math.sin(elapsed * 18.0 + enemy.phase)
+            return (min(1.15, pulse + 0.12), pulse, 0.88, 1.0)
+        return (1.0, 1.0, 1.0, 1.0)
     if enemy.kind == "ambush":
         return (1.0, 0.72, 0.25, 1.0)
     if enemy.kind == "choke":
@@ -308,6 +314,7 @@ class GameWindow(pyglet.window.Window):
         self._spiral_gpu = _GpuMesh(build_spiral_carrier_mesh(), self._lit_program, self._unlit_program)
         self._charger_gpu = _GpuMesh(build_charger_mesh(), self._lit_program, self._unlit_program)
         self._chain_gpu = _GpuMesh(build_chain_drone_mesh(), self._lit_program, self._unlit_program)
+        self._crab_gpu = _GpuMesh(build_crab_mesh(), self._lit_program, self._unlit_program)
         self._missile_gpu = _GpuMesh(build_missile_mesh(), self._lit_program, self._unlit_program)
         flame_orb = build_sphere_mesh(radius=1.0, rings=5, segments=10)
         self._flame_orb_vlist = self._unlit_program.vertex_list(
@@ -754,9 +761,28 @@ class GameWindow(pyglet.window.Window):
             return self._charger_gpu
         if kind == "chain":
             return self._chain_gpu
+        if kind == "crab":
+            return self._crab_gpu
         return self._enemy_gpu
 
     def _enemy_model_matrix(self, enemy: Enemy) -> Mat4:
+        if enemy.kind == "crab":
+            if enemy.crab_state == "perched":
+                up = enemy.surface_normal.normalize() if enemy.surface_normal.length() > 1e-4 else Vec3(0.0, 1.0, 0.0)  # noqa: PLR2004
+                fwd = enemy.facing - up * enemy.facing.dot(up)
+                if fwd.length() < 1e-4:  # noqa: PLR2004
+                    ref = Vec3(0.0, 0.0, 1.0) if abs(up.z) < 0.9 else Vec3(1.0, 0.0, 0.0)  # noqa: PLR2004
+                    fwd = ref - up * ref.dot(up)
+                fwd = fwd.normalize()
+                right = up.cross(fwd).normalize()
+                return build_basis_matrix(enemy.position, right, up, fwd * -1.0)
+            fwd = enemy.facing.normalize() if enemy.facing.length() > 1e-4 else Vec3(0.0, 0.0, 1.0)  # noqa: PLR2004
+            ref_up = Vec3(0.0, 1.0, 0.0) if abs(fwd.y) < 0.9 else Vec3(1.0, 0.0, 0.0)  # noqa: PLR2004
+            right = ref_up.cross(fwd).normalize()
+            up = fwd.cross(right).normalize()
+            basis = build_basis_matrix(enemy.position, right, up, fwd * -1.0)
+            return basis @ Mat4.from_rotation(enemy.spin_angle, Vec3(0.0, 0.0, 1.0))
+
         fwd = enemy.facing.normalize() if enemy.facing.length() > 1e-4 else Vec3(0.0, 0.0, 1.0)  # noqa: PLR2004
         ref_up = Vec3(0.0, 1.0, 0.0) if abs(fwd.y) < 0.9 else Vec3(1.0, 0.0, 0.0)  # noqa: PLR2004
         right = fwd.cross(ref_up).normalize()

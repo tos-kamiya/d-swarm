@@ -8,6 +8,7 @@ import math
 
 from pyglet.math import Mat4, Vec3
 
+from dswarm.geometry import compute_rock_surface_pose
 from dswarm.input import InputState
 from dswarm.main import compute_edge_warning, compute_ring_projection_segment, enemy_tint_color
 from dswarm.world import (
@@ -530,6 +531,79 @@ def test_asteroid_stage_opening_pacing_small_meteors_solo_spiral_then_attacks() 
     assert first_attack_ahead is not None
     # Spiral is right near the player plane / exiting when the first enemy attack wave triggers
     assert -15.0 <= first_attack_ahead <= 14.0
+
+
+def test_asteroid_stage_crabs_perch_on_meteors_leap_in_zero_g_and_ram_without_shooting() -> None:
+    world = GameWorld(stage="asteroid")
+    crabs = [e for e in world.enemies if e.kind == "crab"]
+    assert len(crabs) >= 8
+
+    # Crabs are small 1-HP rammers riding ONLY on the combat meteors (never on the quiet intro small rocks)
+    intro_ids = {m.meteor_id for m in world.meteors if m.radius <= 2.2}
+    assert all(c.host_meteor_id not in intro_ids for c in crabs)
+    assert all(c.radius < 1.0 and c.hp == 1 and c.crab_state == "perched" for c in crabs)
+
+    # Isolate crabs so we can inspect perched tracking, zero-G leaping, and ramming cleanly
+    for enemy in world.enemies:
+        if enemy.kind != "crab":
+            enemy.alive = False
+
+    first_crab = crabs[0]
+    host = next(m for m in world.meteors if m.meteor_id == first_crab.host_meteor_id)
+
+    # Advance to just after host meteor activates: crab activates perched flush on its spinning rock facet
+    world.player.s = host.trigger_s + 0.5
+    world.update(0.05, InputState())
+    assert host.active is True
+    assert first_crab.active is True
+    assert first_crab.crab_state == "perched"
+    expected_pos, expected_n, _ = compute_rock_surface_pose(
+        host.position, host.rot_x, host.rot_y, host.scale, first_crab.host_face_index
+    )
+    assert (first_crab.position - expected_pos).length() < 1e-4
+    assert (first_crab.surface_normal - expected_n).length() < 1e-4
+
+    # Continue approaching: crab stays perched until clearly ON-SCREEN, then leaps in zero-G without shooting
+    leap_vel: Vec3 | None = None
+    leap_on_screen = False
+    for _ in range(110):
+        world.update(0.05, InputState())
+        if first_crab.crab_state == "leaping" and leap_vel is None:
+            leap_vel = first_crab.crab_velocity
+            leap_on_screen = world.is_point_on_screen(first_crab.position, max_ndc_x=0.84, max_ndc_y=0.82)
+            break
+    assert leap_vel is not None
+    assert leap_on_screen is True
+    assert leap_vel.length() > 10.0
+
+    # Pure inertial zero-G flight: velocity stays constant and position advances linearly by leap_vel * dt
+    pos_before = first_crab.position
+    world.update(0.05, InputState())
+    assert first_crab.crab_velocity == leap_vel
+    assert (first_crab.position - (pos_before + leap_vel * 0.05)).length() < 1e-4
+    # Crabs never shoot enemy projectiles
+    assert not any(not p.friendly for p in world.projectiles)
+
+    # If the player stays in the crab's path, the leaping crab rams and damages the player
+    ram_world = GameWorld(stage="asteroid")
+    for enemy in ram_world.enemies:
+        if enemy.kind != "crab":
+            enemy.alive = False
+    ram_crab = next(e for e in ram_world.enemies if e.kind == "crab")
+    ram_host = next(m for m in ram_world.meteors if m.meteor_id == ram_crab.host_meteor_id)
+    # Remove host meteor collision once the crab has launched so damage is strictly from the crab's ram
+    ram_world.player.s = ram_host.trigger_s + 0.5
+    hp_before = ram_world.player.hp
+    rammed = False
+    for _ in range(140):
+        ram_world.update(0.05, InputState())
+        if ram_crab.crab_state == "leaping":
+            ram_host.passed = True
+        if ram_world.player.hp < hp_before:
+            rammed = True
+            break
+    assert rammed is True
+    assert not any(not p.friendly for p in ram_world.projectiles)
 
 
 def test_meteor_dodge_slip_assists_when_steering_away_from_giant_meteor() -> None:

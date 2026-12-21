@@ -730,3 +730,57 @@ def build_moon_crater_ridges(rail: RailPath, rng: random.Random | None = None) -
             )
         )
     return ridges
+
+
+ROCK_VERTICES: tuple[Vec3, ...] = (
+    Vec3(0.0, 1.05, 0.05),  # 0: top
+    Vec3(0.05, -0.95, -0.05),  # 1: bot
+    Vec3(0.05, 0.05, 1.0),  # 2: front
+    Vec3(-0.08, -0.05, -1.02),  # 3: back
+    Vec3(1.04, -0.06, 0.04),  # 4: right
+    Vec3(-0.98, 0.08, -0.06),  # 5: left
+)
+ROCK_FACES: tuple[tuple[int, int, int], ...] = (
+    (0, 2, 4),
+    (0, 4, 3),
+    (0, 3, 5),
+    (0, 5, 2),
+    (1, 4, 2),
+    (1, 3, 4),
+    (1, 5, 3),
+    (1, 2, 5),
+)
+
+
+def rotate_euler_xy(vec: Vec3, rot_x: float, rot_y: float) -> Vec3:
+    """Apply Mat4.from_rotation(rot_y, Y) @ Mat4.from_rotation(rot_x, X) to vec."""
+    cx, sx = math.cos(rot_x), math.sin(rot_x)
+    y1 = vec.y * cx - vec.z * sx
+    z1 = vec.y * sx + vec.z * cx
+    cy, sy = math.cos(rot_y), math.sin(rot_y)
+    return Vec3(vec.x * cy + z1 * sy, y1, -vec.x * sy + z1 * cy)
+
+
+def compute_rock_surface_pose(
+    meteor_pos: Vec3,
+    rot_x: float,
+    rot_y: float,
+    scale: Vec3,
+    face_index: int,
+) -> tuple[Vec3, Vec3, Vec3]:
+    """Return (world_pos, outward_normal, face_tangent) at the centroid of a spinning rock facet."""
+    i0, i1, i2 = ROCK_FACES[face_index % len(ROCK_FACES)]
+    v0 = ROCK_VERTICES[i0]
+    v1 = ROCK_VERTICES[i1]
+    v2 = ROCK_VERTICES[i2]
+    s0 = Vec3(v0.x * scale.x, v0.y * scale.y, v0.z * scale.z)
+    s1 = Vec3(v1.x * scale.x, v1.y * scale.y, v1.z * scale.z)
+    s2 = Vec3(v2.x * scale.x, v2.y * scale.y, v2.z * scale.z)
+    local_pos = (s0 + s1 + s2) * (1.0 / 3.0)
+    local_normal = compute_face_normal(s0, s1, s2)
+    local_tangent = (s1 - s0).normalize()
+
+    world_pos = meteor_pos + rotate_euler_xy(local_pos, rot_x, rot_y)
+    world_normal = rotate_euler_xy(local_normal, rot_x, rot_y).normalize()
+    world_tangent = rotate_euler_xy(local_tangent, rot_x, rot_y).normalize()
+    return (world_pos, world_normal, world_tangent)

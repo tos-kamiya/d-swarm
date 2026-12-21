@@ -14,6 +14,8 @@ from dswarm.geometry import (
     CRATER_WALL_BASE_Z_RATIO,
     CRATER_WALL_PROFILE,
     CRATER_WALL_TOP_Z_RATIO,
+    ROCK_FACES,
+    ROCK_VERTICES,
     compute_face_normal,
     moon_floor_height,
 )
@@ -444,25 +446,12 @@ def build_player_ship_mesh() -> FlatMeshData:
 
 def build_rock_mesh() -> FlatMeshData:
     """Build a low-poly faceted asteroid/rock (asymmetrical octahedron)."""
-    top = Vec3(0.0, 1.05, 0.05)
-    bot = Vec3(0.05, -0.95, -0.05)
-    front = Vec3(0.05, 0.05, 1.0)
-    back = Vec3(-0.08, -0.05, -1.02)
-    right = Vec3(1.04, -0.06, 0.04)
-    left = Vec3(-0.98, 0.08, -0.06)
-
     c1 = (0.88, 0.84, 0.80, 1.0)
     c2 = (0.76, 0.72, 0.68, 1.0)
 
     triangles = [
-        (top, front, right, c1),
-        (top, right, back, c2),
-        (top, back, left, c1),
-        (top, left, front, c2),
-        (bot, right, front, c2),
-        (bot, back, right, c1),
-        (bot, left, back, c2),
-        (bot, front, left, c1),
+        (ROCK_VERTICES[i0], ROCK_VERTICES[i1], ROCK_VERTICES[i2], c1 if idx % 2 == 0 else c2)
+        for idx, (i0, i1, i2) in enumerate(ROCK_FACES)
     ]
     return _pack_flat_triangles(triangles, edge_color=(0.82, 0.74, 0.66, 1.0))
 
@@ -702,6 +691,95 @@ def build_chain_drone_mesh() -> FlatMeshData:
         (mid_l, wing_l, tail_c, body_md),
     ]
     return _pack_flat_triangles(triangles, edge_color=(0.72, 1.0, 0.88, 1.0))
+
+
+def build_crab_mesh() -> FlatMeshData:
+    """Build a small low-poly crab-like asteroid hopper (feet at y=0, dorsal +Y, pincers +Z)."""
+    triangles: list[tuple[Vec3, Vec3, Vec3, tuple[float, float, float, float]]] = []
+
+    shell_hi = (0.98, 0.30, 0.20, 1.0)
+    shell_md = (0.82, 0.22, 0.16, 1.0)
+    belly_c = (0.52, 0.14, 0.14, 1.0)
+    leg_c = (0.94, 0.42, 0.20, 1.0)
+    claw_c = (1.0, 0.60, 0.22, 1.0)
+    eye_c = (1.0, 0.94, 0.42, 1.0)
+
+    def add_limb(
+        p0: Vec3,
+        p1: Vec3,
+        r0: float,
+        r1: float,
+        col: tuple[float, float, float, float],
+    ) -> None:
+        delta = p1 - p0
+        if delta.length() < 1e-5:  # noqa: PLR2004
+            return
+        axis = delta.normalize()
+        ref = Vec3(0.0, 1.0, 0.0) if abs(axis.y) < 0.9 else Vec3(1.0, 0.0, 0.0)  # noqa: PLR2004
+        side = axis.cross(ref).normalize()
+        up_l = side.cross(axis).normalize()
+        dirs = (side, up_l, side * -1.0, up_l * -1.0)
+        b = [p0 + d * r0 for d in dirs]
+        t = [p1 + d * r1 for d in dirs]
+        for k in range(4):
+            kn = (k + 1) % 4
+            triangles.append((b[k], b[kn], t[kn], col))
+            triangles.append((b[k], t[kn], t[k], col))
+        triangles.append((t[0], t[1], t[2], col))
+        triangles.append((t[0], t[2], t[3], col))
+        triangles.append((b[0], b[2], b[1], col))
+        triangles.append((b[0], b[3], b[2], col))
+
+    # Compact wide hexagonal crab carapace
+    top = Vec3(0.0, 0.38, 0.0)
+    bot = Vec3(0.0, 0.12, 0.0)
+    rim = (
+        Vec3(0.28, 0.23, 0.30),
+        Vec3(0.48, 0.22, 0.02),
+        Vec3(0.30, 0.23, -0.28),
+        Vec3(-0.30, 0.23, -0.28),
+        Vec3(-0.48, 0.22, 0.02),
+        Vec3(-0.28, 0.23, 0.30),
+    )
+    for i in range(len(rim)):
+        inext = (i + 1) % len(rim)
+        c_top = shell_hi if i % 2 == 0 else shell_md
+        triangles.append((top, rim[i], rim[inext], c_top))
+        triangles.append((bot, rim[inext], rim[i], belly_c))
+
+    # 6 jointed crab legs (3 left, 3 right) arching upward at the knee and gripping y=0
+    leg_layouts = (
+        (0.14, 0.22, 0.30),
+        (-0.04, -0.06, -0.08),
+        (-0.22, -0.34, -0.44),
+    )
+    for sign in (1.0, -1.0):
+        for z_root, z_knee, z_foot in leg_layouts:
+            root = Vec3(sign * 0.40, 0.22, z_root)
+            knee = Vec3(sign * 0.72, 0.36, z_knee)
+            foot = Vec3(sign * 0.88, 0.0, z_foot)
+            add_limb(root, knee, 0.055, 0.042, leg_c)
+            add_limb(knee, foot, 0.042, 0.022, leg_c)
+
+        # Curved front pincer arm + twin claw tips facing +Z
+        arm_base = Vec3(sign * 0.28, 0.22, 0.28)
+        arm_elbow = Vec3(sign * 0.48, 0.24, 0.52)
+        claw_outer = Vec3(sign * 0.34, 0.24, 0.74)
+        claw_inner = Vec3(sign * 0.24, 0.23, 0.64)
+        add_limb(arm_base, arm_elbow, 0.065, 0.072, claw_c)
+        add_limb(arm_elbow, claw_outer, 0.072, 0.026, claw_c)
+        add_limb(arm_elbow, claw_inner, 0.046, 0.020, eye_c)
+
+        # Tiny glowing raised stalk-eye
+        add_limb(
+            Vec3(sign * 0.14, 0.30, 0.22),
+            Vec3(sign * 0.18, 0.46, 0.30),
+            0.036,
+            0.050,
+            eye_c,
+        )
+
+    return _pack_flat_triangles(triangles, edge_color=(1.0, 0.80, 0.46, 1.0))
 
 
 def build_shot_mesh() -> FlatMeshData:

@@ -5,10 +5,10 @@ from __future__ import annotations
 
 import math
 
-from pyglet.math import Vec3, Vec4
+from pyglet.math import Mat4, Vec3, Vec4
 
 import dswarm
-from dswarm.geometry import PlanetSurface
+from dswarm.geometry import PlanetSurface, rotate_euler_xy
 from dswarm.graphics import (
     build_barrier_generator_mesh,
     build_basis_matrix,
@@ -20,6 +20,7 @@ from dswarm.graphics import (
     build_box_mesh,
     build_chain_drone_mesh,
     build_charger_mesh,
+    build_crab_mesh,
     build_crater_wall_mesh,
     build_dome_mesh,
     build_enemy_mesh,
@@ -58,6 +59,7 @@ def test_low_poly_meshes_have_unit_normals_and_edges() -> None:
         build_box_mesh(),
         build_chain_drone_mesh(),
         build_charger_mesh(),
+        build_crab_mesh(),
         build_pillar_mesh(),
         build_enemy_mesh(),
         build_spiral_carrier_mesh(),
@@ -124,3 +126,22 @@ def test_build_basis_matrix_maps_neg_z_to_forward() -> None:
     assert math.isclose(nose.x, 10.0, abs_tol=1e-5)
     assert math.isclose(nose.y, 2.0, abs_tol=1e-5)
     assert math.isclose(nose.z, -7.0, abs_tol=1e-5)
+
+
+def test_crab_mesh_is_compact_and_rotate_euler_xy_matches_mat4() -> None:
+    crab = build_crab_mesh()
+    std_enemy = build_enemy_mesh()
+    crab_max_x = max(abs(crab.positions[i]) for i in range(0, len(crab.positions), 3))
+    std_max_x = max(abs(std_enemy.positions[i]) for i in range(0, len(std_enemy.positions), 3))
+    crab_min_y = min(crab.positions[i + 1] for i in range(0, len(crab.positions), 3))
+    assert crab_max_x < std_max_x
+    assert crab_min_y >= -0.05
+
+    v = Vec3(0.4, -0.7, 0.9)
+    rx, ry = 0.85, 1.32
+    mat = Mat4.from_rotation(ry, Vec3(0.0, 1.0, 0.0)) @ Mat4.from_rotation(rx, Vec3(1.0, 0.0, 0.0))
+    mv = mat @ Vec4(v.x, v.y, v.z, 1.0)
+    rv = rotate_euler_xy(v, rx, ry)
+    assert math.isclose(rv.x, mv.x, abs_tol=1e-5)
+    assert math.isclose(rv.y, mv.y, abs_tol=1e-5)
+    assert math.isclose(rv.z, mv.z, abs_tol=1e-5)

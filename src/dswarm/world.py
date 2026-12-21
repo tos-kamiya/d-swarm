@@ -16,6 +16,7 @@ from dswarm.geometry import (
     RayHit,
     build_moon_crater_ridges,
     build_prototype_obstacles,
+    compute_rock_surface_pose,
     point_hits_obstacle,
     ray_aabb_intersect,
     ray_crater_ridge_intersect,
@@ -40,6 +41,7 @@ StageId = Literal["planet", "space", "asteroid", "station", "moon", "stronghold"
 TargetKind = Literal["enemy", "beacon", "turret", "boss", "boss_pod"]
 StrongholdPhase = Literal["orbit", "descent", "cleared"]
 ChargerState = Literal["rush", "hold", "lunge"]
+CrabState = Literal["perched", "leaping"]
 BossKind = Literal["dome", "beacon_carrier"]
 
 START_S = 50.0
@@ -83,6 +85,15 @@ CHARGER_HOLD_DIST = 23.0  # Close-range hover distance ahead of the formation ri
 CHARGER_HOLD_DURATION = 3.5  # Time hovering at close range on screen before final lunge
 CHARGER_LUNGE_SPEED = 32.0
 CHAIN_SPACING_T = 0.24  # Time interval (> PLAYER_FIRE_INTERVAL) between consecutive chain drones
+
+# Stage 2 asteroid crab hoppers (small legged rammers clinging to asteroids and leaping in zero-G)
+CRAB_RADIUS = 0.80
+CRAB_LEAP_CLOSING_SPEED = 34.0
+CRAB_MIN_SEPARATION_SPEED = 1.5
+CRAB_LEAP_TTL = 5.5
+CRAB_ONSCREEN_NDC_X = 0.78
+CRAB_ONSCREEN_NDC_Y = 0.76
+METEOR_SOLID_CORE_RATIO = 0.58
 
 # Stage 1 Boss (Beacon-Layer Mothership with 6-vertex octahedral barrier)
 SPACE_BOSS_TRIGGER_FRAC = 0.81
@@ -530,6 +541,13 @@ class Enemy:
     chain_delay: float = 0.0
     chain_duration: float = 0.0
     chain_started: bool = False
+    host_meteor_id: int = 0
+    host_face_index: int = 0
+    crab_state: CrabState = "perched"
+    surface_normal: Vec3 = field(default_factory=lambda: Vec3(0.0, 1.0, 0.0))
+    crab_velocity: Vec3 = field(default_factory=lambda: Vec3(0.0, 0.0, 0.0))
+    crab_leap_age: float = 0.0
+    crab_visible_time: float = 0.0
 
 
 ENEMY_FORMATIONS: dict[str, tuple[tuple[float, float, float], ...]] = {
@@ -966,8 +984,8 @@ def _build_asteroid_meteors(rail: RailPath) -> list[CrossingMeteor]:
     return meteors
 
 
-def _build_asteroid_enemies(rail: RailPath) -> list[Enemy]:
-    """Build Stage 2 enemies: quiet intro, then one solo spiral carrier, then attacks as it exits."""
+def _build_asteroid_enemies(rail: RailPath, meteors: list[CrossingMeteor]) -> list[Enemy]:
+    """Build Stage 2 enemies: quiet intro, solo spiral carrier, combat waves, and asteroid crab riders."""
     total = rail.total_length
     ring_axis_v = -SPACE_RING_RADIUS
     formation_v_bias = ring_axis_v * 0.55
@@ -1040,6 +1058,49 @@ def _build_asteroid_enemies(rail: RailPath) -> list[Enemy]:
             fire_stagger=0.65,
             v_bias=formation_v_bias,
         )
+
+    # Small crab-like legged hoppers clinging to player-facing facets of the 4 combat asteroids
+    combat_meteors = [m for m in meteors if m.radius >= 3.5]  # noqa: PLR2004
+    crab_face_layouts: tuple[tuple[int, ...], ...] = (
+        (4, 7),
+        (7, 3),
+        (4, 5),
+        (1, 6, 5),
+    )
+    for m_idx, meteor in enumerate(combat_meteors):
+        faces = crab_face_layouts[min(m_idx, len(crab_face_layouts) - 1)]
+        for face_idx in faces:
+            pos, normal, tangent = compute_rock_surface_pose(
+                meteor.position, meteor.rot_x, meteor.rot_y, meteor.scale, face_idx
+            )
+            enemies.append(
+                Enemy(
+                    enemy_id=len(enemies) + 1,
+                    kind="crab",
+                    trigger_s=meteor.trigger_s,
+                    base_s=meteor.start_s,
+                    s=meteor.start_s,
+                    u=meteor.start_u,
+                    v=meteor.start_v,
+                    spawn_u=meteor.start_u,
+                    spawn_v=meteor.start_v,
+                    target_u=meteor.start_u,
+                    target_v=meteor.start_v,
+                    close_speed=0.0,
+                    position=pos,
+                    facing=tangent,
+                    radius=CRAB_RADIUS,
+                    hp=1,
+                    max_hp=1,
+                    fire_timer=999.0,
+                    phase=float(meteor.meteor_id * 3 + face_idx),
+                    formation_id=0,
+                    host_meteor_id=meteor.meteor_id,
+                    host_face_index=face_idx,
+                    crab_state="perched",
+                    surface_normal=normal,
+                )
+            )
     return enemies
 
 
@@ -1833,6 +1894,7 @@ class GameWorld:
         self.obstacles: list[Obstacle] = build_prototype_obstacles(self.rail) if stage == "planet" else []
         self.beacons: list[Beacon] = _build_space_beacons(self.rail) if stage == "space" else []
         self.meteors: list[CrossingMeteor] = _build_asteroid_meteors(self.rail) if stage == "asteroid" else []
+        self._meteor_by_id: dict[int, CrossingMeteor] = {m.meteor_id: m for m in self.meteors}
         if stage == "station":
             self.turrets: list[StationTurret] = _build_station_turrets(self.station_cylinders)
         elif stage == "planet":
@@ -1842,7 +1904,7 @@ class GameWorld:
         if stage == "space":
             self.enemies = _build_space_enemies(self.rail)
         elif stage == "asteroid":
-            self.enemies = _build_asteroid_enemies(self.rail)
+            self.enemies = _build_asteroid_enemies(self.rail, self.meteors)
         elif stage == "station":
             self.enemies = _build_station_enemies(self.rail)
         elif stage == "moon":
@@ -1956,6 +2018,7 @@ class GameWorld:
             self.obstacles = []
         self.beacons = _build_space_beacons(self.rail) if self.stage == "space" else []
         self.meteors = _build_asteroid_meteors(self.rail) if self.stage == "asteroid" else []
+        self._meteor_by_id = {m.meteor_id: m for m in self.meteors}
         self.station_cylinders = _build_station_cylinders(self.rail) if self.stage == "station" else []
         self._station_cyl_by_id = {c.cylinder_id: c for c in self.station_cylinders}
         if self.stage == "station":
@@ -1968,7 +2031,7 @@ class GameWorld:
         if self.stage == "space":
             self.enemies = _build_space_enemies(self.rail)
         elif self.stage == "asteroid":
-            self.enemies = _build_asteroid_enemies(self.rail)
+            self.enemies = _build_asteroid_enemies(self.rail, self.meteors)
         elif self.stage == "station":
             self.enemies = _build_station_enemies(self.rail)
         elif self.stage == "moon":
@@ -2507,7 +2570,7 @@ class GameWorld:
         for meteor in self.meteors:
             if not meteor.active or meteor.passed:
                 continue
-            hit = ray_sphere_intersect(origin, direction, meteor.position, meteor.radius)
+            hit = ray_sphere_intersect(origin, direction, meteor.position, meteor.radius * METEOR_SOLID_CORE_RATIO)
             if hit is not None and hit.distance < nearest:
                 nearest = hit.distance
         for cyl in self.station_cylinders:
@@ -2640,6 +2703,10 @@ class GameWorld:
         for enemy in self.enemies:
             if not enemy.alive or not enemy.active:
                 continue
+            if enemy.kind == "crab" and enemy.crab_state == "perched":
+                to_p = p.world_pos - enemy.position
+                if to_p.length() > 1e-4 and enemy.surface_normal.dot(to_p.normalize()) <= -0.05:  # noqa: PLR2004
+                    continue
             depth = is_inside_lockon_prism(
                 p.world_pos,
                 p.lock_right,
@@ -2736,6 +2803,12 @@ class GameWorld:
                 if enemy.enemy_id == target_id and enemy.alive and enemy.active:
                     if enemy.kind == "chain" or (enemy.kind == "charger" and enemy.charger_state == "hold"):
                         fwd_boost = self.player.speed
+                    elif enemy.kind == "crab":
+                        if enemy.crab_state == "leaping":
+                            fwd_boost = max(0.0, enemy.crab_velocity.dot(self.player.forward))
+                        else:
+                            host = self._meteor_by_id.get(enemy.host_meteor_id)
+                            fwd_boost = max(0.0, host.vel_s) if host is not None else 0.0
                     else:
                         fwd_boost = max(0.0, -enemy.close_speed)
                     return (enemy.position, enemy.radius, fwd_boost)
@@ -2791,11 +2864,11 @@ class GameWorld:
 
             missile.position = missile.position + missile.velocity * dt
 
-            if self._hits_obstacle(missile.position, missile.radius):
-                self.bursts.append(BurstEffect(position=missile.position, duration=0.28, color=(1.0, 0.55, 0.25, 1.0)))
+            if self._try_missile_hit(missile):
                 continue
 
-            if self._try_missile_hit(missile):
+            if self._hits_obstacle(missile.position, missile.radius):
+                self.bursts.append(BurstEffect(position=missile.position, duration=0.28, color=(1.0, 0.55, 0.25, 1.0)))
                 continue
 
             if (missile.position - self.player.world_pos).dot(self.player.forward) < -4.0:  # noqa: PLR2004
@@ -3661,6 +3734,9 @@ class GameWorld:
             elif enemy.kind == "chain":
                 bonus = 120
                 burst_col = (0.38, 1.0, 0.72, 1.0)
+            elif enemy.kind == "crab":
+                bonus = 140
+                burst_col = (1.0, 0.42, 0.24, 1.0)
             else:
                 bonus = 150 if enemy.kind in ("ambush", "choke") else 100
                 burst_col = (1.0, 0.45, 0.25, 1.0)
@@ -3717,7 +3793,11 @@ class GameWorld:
         targets: list[Vec3] = [
             e.position
             for e in self.enemies
-            if e.alive and e.active and e.kind not in ("spiral", "chain") and e.s > self.player.s + 10.0
+            if e.alive
+            and e.active
+            and e.kind not in ("spiral", "chain")
+            and not (e.kind == "crab" and e.crab_state == "perched")
+            and e.s > self.player.s + 10.0
         ]
         if self.active_boss is not None and self.active_boss.alive and not self.active_boss.is_approaching:
             if not self.active_boss.has_active_barrier:
@@ -3849,6 +3929,20 @@ class GameWorld:
             enemy.charger_state = "rush"
             enemy.spin_angle = 0.0
             enemy.chain_started = False
+            enemy.crab_state = "perched"
+            enemy.crab_velocity = Vec3(0.0, 0.0, 0.0)
+            enemy.crab_leap_age = 0.0
+            enemy.crab_visible_time = 0.0
+            if enemy.kind == "crab":
+                host = self._meteor_by_id.get(enemy.host_meteor_id)
+                if host is not None:
+                    pos, normal, tangent = compute_rock_surface_pose(
+                        host.position, host.rot_x, host.rot_y, host.scale, enemy.host_face_index
+                    )
+                    enemy.position = pos
+                    enemy.surface_normal = normal
+                    enemy.facing = tangent
+                    continue
             frame = self.rail.sample(enemy.s)
             enemy.position = frame.to_world(enemy.u, enemy.v)
             enemy.facing = frame.forward * -1.0
@@ -3896,6 +3990,9 @@ class GameWorld:
 
             if enemy.kind == "chain":
                 self._update_chain_enemy(enemy, dt)
+                continue
+            if enemy.kind == "crab":
+                self._update_crab_enemy(enemy, dt)
                 continue
 
             if not enemy.active:
@@ -4103,6 +4200,99 @@ class GameWorld:
                 self._spawn_enemy_shot(enemy)
                 enemy.fire_timer = 3.6
 
+    def is_point_on_screen(
+        self,
+        world_pos: Vec3,
+        *,
+        max_ndc_x: float = CRAB_ONSCREEN_NDC_X,
+        max_ndc_y: float = CRAB_ONSCREEN_NDC_Y,
+        aspect: float = 16.0 / 9.0,
+        fov_deg: float = 62.0,
+    ) -> bool:
+        """Return True when world_pos projects clearly inside the active camera viewport."""
+        cam = self.camera
+        view_fwd = cam.target - cam.position
+        if view_fwd.length() < 1e-4:  # noqa: PLR2004
+            return False
+        view_fwd = view_fwd.normalize()
+        view_right = view_fwd.cross(cam.up)
+        if view_right.length() < 1e-4:  # noqa: PLR2004
+            return False
+        view_right = view_right.normalize()
+        view_up = view_right.cross(view_fwd).normalize()
+
+        rel = world_pos - cam.position
+        depth = rel.dot(view_fwd)
+        if depth <= 1.0:
+            return False
+        half_h = depth * math.tan(math.radians(fov_deg * 0.5))
+        half_w = half_h * aspect
+        ndc_x = rel.dot(view_right) / half_w
+        ndc_y = rel.dot(view_up) / half_h
+        return abs(ndc_x) <= max_ndc_x and abs(ndc_y) <= max_ndc_y
+
+    def _update_crab_enemy(self, enemy: Enemy, dt: float) -> None:
+        """Ride a spinning asteroid facet until clearly on-screen, then leap in zero-G to ram."""
+        if enemy.crab_state == "perched":
+            meteor = self._meteor_by_id.get(enemy.host_meteor_id)
+            if meteor is None or meteor.passed:
+                enemy.alive = False
+                enemy.active = False
+                return
+            if not meteor.active:
+                return
+
+            enemy.active = True
+            pos, normal, tangent = compute_rock_surface_pose(
+                meteor.position, meteor.rot_x, meteor.rot_y, meteor.scale, enemy.host_face_index
+            )
+            enemy.position = pos
+            enemy.surface_normal = normal
+            enemy.s = meteor.s
+            enemy.u = meteor.u
+            enemy.v = meteor.v
+            enemy.spin_angle = 0.0
+
+            to_player = self.player.world_pos - pos
+            dist = to_player.length()
+            face_aim = to_player - normal * to_player.dot(normal)
+            enemy.facing = face_aim.normalize() if face_aim.length() > 1e-4 else tangent  # noqa: PLR2004
+
+            rel = pos - self.player.world_pos
+            ahead = rel.dot(self.player.forward)
+            facing_player = dist > 1e-4 and normal.dot(to_player * (1.0 / dist)) > 0.15  # noqa: PLR2004
+            if ahead >= 5.0 and facing_player and self.is_point_on_screen(pos):  # noqa: PLR2004
+                enemy.crab_visible_time += dt
+                leap_delay = 0.16 + (enemy.host_face_index % 3) * 0.10
+                if enemy.crab_visible_time >= leap_delay:
+                    flight_time = max(0.50, min(1.35, dist / CRAB_LEAP_CLOSING_SPEED))
+                    future_s = min(self.rail.total_length - 2.0, self.player.s + self.player.speed * flight_time)
+                    intercept = self.rail.sample(future_s).to_world(self.player.u, self.player.v)
+                    v_crab = (intercept - pos) * (1.0 / flight_time)
+                    m_frame = self.rail.sample(meteor.s)
+                    v_meteor = m_frame.right * meteor.vel_u + m_frame.up * meteor.vel_v + m_frame.forward * meteor.vel_s
+                    if (v_crab - v_meteor).dot(normal) >= CRAB_MIN_SEPARATION_SPEED:
+                        enemy.crab_state = "leaping"
+                        enemy.crab_velocity = v_crab
+                        enemy.crab_leap_age = 0.0
+                        enemy.position = pos + normal * 0.25
+                        rel_vel = v_crab - self.player.forward * self.player.speed
+                        enemy.facing = (
+                            rel_vel.normalize() if rel_vel.length() > 1e-4 else (to_player * (1.0 / dist))  # noqa: PLR2004
+                        )
+            return
+
+        # Zero-G ballistic flight: sail straight at constant velocity toward the player's path
+        enemy.crab_leap_age += dt
+        enemy.position = enemy.position + enemy.crab_velocity * dt
+        rel = enemy.position - self.player.world_pos
+        ahead = rel.dot(self.player.forward)
+        enemy.s = max(0.0, self.player.s + ahead)
+        enemy.spin_angle += dt * 3.6
+        if ahead < -ENEMY_DESPAWN_BEHIND or enemy.crab_leap_age > CRAB_LEAP_TTL:
+            enemy.alive = False
+            enemy.active = False
+
     def _spawn_enemy_shot(self, enemy: Enemy) -> None:
         if self.stage == "asteroid":
             # Looser non-homing scatter in the asteroid belt so enemies don't focus-fire the player
@@ -4226,7 +4416,8 @@ class GameWorld:
                 if radial.length() <= cyl.radius + radius:
                     return True
         return any(
-            m.active and not m.passed and (point - m.position).length() <= m.radius + radius for m in self.meteors
+            m.active and not m.passed and (point - m.position).length() <= m.radius * METEOR_SOLID_CORE_RATIO + radius
+            for m in self.meteors
         )
 
     def _update_camera(self, dt: float) -> None:
