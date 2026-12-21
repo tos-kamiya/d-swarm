@@ -1663,6 +1663,256 @@ def build_barrier_generator_mesh() -> FlatMeshData:
     return _pack_flat_triangles(triangles, edge_color=(0.82, 1.0, 1.0, 1.0))
 
 
+PYRAMID_BARRIER_VERTICES: tuple[Vec3, ...] = (
+    Vec3(0.0, 0.0, 1.0),  # 0: apex (+Z toward player)
+    Vec3(-1.0, -1.0, -0.35),  # 1: bottom-left base
+    Vec3(1.0, -1.0, -0.35),  # 2: bottom-right base
+    Vec3(1.0, 1.0, -0.35),  # 3: top-right base
+    Vec3(-1.0, 1.0, -0.35),  # 4: top-left base
+)
+PYRAMID_BARRIER_FACES: tuple[tuple[int, int, int], ...] = (
+    (0, 1, 2),
+    (0, 2, 3),
+    (0, 3, 4),
+    (0, 4, 1),
+)
+PYRAMID_BARRIER_EDGES: tuple[tuple[int, int], ...] = (
+    (0, 1),
+    (0, 2),
+    (0, 3),
+    (0, 4),
+    (1, 2),
+    (2, 3),
+    (3, 4),
+    (4, 1),
+)
+
+
+def build_boss_asteroid_mesh(
+    half_width: float = 96.0,
+    half_height: float = 64.0,
+    front_z: float = 34.0,
+    back_z: float = -34.0,
+) -> FlatMeshData:
+    """Build a screen-spanning craggy low-poly boss asteroid massif facing +Z toward the player."""
+    cols = 8
+    rows = 6
+    grid: list[list[Vec3]] = []
+    for r in range(rows + 1):
+        vy = -1.0 + (2.0 * r) / rows
+        row_pts: list[Vec3] = []
+        for c in range(cols + 1):
+            vx = -1.0 + (2.0 * c) / cols
+            rad = math.hypot(vx, vy)
+            # Craggy organic rocky silhouette while keeping the central front cliff plateau near front_z
+            jagged = 0.06 * math.sin(c * 2.1 + r * 1.7) + 0.04 * math.cos(c * 1.3 - r * 2.4)
+            x = vx * half_width * (1.0 + jagged * (0.4 + 0.6 * min(1.0, rad)))
+            y = vy * half_height * (1.0 - jagged * (0.3 + 0.5 * min(1.0, rad)))
+            if r in (0, rows) or c in (0, cols):
+                z = back_z * 0.45 + 6.0 * math.sin(c * 1.9 + r * 2.3)
+            else:
+                dome = max(0.0, 1.0 - (rad * 0.72) ** 2)
+                ridge = 3.2 * math.sin(c * 1.8 + r * 2.5) + 2.0 * math.cos(c * 2.7 - r * 1.4)
+                z = front_z * (0.68 + 0.34 * dome) + ridge
+            row_pts.append(Vec3(x, y, z))
+        grid.append(row_pts)
+
+    triangles: list[tuple[Vec3, Vec3, Vec3, tuple[float, float, float, float]]] = []
+    palette = (
+        (0.42, 0.35, 0.30, 1.0),
+        (0.36, 0.30, 0.26, 1.0),
+        (0.48, 0.40, 0.34, 1.0),
+        (0.33, 0.28, 0.25, 1.0),
+    )
+
+    for r in range(rows):
+        for c in range(cols):
+            p00 = grid[r][c]
+            p10 = grid[r][c + 1]
+            p01 = grid[r + 1][c]
+            p11 = grid[r + 1][c + 1]
+            c1 = palette[(r * 3 + c) % len(palette)]
+            c2 = palette[(r * 3 + c + 1) % len(palette)]
+            # Front +Z outward CCW winding
+            triangles.append((p00, p10, p11, c1))
+            triangles.append((p00, p11, p01, c2))
+
+    # Close perimeter cleanly to rear hub (-Z)
+    rear_hub = Vec3(0.0, 0.0, back_z)
+    perimeter: list[Vec3] = [
+        *grid[0][:-1],
+        *(grid[r][-1] for r in range(rows)),
+        *reversed(grid[-1][1:]),
+        *(grid[r][0] for r in range(rows, 0, -1)),
+    ]
+    back_col = (0.26, 0.22, 0.20, 1.0)
+    for idx in range(len(perimeter)):
+        p0 = perimeter[idx]
+        p1 = perimeter[(idx + 1) % len(perimeter)]
+        triangles.append((rear_hub, p1, p0, back_col))
+
+    return _pack_flat_triangles(triangles, edge_color=(0.66, 0.56, 0.48, 1.0))
+
+
+def build_boss_pyramid_mesh() -> FlatMeshData:
+    """Build the Stage 2 Boss Core Pyramid anchored on a corner of the giant asteroid (apex +Z)."""
+    base = 4.2
+    z_base = -1.6
+    apex = Vec3(0.0, 0.0, 5.2)
+    b0 = Vec3(-base, -base, z_base)
+    b1 = Vec3(base, -base, z_base)
+    b2 = Vec3(base, base, z_base)
+    b3 = Vec3(-base, base, z_base)
+
+    gold_hi = (1.0, 0.78, 0.26, 1.0)
+    gold_lo = (0.82, 0.54, 0.18, 1.0)
+    base_dk = (0.28, 0.30, 0.38, 1.0)
+
+    triangles = [
+        (apex, b0, b1, gold_hi),
+        (apex, b1, b2, gold_lo),
+        (apex, b2, b3, gold_hi),
+        (apex, b3, b0, gold_lo),
+        (b0, b3, b2, base_dk),
+        (b0, b2, b1, base_dk),
+    ]
+    return _pack_flat_triangles(triangles, edge_color=(1.0, 0.92, 0.56, 1.0))
+
+
+def build_mining_robot_mesh() -> FlatMeshData:
+    """Build an industrial yellow-steel asteroid mining robot anchored to the cliff face (facing +Z)."""
+    triangles: list[tuple[Vec3, Vec3, Vec3, tuple[float, float, float, float]]] = []
+
+    yellow_hi = (0.98, 0.76, 0.18, 1.0)
+    yellow_lo = (0.80, 0.56, 0.14, 1.0)
+    steel_c = (0.34, 0.38, 0.46, 1.0)
+    steel_dk = (0.22, 0.25, 0.32, 1.0)
+    visor_c = (1.0, 0.34, 0.18, 1.0)
+
+    def add_box(
+        cx: float,
+        cy: float,
+        cz: float,
+        hx: float,
+        hy: float,
+        hz: float,
+        front_col: tuple[float, float, float, float],
+        side_col: tuple[float, float, float, float],
+    ) -> None:
+        x0, x1 = cx - hx, cx + hx
+        y0, y1 = cy - hy, cy + hy
+        z0, z1 = cz - hz, cz + hz
+        v000 = Vec3(x0, y0, z0)
+        v100 = Vec3(x1, y0, z0)
+        v110 = Vec3(x1, y1, z0)
+        v010 = Vec3(x0, y1, z0)
+        v001 = Vec3(x0, y0, z1)
+        v101 = Vec3(x1, y0, z1)
+        v111 = Vec3(x1, y1, z1)
+        v011 = Vec3(x0, y1, z1)
+        triangles.extend(
+            (
+                # +Z front
+                (v001, v101, v111, front_col),
+                (v001, v111, v011, front_col),
+                # -Z back
+                (v100, v000, v010, steel_dk),
+                (v100, v010, v110, steel_dk),
+                # +Y top
+                (v011, v111, v110, side_col),
+                (v011, v110, v010, side_col),
+                # -Y bottom
+                (v000, v100, v101, steel_dk),
+                (v000, v101, v001, steel_dk),
+                # +X right
+                (v101, v100, v110, side_col),
+                (v101, v110, v111, side_col),
+                # -X left
+                (v000, v001, v011, side_col),
+                (v000, v011, v010, side_col),
+            )
+        )
+
+    # Heavy armored excavator torso + glowing red optical sensor visor
+    add_box(0.0, 0.0, 0.8, 1.9, 1.7, 1.4, yellow_hi, yellow_lo)
+    add_box(0.0, 0.55, 2.25, 1.35, 0.42, 0.25, visor_c, steel_c)
+    # Shoulder crane pylons + twin heavy excavator scoop arms extending forward (+Z)
+    for sign in (-1.0, 1.0):
+        add_box(sign * 2.55, 0.35, 1.2, 0.65, 0.85, 1.3, yellow_lo, steel_c)
+        add_box(sign * 2.75, -0.35, 3.0, 0.52, 0.55, 1.65, steel_c, yellow_lo)
+        # Forward scoop claw tip
+        add_box(sign * 2.35, -0.55, 4.7, 0.72, 0.48, 0.58, yellow_hi, steel_c)
+        # Anchor leg struts gripping back into the asteroid (-Z)
+        for y_sign in (-1.0, 1.0):
+            add_box(sign * 2.1, y_sign * 1.9, -0.9, 0.45, 0.45, 1.45, steel_c, steel_dk)
+
+    return _pack_flat_triangles(triangles, edge_color=(1.0, 0.88, 0.44, 1.0))
+
+
+def build_mass_driver_mesh() -> FlatMeshData:
+    """Build a long electromagnetic mass driver rail cannon anchored to the asteroid (barrel +Z)."""
+    triangles: list[tuple[Vec3, Vec3, Vec3, tuple[float, float, float, float]]] = []
+
+    hull_hi = (0.44, 0.56, 0.72, 1.0)
+    hull_md = (0.30, 0.40, 0.54, 1.0)
+    hull_dk = (0.20, 0.26, 0.36, 1.0)
+    coil_c = (0.36, 0.96, 1.0, 1.0)
+    breech_c = (1.0, 0.58, 0.18, 1.0)
+
+    def add_box(
+        cx: float,
+        cy: float,
+        cz: float,
+        hx: float,
+        hy: float,
+        hz: float,
+        col_a: tuple[float, float, float, float],
+        col_b: tuple[float, float, float, float],
+    ) -> None:
+        x0, x1 = cx - hx, cx + hx
+        y0, y1 = cy - hy, cy + hy
+        z0, z1 = cz - hz, cz + hz
+        v000 = Vec3(x0, y0, z0)
+        v100 = Vec3(x1, y0, z0)
+        v110 = Vec3(x1, y1, z0)
+        v010 = Vec3(x0, y1, z0)
+        v001 = Vec3(x0, y0, z1)
+        v101 = Vec3(x1, y0, z1)
+        v111 = Vec3(x1, y1, z1)
+        v011 = Vec3(x0, y1, z1)
+        triangles.extend(
+            (
+                (v001, v101, v111, col_a),
+                (v001, v111, v011, col_a),
+                (v100, v000, v010, hull_dk),
+                (v100, v010, v110, hull_dk),
+                (v011, v111, v110, col_b),
+                (v011, v110, v010, col_b),
+                (v000, v100, v101, hull_dk),
+                (v000, v101, v001, hull_dk),
+                (v101, v100, v110, col_b),
+                (v101, v110, v111, col_b),
+                (v000, v001, v011, col_b),
+                (v000, v011, v010, col_b),
+            )
+        )
+
+    # Heavy breech block & glowing capacitor core anchored into the asteroid
+    add_box(0.0, 0.0, -0.4, 2.2, 1.8, 1.8, hull_hi, hull_md)
+    add_box(0.0, 0.0, 1.5, 1.2, 1.0, 0.6, breech_c, hull_hi)
+
+    # Twin long parallel electromagnetic accelerator rails extending forward (+Z)
+    for sign in (-1.0, 1.0):
+        add_box(sign * 1.45, 0.0, 4.4, 0.42, 0.62, 4.2, hull_hi, hull_md)
+
+    # 4 glowing cyan electromagnetic accelerator ring frames spaced along the rails
+    for z_coil in (2.2, 4.2, 6.2, 8.0):
+        add_box(0.0, 1.15, z_coil, 1.9, 0.24, 0.28, coil_c, hull_hi)
+        add_box(0.0, -1.15, z_coil, 1.9, 0.24, 0.28, coil_c, hull_hi)
+
+    return _pack_flat_triangles(triangles, edge_color=(0.68, 0.96, 1.0, 1.0))
+
+
 def build_spacedust_mesh(rail_samples: tuple[Vec3, ...], count_per_sample: int = 4) -> LineMeshData:
     """Build subtle 3D parallax dust points scattered around a space rail for motion perception."""
     positions: list[float] = []

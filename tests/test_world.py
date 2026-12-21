@@ -12,6 +12,7 @@ from dswarm.geometry import compute_rock_surface_pose
 from dswarm.input import InputState
 from dswarm.main import compute_edge_warning, compute_ring_projection_segment, enemy_tint_color
 from dswarm.world import (
+    ASTEROID_BOSS_TRIGGER_S,
     BASE_SPEED,
     CHAIN_SPACING_T,
     CHARGER_HOLD_DIST,
@@ -713,6 +714,106 @@ def test_asteroid_stage_second_pause_and_asteroid_shielded_chains() -> None:
     assert kill_world.player.kills == len(kill_chain)
     assert all(not e.alive for e in kill_chain)
     assert kill_world.player.hp == kill_world.player.max_hp
+
+
+def test_asteroid_stage_mining_boss_offscreen_entry_rocks_and_pyramid_barrier() -> None:
+    world = GameWorld(stage="asteroid")
+    assert world.active_boss is None
+    assert world.asteroid_boss_spawned is False
+
+    # Pre-boss quiet interval after the final Act 4 meteor
+    last_meteor_cross = max(m.cross_s for m in world.meteors)
+    assert ASTEROID_BOSS_TRIGGER_S - last_meteor_cross >= 120.0
+
+    # Trigger Stage 2 Boss -> giant asteroid spawns off-screen right and glides slowly into combat station
+    world.player.s = ASTEROID_BOSS_TRIGGER_S + 1.0
+    world.update(0.05, InputState())
+    assert world.asteroid_boss_spawned is True
+    boss = world.active_boss
+    assert boss is not None
+    assert boss.alive is True
+    assert boss.kind == "asteroid_mining"
+    assert boss.is_approaching is True
+    assert boss.has_active_barrier is True
+    assert world.is_point_on_screen(boss.asteroid_pos, max_ndc_x=1.0, max_ndc_y=1.0) is False
+
+    # 2 separate boss installations (Mining Robot & Mass Driver), each wrapped in a 5-vertex pyramid barrier (10 total)
+    robot = next(p for p in boss.pods if p.pod_kind == "mining_robot")
+    driver = next(p for p in boss.pods if p.pod_kind == "mass_driver")
+    robot_gens = [p for p in boss.pods if p.pod_kind == "barrier_gen" and p.barrier_group == robot.barrier_group]
+    driver_gens = [p for p in boss.pods if p.pod_kind == "barrier_gen" and p.barrier_group == driver.barrier_group]
+    assert len(robot_gens) == 5
+    assert len(driver_gens) == 5
+    assert (robot.position - driver.position).length() > 30.0
+    assert boss.is_pod_shielded(robot) is True
+    assert boss.is_pod_shielded(driver) is True
+
+    # Wait for the giant asteroid to finish gliding smoothly into station
+    for _ in range(140):  # 7.0s
+        world.update(0.05, InputState())
+    assert boss.is_approaching is False
+
+    # As the giant asteroid slowly orbits in a circle on screen, BOTH the Mining Robot and Mass Driver
+    # periodically sweep right into the player's direct movement disk (u^2 + v^2 <= PLAYER_MAX_PLANAR_OFFSET^2)
+    # while throwing slow (robot) and high-speed (mass driver) rocks!
+    robot_min_uv = float("inf")
+    driver_min_uv = float("inf")
+    saw_slow = False
+    saw_fast = False
+    slow_rel_speed = 0.0
+    fast_rel_speed = 0.0
+    for _ in range(320):  # 16.0s covers a full circular orbit
+        world.update(0.05, InputState())
+        frame = world.rail.sample(world.player.s)
+        for unit_kind, unit_pos in (("robot", robot.position), ("driver", driver.position)):
+            rel_f = unit_pos - frame.position
+            uv_dist = math.hypot(rel_f.dot(frame.right), rel_f.dot(frame.up))
+            if unit_kind == "robot":
+                robot_min_uv = min(robot_min_uv, uv_dist)
+            else:
+                driver_min_uv = min(driver_min_uv, uv_dist)
+        for rock in world.boss_rocks:
+            rel_v = (rock.velocity - world.player.forward * world.player.speed).length()
+            if rock.fast:
+                saw_fast = True
+                fast_rel_speed = max(fast_rel_speed, rel_v)
+            else:
+                saw_slow = True
+                slow_rel_speed = max(slow_rel_speed, rel_v)
+    assert robot_min_uv <= PLAYER_MAX_PLANAR_OFFSET * 0.5
+    assert driver_min_uv <= PLAYER_MAX_PLANAR_OFFSET * 0.5
+    assert saw_slow is True
+    assert saw_fast is True
+    assert fast_rel_speed > slow_rel_speed * 2.5
+
+    # Mining Robot is shielded while any of its 5 pyramid generators survives
+    robot_hp0 = robot.hp
+    world._apply_damage_to_boss_pod(robot, damage=5, from_wingman=False)  # noqa: SLF001
+    assert robot.hp == robot_hp0
+
+    for gen in robot_gens[:4]:
+        world._apply_damage_to_boss_pod(gen, damage=gen.hp, from_wingman=False)  # noqa: SLF001
+    assert boss.is_pod_shielded(robot) is True
+    assert boss.is_pod_shielded(driver) is True
+
+    # Destroying the 5th generator of Pyramid #1 exposes the Mining Robot while Mass Driver stays shielded!
+    world._apply_damage_to_boss_pod(robot_gens[4], damage=robot_gens[4].hp, from_wingman=False)  # noqa: SLF001
+    assert boss.is_pod_shielded(robot) is False
+    assert boss.is_pod_shielded(driver) is True
+
+    world._apply_damage_to_boss_pod(robot, damage=robot.hp, from_wingman=False)  # noqa: SLF001
+    assert robot.alive is False
+    assert boss.alive is True
+    assert world.asteroid_cleared is False
+
+    # Destroying all 5 generators of Pyramid #2 exposes the Mass Driver, and defeating it clears Stage 2!
+    for gen in driver_gens:
+        world._apply_damage_to_boss_pod(gen, damage=gen.hp, from_wingman=False)  # noqa: SLF001
+    assert boss.is_pod_shielded(driver) is False
+    world._apply_damage_to_boss_pod(driver, damage=driver.hp, from_wingman=False)  # noqa: SLF001
+    assert driver.alive is False
+    assert boss.alive is False
+    assert world.asteroid_cleared is True
 
 
 def test_meteor_dodge_slip_assists_when_steering_away_from_giant_meteor() -> None:

@@ -38,11 +38,12 @@ if TYPE_CHECKING:
     from dswarm.input import InputState
 
 StageId = Literal["planet", "space", "asteroid", "station", "moon", "stronghold"]
-TargetKind = Literal["enemy", "beacon", "turret", "boss", "boss_pod"]
+TargetKind = Literal["enemy", "beacon", "turret", "boss", "boss_pod", "boss_rock"]
 StrongholdPhase = Literal["orbit", "descent", "cleared"]
 ChargerState = Literal["rush", "hold", "lunge"]
 CrabState = Literal["perched", "leaping"]
-BossKind = Literal["dome", "beacon_carrier"]
+BossKind = Literal["dome", "beacon_carrier", "asteroid_mining"]
+PodKind = Literal["pod", "barrier_gen", "mining_robot", "mass_driver"]
 
 START_S = 50.0
 END_MARGIN_S = 26.0
@@ -95,6 +96,36 @@ CRAB_ONSCREEN_NDC_X = 0.78
 CRAB_ONSCREEN_NDC_Y = 0.76
 METEOR_SOLID_CORE_RATIO = 0.58
 METEOR_CHAIN_DIAG_STEP = 2.75  # Tight 45-degree diagonal spacing behind lead chain drone (ahead + lateral)
+
+# Stage 2 Boss (Colossal Mining Asteroid with 2 Pyramid-Shielded Units: Mining Robot & Mass Driver)
+ASTEROID_BOSS_TRIGGER_S = 2645.0
+ASTEROID_BOSS_LOOP_S = 2710.0
+ASTEROID_BOSS_CENTER_AHEAD = 92.0  # Center of giant 192m x 128m asteroid (front cliff sits at ~58m ahead)
+ASTEROID_BOSS_ENTRY_U = 220.0  # Glides slowly in from 100% off-screen right
+ASTEROID_BOSS_ORBIT_RADIUS = 18.5  # Slow circular motion on screen so both units swing into player reach
+ASTEROID_BOSS_ORBIT_SPEED = 0.42  # rad/s (~15s full circle)
+ASTEROID_BOSS_APPROACH_TIME = 6.5
+ASTEROID_BOSS_ROBOT_OFFSET = Vec3(-18.0, 4.0, -35.0)  # Left rocky terrace (passes directly through (0, 0))
+ASTEROID_BOSS_DRIVER_OFFSET = Vec3(18.0, -4.0, -34.0)  # Right rocky ridge (passes directly through (0, 0))
+ASTEROID_BOSS_ROBOT_HP = 14
+ASTEROID_BOSS_DRIVER_HP = 14
+ASTEROID_BOSS_GEN_HP = 3  # 5 vertices x 2 pyramids = 10 generators (1 homing missile destroys each)
+ASTEROID_BOSS_ROBOT_BARRIER_XY = 5.6
+ASTEROID_BOSS_ROBOT_BARRIER_Z = 7.4
+ASTEROID_BOSS_DRIVER_BARRIER_XY = 5.8
+ASTEROID_BOSS_DRIVER_BARRIER_Z = 9.6
+ASTEROID_BOSS_SLOW_ROCK_REL_SPEED = 18.0  # Mining Robot: slow looming boulder
+ASTEROID_BOSS_FAST_ROCK_REL_SPEED = 62.0  # Mass Driver: high-speed railgun rock
+ASTEROID_BOSS_SLOW_ROCK_INTERVAL = 2.45
+ASTEROID_BOSS_FAST_ROCK_INTERVAL = 2.65
+ASTEROID_BOSS_DRIVER_CHARGE_TIME = 0.65
+PYRAMID_LOCAL_VERTS: tuple[Vec3, ...] = (
+    Vec3(0.0, 0.0, 1.0),  # 0: apex (+Z toward player)
+    Vec3(-1.0, -1.0, -0.35),  # 1: bottom-left base
+    Vec3(1.0, -1.0, -0.35),  # 2: bottom-right base
+    Vec3(1.0, 1.0, -0.35),  # 3: top-right base
+    Vec3(-1.0, 1.0, -0.35),  # 4: top-left base
+)
 
 # Stage 1 Boss (Beacon-Layer Mothership with 6-vertex octahedral barrier)
 SPACE_BOSS_TRIGGER_FRAC = 0.81
@@ -352,8 +383,26 @@ class StrongholdLayer:
 
 
 @dataclass(slots=True)
+class BossRock:
+    """Tumbling boulder hurled by the Stage 2 Mining Robot (slow) or Mass Driver (high-speed)."""
+
+    rock_id: int
+    position: Vec3
+    velocity: Vec3
+    radius: float
+    hp: int
+    fast: bool
+    alive: bool = True
+    ttl: float = 8.0
+    rot_x: float = 0.0
+    rot_y: float = 0.0
+    spin_x: float = 1.4
+    spin_y: float = 1.8
+
+
+@dataclass(slots=True)
 class BossPod:
-    """Orbiting sub-unit / turret pod or octahedral barrier vertex generator (individually lockable)."""
+    """Orbiting sub-unit / turret pod, barrier generator, mining robot, or mass driver."""
 
     pod_id: int
     angle_offset: float
@@ -365,11 +414,17 @@ class BossPod:
     alive: bool = True
     fire_timer: float = 1.6
     local_dir: Vec3 | None = None
+    pod_kind: PodKind = "pod"
+    local_offset: Vec3 = field(default_factory=lambda: Vec3(0.0, 0.0, 0.0))
+    barrier_group: int = -1
+    vertex_index: int = -1
+    barrier_xy: float = 0.0
+    barrier_z: float = 0.0
 
 
 @dataclass(slots=True)
 class DomeBoss:
-    """Multi-part boss (subterranean dome guardian or Stage 1 octahedral-barrier Beacon Carrier)."""
+    """Multi-part boss (subterranean dome guardian, Stage 1 Beacon Carrier, or Stage 2 Mining Asteroid)."""
 
     boss_id: int
     layer_index: int
@@ -394,16 +449,39 @@ class DomeBoss:
     horn_burst_left: int = 0
     horn_burst_timer: float = 0.0
     horn_burst_dirs: list[tuple[int, Vec3]] = field(default_factory=list)
+    asteroid_pos: Vec3 = field(default_factory=lambda: Vec3(0.0, 0.0, 0.0))
+    mass_driver_charge: float = 0.0
 
     @property
     def has_active_barrier(self) -> bool:
-        """Return True while the Beacon Carrier still has at least one live octahedral barrier generator."""
-        return self.kind == "beacon_carrier" and any(pod.alive for pod in self.pods)
+        """Return True while a barrier-protected boss still has any live barrier generator."""
+        if self.kind == "beacon_carrier":
+            return any(pod.alive for pod in self.pods)
+        if self.kind == "asteroid_mining":
+            return any(pod.alive and pod.pod_kind == "barrier_gen" for pod in self.pods)
+        return False
+
+    def is_pod_shielded(self, pod: BossPod) -> bool:
+        """Return True when a Stage 2 boss unit is still enclosed by its own pyramid barrier."""
+        if self.kind != "asteroid_mining" or pod.pod_kind not in ("mining_robot", "mass_driver"):
+            return False
+        return any(
+            other.alive and other.pod_kind == "barrier_gen" and other.barrier_group == pod.barrier_group
+            for other in self.pods
+        )
+
+    def barrier_group_alive_count(self, group: int) -> int:
+        """Return the number of live pyramid barrier generators in the given barrier_group."""
+        return sum(1 for pod in self.pods if pod.alive and pod.pod_kind == "barrier_gen" and pod.barrier_group == group)
 
     @property
     def is_approaching(self) -> bool:
-        """Return True while the Beacon Carrier is still gliding in from deep space fog."""
-        return self.kind == "beacon_carrier" and self.approach_ahead > SPACE_BOSS_AHEAD + 12.0
+        """Return True while the boss is still gliding into combat station."""
+        if self.kind == "beacon_carrier":
+            return self.approach_ahead > SPACE_BOSS_AHEAD + 12.0
+        if self.kind == "asteroid_mining":
+            return self.approach_age < ASTEROID_BOSS_APPROACH_TIME * 0.90
+        return False
 
 
 @dataclass(slots=True)
@@ -1609,6 +1687,96 @@ def _build_space_beacon_carrier(anchor_pos: Vec3, frame: RailFrame) -> DomeBoss:
     )
 
 
+def _build_asteroid_mining_boss(frame: RailFrame) -> DomeBoss:
+    """Create the Stage 2 Boss: colossal asteroid with Mining Robot & Mass Driver, each inside a 5-vertex pyramid barrier."""
+    asteroid_pos = frame.position + frame.forward * ASTEROID_BOSS_CENTER_AHEAD + frame.right * ASTEROID_BOSS_ENTRY_U
+
+    def offset_world(off: Vec3) -> Vec3:
+        return asteroid_pos + frame.right * off.x + frame.up * off.y + frame.forward * off.z
+
+    def pyramid_vertex_world(center: Vec3, vert: Vec3, r_xy: float, r_z: float) -> Vec3:
+        return center + frame.right * (vert.x * r_xy) + frame.up * (vert.y * r_xy) - frame.forward * (vert.z * r_z)
+
+    robot_pos = offset_world(ASTEROID_BOSS_ROBOT_OFFSET)
+    driver_pos = offset_world(ASTEROID_BOSS_DRIVER_OFFSET)
+
+    pods: list[BossPod] = [
+        BossPod(
+            pod_id=201,
+            angle_offset=0.0,
+            orbit_radius=0.0,
+            position=robot_pos,
+            radius=3.4,
+            hp=ASTEROID_BOSS_ROBOT_HP,
+            max_hp=ASTEROID_BOSS_ROBOT_HP,
+            fire_timer=1.2,
+            pod_kind="mining_robot",
+            local_offset=ASTEROID_BOSS_ROBOT_OFFSET,
+            barrier_group=0,
+            barrier_xy=ASTEROID_BOSS_ROBOT_BARRIER_XY,
+            barrier_z=ASTEROID_BOSS_ROBOT_BARRIER_Z,
+        ),
+        BossPod(
+            pod_id=202,
+            angle_offset=0.0,
+            orbit_radius=0.0,
+            position=driver_pos,
+            radius=3.4,
+            hp=ASTEROID_BOSS_DRIVER_HP,
+            max_hp=ASTEROID_BOSS_DRIVER_HP,
+            fire_timer=1.8,
+            pod_kind="mass_driver",
+            local_offset=ASTEROID_BOSS_DRIVER_OFFSET,
+            barrier_group=1,
+            barrier_xy=ASTEROID_BOSS_DRIVER_BARRIER_XY,
+            barrier_z=ASTEROID_BOSS_DRIVER_BARRIER_Z,
+        ),
+    ]
+
+    # 5 barrier generators (apex + 4 base corners) on each of the 2 pyramids = 10 total
+    pyramid_groups = (
+        (0, 210, robot_pos, ASTEROID_BOSS_ROBOT_BARRIER_XY, ASTEROID_BOSS_ROBOT_BARRIER_Z),
+        (1, 220, driver_pos, ASTEROID_BOSS_DRIVER_BARRIER_XY, ASTEROID_BOSS_DRIVER_BARRIER_Z),
+    )
+    for group_idx, base_id, center_pos, r_xy, r_z in pyramid_groups:
+        for v_idx, v_local in enumerate(PYRAMID_LOCAL_VERTS):
+            pods.append(
+                BossPod(
+                    pod_id=base_id + v_idx,
+                    angle_offset=0.0,
+                    orbit_radius=r_xy,
+                    position=pyramid_vertex_world(center_pos, v_local, r_xy, r_z),
+                    radius=1.55,
+                    hp=ASTEROID_BOSS_GEN_HP,
+                    max_hp=ASTEROID_BOSS_GEN_HP,
+                    fire_timer=999.0,
+                    local_dir=v_local,
+                    pod_kind="barrier_gen",
+                    barrier_group=group_idx,
+                    vertex_index=v_idx,
+                    barrier_xy=r_xy,
+                    barrier_z=r_z,
+                )
+            )
+
+    total_unit_hp = ASTEROID_BOSS_ROBOT_HP + ASTEROID_BOSS_DRIVER_HP
+    return DomeBoss(
+        boss_id=200,
+        layer_index=0,
+        name="MINING ASTEROID",
+        position=(robot_pos + driver_pos) * 0.5,
+        radius=4.0,
+        hp=total_unit_hp,
+        max_hp=total_unit_hp,
+        pods=pods,
+        kind="asteroid_mining",
+        barrier_radius=ASTEROID_BOSS_DRIVER_BARRIER_XY,
+        approach_ahead=ASTEROID_BOSS_CENTER_AHEAD,
+        approach_age=0.0,
+        asteroid_pos=asteroid_pos,
+    )
+
+
 def _build_space_beacons(rail: RailPath) -> list[Beacon]:
     """Place destructible enemy beacons sparsely along the pre-boss space course."""
     total = rail.total_length
@@ -2008,13 +2176,17 @@ class GameWorld:
         self.missiles: list[Missile] = []
         self.locked_targets: list[LockedTarget] = []
         self.bursts: list[BurstEffect] = []
+        self.boss_rocks: list[BossRock] = []
         self.elapsed: float = 0.0
         self.hit_flash_timer: float = 0.0
         self._prev_fire: bool = False
         self.laser_sight_locked: bool = False
         self.space_boss_spawned: bool = False
         self.space_cleared: bool = False
+        self.asteroid_boss_spawned: bool = False
+        self.asteroid_cleared: bool = False
         self._next_beacon_id: int = 100
+        self._next_boss_rock_id: int = 1
 
         if stage == "stronghold":
             start_frame = sample_stronghold_frame(
@@ -2081,6 +2253,7 @@ class GameWorld:
         self.missiles.clear()
         self.locked_targets.clear()
         self.bursts.clear()
+        self.boss_rocks.clear()
         self.tower_strikes.clear()
         self._triggered_ridge_ids.clear()
         self._next_strike_id = 1
@@ -2098,7 +2271,10 @@ class GameWorld:
         self.stronghold_cleared = False
         self.space_boss_spawned = False
         self.space_cleared = False
+        self.asteroid_boss_spawned = False
+        self.asteroid_cleared = False
         self._next_beacon_id = 100
+        self._next_boss_rock_id = 1
         self.active_boss = None
         self.descent_enemies.clear()
         if self.stage == "stronghold":
@@ -2237,12 +2413,20 @@ class GameWorld:
             next_s = self.player.s + self.player.speed * dt
             end_s = max(self._start_s + 10.0, self.rail.total_length - END_MARGIN_S)
             if next_s >= end_s:
-                if self.stage == "space" and (
+                in_space_boss = self.stage == "space" and (
                     (self.active_boss is not None and self.active_boss.alive) or self.space_cleared
-                ):
-                    # Seamlessly loop inside the straight deep-space boss corridor without resetting the boss
+                )
+                in_asteroid_boss = self.stage == "asteroid" and (
+                    (self.active_boss is not None and self.active_boss.alive) or self.asteroid_cleared
+                )
+                if in_space_boss or in_asteroid_boss:
+                    # Seamlessly loop inside the straight boss corridor without resetting the boss
                     old_frame = self.rail.sample(self.player.s)
-                    loop_s = self.rail.total_length * SPACE_BOSS_LOOP_FRAC
+                    loop_s = (
+                        self.rail.total_length * SPACE_BOSS_LOOP_FRAC
+                        if in_space_boss
+                        else min(self.rail.total_length - 120.0, ASTEROID_BOSS_LOOP_S)
+                    )
                     self.player.s = loop_s
                     new_frame = self.rail.sample(loop_s)
                     shift = new_frame.position - old_frame.position
@@ -2259,8 +2443,12 @@ class GameWorld:
                     for beacon in self.beacons:
                         if beacon.is_launched and beacon.alive:
                             beacon.position = beacon.position + shift
+                    for rock in self.boss_rocks:
+                        if rock.alive:
+                            rock.position = rock.position + shift
                     if self.active_boss is not None:
                         self.active_boss.position = self.active_boss.position + shift
+                        self.active_boss.asteroid_pos = self.active_boss.asteroid_pos + shift
                         for pod in self.active_boss.pods:
                             pod.position = pod.position + shift
                 else:
@@ -2270,6 +2458,7 @@ class GameWorld:
                     self.lasers.clear()
                     self.missiles.clear()
                     self.locked_targets.clear()
+                    self.boss_rocks.clear()
                     self.tower_strikes.clear()
                     self._triggered_ridge_ids.clear()
                     self._respawn_stage_entities()
@@ -2337,8 +2526,10 @@ class GameWorld:
         self._update_moon_stage(dt)
         self._update_stronghold_stage(dt, frame)
         self._update_space_boss(dt, frame)
+        self._update_asteroid_boss(dt, frame)
         self._update_enemies(dt)
         self._update_beacons(dt)
+        self._update_boss_rocks(dt)
         self._update_lockon_targets()
 
         sight_origin = self.player.world_pos + self.player.aim_dir * 1.4
@@ -2737,12 +2928,16 @@ class GameWorld:
             if turret.alive and self._is_turret_visible_to_player(turret):
                 check_candidate("turret", turret.turret_id, turret.position, turret.radius)
 
+        for rock in self.boss_rocks:
+            if rock.alive:
+                check_candidate("boss_rock", rock.rock_id, rock.position, rock.radius)
+
         if self.active_boss is not None and self.active_boss.alive:
             boss = self.active_boss
-            if not boss.has_active_barrier:
+            if boss.kind != "asteroid_mining" and not boss.has_active_barrier:
                 check_candidate("boss", boss.boss_id, boss.position, boss.radius)
             for pod in boss.pods:
-                if pod.alive:
+                if pod.alive and not boss.is_pod_shielded(pod):
                     check_candidate("boss_pod", pod.pod_id, pod.position, pod.radius)
 
         return best_hit
@@ -2770,6 +2965,11 @@ class GameWorld:
             for turret in self.turrets:
                 if turret.turret_id == target_id and turret.alive:
                     self._apply_damage_to_turret(turret, damage=1, from_wingman=False)
+                    break
+        elif kind == "boss_rock":
+            for rock in self.boss_rocks:
+                if rock.rock_id == target_id and rock.alive:
+                    self._apply_damage_to_boss_rock(rock, damage=1, from_wingman=False)
                     break
         elif kind == "boss_pod" and self.active_boss is not None:
             for pod in self.active_boss.pods:
@@ -2855,9 +3055,23 @@ class GameWorld:
             if depth is not None and self._is_turret_visible_to_player(turret):
                 candidates.append(LockedTarget("turret", turret.turret_id, turret.position, depth))
 
+        for rock in self.boss_rocks:
+            if not rock.alive:
+                continue
+            r_depth = is_inside_lockon_prism(
+                p.world_pos,
+                p.lock_right,
+                p.lock_up,
+                p.lock_forward,
+                rock.position,
+                rock.radius,
+            )
+            if r_depth is not None:
+                candidates.append(LockedTarget("boss_rock", rock.rock_id, rock.position, r_depth))
+
         if self.active_boss is not None and self.active_boss.alive:
             boss = self.active_boss
-            if not boss.has_active_barrier:
+            if boss.kind != "asteroid_mining" and not boss.has_active_barrier:
                 b_depth = is_inside_lockon_prism(
                     p.world_pos,
                     p.lock_right,
@@ -2869,7 +3083,7 @@ class GameWorld:
                 if b_depth is not None:
                     candidates.append(LockedTarget("boss", boss.boss_id, boss.position, b_depth))
             for pod in boss.pods:
-                if not pod.alive:
+                if not pod.alive or boss.is_pod_shielded(pod):
                     continue
                 p_depth = is_inside_lockon_prism(
                     p.world_pos,
@@ -2931,6 +3145,12 @@ class GameWorld:
             for turret in self.turrets:
                 if turret.turret_id == target_id and turret.alive:
                     return (turret.position, turret.radius, 0.0)
+            return None
+        if kind == "boss_rock":
+            for rock in self.boss_rocks:
+                if rock.rock_id == target_id and rock.alive:
+                    fwd_boost = max(0.0, rock.velocity.dot(self.player.forward))
+                    return (rock.position, rock.radius, fwd_boost)
             return None
         if kind == "boss":
             if self.active_boss is not None and self.active_boss.alive and self.active_boss.boss_id == target_id:
@@ -3013,6 +3233,16 @@ class GameWorld:
                     hit_dist = _point_to_segment_distance(turret.position, missile.prev_position, missile.position)
                     if hit_dist <= turret.radius + missile.radius + 0.65:
                         self._apply_damage_to_turret(turret, damage=MISSILE_DAMAGE, from_wingman=False)
+                        return True
+                    return False
+            return False
+
+        if missile.target_kind == "boss_rock":
+            for rock in self.boss_rocks:
+                if rock.rock_id == missile.target_id and rock.alive:
+                    hit_dist = _point_to_segment_distance(rock.position, missile.prev_position, missile.position)
+                    if hit_dist <= rock.radius + missile.radius + 0.70:
+                        self._apply_damage_to_boss_rock(rock, damage=MISSILE_DAMAGE, from_wingman=False)
                         return True
                     return False
             return False
@@ -3478,24 +3708,68 @@ class GameWorld:
         )
 
     def _apply_damage_to_boss_pod(self, pod: BossPod, *, damage: int, from_wingman: bool) -> None:
+        boss = self.active_boss
+        if boss is not None and boss.alive and boss.is_pod_shielded(pod):
+            self.bursts.append(BurstEffect(position=pod.position, duration=0.22, color=(0.42, 0.92, 1.0, 1.0)))
+            return
         pod.hp -= damage
         if pod.hp <= 0:
             pod.alive = False
             self.player.kills += 1
-            self.player.score += 250 if not from_wingman else 120
-            boss = self.active_boss
-            if boss is not None and boss.alive and boss.kind == "beacon_carrier":
+            if boss is not None and boss.alive and boss.kind == "asteroid_mining":
+                if pod.pod_kind == "barrier_gen":
+                    self.player.score += 150 if not from_wingman else 75
+                    self.bursts.append(BurstEffect(position=pod.position, duration=0.40, color=(0.45, 0.96, 1.0, 1.0)))
+                    if boss.barrier_group_alive_count(pod.barrier_group) == 0:
+                        # Shatter burst on the newly exposed Mining Robot or Mass Driver
+                        for unit in boss.pods:
+                            if unit.pod_kind in ("mining_robot", "mass_driver") and (
+                                unit.barrier_group == pod.barrier_group
+                            ):
+                                self.bursts.append(
+                                    BurstEffect(position=unit.position, duration=0.68, color=(0.55, 0.98, 1.0, 1.0))
+                                )
+                                break
+                else:
+                    self.player.score += 650 if not from_wingman else 325
+                    self.bursts.append(BurstEffect(position=pod.position, duration=0.65, color=(1.0, 0.45, 0.20, 1.0)))
+                    boss.hp = sum(
+                        max(0, u.hp) for u in boss.pods if u.alive and u.pod_kind in ("mining_robot", "mass_driver")
+                    )
+                    if boss.hp <= 0:
+                        boss.alive = False
+                        self.asteroid_cleared = True
+                        self.player.score += 1500
+                        for rem in boss.pods:
+                            if rem.alive:
+                                rem.alive = False
+                                self.bursts.append(
+                                    BurstEffect(position=rem.position, duration=0.42, color=(0.50, 0.95, 1.0, 1.0))
+                                )
+                        for rock in self.boss_rocks:
+                            if rock.alive:
+                                rock.alive = False
+                                self.bursts.append(
+                                    BurstEffect(position=rock.position, duration=0.42, color=(1.0, 0.64, 0.26, 1.0))
+                                )
+            elif boss is not None and boss.alive and boss.kind == "beacon_carrier":
+                self.player.score += 250 if not from_wingman else 120
                 self.bursts.append(BurstEffect(position=pod.position, duration=0.45, color=(0.45, 0.96, 1.0, 1.0)))
                 if not boss.has_active_barrier and not boss.barrier_broken:
                     boss.barrier_broken = True
                     boss.beacon_launch_timer = 0.85
                     self.bursts.append(BurstEffect(position=boss.position, duration=0.70, color=(0.55, 0.98, 1.0, 1.0)))
             else:
+                self.player.score += 250 if not from_wingman else 120
                 self.bursts.append(BurstEffect(position=pod.position, duration=0.45, color=(1.0, 0.65, 0.22, 1.0)))
                 if boss is not None and boss.alive:
                     # Destroying a Stronghold pod deals bonus stagger damage to the boss core
                     self._apply_damage_to_boss(boss, damage=2, from_wingman=from_wingman)
         else:
+            if boss is not None and boss.alive and boss.kind == "asteroid_mining":
+                boss.hp = sum(
+                    max(0, u.hp) for u in boss.pods if u.alive and u.pod_kind in ("mining_robot", "mass_driver")
+                )
             self.bursts.append(BurstEffect(position=pod.position, duration=0.18, color=(0.55, 0.95, 1.0, 1.0)))
 
     def _apply_damage_to_boss(self, boss: DomeBoss, *, damage: int, from_wingman: bool) -> None:
@@ -3524,6 +3798,14 @@ class GameWorld:
                         beacon.alive = False
                         self.bursts.append(
                             BurstEffect(position=beacon.position, duration=0.40, color=(1.0, 0.72, 0.28, 1.0))
+                        )
+            elif boss.kind == "asteroid_mining":
+                self.asteroid_cleared = True
+                for rock in self.boss_rocks:
+                    if rock.alive:
+                        rock.alive = False
+                        self.bursts.append(
+                            BurstEffect(position=rock.position, duration=0.42, color=(1.0, 0.64, 0.26, 1.0))
                         )
             elif self.stronghold_layer_idx + 1 < len(self.stronghold_layers):
                 self.stronghold_layer_idx += 1
@@ -3677,6 +3959,144 @@ class GameWorld:
                 )
             )
         self.bursts.append(BurstEffect(position=muzzle, duration=0.32, color=(1.0, 0.70, 0.22, 1.0)))
+
+    def _update_asteroid_boss(self, dt: float, frame: RailFrame) -> None:
+        """Spawn and drive the Stage 2 Boss: colossal off-screen asteroid with Pyramid, Mining Robot & Mass Driver."""
+        if self.stage != "asteroid":
+            return
+
+        if not self.asteroid_boss_spawned and self.player.s >= ASTEROID_BOSS_TRIGGER_S:
+            self.asteroid_boss_spawned = True
+            self.active_boss = _build_asteroid_mining_boss(frame)
+
+        boss = self.active_boss
+        if boss is None or not boss.alive or boss.kind != "asteroid_mining":
+            return
+
+        # Glide slowly in from off-screen right, then smoothly trace a circle on screen
+        # so both the Mining Robot and Mass Driver periodically sweep right into the player's movement zone
+        boss.approach_age += dt
+        t_app = min(1.0, boss.approach_age / ASTEROID_BOSS_APPROACH_TIME)
+        ease = 1.0 - (1.0 - t_app) ** 3
+        orbit_time = max(0.0, boss.approach_age - ASTEROID_BOSS_APPROACH_TIME * 0.85)
+        orbit_angle = orbit_time * ASTEROID_BOSS_ORBIT_SPEED
+        target_u = math.cos(orbit_angle) * ASTEROID_BOSS_ORBIT_RADIUS
+        target_v = math.sin(orbit_angle) * ASTEROID_BOSS_ORBIT_RADIUS
+        cur_u = ASTEROID_BOSS_ENTRY_U + (target_u - ASTEROID_BOSS_ENTRY_U) * ease
+        cur_v = target_v * ease
+
+        boss.asteroid_pos = (
+            frame.position + frame.forward * ASTEROID_BOSS_CENTER_AHEAD + frame.right * cur_u + frame.up * cur_v
+        )
+
+        def mount_world(off: Vec3) -> Vec3:
+            return boss.asteroid_pos + frame.right * off.x + frame.up * off.y + frame.forward * off.z
+
+        robot_pos = mount_world(ASTEROID_BOSS_ROBOT_OFFSET)
+        driver_pos = mount_world(ASTEROID_BOSS_DRIVER_OFFSET)
+        boss.position = (robot_pos + driver_pos) * 0.5
+        boss.spin += dt * 0.6
+
+        unit_centers = {0: robot_pos, 1: driver_pos}
+        for pod in boss.pods:
+            if pod.pod_kind == "mining_robot":
+                pod.position = robot_pos
+            elif pod.pod_kind == "mass_driver":
+                pod.position = driver_pos
+            elif pod.pod_kind == "barrier_gen" and pod.local_dir is not None:
+                c = unit_centers.get(pod.barrier_group, boss.position)
+                ld = pod.local_dir
+                pod.position = (
+                    c
+                    + frame.right * (ld.x * pod.barrier_xy)
+                    + frame.up * (ld.y * pod.barrier_xy)
+                    - frame.forward * (ld.z * pod.barrier_z)
+                )
+
+        if boss.is_approaching:
+            boss.mass_driver_charge = 0.0
+            return
+
+        # Mining Robot lobs slow boulders; Mass Driver charges and fires high-speed rocks while alive
+        driver_alive = False
+        for pod in boss.pods:
+            if not pod.alive:
+                continue
+            if pod.pod_kind == "mining_robot":
+                pod.fire_timer -= dt
+                if pod.fire_timer <= 0.0:
+                    self._launch_boss_rock(pod.position, frame, fast=False)
+                    pod.fire_timer = ASTEROID_BOSS_SLOW_ROCK_INTERVAL
+            elif pod.pod_kind == "mass_driver":
+                driver_alive = True
+                pod.fire_timer -= dt
+                if pod.fire_timer <= ASTEROID_BOSS_DRIVER_CHARGE_TIME:
+                    boss.mass_driver_charge = max(
+                        0.0,
+                        min(1.0, 1.0 - pod.fire_timer / ASTEROID_BOSS_DRIVER_CHARGE_TIME),
+                    )
+                else:
+                    boss.mass_driver_charge = 0.0
+                if pod.fire_timer <= 0.0:
+                    self._launch_boss_rock(pod.position, frame, fast=True)
+                    boss.mass_driver_charge = 0.0
+                    pod.fire_timer = ASTEROID_BOSS_FAST_ROCK_INTERVAL
+        if not driver_alive:
+            boss.mass_driver_charge = 0.0
+
+    def _launch_boss_rock(self, origin: Vec3, frame: RailFrame, *, fast: bool) -> None:
+        """Hurl a slow boulder (Mining Robot) or high-speed rock (Mass Driver) toward the player."""
+        muzzle = origin - frame.forward * (5.2 if fast else 3.2)
+        rel_speed = ASTEROID_BOSS_FAST_ROCK_REL_SPEED if fast else ASTEROID_BOSS_SLOW_ROCK_REL_SPEED
+        # Aim toward the player's current screen-plane slot while matching player forward travel speed
+        to_target = self.player.world_pos - muzzle
+        dist = to_target.length()
+        if dist < 1e-4:  # noqa: PLR2004
+            return
+        rel_dir = to_target * (1.0 / dist)
+        world_vel = frame.forward * self.player.speed + rel_dir * rel_speed
+        self._next_boss_rock_id += 1
+        self.boss_rocks.append(
+            BossRock(
+                rock_id=self._next_boss_rock_id,
+                position=muzzle,
+                velocity=world_vel,
+                radius=1.45 if fast else 2.45,
+                hp=1 if fast else 2,
+                fast=fast,
+                ttl=4.5 if fast else 7.5,
+                spin_x=3.8 if fast else 1.1,
+                spin_y=4.4 if fast else 1.5,
+            )
+        )
+        flash_col = (0.45, 0.96, 1.0, 1.0) if fast else (1.0, 0.72, 0.28, 1.0)
+        self.bursts.append(BurstEffect(position=muzzle, duration=0.28, color=flash_col))
+
+    def _apply_damage_to_boss_rock(self, rock: BossRock, *, damage: int, from_wingman: bool) -> None:
+        rock.hp -= damage
+        if rock.hp <= 0:
+            rock.alive = False
+            self.player.score += (160 if rock.fast else 120) if not from_wingman else 60
+            burst_col = (1.0, 0.78, 0.36, 1.0) if rock.fast else (0.78, 0.62, 0.46, 1.0)
+            self.bursts.append(BurstEffect(position=rock.position, duration=0.38, color=burst_col))
+        else:
+            self.bursts.append(BurstEffect(position=rock.position, duration=0.18, color=(0.85, 0.76, 0.62, 1.0)))
+
+    def _update_boss_rocks(self, dt: float) -> None:
+        kept: list[BossRock] = []
+        for rock in self.boss_rocks:
+            if not rock.alive:
+                continue
+            rock.ttl -= dt
+            if rock.ttl <= 0.0:
+                continue
+            rock.position = rock.position + rock.velocity * dt
+            rock.rot_x += rock.spin_x * dt
+            rock.rot_y += rock.spin_y * dt
+            if (rock.position - self.player.world_pos).dot(self.player.forward) < -22.0:  # noqa: PLR2004
+                continue
+            kept.append(rock)
+        self.boss_rocks = kept
 
     def _update_stronghold_stage(self, dt: float, frame: RailFrame) -> None:
         """Update the active dome boss, orbiting pods, final boss laser strikes, and descent escorts."""
@@ -3909,9 +4329,11 @@ class GameWorld:
             and e.s > self.player.s + 10.0
         ]
         if self.active_boss is not None and self.active_boss.alive and not self.active_boss.is_approaching:
-            if not self.active_boss.has_active_barrier:
+            if self.active_boss.kind != "asteroid_mining" and not self.active_boss.has_active_barrier:
                 targets.append(self.active_boss.position)
-            targets.extend(p.position for p in self.active_boss.pods if p.alive)
+            targets.extend(
+                p.position for p in self.active_boss.pods if p.alive and not self.active_boss.is_pod_shielded(p)
+            )
         if not targets:
             return
         for wm in self.wingmen:
@@ -3961,6 +4383,14 @@ class GameWorld:
             if (self.player.world_pos - beacon.position).length() <= beacon.radius + PLAYER_RADIUS:
                 beacon.alive = False
                 self.bursts.append(BurstEffect(position=beacon.position, color=(1.0, 0.55, 0.20, 1.0)))
+                self._damage_player(1)
+
+        for rock in self.boss_rocks:
+            if not rock.alive:
+                continue
+            if (self.player.world_pos - rock.position).length() <= rock.radius + PLAYER_RADIUS:
+                rock.alive = False
+                self.bursts.append(BurstEffect(position=rock.position, color=(1.0, 0.58, 0.24, 1.0)))
                 self._damage_player(1)
 
         for enemy in self.enemies:
@@ -4063,6 +4493,11 @@ class GameWorld:
             self.space_boss_spawned = False
             self.space_cleared = False
             self.active_boss = None
+        if self.stage == "asteroid":
+            self.asteroid_boss_spawned = False
+            self.asteroid_cleared = False
+            self.active_boss = None
+            self.boss_rocks.clear()
         for meteor in self.meteors:
             meteor.active = False
             meteor.passed = False
@@ -4484,6 +4919,7 @@ class GameWorld:
                 if (
                     self._try_hit_beacon(proj)
                     or self._try_hit_turret(proj)
+                    or self._try_hit_boss_rock(proj)
                     or self._try_hit_boss(proj)
                     or self._try_hit_enemy(proj)
                 ):
@@ -4496,6 +4932,15 @@ class GameWorld:
 
         self.projectiles = remaining
 
+    def _try_hit_boss_rock(self, proj: Projectile) -> bool:
+        for rock in self.boss_rocks:
+            if not rock.alive:
+                continue
+            if (proj.position - rock.position).length() <= rock.radius + proj.radius:
+                self._apply_damage_to_boss_rock(rock, damage=1, from_wingman=proj.from_wingman)
+                return True
+        return False
+
     def _try_hit_boss(self, proj: Projectile) -> bool:
         if self.active_boss is None or not self.active_boss.alive:
             return False
@@ -4505,7 +4950,10 @@ class GameWorld:
             if (proj.position - pod.position).length() <= pod.radius + proj.radius:
                 self._apply_damage_to_boss_pod(pod, damage=1, from_wingman=proj.from_wingman)
                 return True
-        if (proj.position - self.active_boss.position).length() <= self.active_boss.radius + proj.radius:
+        if (
+            self.active_boss.kind != "asteroid_mining"
+            and (proj.position - self.active_boss.position).length() <= self.active_boss.radius + proj.radius
+        ):
             self._apply_damage_to_boss(self.active_boss, damage=1, from_wingman=proj.from_wingman)
             return True
         return False

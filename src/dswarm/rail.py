@@ -266,7 +266,11 @@ def build_asteroid_rail() -> RailPath:
         RailNode(Vec3(28.0, -12.0, -2155.0), u_half=12.0, v_half=7.4, section_name="CORE DRIFT"),
         RailNode(Vec3(8.0, -8.0, -2245.0), u_half=12.0, v_half=7.4, section_name="CORE DRIFT"),
         RailNode(Vec3(-16.0, 2.0, -2335.0), u_half=12.0, v_half=7.4, section_name="CORE DRIFT"),
-        RailNode(Vec3(-10.0, -4.0, -2425.0), u_half=12.5, v_half=7.5, section_name="ASTEROID BELT"),
+        RailNode(Vec3(-10.0, -4.0, -2425.0), u_half=12.5, v_half=7.5, section_name="APPROACH VECTOR"),
+        RailNode(Vec3(-10.0, -4.0, -2565.0), u_half=12.5, v_half=7.5, section_name="APPROACH VECTOR"),
+        RailNode(Vec3(-10.0, -4.0, -2710.0), u_half=12.5, v_half=7.5, section_name="BOSS: MINING ASTEROID"),
+        RailNode(Vec3(-10.0, -4.0, -2855.0), u_half=12.5, v_half=7.5, section_name="BOSS: MINING ASTEROID"),
+        RailNode(Vec3(-10.0, -4.0, -3000.0), u_half=12.5, v_half=7.5, section_name="BOSS: MINING ASTEROID"),
     ]
     return RailPath(nodes, closed=False, samples_per_segment=18)
 
