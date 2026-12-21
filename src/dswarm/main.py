@@ -1194,7 +1194,7 @@ class GameWindow(pyglet.window.Window):
                     if hit is None:
                         continue
                     marker_scale = max(1.1, min(3.2, 1.2 + hit.distance * 0.014))
-                    surface_offset = 0.72 if self.world.stage == "station" else 0.12
+                    surface_offset = STATION_RADIUS * 0.055 + 0.08 if self.world.stage == "station" else 0.12
                     marker_pos = hit.point + hit.normal * surface_offset
                     marker_model = build_surface_matrix(marker_pos, hit.normal, scale=marker_scale)
                     self._unlit_program["model"] = marker_model

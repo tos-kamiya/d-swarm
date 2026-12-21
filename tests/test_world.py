@@ -16,8 +16,10 @@ from dswarm.world import (
     LOCKON_MAX_DIST,
     PLANET_WINGMAN_COUNT,
     PLAYER_MAX_PLANAR_OFFSET,
+    PLAYER_RADIUS,
     SPACE_RING_RADIUS,
     SPACE_WINGMAN_COUNT,
+    STATION_HULL_CLEARANCE,
     STATION_RADIUS,
     STATION_TURRET_HEIGHT,
     WINGMAN_MAX_PLANAR_OFFSET,
@@ -438,15 +440,27 @@ def test_station_stage_rotates_cylinder_and_occludes_backside_turrets() -> None:
     assert world.stage == "station"
     assert len(world.station_cylinders) == 3
     assert [c.lane for c in world.station_cylinders] == ["bottom", "upper_left", "upper_right"]
+    assert math.isclose(STATION_RADIUS, 18.0)
     assert all(math.isclose(c.radius, STATION_RADIUS) for c in world.station_cylinders)
     assert len(world.turrets) >= 40
 
-    # All 3 cylinder axes are strictly parallel to flight direction, and strictly <= 1 cylinder is ever visible at once
+    # All 3 cylinder axes are strictly parallel to flight direction, clear of the player's
+    # flight corridor (0, 0), and strictly <= 1 cylinder is ever visible at once
+    min_hull_dist = STATION_RADIUS + PLAYER_RADIUS + STATION_HULL_CLEARANCE
     for cyl in world.station_cylinders:
         assert math.isclose(cyl.axis_dir.dot(world.player.forward), 1.0, abs_tol=1e-4)
+        assert math.hypot(cyl.center_u, cyl.center_v) > min_hull_dist + 5.0
     for sample_s in range(0, int(world.rail.total_length), 10):
         vis = world.visible_station_cylinders(camera_s=float(sample_s))
         assert len(vis) <= 1
+
+    # Flying neutral past each station drum keeps the player centered on (0, 0) without hull pushback
+    for cyl in world.station_cylinders:
+        probe = GameWorld(stage="station")
+        probe.player.s = 0.5 * (cyl.s_start + cyl.s_end)
+        probe.update(0.05, InputState())
+        assert math.isclose(probe.player.u, 0.0, abs_tol=1e-5)
+        assert math.isclose(probe.player.v, 0.0, abs_tol=1e-5)
 
     # Hull drop shadow projects cleanly onto the bottom cylinder below the player at start
     assert world.player.shadow_hit is not None

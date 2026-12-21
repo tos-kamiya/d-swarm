@@ -686,7 +686,7 @@ def build_beacon_mesh() -> FlatMeshData:
 
 
 def build_station_cylinder_mesh(
-    radius: float = 12.0,
+    radius: float = 18.0,
     length: float = 155.0,
     segments: int = 24,
     bays: int = 12,

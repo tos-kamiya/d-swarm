@@ -76,12 +76,15 @@ METEOR_DODGE_SLIP_MAX = 5.5  # Subtle forward/back longitudinal dodge assist whe
 WINGMAN_ENGAGE_DIST = 105.0
 
 # Cylindrical space station parameters (3 disjoint lanes: bottom, upper-left, upper-right)
-STATION_RADIUS = 12.0
+STATION_RADIUS = 18.0
 STATION_SEGMENT_LENGTH = 155.0
 STATION_VIS_RANGE = 145.0  # Fog-out / draw range (< 155m gap) so strictly at most 1 cylinder is ever on screen
 STATION_SPIN_RATE = 0.24  # Slow axial rotation (rad/s) so hull turrets continuously crest the horizon
 STATION_TURRET_HEIGHT = 0.55
-STATION_HULL_CLEARANCE = 1.25
+STATION_HULL_CLEARANCE = 1.55
+STATION_BOTTOM_CENTER_V = -(STATION_RADIUS + 7.6)
+STATION_UPPER_CENTER_U = 22.5
+STATION_UPPER_CENTER_V = 14.4
 StationLane = Literal["bottom", "upper_left", "upper_right"]
 
 # Moon crater-cover & distant laser tower parameters
@@ -755,16 +758,30 @@ def _build_asteroid_enemies(rail: RailPath) -> list[Enemy]:
     return enemies
 
 
-def _build_station_cylinders(rail: RailPath, ring_center_v: float) -> list[StationCylinder]:
+def _build_station_cylinders(rail: RailPath) -> list[StationCylinder]:
     """Build 3 disjoint rotating cylindrical station modules: bottom, upper-left, and upper-right.
 
     Gap between consecutive modules (155m) exceeds STATION_VIS_RANGE (145m), guaranteeing
     at most one cylinder is ever visible on screen at a time with smooth fog fade-in.
     """
     specs: tuple[tuple[StationLane, float, float, float, float, float], ...] = (
-        ("bottom", 35.0, 35.0 + STATION_SEGMENT_LENGTH, 0.0, ring_center_v, -STATION_SPIN_RATE),
-        ("upper_left", 345.0, 345.0 + STATION_SEGMENT_LENGTH, -17.2, 11.0, STATION_SPIN_RATE),
-        ("upper_right", 655.0, 655.0 + STATION_SEGMENT_LENGTH, 17.2, 11.0, -STATION_SPIN_RATE),
+        ("bottom", 35.0, 35.0 + STATION_SEGMENT_LENGTH, 0.0, STATION_BOTTOM_CENTER_V, -STATION_SPIN_RATE),
+        (
+            "upper_left",
+            345.0,
+            345.0 + STATION_SEGMENT_LENGTH,
+            -STATION_UPPER_CENTER_U,
+            STATION_UPPER_CENTER_V,
+            STATION_SPIN_RATE,
+        ),
+        (
+            "upper_right",
+            655.0,
+            655.0 + STATION_SEGMENT_LENGTH,
+            STATION_UPPER_CENTER_U,
+            STATION_UPPER_CENTER_V,
+            -STATION_SPIN_RATE,
+        ),
     )
     cylinders: list[StationCylinder] = []
     for cid, (lane, s_start, s_end, cu, cv, spin_rate) in enumerate(specs, start=1):
@@ -1192,7 +1209,7 @@ class GameWorld:
 
         # Coaxial disjoint rotating cylindrical space station modules (bottom, upper-left, upper-right)
         self.station_cylinders: list[StationCylinder] = (
-            _build_station_cylinders(self.rail, self.ring_center_v) if stage == "station" else []
+            _build_station_cylinders(self.rail) if stage == "station" else []
         )
         self._station_cyl_by_id: dict[int, StationCylinder] = {c.cylinder_id: c for c in self.station_cylinders}
 
@@ -1333,9 +1350,7 @@ class GameWorld:
             self.obstacles = []
         self.beacons = _build_space_beacons(self.rail) if self.stage == "space" else []
         self.meteors = _build_asteroid_meteors(self.rail) if self.stage == "asteroid" else []
-        self.station_cylinders = (
-            _build_station_cylinders(self.rail, self.ring_center_v) if self.stage == "station" else []
-        )
+        self.station_cylinders = _build_station_cylinders(self.rail) if self.stage == "station" else []
         self._station_cyl_by_id = {c.cylinder_id: c for c in self.station_cylinders}
         self.turrets = _build_station_turrets(self.station_cylinders) if self.stage == "station" else []
         self.crater_ridges = build_moon_crater_ridges(self.rail) if self.stage == "moon" else []
