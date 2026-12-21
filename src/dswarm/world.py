@@ -104,8 +104,11 @@ TOWER_BLADE_TRAIL_LEN = 14
 MOON_FLOOR_CLEARANCE = 1.8
 
 # Stronghold multi-layer underground dome boss rush parameters
-STRONGHOLD_ORBIT_RADIUS = 50.0
-STRONGHOLD_SHAFT_RADIUS = 10.0  # Spiral inward through the R=28 central floor pit & ceiling oculus during descent
+STRONGHOLD_ORBIT_RADIUS = 76.0
+STRONGHOLD_OCULUS_RADIUS = 14.0  # Inter-layer floor pit & ceiling oculus opening radius (half of 28m)
+STRONGHOLD_SHAFT_RADIUS = 5.0  # Spiral inward cleanly through the R=14 central opening during descent
+STRONGHOLD_BOSS_ARC = 34.0
+STRONGHOLD_LASER_LEAD_ARC = 27.5
 STRONGHOLD_ORBIT_HEIGHT = 15.0
 STRONGHOLD_DESCENT_PITCH = -0.58  # Smooth helical dive through the central shaft between dome layers
 STRONGHOLD_FLOOR_CLEARANCE = 2.2
@@ -274,12 +277,14 @@ class CrossingMeteor:
 
 @dataclass(frozen=True, slots=True)
 class StrongholdLayer:
-    """Configuration for one subterranean high-ceiling dome layer in Stage 6."""
+    """Configuration for one subterranean drum/dome layer in Stage 6 (widest at top, narrower below)."""
 
     layer_index: int
     name: str
     floor_y: float
     orbit_y: float
+    dome_radius: float
+    orbit_radius: float
     dome_tint: tuple[float, float, float, float]
     boss_name: str
     boss_hp: int
@@ -1033,13 +1038,15 @@ def _build_station_enemies(rail: RailPath) -> list[Enemy]:
 
 
 def _build_stronghold_layers() -> tuple[StrongholdLayer, ...]:
-    """Build 3 stacked high-ceiling subterranean dome layers descending to the final boss core."""
+    """Build 3 stacked subterranean drum layers: widest at top, narrowing toward the final boss core."""
     return (
         StrongholdLayer(
             layer_index=0,
             name="UPPER DOME [1/3]",
             floor_y=190.0,
             orbit_y=190.0 + STRONGHOLD_ORBIT_HEIGHT,
+            dome_radius=148.0,
+            orbit_radius=76.0,
             dome_tint=(0.95, 0.92, 1.0, 1.0),
             boss_name="WARDEN SENTINEL",
             boss_hp=16,
@@ -1053,6 +1060,8 @@ def _build_stronghold_layers() -> tuple[StrongholdLayer, ...]:
             name="REACTOR DOME [2/3]",
             floor_y=95.0,
             orbit_y=95.0 + STRONGHOLD_ORBIT_HEIGHT,
+            dome_radius=106.0,
+            orbit_radius=54.0,
             dome_tint=(1.10, 0.72, 0.78, 1.0),
             boss_name="CRIMSON CRUSHER",
             boss_hp=22,
@@ -1066,6 +1075,8 @@ def _build_stronghold_layers() -> tuple[StrongholdLayer, ...]:
             name="CORE SANCTUM [3/3]",
             floor_y=0.0,
             orbit_y=STRONGHOLD_ORBIT_HEIGHT,
+            dome_radius=72.0,
+            orbit_radius=36.0,
             dome_tint=(1.22, 0.52, 0.58, 1.0),
             boss_name="OVERMIND CORE",
             boss_hp=30,
@@ -1083,6 +1094,7 @@ def sample_stronghold_frame(
     pitch: float,
     section_name: str = "UPPER DOME",
     radius: float = STRONGHOLD_ORBIT_RADIUS,
+    u_half: float = 12.5,
 ) -> RailFrame:
     """Compute an orthonormal frame along a horizontal circle / descending helix inside a dome."""
     ca = math.cos(angle)
@@ -1100,7 +1112,7 @@ def sample_stronghold_frame(
         forward=forward,
         right=right,
         up=up,
-        u_half=12.5,
+        u_half=u_half,
         v_half=7.5,
         section_name=section_name,
     )
@@ -1378,12 +1390,15 @@ class GameWorld:
         self.stronghold_layer_idx: int = 0
         self.stronghold_phase: StrongholdPhase = "orbit"
         self.stronghold_angle: float = 0.0
-        self.stronghold_radius: float = STRONGHOLD_ORBIT_RADIUS
+        self.stronghold_radius: float = (
+            self.stronghold_layers[0].orbit_radius if self.stronghold_layers else STRONGHOLD_ORBIT_RADIUS
+        )
         self.stronghold_y: float = (
             self.stronghold_layers[0].orbit_y if self.stronghold_layers else STRONGHOLD_ORBIT_HEIGHT
         )
         self.stronghold_pitch: float = 0.0
         self._descent_start_y: float = self.stronghold_y
+        self._descent_start_radius: float = self.stronghold_radius
         self.stronghold_cleared: bool = False
         self.active_boss: DomeBoss | None = None
         self.descent_enemies: list[Enemy] = []
@@ -1428,6 +1443,7 @@ class GameWorld:
                 self.stronghold_y,
                 self.stronghold_pitch,
                 self.stronghold_layers[0].name,
+                radius=self.stronghold_radius,
             )
             self._spawn_layer_boss(0)
 
@@ -1453,14 +1469,16 @@ class GameWorld:
         cam_down = SPACE_CAMERA_LOOK_DOWN_OFFSET if is_open_space else CAMERA_LOOK_DOWN_OFFSET
         if stage == "stronghold":
             cam_frame = sample_stronghold_frame(
-                self.stronghold_angle + cam_back / STRONGHOLD_ORBIT_RADIUS,
+                self.stronghold_angle + cam_back / self.stronghold_radius,
                 self.stronghold_y,
                 0.0,
+                radius=self.stronghold_radius,
             )
             look_frame = sample_stronghold_frame(
-                self.stronghold_angle - CAMERA_LOOK_AHEAD / STRONGHOLD_ORBIT_RADIUS,
+                self.stronghold_angle - CAMERA_LOOK_AHEAD / self.stronghold_radius,
                 self.stronghold_y,
                 0.0,
+                radius=self.stronghold_radius,
             )
         else:
             cam_frame = self.rail.sample(max(0.0, self._start_s - cam_back))
@@ -1491,10 +1509,13 @@ class GameWorld:
         self.stronghold_layer_idx = 0
         self.stronghold_phase = "orbit"
         self.stronghold_angle = 0.0
-        self.stronghold_radius = STRONGHOLD_ORBIT_RADIUS
+        self.stronghold_radius = (
+            self.stronghold_layers[0].orbit_radius if self.stronghold_layers else STRONGHOLD_ORBIT_RADIUS
+        )
         self.stronghold_y = self.stronghold_layers[0].orbit_y if self.stronghold_layers else STRONGHOLD_ORBIT_HEIGHT
         self.stronghold_pitch = 0.0
         self._descent_start_y = self.stronghold_y
+        self._descent_start_radius = self.stronghold_radius
         self.stronghold_cleared = False
         self.active_boss = None
         self.descent_enemies.clear()
@@ -1542,6 +1563,7 @@ class GameWorld:
                 self.stronghold_y,
                 self.stronghold_pitch,
                 self.stronghold_layers[0].name,
+                radius=self.stronghold_radius,
             )
             self._spawn_layer_boss(0)
 
@@ -2659,37 +2681,43 @@ class GameWorld:
 
     def _spawn_layer_boss(self, layer_idx: int) -> None:
         layer = self.stronghold_layers[layer_idx]
-        boss_angle = self.stronghold_angle - 0.68
-        b_frame = sample_stronghold_frame(boss_angle, layer.orbit_y, 0.0, layer.name)
-        anchor = b_frame.to_world(7.5, 2.0)
+        boss_angle = self.stronghold_angle - STRONGHOLD_BOSS_ARC / layer.orbit_radius
+        b_frame = sample_stronghold_frame(boss_angle, layer.orbit_y, 0.0, layer.name, radius=layer.orbit_radius)
+        base_u = (STRONGHOLD_BOSS_ARC * STRONGHOLD_BOSS_ARC) / (2.0 * layer.orbit_radius) * 0.65
+        anchor = b_frame.to_world(base_u, 2.0)
         self.active_boss = _build_dome_boss(layer, anchor, b_frame.right, b_frame.up)
 
     def _spawn_descent_gauntlet(self, next_layer_idx: int) -> None:
-        """Spawn a short normal-stage descent gauntlet inside the open R=28 central shaft between domes."""
+        """Spawn a short normal-stage descent gauntlet inside the R=14 central shaft between drums."""
         self.obstacles = []
         self.enemies = []
         self.tower_strikes.clear()
         self._descent_start_y = self.stronghold_y
+        self._descent_start_radius = self.stronghold_radius
         start_y = self.stronghold_y
         end_y = self.stronghold_layers[next_layer_idx].orbit_y
+        start_r = self._descent_start_radius
+        end_r = self.stronghold_layers[next_layer_idx].orbit_radius
         dy_total = start_y - end_y
         pitch = STRONGHOLD_DESCENT_PITCH
         total_arc = dy_total / max(0.1, abs(math.sin(pitch)))
         horiz_arc = total_arc * math.cos(pitch)
 
         def shaft_r_at(frac: float) -> float:
-            # Matches the smooth inward-then-outward radius bell curve through the R=28 central pit/oculus
-            bell = math.sin(math.pi * max(0.0, min(1.0, frac)))
-            return STRONGHOLD_ORBIT_RADIUS - (STRONGHOLD_ORBIT_RADIUS - STRONGHOLD_SHAFT_RADIUS) * (bell**0.65)
+            # Matches the smooth inward-then-outward spiral from upper orbit_radius through R=14 opening to lower layer
+            f = max(0.0, min(1.0, frac))
+            base_r = start_r + (end_r - start_r) * f
+            bell = math.sin(math.pi * f)
+            return base_r - (base_r - STRONGHOLD_SHAFT_RADIUS) * (bell**0.65)
 
-        # 6 cavern rocks placed along the central descent shaft
+        # 6 cavern rocks placed along the tighter central descent shaft
         rock_layouts = (
-            (0.24, -4.5, -1.2, 2.4),
-            (0.35, 4.8, 1.8, 2.5),
-            (0.46, -1.8, -3.0, 2.3),
-            (0.57, 4.2, -0.8, 2.6),
-            (0.68, -4.8, 2.0, 2.5),
-            (0.78, 1.5, 2.8, 2.3),
+            (0.24, -3.4, -1.2, 2.0),
+            (0.35, 3.6, 1.5, 2.1),
+            (0.46, -1.6, -2.5, 1.9),
+            (0.57, 3.2, -0.8, 2.1),
+            (0.68, -3.6, 1.8, 2.0),
+            (0.78, 1.5, 2.4, 2.0),
         )
         for idx, (frac, u_off, v_off, radius) in enumerate(rock_layouts):
             r_cur = shaft_r_at(frac)
@@ -2752,8 +2780,9 @@ class GameWorld:
             )
 
     def _advance_stronghold_path(self, dt: float) -> RailFrame:
-        """Advance along the current dome's horizontal circle or central-shaft descent to the next dome."""
+        """Advance along the current drum's horizontal circle or central-shaft descent to the next drum."""
         cur_layer = self.stronghold_layers[self.stronghold_layer_idx]
+        layer_orbit_r = cur_layer.orbit_radius
         if self.stronghold_phase == "descent":
             target_y = cur_layer.orbit_y
             remaining_y = self.stronghold_y - target_y
@@ -2762,7 +2791,7 @@ class GameWorld:
             if remaining_y <= 0.6:  # noqa: PLR2004
                 self.stronghold_y = target_y
                 self.stronghold_pitch = 0.0
-                self.stronghold_radius = STRONGHOLD_ORBIT_RADIUS
+                self.stronghold_radius = layer_orbit_r
                 self.stronghold_phase = "orbit"
                 self.obstacles = []
                 self.enemies = []
@@ -2771,14 +2800,15 @@ class GameWorld:
                 flare = min(1.0, remaining_y / 18.0)
                 target_pitch = STRONGHOLD_DESCENT_PITCH * max(0.22, flare)
                 self.stronghold_pitch += (target_pitch - self.stronghold_pitch) * min(1.0, dt * 4.5)
-                # Smoothly spiral inward through the R=28 open central pit & oculus, then back out to R=50
+                # Smoothly spiral inward through the R=14 open central pit & oculus, then out to lower layer's orbit_r
+                base_r = self._descent_start_radius + (layer_orbit_r - self._descent_start_radius) * progress
                 bell = math.sin(math.pi * progress)
-                target_r = STRONGHOLD_ORBIT_RADIUS - (STRONGHOLD_ORBIT_RADIUS - STRONGHOLD_SHAFT_RADIUS) * (bell**0.65)
+                target_r = base_r - (base_r - STRONGHOLD_SHAFT_RADIUS) * (bell**0.65)
                 self.stronghold_radius += (target_r - self.stronghold_radius) * min(1.0, dt * 5.0)
         else:
             self.stronghold_pitch += (0.0 - self.stronghold_pitch) * min(1.0, dt * 5.0)
             self.stronghold_y += (cur_layer.orbit_y - self.stronghold_y) * min(1.0, dt * 4.0)
-            self.stronghold_radius += (STRONGHOLD_ORBIT_RADIUS - self.stronghold_radius) * min(1.0, dt * 4.0)
+            self.stronghold_radius += (layer_orbit_r - self.stronghold_radius) * min(1.0, dt * 4.0)
 
         v_horiz = self.player.speed * math.cos(self.stronghold_pitch)
         v_vert = self.player.speed * math.sin(self.stronghold_pitch)
@@ -2793,8 +2823,14 @@ class GameWorld:
             if self.stronghold_phase == "descent"
             else ("SANCTUM CLEARED!" if self.stronghold_cleared else cur_layer.name)
         )
+        corridor_u_half = 6.8 if self.stronghold_phase == "descent" else 12.5
         return sample_stronghold_frame(
-            self.stronghold_angle, self.stronghold_y, self.stronghold_pitch, sec_name, radius=self.stronghold_radius
+            self.stronghold_angle,
+            self.stronghold_y,
+            self.stronghold_pitch,
+            sec_name,
+            radius=self.stronghold_radius,
+            u_half=corridor_u_half,
         )
 
     def _apply_damage_to_boss_pod(self, pod: BossPod, *, damage: int, from_wingman: bool) -> None:
@@ -2882,9 +2918,10 @@ class GameWorld:
         boss.spin += dt * (1.1 + boss.layer_index * 0.28)
 
         # Position boss centered straight ahead along the player's curving orbit sightline
-        boss_angle = self.stronghold_angle - 0.68
-        b_frame = sample_stronghold_frame(boss_angle, layer.orbit_y, 0.0, layer.name)
-        weave_u = 7.5 + math.sin(self.elapsed * (0.95 + boss.layer_index * 0.18)) * 3.8
+        boss_angle = self.stronghold_angle - STRONGHOLD_BOSS_ARC / layer.orbit_radius
+        b_frame = sample_stronghold_frame(boss_angle, layer.orbit_y, 0.0, layer.name, radius=layer.orbit_radius)
+        base_u = (STRONGHOLD_BOSS_ARC * STRONGHOLD_BOSS_ARC) / (2.0 * layer.orbit_radius) * 0.65
+        weave_u = base_u + math.sin(self.elapsed * (0.95 + boss.layer_index * 0.18)) * 3.8
         weave_v = 1.6 + math.cos(self.elapsed * (0.75 + boss.layer_index * 0.15)) * 2.2
         boss.position = b_frame.to_world(weave_u, weave_v)
 
@@ -2940,8 +2977,8 @@ class GameWorld:
         if boss.layer_index == 2:  # noqa: PLR2004
             boss.laser_timer -= dt
             if boss.laser_timer <= 0.0 and not self.tower_strikes:
-                lead_angle = self.stronghold_angle - 0.55
-                lead_frame = sample_stronghold_frame(lead_angle, layer.orbit_y, 0.0)
+                lead_angle = self.stronghold_angle - STRONGHOLD_LASER_LEAD_ARC / layer.orbit_radius
+                lead_frame = sample_stronghold_frame(lead_angle, layer.orbit_y, 0.0, radius=layer.orbit_radius)
                 t_pos = lead_frame.to_world(self.player.u, self.player.v)
                 self.tower_strikes.append(
                     TowerLaserStrike(

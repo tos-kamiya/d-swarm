@@ -1033,12 +1033,13 @@ def build_impact_marker_mesh(segments: int = 24) -> LineMeshData:
 
 def build_dome_mesh(
     radius: float = 96.0,
-    wall_height: float = 16.0,
-    dome_height: float = 64.0,
-    segments: int = 20,
+    wall_height: float = 28.0,
+    dome_height: float = 52.0,
+    segments: int = 24,
     rings: int = 6,
+    oculus_radius: float = 14.0,
 ) -> FlatMeshData:
-    """Build an inward-facing high-ceiling subterranean dome with vaulted ribs and floor ring."""
+    """Build an inward-facing subterranean drum/dome with vaulted ceiling ribs and central shaft opening."""
     triangles: list[tuple[Vec3, Vec3, Vec3, tuple[float, float, float, float]]] = []
     edge_positions: list[float] = []
     edge_colors: list[float] = []
@@ -1049,20 +1050,25 @@ def build_dome_mesh(
     floor_col_b = (0.18, 0.18, 0.22, 1.0)
     rib_edge = (0.82, 0.62, 0.56, 1.0)
     floor_edge = (0.56, 0.50, 0.54, 1.0)
+    opening_edge = (1.0, 0.78, 0.56, 1.0)
 
     cos_t = [math.cos((2.0 * math.pi * s) / segments) for s in range(segments)]
     sin_t = [math.sin((2.0 * math.pi * s) / segments) for s in range(segments)]
 
-    # Build dome elevation profile from floor outer rim (y=0) up vertical wall and arching to R=28 oculus
-    oculus_r = 28.0
-    profile: list[tuple[float, float]] = [(radius, 0.0), (radius, wall_height)]
+    # Build drum elevation profile from floor outer rim (y=0) up vertical drum wall and arching to oculus_radius
+    oculus_r = min(oculus_radius, radius * 0.45)
+    profile: list[tuple[float, float]] = [
+        (radius, 0.0),
+        (radius, wall_height * 0.5),
+        (radius, wall_height),
+    ]
     for r_idx in range(1, rings + 1):
         phi = (math.pi * 0.5 * r_idx) / rings
         r_ring = oculus_r + (radius - oculus_r) * math.cos(phi)
         y_ring = wall_height + dome_height * math.sin(phi)
         profile.append((r_ring, y_ring))
 
-    # Interior vaulted dome & wall quads (inward-facing CCW normals toward origin)
+    # Interior vaulted dome & cylindrical drum wall quads (inward-facing CCW normals toward origin)
     for lvl in range(len(profile) - 1):
         r0, y0 = profile[lvl]
         r1, y1 = profile[lvl + 1]
@@ -1080,12 +1086,17 @@ def build_dome_mesh(
             edge_colors.extend(rib_edge * 2)
             edge_positions.extend((p00.x, p00.y, p00.z, p01.x, p01.y, p01.z))
             edge_colors.extend(rib_edge * 2)
+            if lvl == len(profile) - 2:
+                edge_positions.extend((p01.x, p01.y, p01.z, p11.x, p11.y, p11.z))
+                edge_colors.extend(opening_edge * 2)
 
-    # Annular cavern floor (y=0, upward +Y normals) with wide central descent shaft opening (inner_r = 28.0)
-    floor_radii = (28.0, 48.0, 72.0, radius)
+    # Annular cavern floor (y=0, upward +Y normals) with central descent shaft opening (inner_r = oculus_r)
+    floor_bands = 4
+    floor_radii = tuple(oculus_r + (radius - oculus_r) * (i / floor_bands) for i in range(floor_bands + 1))
     for fi in range(len(floor_radii) - 1):
         ri = floor_radii[fi]
         ro = floor_radii[fi + 1]
+        inner_col = opening_edge if fi == 0 else floor_edge
         for s in range(segments):
             sn = (s + 1) % segments
             pi0 = Vec3(ri * cos_t[s], 0.0, ri * sin_t[s])
@@ -1097,7 +1108,7 @@ def build_dome_mesh(
             triangles.append((pi0, po1, po0, fcol))
             triangles.append((pi0, pi1, po1, fcol))
             edge_positions.extend((pi0.x, pi0.y, pi0.z, pi1.x, pi1.y, pi1.z))
-            edge_colors.extend(floor_edge * 2)
+            edge_colors.extend(inner_col * 2)
             edge_positions.extend((pi0.x, pi0.y, pi0.z, po0.x, po0.y, po0.z))
             edge_colors.extend(floor_edge * 2)
 

@@ -54,6 +54,7 @@ from dswarm.world import (
     STATION_SEGMENT_LENGTH,
     STATION_TURRET_HEIGHT,
     STATION_VIS_RANGE,
+    STRONGHOLD_OCULUS_RADIUS,
     GameWorld,
     StageId,
     StationCylinder,
@@ -267,7 +268,7 @@ class GameWindow(pyglet.window.Window):
         self._turret_gpu = _GpuMesh(build_turret_mesh(), self._lit_program, self._unlit_program)
         self._crater_wall_gpu = _GpuMesh(build_crater_wall_mesh(), self._lit_program, self._unlit_program)
         self._moon_tower_gpu = _GpuMesh(build_moon_tower_mesh(), self._lit_program, self._unlit_program)
-        self._dome_gpu = _GpuMesh(build_dome_mesh(), self._lit_program, self._unlit_program)
+        self._dome_gpus: list[_GpuMesh] = []
         self._boss_core_gpu = _GpuMesh(build_boss_core_mesh(), self._lit_program, self._unlit_program)
         self._boss_pod_gpu = _GpuMesh(build_boss_pod_mesh(), self._lit_program, self._unlit_program)
         self._enemy_gpu = _GpuMesh(build_enemy_mesh(), self._lit_program, self._unlit_program)
@@ -426,6 +427,7 @@ class GameWindow(pyglet.window.Window):
         self._planet_gpu = None
         self._station_gpu = None
         self._moon_floor_gpu = None
+        self._dome_gpus = []
         self._dust_vlist = None
 
         if self.world.planet is not None:
@@ -435,6 +437,17 @@ class GameWindow(pyglet.window.Window):
             self._moon_floor_gpu = _GpuMesh(build_moon_floor_mesh(), self._lit_program, self._unlit_program)
             self.set_caption("dswarm - Moon Stage (Crater Cover & Laser Tower)")
         elif stage == "stronghold":
+            self._dome_gpus = [
+                _GpuMesh(
+                    build_dome_mesh(
+                        radius=layer.dome_radius,
+                        oculus_radius=STRONGHOLD_OCULUS_RADIUS,
+                    ),
+                    self._lit_program,
+                    self._unlit_program,
+                )
+                for layer in self.world.stronghold_layers
+            ]
             self.set_caption("dswarm - Enemy Stronghold (Multi-Layer Subterranean Dome Boss Rush)")
         else:
             if stage == "station":
@@ -1115,8 +1128,8 @@ class GameWindow(pyglet.window.Window):
         ]
         moon_tower_model = Mat4.from_translation(self.world.moon_tower_base) if self.world.stage == "moon" else None
         dome_models = [
-            (Mat4.from_translation(Vec3(0.0, layer.floor_y, 0.0)), layer.dome_tint)
-            for layer in self.world.stronghold_layers
+            (gpu, Mat4.from_translation(Vec3(0.0, layer.floor_y, 0.0)), layer.dome_tint)
+            for gpu, layer in zip(self._dome_gpus, self.world.stronghold_layers, strict=True)
         ]
         boss_core_model: Mat4 | None = None
         boss_pod_models: list[Mat4] = []
@@ -1177,11 +1190,11 @@ class GameWindow(pyglet.window.Window):
                     self._moon_tower_gpu.triangles.draw(gl.GL_TRIANGLES)
 
             if dome_models:
-                self._configure_fog_uniforms(self._lit_program, fog_on=self.fog_enabled, fog_max=0.82, fog_far=230.0)
-                for model, tint in dome_models:
+                self._configure_fog_uniforms(self._lit_program, fog_on=self.fog_enabled, fog_max=0.78, fog_far=320.0)
+                for dome_gpu, model, tint in dome_models:
                     self._lit_program["model"] = model
                     self._lit_program["tint_color"] = tint
-                    self._dome_gpu.triangles.draw(gl.GL_TRIANGLES)
+                    dome_gpu.triangles.draw(gl.GL_TRIANGLES)
 
             if boss_core_model is not None:
                 self._configure_fog_uniforms(self._lit_program, fog_on=self.fog_enabled, fog_max=OBJECT_FOG_MAX)
@@ -1311,14 +1324,16 @@ class GameWindow(pyglet.window.Window):
                         self._unlit_program["model"] = moon_tower_model
                         self._moon_tower_gpu.edges.draw(gl.GL_LINES)
 
-                if dome_models and self._dome_gpu.edges is not None:
+                if dome_models:
                     self._configure_fog_uniforms(
-                        self._unlit_program, fog_on=self.fog_enabled, fog_max=0.82, fog_far=230.0
+                        self._unlit_program, fog_on=self.fog_enabled, fog_max=0.78, fog_far=320.0
                     )
-                    for model, tint in dome_models:
+                    for dome_gpu, model, tint in dome_models:
+                        if dome_gpu.edges is None:
+                            continue
                         self._unlit_program["model"] = model
                         self._unlit_program["tint_color"] = tint
-                        self._dome_gpu.edges.draw(gl.GL_LINES)
+                        dome_gpu.edges.draw(gl.GL_LINES)
                     self._unlit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
 
                 if boss_core_model is not None:

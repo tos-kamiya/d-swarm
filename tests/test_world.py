@@ -22,6 +22,7 @@ from dswarm.world import (
     STATION_HULL_CLEARANCE,
     STATION_RADIUS,
     STATION_TURRET_HEIGHT,
+    STRONGHOLD_OCULUS_RADIUS,
     WINGMAN_MAX_PLANAR_OFFSET,
     GameWorld,
     Missile,
@@ -698,6 +699,14 @@ def test_stronghold_multi_layer_dome_boss_rush_and_descent() -> None:
     world = GameWorld(stage="stronghold")
     assert world.stage == "stronghold"
     assert len(world.stronghold_layers) == 3
+    assert math.isclose(STRONGHOLD_OCULUS_RADIUS, 14.0)
+    # Drums and orbit radii start wide on Layer 1 and narrow step-by-step on deeper layers
+    radii = [layer.dome_radius for layer in world.stronghold_layers]
+    orbit_radii = [layer.orbit_radius for layer in world.stronghold_layers]
+    assert radii[0] > radii[1] > radii[2]
+    assert radii[0] > 120.0
+    assert orbit_radii[0] > orbit_radii[1] > orbit_radii[2]
+    assert math.isclose(world.stronghold_radius, orbit_radii[0])
     assert world.stronghold_layer_idx == 0
     assert world.stronghold_phase == "orbit"
     assert world.active_boss is not None
@@ -731,13 +740,17 @@ def test_stronghold_multi_layer_dome_boss_rush_and_descent() -> None:
     assert len(world.obstacles) >= 4
     assert len(world.enemies) >= 3
 
-    # Advancing through the descent smoothly lowers altitude into Layer 2 dome and spawns Boss 2
+    # Advancing through the descent smoothly lowers altitude through the tighter R=14 opening into Layer 2
+    min_descent_r = world.stronghold_radius
     for _ in range(260):
         world.update(0.05, InputState())
+        min_descent_r = min(min_descent_r, world.stronghold_radius)
         if world.stronghold_phase == "orbit":
             break
+    assert min_descent_r < STRONGHOLD_OCULUS_RADIUS
     assert world.stronghold_phase == "orbit"
     assert math.isclose(world.stronghold_y, world.stronghold_layers[1].orbit_y, abs_tol=1.0)
+    assert math.isclose(world.stronghold_radius, world.stronghold_layers[1].orbit_radius, abs_tol=1.0)
     assert world.active_boss is not None
     assert world.active_boss.layer_index == 1
     assert len(world.active_boss.pods) == 4
@@ -753,6 +766,7 @@ def test_stronghold_multi_layer_dome_boss_rush_and_descent() -> None:
     assert world.active_boss is not None
     assert world.active_boss.layer_index == 2
     assert len(world.active_boss.pods) == 5
+    assert math.isclose(world.stronghold_radius, world.stronghold_layers[2].orbit_radius, abs_tol=1.0)
 
     world._apply_damage_to_boss(world.active_boss, damage=world.active_boss.hp, from_wingman=False)  # noqa: SLF001
     assert world.stronghold_cleared is True
