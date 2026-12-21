@@ -40,6 +40,7 @@ StageId = Literal["planet", "space", "asteroid", "station", "moon", "stronghold"
 TargetKind = Literal["enemy", "beacon", "turret", "boss", "boss_pod"]
 StrongholdPhase = Literal["orbit", "descent", "cleared"]
 ChargerState = Literal["rush", "hold", "lunge"]
+BossKind = Literal["dome", "beacon_carrier"]
 
 START_S = 50.0
 END_MARGIN_S = 26.0
@@ -81,6 +82,26 @@ CHARGER_BRAKE_BAND = 24.0  # Deceleration distance band before holding at close 
 CHARGER_HOLD_DIST = 23.0  # Close-range hover distance ahead of the formation ring plane
 CHARGER_HOLD_DURATION = 3.5  # Time hovering at close range on screen before final lunge
 CHARGER_LUNGE_SPEED = 32.0
+
+# Stage 1 Boss (Beacon-Layer Mothership with 6-vertex octahedral barrier)
+SPACE_BOSS_TRIGGER_FRAC = 0.81
+SPACE_BOSS_LOOP_FRAC = 0.82
+SPACE_BOSS_AHEAD = 48.0
+SPACE_BOSS_ENTRY_AHEAD = 190.0  # Starts deep in distance fog and glides smoothly forward
+SPACE_BOSS_APPROACH_TIME = 6.0  # Slow cinematic approach duration (seconds)
+SPACE_BOSS_BARRIER_RADIUS = 9.8
+SPACE_BOSS_CORE_RADIUS = 4.2
+SPACE_BOSS_HP = 24
+SPACE_BOSS_GEN_HP = 4
+SPACE_BOSS_BEACON_SPEED = 42.0
+OCTAHEDRON_LOCAL_DIRS: tuple[Vec3, ...] = (
+    Vec3(1.0, 0.0, 0.0),
+    Vec3(-1.0, 0.0, 0.0),
+    Vec3(0.0, 1.0, 0.0),
+    Vec3(0.0, -1.0, 0.0),
+    Vec3(0.0, 0.0, 1.0),
+    Vec3(0.0, 0.0, -1.0),
+)
 
 # Formation geometry
 SPACE_WINGMAN_COUNT = 5
@@ -249,7 +270,7 @@ class StationTurret:
 
 @dataclass(slots=True)
 class Beacon:
-    """Destructible enemy space relay beacon scattered intermittently along the space course."""
+    """Destructible enemy space relay beacon (stationary landmark or boss-launched kinetic weapon)."""
 
     beacon_id: int
     s: float
@@ -260,6 +281,9 @@ class Beacon:
     hp: int = 2
     alive: bool = True
     spin: float = 0.0
+    is_launched: bool = False
+    velocity: Vec3 = field(default_factory=lambda: Vec3(0.0, 0.0, 0.0))
+    ttl: float = 0.0
 
 
 @dataclass(slots=True)
@@ -311,7 +335,7 @@ class StrongholdLayer:
 
 @dataclass(slots=True)
 class BossPod:
-    """Orbiting sub-unit / turret pod circling a dome boss core (individually lockable)."""
+    """Orbiting sub-unit / turret pod or octahedral barrier vertex generator (individually lockable)."""
 
     pod_id: int
     angle_offset: float
@@ -322,11 +346,12 @@ class BossPod:
     max_hp: int = 4
     alive: bool = True
     fire_timer: float = 1.6
+    local_dir: Vec3 | None = None
 
 
 @dataclass(slots=True)
 class DomeBoss:
-    """Multi-part subterranean dome guardian boss (core + orbiting pods)."""
+    """Multi-part boss (subterranean dome guardian or Stage 1 octahedral-barrier Beacon Carrier)."""
 
     boss_id: int
     layer_index: int
@@ -340,6 +365,23 @@ class DomeBoss:
     spin: float = 0.0
     fire_timer: float = 1.3
     laser_timer: float = 4.2
+    kind: BossKind = "dome"
+    barrier_radius: float = 0.0
+    barrier_broken: bool = False
+    beacon_launch_timer: float = 1.4
+    beacon_volley_count: int = 0
+    approach_ahead: float = SPACE_BOSS_AHEAD
+    approach_age: float = 0.0
+
+    @property
+    def has_active_barrier(self) -> bool:
+        """Return True while the Beacon Carrier still has at least one live octahedral barrier generator."""
+        return self.kind == "beacon_carrier" and any(pod.alive for pod in self.pods)
+
+    @property
+    def is_approaching(self) -> bool:
+        """Return True while the Beacon Carrier is still gliding in from deep space fog."""
+        return self.kind == "beacon_carrier" and self.approach_ahead > SPACE_BOSS_AHEAD + 12.0
 
 
 @dataclass(slots=True)
@@ -1209,17 +1251,76 @@ def _build_moon_enemies(rail: RailPath) -> list[Enemy]:
     return enemies
 
 
+def compute_barrier_basis(
+    frame_right: Vec3,
+    frame_up: Vec3,
+    frame_forward: Vec3,
+    spin: float,
+) -> tuple[Vec3, Vec3, Vec3]:
+    """Compute orthonormal rotated (bx, by, bz) axes for the Stage 1 octahedral barrier."""
+    spin_y = spin * 0.65
+    spin_x = 0.42 + math.sin(spin * 0.40) * 0.28
+    cy, sy = math.cos(spin_y), math.sin(spin_y)
+    cx, sx = math.cos(spin_x), math.sin(spin_x)
+
+    # Rotate around frame_up by spin_y, then around rotated local X by spin_x
+    r1 = frame_right * cy + frame_forward * (-sy)
+    f1 = frame_right * sy + frame_forward * cy
+    u1 = frame_up
+
+    bx = r1.normalize()
+    by = (u1 * cx + f1 * sx).normalize()
+    bz = (u1 * (-sx) + f1 * cx).normalize()
+    return (bx, by, bz)
+
+
+def _build_space_beacon_carrier(anchor_pos: Vec3, frame: RailFrame) -> DomeBoss:
+    """Create the Stage 1 Beacon-Layer Mothership wrapped in a 6-vertex octahedral barrier."""
+    bx, by, bz = compute_barrier_basis(frame.right, frame.up, frame.forward, spin=0.0)
+    pods: list[BossPod] = []
+    for idx, local_d in enumerate(OCTAHEDRON_LOCAL_DIRS):
+        world_offset = (bx * local_d.x + by * local_d.y + bz * local_d.z) * SPACE_BOSS_BARRIER_RADIUS
+        pods.append(
+            BossPod(
+                pod_id=101 + idx,
+                angle_offset=0.0,
+                orbit_radius=SPACE_BOSS_BARRIER_RADIUS,
+                position=anchor_pos + world_offset,
+                radius=1.80,
+                hp=SPACE_BOSS_GEN_HP,
+                max_hp=SPACE_BOSS_GEN_HP,
+                fire_timer=1.6 + idx * 0.42,
+                local_dir=local_d,
+            )
+        )
+    return DomeBoss(
+        boss_id=100,
+        layer_index=0,
+        name="BEACON CARRIER",
+        position=anchor_pos,
+        radius=SPACE_BOSS_CORE_RADIUS,
+        hp=SPACE_BOSS_HP,
+        max_hp=SPACE_BOSS_HP,
+        pods=pods,
+        kind="beacon_carrier",
+        barrier_radius=SPACE_BOSS_BARRIER_RADIUS,
+        beacon_launch_timer=1.0,
+        approach_ahead=SPACE_BOSS_ENTRY_AHEAD,
+        approach_age=0.0,
+    )
+
+
 def _build_space_beacons(rail: RailPath) -> list[Beacon]:
-    """Place destructible enemy beacons sparsely as intermittent landmarks along the space course."""
+    """Place destructible enemy beacons sparsely along the pre-boss space course."""
     total = rail.total_length
-    # (rail_frac, u_ratio, v_ratio) — spaced ~90-100m apart
+    # (rail_frac, u_ratio, v_ratio) — landmarks across acts and quiet intervals ahead of the boss
     specs: list[tuple[float, float, float]] = [
-        (0.17, -0.32, 0.16),
-        (0.31, 0.38, -0.22),
-        (0.46, -0.18, 0.30),
-        (0.61, 0.42, 0.12),
-        (0.75, -0.36, -0.24),
-        (0.89, 0.20, 0.22),
+        (0.09, -0.32, 0.16),
+        (0.22, 0.38, -0.22),
+        (0.32, -0.18, 0.28),
+        (0.46, 0.40, 0.12),
+        (0.57, -0.34, -0.22),
+        (0.75, 0.20, 0.18),
     ]
     beacons: list[Beacon] = []
     for idx, (frac, u_r, v_r) in enumerate(specs, start=1):
@@ -1241,26 +1342,33 @@ def _build_space_beacons(rail: RailPath) -> list[Beacon]:
 
 
 def _build_space_enemies(rail: RailPath) -> list[Enemy]:
-    """Build Stage 1 enemy waves centered around the formation ring's central axis (0, -SPACE_RING_RADIUS)."""
+    """Build Stage 1 waves with deliberate quiet intervals ('間') and escalating intensity.
+
+    Act 1 (0.045):        Solo spiral carrier opening
+    Act 2 (0.16 - 0.23):  Small 3-ship -> 4-ship flank formations
+    [Quiet Drift #1]:     0.23 -> 0.36 (~5.5s of enemy-free open space)
+    Act 3 (0.36 - 0.49):  2nd spiral + 4-ship swoop -> first charger pair -> 5-ship v_wedge
+    [Quiet Drift #2]:     0.49 -> 0.61 (~5.0s calm before the storm)
+    Act 4 (0.61 - 0.70):  3rd spiral + 6-ship box -> 3-ship charger wave -> final 6-ship escort
+    [Pre-Boss Silence]:   0.70 -> 0.81 (~5.5s quiet stretch before Beacon Carrier looms out of fog)
+    """
     ring_axis_v = -SPACE_RING_RADIUS
     # Center flank/swoop formations around the formation ring interior (upper half around the central axis)
     formation_v_bias = ring_axis_v * 0.55
-    # (pattern, kind, trig_frac, ahead, su_m, sv_m, tu_r, tv_r, close_spd)
+    # (pattern, kind, trig_frac, ahead, su_m, sv_m, tu_r, tv_r, close_spd) — sizes escalate 3 -> 4 -> 4 -> 5 -> 6 -> 6
     formation_specs: list[tuple[str, str, float, float, float, float, float, float, float]] = [
-        # Wave 1: 5-ship V-wedge sweeping in from the left toward the upper-left ring interior
-        ("v_wedge", "flank", 0.11, 64.0, -3.1, 0.35, -0.26, 0.40, 7.5),
-        # Wave 2: 4-ship right-tilted echelon diving from upper-right into the ring core
-        ("echelon_right", "flank", 0.21, 68.0, 3.1, 0.45, 0.48, 0.25, 8.0),
-        # Wave 3: 4-ship diamond surging up from below the ring axis
-        ("diamond", "swoop", 0.30, 68.0, -0.45, -2.6, -0.35, -0.35, 8.5),
-        # Wave 4: 4-ship left-tilted echelon flanking from left across the ring axis
-        ("echelon_left", "flank", 0.39, 68.0, -3.2, 0.15, -0.48, -0.10, 8.5),
-        # Wave 5: 6-ship 2x3 box squadron descending across the upper-right ring interior
-        ("wall_box", "swoop", 0.53, 72.0, 0.35, 3.0, 0.35, 0.30, 8.5),
-        # Wave 6: 5-ship V-wedge diving from top-left toward the ring center
-        ("v_wedge", "swoop", 0.70, 70.0, -0.40, 3.0, -0.32, 0.15, 9.0),
-        # Wave 7: Final 6-ship box squadron guarding the ring axis at sector exit
-        ("wall_box", "flank", 0.85, 70.0, 3.2, -0.15, 0.28, -0.25, 9.0),
+        # Act 2: Small 3-ship tri-wing opening contact, then 4-ship right echelon
+        ("tri_wing", "flank", 0.16, 64.0, -3.1, 0.35, -0.24, 0.40, 7.5),
+        ("echelon_right", "flank", 0.22, 68.0, 3.1, 0.45, 0.46, 0.25, 8.0),
+        # --- Quiet Interval #1 (0.22 -> 0.36) ---
+        # Act 3: 4-ship diamond swoop, then 5-ship V-wedge alongside first chargers
+        ("diamond", "swoop", 0.39, 68.0, -0.45, -2.6, -0.35, -0.35, 8.5),
+        ("v_wedge", "flank", 0.49, 68.0, -3.2, 0.20, -0.38, 0.15, 8.5),
+        # --- Quiet Interval #2 (0.49 -> 0.61) ---
+        # Act 4: Full 6-ship box squadrons leading up to the pre-boss silence
+        ("wall_box", "swoop", 0.63, 72.0, 0.35, 3.0, 0.35, 0.30, 8.5),
+        ("wall_box", "flank", 0.70, 70.0, 3.2, -0.15, 0.28, -0.20, 9.0),
+        # --- Pre-Boss Quiet Interval #3 (0.70 -> 0.81) ---
     ]
     enemies: list[Enemy] = []
     for fid, (pattern, kind, trig_frac, ahead, su_m, sv_m, tu_r, tv_r, close_spd) in enumerate(
@@ -1286,12 +1394,13 @@ def _build_space_enemies(rail: RailPath) -> list[Enemy]:
 
     total = rail.total_length
 
-    # Spiral power-up carriers orbiting slowly around the formation ring's exact central axis
+    # Spiral power-up carriers orbiting slowly around the formation ring's exact central axis:
+    # Wave 0 (0.045) appears completely alone at the opening; 2nd & 3rd herald Acts 3 & 4 after each quiet interval
     # (trig_frac, ahead, center_u, center_v, phase, spin_sign)
     spiral_specs: tuple[tuple[float, float, float, float, float, float], ...] = (
-        (0.08, 92.0, 0.0, ring_axis_v, -0.25, 1.0),
-        (0.35, 94.0, 0.0, ring_axis_v, 3.35, -1.0),
-        (0.67, 94.0, 0.0, ring_axis_v, -0.15, 1.0),
+        (0.045, 92.0, 0.0, ring_axis_v, -0.25, 1.0),
+        (0.36, 94.0, 0.0, ring_axis_v, 3.35, -1.0),
+        (0.61, 94.0, 0.0, ring_axis_v, -0.15, 1.0),
     )
     for trig_frac, ahead, cu, cv, phase, spin_sign in spiral_specs:
         trigger_s = trig_frac * total
@@ -1328,31 +1437,22 @@ def _build_space_enemies(rail: RailPath) -> list[Enemy]:
             )
         )
 
-    # High-speed kamikaze chargers streaking down the formation ring's central axis, then braking
-    # and fanning out symmetrically around the ring cross-section (centered on ring_axis_v)
+    # High-speed kamikaze chargers introduced in Act 3 (2 ships) and Act 4 (3 ships)
     # (trig_frac, members: tuple of (ahead, spawn_u, spawn_v, hold_u, hold_v, hold_dist))
     charger_waves: tuple[tuple[float, tuple[tuple[float, float, float, float, float, float], ...]], ...] = (
         (
-            0.46,
+            0.44,
             (
                 (104.0, -4.5, ring_axis_v + 3.0, -11.5, ring_axis_v + 10.5, CHARGER_HOLD_DIST - 1.5),
                 (122.0, 4.5, ring_axis_v + 3.0, 11.5, ring_axis_v + 10.5, CHARGER_HOLD_DIST + 3.0),
             ),
         ),
         (
-            0.62,
+            0.66,
             (
                 (104.0, 0.0, ring_axis_v + 5.0, 0.0, ring_axis_v + 15.5, CHARGER_HOLD_DIST - 2.0),
                 (120.0, -6.0, ring_axis_v - 1.0, -14.5, ring_axis_v + 6.0, CHARGER_HOLD_DIST + 2.0),
                 (136.0, 6.0, ring_axis_v - 1.0, 14.5, ring_axis_v + 6.0, CHARGER_HOLD_DIST + 5.5),
-            ),
-        ),
-        (
-            0.76,
-            (
-                (104.0, 0.0, ring_axis_v, 0.0, ring_axis_v + 7.5, CHARGER_HOLD_DIST),
-                (118.0, -5.5, ring_axis_v + 4.5, -13.0, ring_axis_v + 14.0, CHARGER_HOLD_DIST - 1.5),
-                (134.0, 5.5, ring_axis_v + 4.5, 13.0, ring_axis_v + 14.0, CHARGER_HOLD_DIST + 4.5),
             ),
         ),
     )
@@ -1570,6 +1670,9 @@ class GameWorld:
         self.hit_flash_timer: float = 0.0
         self._prev_fire: bool = False
         self.laser_sight_locked: bool = False
+        self.space_boss_spawned: bool = False
+        self.space_cleared: bool = False
+        self._next_beacon_id: int = 100
 
         if stage == "stronghold":
             start_frame = sample_stronghold_frame(
@@ -1651,6 +1754,9 @@ class GameWorld:
         self._descent_start_y = self.stronghold_y
         self._descent_start_radius = self.stronghold_radius
         self.stronghold_cleared = False
+        self.space_boss_spawned = False
+        self.space_cleared = False
+        self._next_beacon_id = 100
         self.active_boss = None
         self.descent_enemies.clear()
         if self.stage == "stronghold":
@@ -1788,15 +1894,42 @@ class GameWorld:
             next_s = self.player.s + self.player.speed * dt
             end_s = max(self._start_s + 10.0, self.rail.total_length - END_MARGIN_S)
             if next_s >= end_s:
-                self.player.lap += 1
-                self.player.s = self._start_s
-                self.projectiles.clear()
-                self.lasers.clear()
-                self.missiles.clear()
-                self.locked_targets.clear()
-                self.tower_strikes.clear()
-                self._triggered_ridge_ids.clear()
-                self._respawn_stage_entities()
+                if self.stage == "space" and (
+                    (self.active_boss is not None and self.active_boss.alive) or self.space_cleared
+                ):
+                    # Seamlessly loop inside the straight deep-space boss corridor without resetting the boss
+                    old_frame = self.rail.sample(self.player.s)
+                    loop_s = self.rail.total_length * SPACE_BOSS_LOOP_FRAC
+                    self.player.s = loop_s
+                    new_frame = self.rail.sample(loop_s)
+                    shift = new_frame.position - old_frame.position
+                    for proj in self.projectiles:
+                        proj.position = proj.position + shift
+                    for missile in self.missiles:
+                        missile.position = missile.position + shift
+                        missile.prev_position = missile.prev_position + shift
+                    for beam in self.lasers:
+                        beam.start = beam.start + shift
+                        beam.end = beam.end + shift
+                    for burst in self.bursts:
+                        burst.position = burst.position + shift
+                    for beacon in self.beacons:
+                        if beacon.is_launched and beacon.alive:
+                            beacon.position = beacon.position + shift
+                    if self.active_boss is not None:
+                        self.active_boss.position = self.active_boss.position + shift
+                        for pod in self.active_boss.pods:
+                            pod.position = pod.position + shift
+                else:
+                    self.player.lap += 1
+                    self.player.s = self._start_s
+                    self.projectiles.clear()
+                    self.lasers.clear()
+                    self.missiles.clear()
+                    self.locked_targets.clear()
+                    self.tower_strikes.clear()
+                    self._triggered_ridge_ids.clear()
+                    self._respawn_stage_entities()
             else:
                 self.player.s = next_s
             frame = self.rail.sample(self.player.s)
@@ -1860,6 +1993,7 @@ class GameWorld:
         self._update_station_turrets(dt)
         self._update_moon_stage(dt)
         self._update_stronghold_stage(dt, frame)
+        self._update_space_boss(dt, frame)
         self._update_enemies(dt)
         self._update_beacons(dt)
         self._update_lockon_targets()
@@ -2262,7 +2396,8 @@ class GameWorld:
 
         if self.active_boss is not None and self.active_boss.alive:
             boss = self.active_boss
-            check_candidate("boss", boss.boss_id, boss.position, boss.radius)
+            if not boss.has_active_barrier:
+                check_candidate("boss", boss.boss_id, boss.position, boss.radius)
             for pod in boss.pods:
                 if pod.alive:
                     check_candidate("boss_pod", pod.pod_id, pod.position, pod.radius)
@@ -2353,16 +2488,17 @@ class GameWorld:
 
         if self.active_boss is not None and self.active_boss.alive:
             boss = self.active_boss
-            b_depth = is_inside_lockon_prism(
-                p.world_pos,
-                p.lock_right,
-                p.lock_up,
-                p.lock_forward,
-                boss.position,
-                boss.radius,
-            )
-            if b_depth is not None:
-                candidates.append(LockedTarget("boss", boss.boss_id, boss.position, b_depth))
+            if not boss.has_active_barrier:
+                b_depth = is_inside_lockon_prism(
+                    p.world_pos,
+                    p.lock_right,
+                    p.lock_up,
+                    p.lock_forward,
+                    boss.position,
+                    boss.radius,
+                )
+                if b_depth is not None:
+                    candidates.append(LockedTarget("boss", boss.boss_id, boss.position, b_depth))
             for pod in boss.pods:
                 if not pod.alive:
                     continue
@@ -2972,21 +3108,33 @@ class GameWorld:
             pod.alive = False
             self.player.kills += 1
             self.player.score += 250 if not from_wingman else 120
-            self.bursts.append(BurstEffect(position=pod.position, duration=0.45, color=(1.0, 0.65, 0.22, 1.0)))
-            if self.active_boss is not None and self.active_boss.alive:
-                # Destroying a pod deals bonus stagger damage to the boss core
-                self._apply_damage_to_boss(self.active_boss, damage=2, from_wingman=from_wingman)
+            boss = self.active_boss
+            if boss is not None and boss.alive and boss.kind == "beacon_carrier":
+                self.bursts.append(BurstEffect(position=pod.position, duration=0.45, color=(0.45, 0.96, 1.0, 1.0)))
+                if not boss.has_active_barrier and not boss.barrier_broken:
+                    boss.barrier_broken = True
+                    boss.beacon_launch_timer = 0.85
+                    self.bursts.append(BurstEffect(position=boss.position, duration=0.70, color=(0.55, 0.98, 1.0, 1.0)))
+            else:
+                self.bursts.append(BurstEffect(position=pod.position, duration=0.45, color=(1.0, 0.65, 0.22, 1.0)))
+                if boss is not None and boss.alive:
+                    # Destroying a Stronghold pod deals bonus stagger damage to the boss core
+                    self._apply_damage_to_boss(boss, damage=2, from_wingman=from_wingman)
         else:
             self.bursts.append(BurstEffect(position=pod.position, duration=0.18, color=(0.55, 0.95, 1.0, 1.0)))
 
     def _apply_damage_to_boss(self, boss: DomeBoss, *, damage: int, from_wingman: bool) -> None:
         if not boss.alive:
             return
+        if boss.has_active_barrier:
+            # Octahedral barrier absorbs hits to the core until all 6 vertex generators are destroyed
+            self.bursts.append(BurstEffect(position=boss.position, duration=0.22, color=(0.42, 0.92, 1.0, 1.0)))
+            return
         boss.hp = max(0, boss.hp - damage)
         if boss.hp <= 0:
             boss.alive = False
             self.player.kills += 1
-            self.player.score += 1000 * (boss.layer_index + 1)
+            self.player.score += 1500 if boss.kind == "beacon_carrier" else 1000 * (boss.layer_index + 1)
             for pod in boss.pods:
                 if pod.alive:
                     pod.alive = False
@@ -2994,7 +3142,15 @@ class GameWorld:
             self.bursts.append(BurstEffect(position=boss.position, duration=0.65, color=(1.0, 0.35, 0.22, 1.0)))
             self.tower_strikes.clear()
 
-            if self.stronghold_layer_idx + 1 < len(self.stronghold_layers):
+            if boss.kind == "beacon_carrier":
+                self.space_cleared = True
+                for beacon in self.beacons:
+                    if beacon.is_launched and beacon.alive:
+                        beacon.alive = False
+                        self.bursts.append(
+                            BurstEffect(position=beacon.position, duration=0.40, color=(1.0, 0.72, 0.28, 1.0))
+                        )
+            elif self.stronghold_layer_idx + 1 < len(self.stronghold_layers):
                 self.stronghold_layer_idx += 1
                 self.stronghold_phase = "descent"
                 self._spawn_descent_gauntlet(self.stronghold_layer_idx)
@@ -3004,6 +3160,112 @@ class GameWorld:
         else:
             color = (0.55, 0.95, 1.0, 1.0) if not from_wingman else (0.55, 0.95, 0.72, 1.0)
             self.bursts.append(BurstEffect(position=boss.position, duration=0.18, color=color))
+
+    def _update_space_boss(self, dt: float, frame: RailFrame) -> None:
+        """Spawn and drive the Stage 1 Beacon-Layer Mothership (octahedral barrier + kinetic beacons)."""
+        if self.stage != "space":
+            return
+
+        if not self.space_boss_spawned and self.player.s >= self.rail.total_length * SPACE_BOSS_TRIGGER_FRAC:
+            self.space_boss_spawned = True
+            anchor = frame.position + frame.forward * SPACE_BOSS_ENTRY_AHEAD + frame.up * (self.ring_center_v * 0.48)
+            self.active_boss = _build_space_beacon_carrier(anchor, frame)
+
+        boss = self.active_boss
+        if boss is None or not boss.alive or boss.kind != "beacon_carrier":
+            return
+
+        # Smoothly glide the Beacon Carrier out of deep space fog into combat distance (48m)
+        boss.approach_age += dt
+        t_app = min(1.0, boss.approach_age / SPACE_BOSS_APPROACH_TIME)
+        ease_app = 1.0 - (1.0 - t_app) ** 3
+        boss.approach_ahead = SPACE_BOSS_ENTRY_AHEAD + (SPACE_BOSS_AHEAD - SPACE_BOSS_ENTRY_AHEAD) * ease_app
+
+        boss.spin += dt * (0.72 if boss.has_active_barrier else 1.25)
+        weave_scale = ease_app
+        weave_u = math.sin(self.elapsed * 0.65) * 4.2 * weave_scale
+        weave_v = self.ring_center_v * 0.48 + math.cos(self.elapsed * 0.52) * 2.4 * weave_scale
+        boss.position = (
+            frame.position + frame.forward * boss.approach_ahead + frame.right * weave_u + frame.up * weave_v
+        )
+
+        # Place the 6 barrier generators on the exact rotated vertices of the octahedron
+        bx, by, bz = compute_barrier_basis(frame.right, frame.up, frame.forward, boss.spin)
+        for pod in boss.pods:
+            if not pod.alive:
+                continue
+            ld = pod.local_dir if pod.local_dir is not None else Vec3(1.0, 0.0, 0.0)
+            pod.position = boss.position + (bx * ld.x + by * ld.y + bz * ld.z) * boss.barrier_radius
+            if boss.is_approaching:
+                continue
+            pod.fire_timer -= dt
+            if pod.fire_timer <= 0.0:
+                to_p = (self.player.world_pos + self.player.forward * 5.0) - pod.position
+                dist = to_p.length()
+                if dist > 1e-4:  # noqa: PLR2004
+                    shot_dir = to_p * (1.0 / dist)
+                    self.projectiles.append(
+                        Projectile(
+                            position=pod.position + shot_dir * (pod.radius + 0.5),
+                            velocity=shot_dir * ENEMY_SHOT_SPEED,
+                            friendly=False,
+                            ttl=3.8,
+                            radius=0.45,
+                        )
+                    )
+                pod.fire_timer = 2.85
+
+        # Phase 2: Once all 6 barrier generators are gone, launch stored beacons as kinetic mass weapons!
+        if not boss.has_active_barrier:
+            if not boss.barrier_broken:
+                boss.barrier_broken = True
+                boss.beacon_launch_timer = 0.85
+            boss.beacon_launch_timer -= dt
+            if boss.beacon_launch_timer <= 0.0:
+                self._launch_boss_beacons(boss, frame)
+                enraged = boss.hp <= boss.max_hp // 2
+                boss.beacon_launch_timer = 1.45 if enraged else 1.80
+
+    def _launch_boss_beacons(self, boss: DomeBoss, frame: RailFrame) -> None:
+        """Eject spinning stored beacons as kinetic mass-weapon projectiles toward the formation."""
+        enraged = boss.hp <= boss.max_hp // 2
+        count = 3 if enraged else 2
+        boss.beacon_volley_count += 1
+        muzzle = boss.position - frame.forward * (boss.radius + 1.2)
+        offsets = (
+            (0.0, 0.0),
+            (-7.5 if boss.beacon_volley_count % 2 == 0 else 7.5, -4.5),
+            (7.5 if boss.beacon_volley_count % 2 == 0 else -7.5, -2.0),
+        )
+        for idx in range(count):
+            du, dv = offsets[idx]
+            # Aim near the player's future flight plane (accounting for player forward motion)
+            intercept = (
+                self.player.world_pos + frame.forward * (self.player.speed * 0.60) + frame.right * du + frame.up * dv
+            )
+            to_target = intercept - muzzle
+            dist = to_target.length()
+            if dist < 1e-4:  # noqa: PLR2004
+                continue
+            vel = to_target * (SPACE_BOSS_BEACON_SPEED / dist)
+            self._next_beacon_id += 1
+            self.beacons.append(
+                Beacon(
+                    beacon_id=self._next_beacon_id,
+                    s=self.player.s + SPACE_BOSS_AHEAD,
+                    u=0.0,
+                    v=0.0,
+                    position=muzzle + frame.right * ((idx - 0.5 * (count - 1)) * 1.4),
+                    radius=2.0,
+                    hp=2,
+                    alive=True,
+                    spin=idx * 1.1,
+                    is_launched=True,
+                    velocity=vel,
+                    ttl=5.5,
+                )
+            )
+        self.bursts.append(BurstEffect(position=muzzle, duration=0.32, color=(1.0, 0.70, 0.22, 1.0)))
 
     def _update_stronghold_stage(self, dt: float, frame: RailFrame) -> None:
         """Update the active dome boss, orbiting pods, final boss laser strikes, and descent escorts."""
@@ -3176,9 +3438,24 @@ class GameWorld:
             self.bursts.append(BurstEffect(position=enemy.position, duration=0.18, color=(0.55, 0.95, 1.0, 1.0)))
 
     def _update_beacons(self, dt: float) -> None:
+        kept: list[Beacon] = []
         for beacon in self.beacons:
-            if beacon.alive:
-                beacon.spin += dt * 1.6
+            if beacon.is_launched:
+                if not beacon.alive:
+                    continue
+                beacon.ttl -= dt
+                if beacon.ttl <= 0.0:
+                    continue
+                beacon.position = beacon.position + beacon.velocity * dt
+                beacon.spin += dt * 7.5
+                if (beacon.position - self.player.world_pos).dot(self.player.forward) < -24.0:  # noqa: PLR2004
+                    continue
+                kept.append(beacon)
+            else:
+                if beacon.alive:
+                    beacon.spin += dt * 1.6
+                kept.append(beacon)
+        self.beacons = kept
 
     def _update_meteors(self, dt: float) -> None:
         """Activate and move crossing meteors from off-screen across the asteroid belt corridor."""
@@ -3210,8 +3487,9 @@ class GameWorld:
             for e in self.enemies
             if e.alive and e.active and e.kind != "spiral" and e.s > self.player.s + 10.0
         ]
-        if self.active_boss is not None and self.active_boss.alive:
-            targets.append(self.active_boss.position)
+        if self.active_boss is not None and self.active_boss.alive and not self.active_boss.is_approaching:
+            if not self.active_boss.has_active_barrier:
+                targets.append(self.active_boss.position)
             targets.extend(p.position for p in self.active_boss.pods if p.alive)
         if not targets:
             return
@@ -3341,9 +3619,14 @@ class GameWorld:
             frame = self.rail.sample(enemy.s)
             enemy.position = frame.to_world(enemy.u, enemy.v)
             enemy.facing = frame.forward * -1.0
+        self.beacons = [b for b in self.beacons if not b.is_launched]
         for beacon in self.beacons:
             beacon.alive = True
             beacon.hp = 2
+        if self.stage == "space":
+            self.space_boss_spawned = False
+            self.space_cleared = False
+            self.active_boss = None
         for meteor in self.meteors:
             meteor.active = False
             meteor.passed = False

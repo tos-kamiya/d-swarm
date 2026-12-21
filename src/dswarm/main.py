@@ -14,8 +14,13 @@ from pyglet.math import Mat4, Vec3, Vec4
 from pyglet.window import key
 
 from dswarm.graphics import (
+    OCTAHEDRON_EDGES,
+    OCTAHEDRON_FACES,
+    OCTAHEDRON_VERTICES,
     FlatMeshData,
+    build_barrier_generator_mesh,
     build_basis_matrix,
+    build_beacon_carrier_mesh,
     build_beacon_mesh,
     build_beam_cylinder_mesh,
     build_boss_core_mesh,
@@ -60,6 +65,7 @@ from dswarm.world import (
     GameWorld,
     StageId,
     StationCylinder,
+    compute_barrier_basis,
     compute_moon_beam_geometry,
     compute_outward_ship_frame,
 )
@@ -291,9 +297,17 @@ class GameWindow(pyglet.window.Window):
         self._dome_gpus: list[_GpuMesh] = []
         self._boss_core_gpu = _GpuMesh(build_boss_core_mesh(), self._lit_program, self._unlit_program)
         self._boss_pod_gpu = _GpuMesh(build_boss_pod_mesh(), self._lit_program, self._unlit_program)
+        self._beacon_carrier_gpu = _GpuMesh(build_beacon_carrier_mesh(), self._lit_program, self._unlit_program)
+        self._barrier_gen_gpu = _GpuMesh(build_barrier_generator_mesh(), self._lit_program, self._unlit_program)
         self._enemy_gpu = _GpuMesh(build_enemy_mesh(), self._lit_program, self._unlit_program)
         self._spiral_gpu = _GpuMesh(build_spiral_carrier_mesh(), self._lit_program, self._unlit_program)
         self._charger_gpu = _GpuMesh(build_charger_mesh(), self._lit_program, self._unlit_program)
+        self._barrier_face_vlist = self._unlit_program.vertex_list(
+            3,
+            gl.GL_TRIANGLES,
+            position=("f", (0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0)),
+            color=("f", (1.0, 1.0, 1.0, 1.0) * 3),
+        )
 
         ring_guide = build_ring_guide_mesh()
         self._ring_guide_vlist = self._unlit_program.vertex_list(
@@ -522,8 +536,22 @@ class GameWindow(pyglet.window.Window):
 
         player = self.world.player
         if self.world.stage == "space":
-            total_beacons = len(self.world.beacons)
-            stage_info = f"Beacons: {player.beacons_destroyed}/{total_beacons} | Ring R={self.world.ring_radius:.1f}"
+            if self.world.space_cleared:
+                stage_info = "STAGE 1 CLEARED! BEACON CARRIER DESTROYED (Press R to Replay)"
+            elif self.world.active_boss is not None and self.world.active_boss.alive:
+                boss = self.world.active_boss
+                alive_gens = sum(1 for pod in boss.pods if pod.alive)
+                if boss.is_approaching:
+                    stage_info = f"WARNING: {boss.name} APPROACHING..."
+                elif boss.has_active_barrier:
+                    stage_info = f"BOSS: {boss.name} [OCTA-BARRIER {alive_gens}/6]"
+                else:
+                    stage_info = f"BOSS: {boss.name} HP {boss.hp}/{boss.max_hp} [BEACON BARRAGE!]"
+            else:
+                total_beacons = sum(1 for b in self.world.beacons if not b.is_launched)
+                stage_info = (
+                    f"Beacons: {player.beacons_destroyed}/{total_beacons} | Ring R={self.world.ring_radius:.1f}"
+                )
         elif self.world.stage == "asteroid":
             active_meteors = sum(1 for m in self.world.meteors if m.active and not m.passed)
             stage_info = f"Incoming Meteors: {active_meteors} | Ring R={self.world.ring_radius:.1f}"
@@ -1167,15 +1195,28 @@ class GameWindow(pyglet.window.Window):
         ]
         boss_core_model: Mat4 | None = None
         boss_pod_models: list[Mat4] = []
+        boss_is_carrier = False
         if self.world.active_boss is not None and self.world.active_boss.alive:
             boss = self.world.active_boss
-            b_scale = boss.radius * 0.72
-            boss_core_model = (
-                Mat4.from_translation(boss.position)
-                @ Mat4.from_rotation(boss.spin, Vec3(0.0, 1.0, 0.0))
-                @ Mat4.from_rotation(boss.spin * 0.45, Vec3(1.0, 0.0, 0.0))
-                @ Mat4.from_scale(Vec3(b_scale, b_scale, b_scale))
-            )
+            boss_is_carrier = boss.kind == "beacon_carrier"
+            if boss_is_carrier:
+                p_cur = self.world.player
+                b_scale = boss.radius * 0.65
+                boss_core_model = build_basis_matrix(
+                    boss.position,
+                    p_cur.right,
+                    p_cur.up,
+                    p_cur.forward,
+                    Vec3(b_scale, b_scale, b_scale),
+                ) @ Mat4.from_rotation(math.sin(boss.spin * 0.5) * 0.22, Vec3(0.0, 0.0, 1.0))
+            else:
+                b_scale = boss.radius * 0.72
+                boss_core_model = (
+                    Mat4.from_translation(boss.position)
+                    @ Mat4.from_rotation(boss.spin, Vec3(0.0, 1.0, 0.0))
+                    @ Mat4.from_rotation(boss.spin * 0.45, Vec3(1.0, 0.0, 0.0))
+                    @ Mat4.from_scale(Vec3(b_scale, b_scale, b_scale))
+                )
             for pod in boss.pods:
                 if not pod.alive:
                     continue
@@ -1232,13 +1273,23 @@ class GameWindow(pyglet.window.Window):
 
             if boss_core_model is not None:
                 self._configure_fog_uniforms(self._lit_program, fog_on=self.fog_enabled, fog_max=OBJECT_FOG_MAX)
+                core_gpu = self._beacon_carrier_gpu if boss_is_carrier else self._boss_core_gpu
+                pod_gpu = self._barrier_gen_gpu if boss_is_carrier else self._boss_pod_gpu
                 self._lit_program["model"] = boss_core_model
-                self._lit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
-                self._boss_core_gpu.triangles.draw(gl.GL_TRIANGLES)
+                if (
+                    boss_is_carrier
+                    and self.world.active_boss is not None
+                    and not self.world.active_boss.has_active_barrier
+                ):
+                    pulse = 0.92 + 0.14 * math.sin(self.world.elapsed * 8.0)
+                    self._lit_program["tint_color"] = (min(1.2, pulse + 0.12), pulse, 0.88, 1.0)
+                else:
+                    self._lit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
+                core_gpu.triangles.draw(gl.GL_TRIANGLES)
                 for p_model in boss_pod_models:
                     self._lit_program["model"] = p_model
                     self._lit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
-                    self._boss_pod_gpu.triangles.draw(gl.GL_TRIANGLES)
+                    pod_gpu.triangles.draw(gl.GL_TRIANGLES)
 
             if self._station_gpu is not None and station_models:
                 self._configure_fog_uniforms(
@@ -1279,9 +1330,12 @@ class GameWindow(pyglet.window.Window):
                 gpu_mesh = self._rock_gpu if obs.kind == "rock" else self._box_gpu
                 gpu_mesh.triangles.draw(gl.GL_TRIANGLES)
 
-            for model in beacon_models:
+            for beacon, model in zip(alive_beacons, beacon_models, strict=True):
                 self._lit_program["model"] = model
-                self._lit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
+                if beacon.is_launched:
+                    self._lit_program["tint_color"] = (1.25, 0.56, 0.30, 1.0)
+                else:
+                    self._lit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
                 self._beacon_gpu.triangles.draw(gl.GL_TRIANGLES)
 
             # Meteors (far half only: parts ahead of the player's plane stay solid opaque)
@@ -1364,13 +1418,15 @@ class GameWindow(pyglet.window.Window):
 
                 if boss_core_model is not None:
                     self._configure_fog_uniforms(self._unlit_program, fog_on=self.fog_enabled, fog_max=OBJECT_FOG_MAX)
-                    if self._boss_core_gpu.edges is not None:
+                    core_gpu = self._beacon_carrier_gpu if boss_is_carrier else self._boss_core_gpu
+                    pod_gpu = self._barrier_gen_gpu if boss_is_carrier else self._boss_pod_gpu
+                    if core_gpu.edges is not None:
                         self._unlit_program["model"] = boss_core_model
-                        self._boss_core_gpu.edges.draw(gl.GL_LINES)
-                    if self._boss_pod_gpu.edges is not None:
+                        core_gpu.edges.draw(gl.GL_LINES)
+                    if pod_gpu.edges is not None:
                         for p_model in boss_pod_models:
                             self._unlit_program["model"] = p_model
-                            self._boss_pod_gpu.edges.draw(gl.GL_LINES)
+                            pod_gpu.edges.draw(gl.GL_LINES)
 
                 if self._station_gpu is not None and self._station_gpu.edges is not None and station_models:
                     self._configure_fog_uniforms(
@@ -1514,6 +1570,56 @@ class GameWindow(pyglet.window.Window):
                 )
                 self._unlit_program["tint_color"] = (burst.color[0], burst.color[1], burst.color[2], alpha)
                 self._ring_guide_vlist.draw(gl.GL_LINES)
+
+            # Stage 1 Boss: Dynamic translucent octahedral barrier that breaks apart as vertex generators fall
+            if (
+                self.world.active_boss is not None
+                and self.world.active_boss.alive
+                and self.world.active_boss.has_active_barrier
+            ):
+                boss = self.world.active_boss
+                bx, by, bz = compute_barrier_basis(p.right, p.up, p.forward, boss.spin)
+                verts = [
+                    boss.position + (bx * v.x + by * v.y + bz * v.z) * boss.barrier_radius for v in OCTAHEDRON_VERTICES
+                ]
+                flicker = 0.78 + 0.22 * math.sin(self.world.elapsed * 18.0)
+                gl.glDepthMask(gl.GL_FALSE)
+                self._configure_fog_uniforms(self._unlit_program, fog_on=self.fog_enabled, fog_max=OBJECT_FOG_MAX)
+                self._unlit_program["model"] = Mat4()
+
+                for i0, i1, i2 in OCTAHEDRON_FACES:
+                    alive_corners = sum(1 for i in (i0, i1, i2) if i < len(boss.pods) and boss.pods[i].alive)
+                    if alive_corners == 0:
+                        continue
+                    v0, v1, v2 = verts[i0], verts[i1], verts[i2]
+                    self._barrier_face_vlist.set_attribute_data(
+                        "position",
+                        (v0.x, v0.y, v0.z, v1.x, v1.y, v1.z, v2.x, v2.y, v2.z),
+                    )
+                    if alive_corners == 3:  # noqa: PLR2004
+                        self._unlit_program["tint_color"] = (0.30, 0.90, 1.0, 0.34)
+                    elif alive_corners == 2:  # noqa: PLR2004
+                        self._unlit_program["tint_color"] = (0.48, 0.88, 1.0, 0.19 * flicker)
+                    else:
+                        self._unlit_program["tint_color"] = (0.72, 0.94, 1.0, 0.09 * flicker)
+                    self._barrier_face_vlist.draw(gl.GL_TRIANGLES)
+
+                for a_idx, b_idx in OCTAHEDRON_EDGES:
+                    a_alive = a_idx < len(boss.pods) and boss.pods[a_idx].alive
+                    b_alive = b_idx < len(boss.pods) and boss.pods[b_idx].alive
+                    if not a_alive and not b_alive:
+                        continue
+                    va, vb = verts[a_idx], verts[b_idx]
+                    self._laser_line_vlist.set_attribute_data("position", (va.x, va.y, va.z, vb.x, vb.y, vb.z))
+                    if a_alive and b_alive:
+                        gl.glLineWidth(2.4)
+                        self._unlit_program["tint_color"] = (0.58, 0.98, 1.0, 0.95)
+                    else:
+                        gl.glLineWidth(1.2)
+                        self._unlit_program["tint_color"] = (0.58, 0.96, 1.0, 0.24 * flicker)
+                    self._laser_line_vlist.draw(gl.GL_LINES)
+                gl.glLineWidth(1.2)
+                gl.glDepthMask(gl.GL_TRUE)
 
             # Moon & Stronghold Final Boss: plane-projected laser circles and translucent near beams
             if self.world.tower_strikes or self.world.moon_blade_laser is not None:

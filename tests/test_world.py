@@ -3,6 +3,7 @@
 # SPDX-License-Identifier: MIT
 from __future__ import annotations
 
+import itertools
 import math
 
 from pyglet.math import Mat4, Vec3
@@ -18,6 +19,9 @@ from dswarm.world import (
     PLANET_WINGMAN_COUNT,
     PLAYER_MAX_PLANAR_OFFSET,
     PLAYER_RADIUS,
+    SPACE_BOSS_AHEAD,
+    SPACE_BOSS_ENTRY_AHEAD,
+    SPACE_BOSS_TRIGGER_FRAC,
     SPACE_RING_RADIUS,
     SPACE_WINGMAN_COUNT,
     STATION_HULL_CLEARANCE,
@@ -205,9 +209,13 @@ def test_enemy_formations_multi_lock_and_salvo_wipeout() -> None:
     assert len(formations) >= 6
     assert all(len(members) >= 3 for members in formations.values())
 
-    # Pick the first formation (5-ship v_wedge) and advance until it swoops into the combat corridor
-    first_fid = 1
-    squad = [e for e in world.enemies if e.formation_id == first_fid]
+    # Pick the second formation (4-ship echelon) and verify Stage 1 formations escalate in ship count (3 -> ... -> 6)
+    formation_sizes = [len(formations[fid]) for fid in sorted(formations)]
+    assert formation_sizes[0] == 3
+    assert formation_sizes[-1] >= 6
+    assert formation_sizes[0] < formation_sizes[-1]
+
+    squad = [e for e in world.enemies if e.formation_id == 2]
     assert len(squad) >= 4
     assert len({e.trigger_s for e in squad}) == 1
     assert len({e.phase for e in squad}) == 1
@@ -854,7 +862,9 @@ def test_space_stage_spiral_carrier_approaches_slowly_in_helix() -> None:
 
     carrier = spirals[0]
     assert carrier.active is False
-    # Activates early in Stage 1, starts deep ahead, and orbits the formation ring's central axis
+    # Activates first and completely alone at the opening of Stage 1, orbiting the formation ring's central axis
+    other_triggers = [e.trigger_s for e in world.enemies if e.kind != "spiral"]
+    assert carrier.trigger_s < min(other_triggers) - 40.0
     assert carrier.trigger_s < world.rail.total_length * 0.15
     assert carrier.base_s - carrier.trigger_s > 80.0
     assert math.isclose(carrier.target_u, world.ring_center_u, abs_tol=1e-4)
@@ -948,3 +958,86 @@ def test_space_stage_charger_rushes_brakes_hovers_and_lunges() -> None:
             reached_lunge = True
             break
     assert reached_lunge is True
+
+
+def test_space_stage_beacon_carrier_boss_octahedral_barrier_and_kinetic_beacons() -> None:
+    world = GameWorld(stage="space")
+    assert world.active_boss is None
+    assert world.space_boss_spawned is False
+
+    # Stage 1 has deliberate quiet intervals ("間") between acts and before the boss trigger
+    distinct_triggers = sorted({e.trigger_s for e in world.enemies})
+    gaps = [b - a for a, b in itertools.pairwise(distinct_triggers)]
+    boss_trigger_s = world.rail.total_length * SPACE_BOSS_TRIGGER_FRAC
+    pre_boss_gap = boss_trigger_s - distinct_triggers[-1]
+    assert sum(1 for g in gaps if g >= 120.0) >= 2
+    assert pre_boss_gap >= 120.0
+
+    # Advance to the Stage 1 boss trigger corridor -> Beacon Carrier spawns deep in distance fog and glides closer
+    world.player.s = boss_trigger_s + 1.0
+    world.update(0.05, InputState())
+    assert world.space_boss_spawned is True
+    boss = world.active_boss
+    assert boss is not None
+    assert boss.alive is True
+    assert boss.kind == "beacon_carrier"
+    assert len(boss.pods) == 6
+    assert boss.has_active_barrier is True
+    assert boss.is_approaching is True
+    assert boss.approach_ahead > SPACE_BOSS_ENTRY_AHEAD - 15.0
+
+    # Let the Beacon Carrier glide smoothly out of deep space fog down to combat station (SPACE_BOSS_AHEAD)
+    for _ in range(130):  # 6.5s approach
+        world.update(0.05, InputState())
+    assert boss.is_approaching is False
+    assert math.isclose(boss.approach_ahead, SPACE_BOSS_AHEAD, abs_tol=0.5)
+
+    # Each generator sits at distance barrier_radius from boss.position (octahedron vertices)
+    for pod in boss.pods:
+        assert math.isclose((pod.position - boss.position).length(), boss.barrier_radius, abs_tol=0.15)
+
+    # Phase 1: Core is shielded by the octahedral barrier and cannot take damage while any generator lives
+    initial_hp = boss.hp
+    world._apply_damage_to_boss(boss, damage=5, from_wingman=False)  # noqa: SLF001
+    assert boss.hp == initial_hp
+
+    # Lock-on skips the shielded core while barrier is active, and locks cleanly onto vertex generators
+    core_dir = (boss.position - world.player.world_pos).normalize()
+    world.player.aim_dir = core_dir
+    world.player.lock_right, world.player.lock_up, world.player.lock_forward = compute_lockon_frame(
+        core_dir, world.player.up, bank_angle=0.0
+    )
+    world._update_lockon_targets()  # noqa: SLF001
+    assert all(t.target_kind != "boss" for t in world.locked_targets)
+
+    pod_dir = (boss.pods[0].position - world.player.world_pos).normalize()
+    world.player.aim_dir = pod_dir
+    world.player.lock_right, world.player.lock_up, world.player.lock_forward = compute_lockon_frame(
+        pod_dir, world.player.up, bank_angle=0.0
+    )
+    world._update_lockon_targets()  # noqa: SLF001
+    assert any(t.target_kind == "boss_pod" and t.target_id == boss.pods[0].pod_id for t in world.locked_targets)
+
+    # Destroying 5 generators keeps the barrier up; destroying the 6th shatters the barrier completely
+    for pod in boss.pods[:5]:
+        world._apply_damage_to_boss_pod(pod, damage=pod.hp, from_wingman=False)  # noqa: SLF001
+    assert boss.has_active_barrier is True
+    assert boss.hp == initial_hp
+
+    world._apply_damage_to_boss_pod(boss.pods[5], damage=boss.pods[5].hp, from_wingman=False)  # noqa: SLF001
+    assert boss.has_active_barrier is False
+    assert boss.barrier_broken is True
+
+    # Phase 2: Once the barrier is gone, the mothership launches spinning beacons as kinetic mass weapons!
+    launched_before = [b for b in world.beacons if b.is_launched]
+    assert len(launched_before) == 0
+    for _ in range(22):  # 1.1s (right after launch volley while both kinetic beacons are inbound)
+        world.update(0.05, InputState())
+    launched = [b for b in world.beacons if b.is_launched and b.alive]
+    assert len(launched) >= 2
+    assert all(b.velocity.length() > 30.0 for b in launched)
+
+    # Core is now vulnerable and defeating it clears Stage 1
+    world._apply_damage_to_boss(boss, damage=boss.hp, from_wingman=False)  # noqa: SLF001
+    assert boss.alive is False
+    assert world.space_cleared is True

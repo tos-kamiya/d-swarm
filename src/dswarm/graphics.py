@@ -1338,6 +1338,136 @@ def build_boss_pod_mesh() -> FlatMeshData:
     return _pack_flat_triangles(triangles, edge_color=(1.0, 0.85, 0.42, 1.0))
 
 
+OCTAHEDRON_VERTICES: tuple[Vec3, ...] = (
+    Vec3(1.0, 0.0, 0.0),  # 0: +X
+    Vec3(-1.0, 0.0, 0.0),  # 1: -X
+    Vec3(0.0, 1.0, 0.0),  # 2: +Y
+    Vec3(0.0, -1.0, 0.0),  # 3: -Y
+    Vec3(0.0, 0.0, 1.0),  # 4: +Z
+    Vec3(0.0, 0.0, -1.0),  # 5: -Z
+)
+OCTAHEDRON_FACES: tuple[tuple[int, int, int], ...] = (
+    (0, 2, 4),
+    (2, 1, 4),
+    (1, 3, 4),
+    (3, 0, 4),
+    (2, 0, 5),
+    (1, 2, 5),
+    (3, 1, 5),
+    (0, 3, 5),
+)
+OCTAHEDRON_EDGES: tuple[tuple[int, int], ...] = (
+    (0, 2),
+    (2, 1),
+    (1, 3),
+    (3, 0),
+    (0, 4),
+    (1, 4),
+    (2, 4),
+    (3, 4),
+    (0, 5),
+    (1, 5),
+    (2, 5),
+    (3, 5),
+)
+
+
+def build_beacon_carrier_mesh() -> FlatMeshData:
+    """Build the Stage 1 Beacon-Layer Mothership hull with a glowing amber beacon launch bay."""
+    triangles: list[tuple[Vec3, Vec3, Vec3, tuple[float, float, float, float]]] = []
+
+    hull_hi = (0.44, 0.50, 0.62, 1.0)
+    hull_md = (0.30, 0.35, 0.46, 1.0)
+    hull_dk = (0.20, 0.24, 0.32, 1.0)
+    bay_glow = (1.0, 0.68, 0.20, 1.0)
+    bay_core = (1.0, 0.90, 0.48, 1.0)
+    trim_c = (0.86, 0.48, 0.22, 1.0)
+
+    # Octagonal armored mothership drum along Z (front +Z launch bay, rear -Z engine block)
+    segments = 8
+    r_front = 1.05
+    r_mid = 1.48
+    r_rear = 0.92
+    z_front = 1.55
+    z_mid_f = 0.55
+    z_mid_b = -0.75
+    z_rear = -1.65
+
+    cos_t = [math.cos((2.0 * math.pi * i) / segments + math.pi / 8.0) for i in range(segments)]
+    sin_t = [math.sin((2.0 * math.pi * i) / segments + math.pi / 8.0) for i in range(segments)]
+
+    rings = [
+        [Vec3(r_front * cos_t[i], r_front * sin_t[i], z_front) for i in range(segments)],
+        [Vec3(r_mid * cos_t[i], r_mid * sin_t[i], z_mid_f) for i in range(segments)],
+        [Vec3(r_mid * cos_t[i], r_mid * sin_t[i], z_mid_b) for i in range(segments)],
+        [Vec3(r_rear * cos_t[i], r_rear * sin_t[i], z_rear) for i in range(segments)],
+    ]
+
+    for lvl in range(len(rings) - 1):
+        r0 = rings[lvl]
+        r1 = rings[lvl + 1]
+        for i in range(segments):
+            inext = (i + 1) % segments
+            col = trim_c if (lvl == 1 and i % 2 == 0) else (hull_hi if (lvl + i) % 2 == 0 else hull_md)
+            # Outward CCW winding as z decreases from r0 to r1
+            triangles.append((r0[i], r1[i], r1[inext], col))
+            triangles.append((r0[i], r1[inext], r0[inext], col))
+
+    # Front glowing beacon dispenser chute (+Z)
+    front_hub = Vec3(0.0, 0.0, z_front - 0.35)
+    rear_hub = Vec3(0.0, 0.0, z_rear - 0.15)
+    for i in range(segments):
+        inext = (i + 1) % segments
+        f_col = bay_core if i % 2 == 0 else bay_glow
+        triangles.append((front_hub, rings[0][i], rings[0][inext], f_col))
+        triangles.append((rear_hub, rings[-1][inext], rings[-1][i], hull_dk))
+
+    # 4 heavy industrial stabilizer pylons around the mothership equator
+    for angle_deg in (0.0, 90.0, 180.0, 270.0):
+        rad = math.radians(angle_deg)
+        ca, sa = math.cos(rad), math.sin(rad)
+        tx, ty = -sa * 0.24, ca * 0.24
+        tip = Vec3(ca * 2.15, sa * 2.15, -0.15)
+        root_f = Vec3(ca * 1.25, sa * 1.25, 0.55)
+        root_b = Vec3(ca * 1.25, sa * 1.25, -0.85)
+        side_a = Vec3(ca * 1.45 + tx, sa * 1.45 + ty, -0.15)
+        side_b = Vec3(ca * 1.45 - tx, sa * 1.45 - ty, -0.15)
+        triangles.extend(
+            (
+                (root_f, side_b, tip, hull_hi),
+                (root_f, tip, side_a, trim_c),
+                (root_b, tip, side_b, hull_dk),
+                (root_b, side_a, tip, hull_md),
+            )
+        )
+
+    return _pack_flat_triangles(triangles, edge_color=(0.76, 0.90, 1.0, 1.0))
+
+
+def build_barrier_generator_mesh() -> FlatMeshData:
+    """Build a glowing aqua-cyan barrier generator node mounted at each octahedron vertex."""
+    top = Vec3(0.0, 1.15, 0.0)
+    bot = Vec3(0.0, -1.15, 0.0)
+    px = Vec3(1.05, 0.0, 0.0)
+    nx = Vec3(-1.05, 0.0, 0.0)
+    pz = Vec3(0.0, 0.0, 1.05)
+    nz = Vec3(0.0, 0.0, -1.05)
+
+    hi = (0.45, 0.98, 1.0, 1.0)
+    lo = (0.18, 0.72, 0.95, 1.0)
+    triangles = [
+        (top, pz, px, hi),
+        (top, px, nz, lo),
+        (top, nz, nx, hi),
+        (top, nx, pz, lo),
+        (bot, px, pz, lo),
+        (bot, nz, px, hi),
+        (bot, nx, nz, lo),
+        (bot, pz, nx, hi),
+    ]
+    return _pack_flat_triangles(triangles, edge_color=(0.82, 1.0, 1.0, 1.0))
+
+
 def build_spacedust_mesh(rail_samples: tuple[Vec3, ...], count_per_sample: int = 4) -> LineMeshData:
     """Build subtle 3D parallax dust points scattered around a space rail for motion perception."""
     positions: list[float] = []

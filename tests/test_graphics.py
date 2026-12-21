@@ -10,7 +10,9 @@ from pyglet.math import Vec3, Vec4
 import dswarm
 from dswarm.geometry import PlanetSurface
 from dswarm.graphics import (
+    build_barrier_generator_mesh,
     build_basis_matrix,
+    build_beacon_carrier_mesh,
     build_beacon_mesh,
     build_beam_cylinder_mesh,
     build_boss_core_mesh,
@@ -64,6 +66,8 @@ def test_low_poly_meshes_have_unit_normals_and_edges() -> None:
         build_dome_mesh(segments=10, rings=4),
         build_boss_core_mesh(),
         build_boss_pod_mesh(),
+        build_beacon_carrier_mesh(),
+        build_barrier_generator_mesh(),
     ):
         assert mesh.vertex_count > 0
         assert mesh.vertex_count % 3 == 0

@@ -311,18 +311,22 @@ def build_station_rail() -> RailPath:
 
 
 def build_space_rail() -> RailPath:
-    """Create a sweeping open deep-space course with gentle 3D curves and altitude shifts."""
+    """Create a sweeping deep-space course with quiet intervals and a straight boss arena corridor."""
     nodes = [
         RailNode(Vec3(0.0, 20.0, 45.0), u_half=13.0, v_half=8.0, section_name="DEEP SPACE"),
         RailNode(Vec3(0.0, 12.0, 0.0), u_half=13.0, v_half=8.0, section_name="DEEP SPACE"),
-        RailNode(Vec3(22.0, 4.0, -75.0), u_half=13.0, v_half=8.0, section_name="BEACON SECTOR A"),
-        RailNode(Vec3(38.0, -14.0, -155.0), u_half=13.0, v_half=8.0, section_name="BEACON SECTOR A"),
-        RailNode(Vec3(12.0, -24.0, -235.0), u_half=13.0, v_half=8.0, section_name="BEACON SECTOR B"),
-        RailNode(Vec3(-28.0, -10.0, -310.0), u_half=13.0, v_half=8.0, section_name="BEACON SECTOR B"),
-        RailNode(Vec3(-42.0, 8.0, -390.0), u_half=13.0, v_half=8.0, section_name="BEACON SECTOR C"),
-        RailNode(Vec3(-16.0, 2.0, -470.0), u_half=13.0, v_half=8.0, section_name="BEACON SECTOR C"),
-        RailNode(Vec3(10.0, -12.0, -545.0), u_half=13.0, v_half=8.0, section_name="DEEP SPACE"),
-        RailNode(Vec3(16.0, -18.0, -610.0), u_half=13.0, v_half=8.0, section_name="DEEP SPACE"),
+        RailNode(Vec3(22.0, 4.0, -85.0), u_half=13.0, v_half=8.0, section_name="BEACON SECTOR A"),
+        RailNode(Vec3(38.0, -14.0, -175.0), u_half=13.0, v_half=8.0, section_name="BEACON SECTOR A"),
+        RailNode(Vec3(12.0, -24.0, -275.0), u_half=13.0, v_half=8.0, section_name="QUIET DRIFT"),
+        RailNode(Vec3(-28.0, -10.0, -375.0), u_half=13.0, v_half=8.0, section_name="BEACON SECTOR B"),
+        RailNode(Vec3(-42.0, 8.0, -475.0), u_half=13.0, v_half=8.0, section_name="BEACON SECTOR B"),
+        RailNode(Vec3(-16.0, 4.0, -575.0), u_half=13.0, v_half=8.0, section_name="QUIET DRIFT"),
+        RailNode(Vec3(14.0, -8.0, -685.0), u_half=13.0, v_half=8.0, section_name="BEACON SECTOR C"),
+        RailNode(Vec3(24.0, -16.0, -795.0), u_half=13.0, v_half=8.0, section_name="BEACON SECTOR C"),
+        RailNode(Vec3(16.0, -18.0, -920.0), u_half=13.0, v_half=8.0, section_name="APPROACH VECTOR"),
+        RailNode(Vec3(16.0, -18.0, -1050.0), u_half=13.0, v_half=8.0, section_name="BOSS: BEACON CARRIER"),
+        RailNode(Vec3(16.0, -18.0, -1190.0), u_half=13.0, v_half=8.0, section_name="BOSS: BEACON CARRIER"),
+        RailNode(Vec3(16.0, -18.0, -1330.0), u_half=13.0, v_half=8.0, section_name="BOSS: BEACON CARRIER"),
     ]
     return RailPath(nodes, closed=False, samples_per_segment=18)
 
