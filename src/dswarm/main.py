@@ -848,8 +848,8 @@ class GameWindow(pyglet.window.Window):
             b_terrain = blade_geom.terrain_hit if blade_geom is not None else None
             b_basis = build_beam_basis(blade.origin, b_end)
             slash_boost = 1.15 if blade.is_slashing else 0.92
-            blade_outer = (1.0, 0.14, 0.42, 0.82 if blade.is_slashing else 0.68)
-            blade_core = (1.0, 0.94, 0.98, 0.98)
+            blade_outer = (1.0, 0.16, 0.14, 0.82 if blade.is_slashing else 0.70)
+            blade_core = (1.0, 0.96, 0.90, 0.96)
 
             # Far half (tower -> player plane, clipped at lunar wall/floor if blocked earlier)
             draw_beam_pass(
@@ -867,7 +867,7 @@ class GameWindow(pyglet.window.Window):
             )
 
             if b_reaches and b_hit is not None:
-                # Slash trail arc and blade circle on the plane perpendicular to travel containing the player
+                # Slash trail arc and red blade circle on the plane perpendicular to travel containing the player
                 self._configure_fog_uniforms(self._unlit_program, fog_on=False)
                 trail_len = len(blade.trail_uv)
                 if trail_len >= 2:  # noqa: PLR2004
@@ -881,7 +881,7 @@ class GameWindow(pyglet.window.Window):
                         p1 = frame.to_world(u1, v1)
                         frac = (idx + 1) / (trail_len - 1)
                         self._laser_line_vlist.set_attribute_data("position", (p0.x, p0.y, p0.z, p1.x, p1.y, p1.z))
-                        self._unlit_program["tint_color"] = (1.0, 0.24, 0.50, 0.65 * frac * frac)
+                        self._unlit_program["tint_color"] = (1.0, 0.24, 0.18, 0.62 * frac * frac)
                         self._laser_line_vlist.draw(gl.GL_LINES)
 
                 self._unlit_program["model"] = build_basis_matrix(
@@ -891,8 +891,8 @@ class GameWindow(pyglet.window.Window):
                     p_cur.forward,
                     Vec3(blade.radius, blade.radius, 1.0),
                 )
-                self._unlit_program["tint_color"] = (1.0, 0.22, 0.48, 0.98 if blade.is_slashing else 0.85)
-                gl.glLineWidth(2.8 if blade.is_slashing else 2.2)
+                self._unlit_program["tint_color"] = (1.0, 0.30, 0.20, 1.0 if blade.is_slashing else 0.90)
+                gl.glLineWidth(3.0 if blade.is_slashing else 2.5)
                 self._unit_circle_vlist.draw(gl.GL_LINES)
 
                 self._unlit_program["model"] = build_basis_matrix(
@@ -902,8 +902,8 @@ class GameWindow(pyglet.window.Window):
                     p_cur.forward,
                     Vec3(0.56, 0.56, 1.0),
                 )
-                self._unlit_program["tint_color"] = (1.0, 0.90, 0.96, 0.95)
-                gl.glLineWidth(2.0)
+                self._unlit_program["tint_color"] = (1.0, 0.92, 0.75, 0.95)
+                gl.glLineWidth(2.2)
                 self._unit_circle_vlist.draw(gl.GL_LINES)
 
                 # Near half (player plane -> terrain impact or camera side: translucent)
@@ -925,7 +925,7 @@ class GameWindow(pyglet.window.Window):
                 draw_terrain_impact(
                     b_terrain.point,
                     b_terrain.normal,
-                    color=(1.0, 0.30, 0.55, 0.50 if b_reaches else 0.95),
+                    color=(1.0, 0.32, 0.20, 0.50 if b_reaches else 0.95),
                     radius=1.55,
                 )
 
