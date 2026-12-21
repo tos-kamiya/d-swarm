@@ -538,13 +538,15 @@ def test_asteroid_stage_crabs_perch_on_meteors_leap_in_zero_g_and_ram_without_sh
     crabs = [e for e in world.enemies if e.kind == "crab"]
     assert len(crabs) >= 8
 
-    # First 5 non-small asteroids have NO crabs; after Pause #1, 4 infested asteroids arrive with crabs
+    # First 5 non-small asteroids have NO crabs; after Pause #1, 4 infested asteroids arrive (plus 2 hybrid in Act 4)
     intro_meteors = [m for m in world.meteors if m.radius <= 2.2]
     non_small_meteors = [m for m in world.meteors if m.radius > 2.2]
     crab_free_meteors = [m for m in non_small_meteors if not m.has_crabs and not m.has_chain]
+    act3_infested = [m for m in non_small_meteors if m.has_crabs and not m.has_chain]
     infested_meteors = [m for m in non_small_meteors if m.has_crabs]
     assert len(crab_free_meteors) == 5
-    assert len(infested_meteors) == 4
+    assert len(act3_infested) == 4
+    assert len(infested_meteors) == 6
 
     infested_ids = {m.meteor_id for m in infested_meteors}
     intro_ids = {m.meteor_id for m in intro_meteors}
@@ -624,12 +626,20 @@ def test_asteroid_stage_crabs_perch_on_meteors_leap_in_zero_g_and_ram_without_sh
 
 def test_asteroid_stage_second_pause_and_asteroid_shielded_chains() -> None:
     world = GameWorld(stage="asteroid")
-    infested_meteors = [m for m in world.meteors if m.has_crabs]
+    act3_infested = [m for m in world.meteors if m.has_crabs and not m.has_chain]
     shielded_meteors = [m for m in world.meteors if m.has_chain]
-    assert len(shielded_meteors) == 3
+    assert len(shielded_meteors) == 4
+    # First two shielded asteroids introduce chains alone; the latter two combine chains AND crab hoppers!
+    assert all(not m.has_crabs for m in shielded_meteors[:2])
+    assert all(m.has_crabs for m in shielded_meteors[2:])
+    for hybrid in shielded_meteors[2:]:
+        hybrid_crabs = [e for e in world.enemies if e.kind == "crab" and e.host_meteor_id == hybrid.meteor_id]
+        hybrid_chain = [e for e in world.enemies if e.kind == "chain" and e.host_meteor_id == hybrid.meteor_id]
+        assert len(hybrid_crabs) >= 2
+        assert len(hybrid_chain) >= 8
 
     # Distinct second quiet pause ("2度目の間") between Act 3 infested rocks and Act 4 shielded chains
-    last_infested_cross = max(m.cross_s for m in infested_meteors)
+    last_infested_cross = max(m.cross_s for m in act3_infested)
     first_shielded_trig = min(m.trigger_s for m in shielded_meteors)
     assert first_shielded_trig - last_infested_cross >= 120.0
     regular_triggers = [e.trigger_s for e in world.enemies if e.kind not in ("spiral", "crab", "chain")]
@@ -646,6 +656,11 @@ def test_asteroid_stage_second_pause_and_asteroid_shielded_chains() -> None:
             enemy.alive = False
 
     world.player.s = host.trigger_s
+    world.update(0.05, InputState())
+    # Shielded asteroid MUST enter smoothly from off-screen (never pop into view in front of the player!)
+    assert host.active is True
+    assert world.is_point_on_screen(host.position, max_ndc_x=1.0, max_ndc_y=1.0) is False
+
     saw_occluded = False
     saw_lock_blocked = False
     saw_exposed = False
@@ -654,9 +669,15 @@ def test_asteroid_stage_second_pause_and_asteroid_shielded_chains() -> None:
         active_chain = [e for e in chain if e.active and e.alive]
         if not active_chain:
             continue
-        # Every trailing drone stays strictly behind (deeper ahead than) its host asteroid along the same path
+        # Every trailing drone stays strictly behind its host asteroid and tightly packed at 45 degrees behind drone 0
         for drone in active_chain:
             assert (drone.s - world.player.s) > (host.s - world.player.s) + 1.0
+        if len(active_chain) >= 2:
+            d0, d1 = active_chain[0], active_chain[1]
+            assert (d1.position - d0.position).length() < 4.5
+            d_ahead = d1.s - d0.s
+            d_lat = math.hypot(d1.u - d0.u, d1.v - d0.v)
+            assert math.isclose(d_lat, d_ahead, rel_tol=0.05)
         occluded = [e for e in active_chain if world._is_enemy_occluded_by_meteor(e)]  # noqa: SLF001
         if occluded:
             saw_occluded = True
@@ -677,8 +698,7 @@ def test_asteroid_stage_second_pause_and_asteroid_shielded_chains() -> None:
     assert saw_lock_blocked is True
     assert saw_exposed is True
 
-    # Flanking aside with real controller inputs to peek around the shield asteroid and holding Fire
-    # shreds every single trailing chain drone consecutively without taking damage!
+    # Holding Fire straight ahead as the shield asteroid clears center shreds the entire trailing chain consecutively!
     kill_world = GameWorld(stage="asteroid")
     kill_host = next(m for m in kill_world.meteors if m.has_chain)
     kill_chain = [e for e in kill_world.enemies if e.kind == "chain" and e.host_meteor_id == kill_host.meteor_id]
@@ -687,8 +707,8 @@ def test_asteroid_stage_second_pause_and_asteroid_shielded_chains() -> None:
             enemy.alive = False
 
     kill_world.player.s = kill_host.trigger_s
-    for _ in range(260):  # 10.4s at 0.04s steps
-        kill_world.update(0.04, InputState(move_x=1.0, aim_x=0.45, aim_y=0.10, fire=True))
+    for _ in range(230):  # 9.2s at 0.04s steps
+        kill_world.update(0.04, InputState(fire=True))
 
     assert kill_world.player.kills == len(kill_chain)
     assert all(not e.alive for e in kill_chain)
