@@ -95,6 +95,9 @@ SPACE_BOSS_CORE_RADIUS = 4.2
 SPACE_BOSS_HP = 24
 SPACE_BOSS_GEN_HP = 4
 SPACE_BOSS_BEACON_SPEED = 42.0
+SPACE_BOSS_HORN_BURST_COUNT = 3
+SPACE_BOSS_HORN_BURST_STEP = 0.095
+SPACE_BOSS_HORN_INTERVAL = 2.15
 OCTAHEDRON_LOCAL_DIRS: tuple[Vec3, ...] = (
     Vec3(1.0, 0.0, 0.0),
     Vec3(-1.0, 0.0, 0.0),
@@ -373,6 +376,10 @@ class DomeBoss:
     beacon_volley_count: int = 0
     approach_ahead: float = SPACE_BOSS_AHEAD
     approach_age: float = 0.0
+    horn_pair_idx: int = 0
+    horn_burst_left: int = 0
+    horn_burst_timer: float = 0.0
+    horn_burst_dirs: list[tuple[int, Vec3]] = field(default_factory=list)
 
     @property
     def has_active_barrier(self) -> bool:
@@ -1282,6 +1289,31 @@ def sample_chain_path(pattern: str, t_norm: float) -> tuple[float, float, float]
     u = -44.0 * math.cos(math.pi * t) + 12.0 * math.sin(2.0 * math.pi * t)
     v = -2.0 + 22.0 * math.sin(2.5 * math.pi * t + 0.45)
     return (ahead, u, v)
+
+
+def compute_beacon_carrier_horn_positions(
+    boss_pos: Vec3,
+    boss_radius: float,
+    boss_spin: float,
+    frame_right: Vec3,
+    frame_up: Vec3,
+    frame_forward: Vec3,
+) -> tuple[Vec3, Vec3, Vec3, Vec3]:
+    """Return world-space tip positions of the Beacon Carrier's 4 stabilizer horns (Right, Top, Left, Bottom)."""
+    b_scale = boss_radius * 0.65
+    roll = math.sin(boss_spin * 0.5) * 0.22
+    horn_r = 2.15 * b_scale
+    horn_fwd = 0.15 * b_scale
+    tips: list[Vec3] = []
+    for horn_idx in range(4):
+        ang = roll + horn_idx * (math.pi * 0.5)
+        tips.append(
+            boss_pos
+            + frame_right * (math.cos(ang) * horn_r)
+            + frame_up * (math.sin(ang) * horn_r)
+            + frame_forward * horn_fwd
+        )
+    return (tips[0], tips[1], tips[2], tips[3])
 
 
 def compute_barrier_basis(
@@ -3271,27 +3303,63 @@ class GameWorld:
                 continue
             ld = pod.local_dir if pod.local_dir is not None else Vec3(1.0, 0.0, 0.0)
             pod.position = boss.position + (bx * ld.x + by * ld.y + bz * ld.z) * boss.barrier_radius
-            if boss.is_approaching:
-                continue
-            pod.fire_timer -= dt
-            if pod.fire_timer <= 0.0:
-                to_p = (self.player.world_pos + self.player.forward * 5.0) - pod.position
-                dist = to_p.length()
-                if dist > 1e-4:  # noqa: PLR2004
-                    shot_dir = to_p * (1.0 / dist)
-                    self.projectiles.append(
-                        Projectile(
-                            position=pod.position + shot_dir * (pod.radius + 0.5),
-                            velocity=shot_dir * ENEMY_SHOT_SPEED,
-                            friendly=False,
-                            ttl=3.8,
-                            radius=0.45,
+
+        # Phase 1: Fire coordinated 3-shot lined-up bursts from the mothership's 4 horns (alternating pairs)
+        if boss.has_active_barrier and not boss.is_approaching:
+            horns = compute_beacon_carrier_horn_positions(
+                boss.position,
+                boss.radius,
+                boss.spin,
+                frame.right,
+                frame.up,
+                frame.forward,
+            )
+            if boss.horn_burst_left > 0:
+                boss.horn_burst_timer -= dt
+                if boss.horn_burst_timer <= 0.0:
+                    for horn_idx, shot_dir in boss.horn_burst_dirs:
+                        self.projectiles.append(
+                            Projectile(
+                                position=horns[horn_idx] + shot_dir * 0.6,
+                                velocity=shot_dir * ENEMY_SHOT_SPEED,
+                                friendly=False,
+                                ttl=3.8,
+                                radius=0.45,
+                            )
                         )
-                    )
-                pod.fire_timer = 2.85
+                    boss.horn_burst_left -= 1
+                    if boss.horn_burst_left > 0:
+                        boss.horn_burst_timer = SPACE_BOSS_HORN_BURST_STEP
+            else:
+                boss.fire_timer -= dt
+                if boss.fire_timer <= 0.0:
+                    pair = (0, 2) if boss.horn_pair_idx % 2 == 0 else (1, 3)
+                    boss.horn_pair_idx += 1
+                    lead_target = self.player.world_pos + self.player.forward * 5.0
+                    boss.horn_burst_dirs = []
+                    for horn_idx in pair:
+                        to_p = lead_target - horns[horn_idx]
+                        dist = to_p.length()
+                        if dist > 1e-4:  # noqa: PLR2004
+                            shot_dir = to_p * (1.0 / dist)
+                            boss.horn_burst_dirs.append((horn_idx, shot_dir))
+                            self.projectiles.append(
+                                Projectile(
+                                    position=horns[horn_idx] + shot_dir * 0.6,
+                                    velocity=shot_dir * ENEMY_SHOT_SPEED,
+                                    friendly=False,
+                                    ttl=3.8,
+                                    radius=0.45,
+                                )
+                            )
+                    boss.horn_burst_left = SPACE_BOSS_HORN_BURST_COUNT - 1
+                    boss.horn_burst_timer = SPACE_BOSS_HORN_BURST_STEP
+                    boss.fire_timer = SPACE_BOSS_HORN_INTERVAL
 
         # Phase 2: Once all 6 barrier generators are gone, launch stored beacons as kinetic mass weapons!
         if not boss.has_active_barrier:
+            boss.horn_burst_left = 0
+            boss.horn_burst_dirs.clear()
             if not boss.barrier_broken:
                 boss.barrier_broken = True
                 boss.beacon_launch_timer = 0.85

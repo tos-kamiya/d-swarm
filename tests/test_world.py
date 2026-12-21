@@ -33,6 +33,7 @@ from dswarm.world import (
     GameWorld,
     Missile,
     Projectile,
+    compute_beacon_carrier_horn_positions,
     compute_lockon_frame,
     compute_moon_beam_geometry,
     compute_outward_ship_frame,
@@ -997,6 +998,27 @@ def test_space_stage_beacon_carrier_boss_octahedral_barrier_and_kinetic_beacons(
     # Each generator sits at distance barrier_radius from boss.position (octahedron vertices)
     for pod in boss.pods:
         assert math.isclose((pod.position - boss.position).length(), boss.barrier_radius, abs_tol=0.15)
+
+    # Phase 1 attacks fire coordinated 3-shot lined-up bursts from the mothership's 4 horns (2 horns x 3 = 6 shots)
+    world.projectiles.clear()
+    boss.horn_burst_left = 0
+    boss.fire_timer = 0.02
+    frame = world.rail.sample(world.player.s)
+    horns = compute_beacon_carrier_horn_positions(
+        boss.position, boss.radius, boss.spin, frame.right, frame.up, frame.forward
+    )
+    assert len(horns) == 4
+    for _ in range(10):  # 0.5s covers all 3 shots of the burst (0.0s, 0.095s, 0.19s)
+        world.update(0.05, InputState())
+    enemy_shots = [p for p in world.projectiles if not p.friendly]
+    assert len(enemy_shots) == 6
+    # Verify shots form two neat parallel/collinear 3-shot lines (only 2 distinct velocity directions)
+    unique_dirs: list[Vec3] = []
+    for shot in enemy_shots:
+        d = shot.velocity.normalize()
+        if not any(d.dot(u) > 0.999 for u in unique_dirs):
+            unique_dirs.append(d)
+    assert len(unique_dirs) == 2
 
     # Phase 1: Core is shielded by the octahedral barrier and cannot take damage while any generator lives
     initial_hp = boss.hp
