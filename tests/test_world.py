@@ -768,6 +768,25 @@ def test_stronghold_multi_layer_dome_boss_rush_and_descent() -> None:
     assert len(world.active_boss.pods) == 5
     assert math.isclose(world.stronghold_radius, world.stronghold_layers[2].orbit_radius, abs_tol=1.0)
 
+    # Layer 3 Final Boss laser projects onto the plane perpendicular to travel containing the player
+    # and extends toward the near (camera) side for translucent rendering
+    world.active_boss.laser_timer = 0.01
+    world.update(0.05, InputState())
+    assert len(world.tower_strikes) == 1
+    boss_strike = world.tower_strikes[0]
+    boss_geom = compute_moon_beam_geometry(
+        boss_strike.origin,
+        boss_strike.target_pos,
+        world.player.world_pos,
+        world.player.forward,
+        clip_terrain=False,
+    )
+    assert boss_geom is not None
+    assert boss_geom.reaches_player_plane is True
+    assert boss_geom.plane_hit is not None
+    assert math.isclose((boss_geom.plane_hit - world.player.world_pos).dot(world.player.forward), 0.0, abs_tol=1e-4)
+    assert (boss_geom.beam_end - world.player.world_pos).dot(world.player.forward) < -50.0
+
     world._apply_damage_to_boss(world.active_boss, damage=world.active_boss.hp, from_wingman=False)  # noqa: SLF001
     assert world.stronghold_cleared is True
     assert world.stronghold_phase == "cleared"

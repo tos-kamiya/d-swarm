@@ -24,7 +24,6 @@ from dswarm.graphics import (
     build_crater_wall_mesh,
     build_dome_mesh,
     build_enemy_mesh,
-    build_impact_marker_mesh,
     build_lockon_rect_mesh,
     build_moon_floor_mesh,
     build_moon_tower_mesh,
@@ -300,13 +299,6 @@ class GameWindow(pyglet.window.Window):
             gl.GL_LINES,
             position=("f", lockon_rect.positions),
             color=("f", lockon_rect.colors),
-        )
-        impact_marker = build_impact_marker_mesh()
-        self._impact_marker_vlist = self._unlit_program.vertex_list(
-            impact_marker.vertex_count,
-            gl.GL_LINES,
-            position=("f", impact_marker.positions),
-            color=("f", impact_marker.colors),
         )
         self._laser_line_vlist = self._unlit_program.vertex_list(
             2,
@@ -742,13 +734,15 @@ class GameWindow(pyglet.window.Window):
         program["clip_mode"] = clip_mode
         program["near_alpha"] = near_alpha
 
-    def _draw_moon_tower_strikes(self) -> None:
-        """Render moon tower lasers: continuous sweeping blade beam + intermittent telegraphed beam.
+    def _draw_tower_strikes(self) -> None:
+        """Render moon & stronghold boss lasers projected onto the player's perpendicular plane.
 
-        Both beams project a circle onto the plane perpendicular to travel containing the player
-        and extend past that plane toward the camera, rendering translucent on the near side.
+        Beams draw a warning/pierce circle on the plane perpendicular to travel containing the
+        player, render crisp on the far side (toward the emitter), and turn translucent on the
+        near side (toward the camera). On the moon stage beams also clip against walls and ground.
         """
         p_cur = self.world.player
+        clip_moon_terrain = self.world.stage == "moon"
         near_beam_alpha = 0.26
         outer_beam_radius = 0.62
         core_beam_radius = 0.22
@@ -935,7 +929,7 @@ class GameWindow(pyglet.window.Window):
                     radius=1.55,
                 )
 
-        # Beam 2: Intermittent telegraphed laser strike
+        # Beam 2: Intermittent telegraphed laser strike (moon tower & stronghold final boss)
         for strike in self.world.tower_strikes:
             if strike.age < 0.0:
                 continue
@@ -944,7 +938,8 @@ class GameWindow(pyglet.window.Window):
                 strike.target_pos,
                 p_cur.world_pos,
                 p_cur.forward,
-                self.world.crater_ridges,
+                self.world.crater_ridges if clip_moon_terrain else None,
+                clip_terrain=clip_moon_terrain,
             )
             plane_hit = beam_geom.plane_hit if beam_geom is not None else strike.target_pos
             beam_end = beam_geom.beam_end if beam_geom is not None else strike.target_pos
@@ -1485,7 +1480,7 @@ class GameWindow(pyglet.window.Window):
                 self._unlit_program["tint_color"] = (burst.color[0], burst.color[1], burst.color[2], alpha)
                 self._ring_guide_vlist.draw(gl.GL_LINES)
 
-            # Moon & Stronghold Final Boss: telegraphed laser impact prediction markers & beam
+            # Moon & Stronghold Final Boss: plane-projected laser circles and translucent near beams
             if self.world.tower_strikes or self.world.moon_blade_laser is not None:
                 self._configure_fog_uniforms(self._unlit_program, fog_on=False)
                 p_cur = self.world.player
@@ -1499,75 +1494,7 @@ class GameWindow(pyglet.window.Window):
                     gl.glLineWidth(2.0)
                     self._unit_circle_vlist.draw(gl.GL_LINES)
 
-                    self._draw_moon_tower_strikes()
-                else:
-                    for strike in self.world.tower_strikes:
-                        if strike.age < 0.0:
-                            continue
-                        pulse = 0.72 + 0.28 * math.sin(self.world.elapsed * 20.0)
-                        # Outer predicted impact reticle at the crossing spot
-                        self._unlit_program["model"] = build_basis_matrix(
-                            strike.target_pos,
-                            p_cur.right,
-                            p_cur.up,
-                            p_cur.forward,
-                            Vec3(strike.radius, strike.radius, 1.0),
-                        )
-                        self._unlit_program["tint_color"] = (1.0, 0.30, 0.20, 0.95 * pulse)
-                        gl.glLineWidth(2.6)
-                        self._impact_marker_vlist.draw(gl.GL_LINES)
-
-                        if not strike.is_firing:
-                            # Shrinking countdown ring closing toward impact
-                            inner_r = max(0.25, strike.radius * (1.0 - strike.charge_progress * 0.86))
-                            self._unlit_program["model"] = build_basis_matrix(
-                                strike.target_pos, p_cur.right, p_cur.up, p_cur.forward, Vec3(inner_r, inner_r, 1.0)
-                            )
-                            self._unlit_program["tint_color"] = (1.0, 0.78, 0.28, 0.92)
-                            gl.glLineWidth(2.0)
-                            self._ring_guide_vlist.draw(gl.GL_LINES)
-
-                            # Thin crimson targeting sightline from tower peak to impact prediction marker
-                            self._laser_line_vlist.set_attribute_data(
-                                "position",
-                                (
-                                    strike.origin.x,
-                                    strike.origin.y,
-                                    strike.origin.z,
-                                    strike.target_pos.x,
-                                    strike.target_pos.y,
-                                    strike.target_pos.z,
-                                ),
-                            )
-                            self._unlit_program["model"] = Mat4()
-                            self._unlit_program["tint_color"] = (
-                                1.0,
-                                0.24,
-                                0.20,
-                                0.28 + 0.42 * strike.charge_progress,
-                            )
-                            gl.glLineWidth(1.5)
-                            self._laser_line_vlist.draw(gl.GL_LINES)
-                        else:
-                            # Blazing crimson + white-core tower laser beam firing onto the impact marker
-                            self._laser_line_vlist.set_attribute_data(
-                                "position",
-                                (
-                                    strike.origin.x,
-                                    strike.origin.y,
-                                    strike.origin.z,
-                                    strike.target_pos.x,
-                                    strike.target_pos.y,
-                                    strike.target_pos.z,
-                                ),
-                            )
-                            self._unlit_program["model"] = Mat4()
-                            gl.glLineWidth(7.5)
-                            self._unlit_program["tint_color"] = (1.0, 0.16, 0.16, 0.85)
-                            self._laser_line_vlist.draw(gl.GL_LINES)
-                            gl.glLineWidth(2.6)
-                            self._unlit_program["tint_color"] = (1.0, 0.95, 0.90, 1.0)
-                            self._laser_line_vlist.draw(gl.GL_LINES)
+                self._draw_tower_strikes()
                 gl.glLineWidth(1.2)
 
             if self.shadow_enabled and self.world.stage in ("planet", "station", "moon", "stronghold"):

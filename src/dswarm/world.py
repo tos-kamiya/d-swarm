@@ -108,7 +108,6 @@ STRONGHOLD_ORBIT_RADIUS = 76.0
 STRONGHOLD_OCULUS_RADIUS = 14.0  # Inter-layer floor pit & ceiling oculus opening radius (half of 28m)
 STRONGHOLD_SHAFT_RADIUS = 5.0  # Spiral inward cleanly through the R=14 central opening during descent
 STRONGHOLD_BOSS_ARC = 34.0
-STRONGHOLD_LASER_LEAD_ARC = 27.5
 STRONGHOLD_ORBIT_HEIGHT = 15.0
 STRONGHOLD_DESCENT_PITCH = -0.58  # Smooth helical dive through the central shaft between dome layers
 STRONGHOLD_FLOOR_CLEARANCE = 2.2
@@ -2893,17 +2892,29 @@ class GameWorld:
                 strike.age += dt
                 if self.active_boss is not None and self.active_boss.alive:
                     strike.origin = self.active_boss.position
+                strike.target_pos = frame.to_world(strike.u, strike.v)
                 if strike.is_done:
                     continue
                 if strike.is_firing:
+                    beam_geom = compute_moon_beam_geometry(
+                        strike.origin,
+                        strike.target_pos,
+                        self.player.world_pos,
+                        self.player.forward,
+                        clip_terrain=False,
+                    )
+                    plane_hit = (
+                        beam_geom.plane_hit
+                        if beam_geom is not None and beam_geom.plane_hit is not None
+                        else strike.target_pos
+                    )
+                    beam_end = beam_geom.beam_end if beam_geom is not None else strike.target_pos
                     if not strike.burst_spawned:
                         strike.burst_spawned = True
-                        self.bursts.append(
-                            BurstEffect(position=strike.target_pos, duration=0.45, color=(1.0, 0.28, 0.20, 1.0))
-                        )
+                        self.bursts.append(BurstEffect(position=plane_hit, duration=0.45, color=(1.0, 0.28, 0.20, 1.0)))
                     if not strike.hit_player:
-                        dist_z = (self.player.world_pos - strike.target_pos).length()
-                        beam_d = _point_to_segment_distance(self.player.world_pos, strike.origin, strike.target_pos)
+                        dist_z = (self.player.world_pos - plane_hit).length()
+                        beam_d = _point_to_segment_distance(self.player.world_pos, strike.origin, beam_end)
                         if dist_z <= strike.radius + PLAYER_RADIUS or beam_d <= strike.radius * 0.55:
                             strike.hit_player = True
                             self._damage_player(1)
@@ -2973,13 +2984,11 @@ class GameWorld:
                     )
             boss.fire_timer = 1.95 - boss.layer_index * 0.22
 
-        # Final Boss (Layer 3): periodic telegraphed core laser strike onto player's forward lane
+        # Final Boss (Layer 3): periodic telegraphed core laser strike projected onto player's plane
         if boss.layer_index == 2:  # noqa: PLR2004
             boss.laser_timer -= dt
             if boss.laser_timer <= 0.0 and not self.tower_strikes:
-                lead_angle = self.stronghold_angle - STRONGHOLD_LASER_LEAD_ARC / layer.orbit_radius
-                lead_frame = sample_stronghold_frame(lead_angle, layer.orbit_y, 0.0, radius=layer.orbit_radius)
-                t_pos = lead_frame.to_world(self.player.u, self.player.v)
+                t_pos = frame.to_world(self.player.u, self.player.v)
                 self.tower_strikes.append(
                     TowerLaserStrike(
                         strike_id=self._next_strike_id,
