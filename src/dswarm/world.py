@@ -82,6 +82,7 @@ CHARGER_BRAKE_BAND = 24.0  # Deceleration distance band before holding at close 
 CHARGER_HOLD_DIST = 23.0  # Close-range hover distance ahead of the formation ring plane
 CHARGER_HOLD_DURATION = 3.5  # Time hovering at close range on screen before final lunge
 CHARGER_LUNGE_SPEED = 32.0
+CHAIN_SPACING_T = 0.24  # Time interval (> PLAYER_FIRE_INTERVAL) between consecutive chain drones
 
 # Stage 1 Boss (Beacon-Layer Mothership with 6-vertex octahedral barrier)
 SPACE_BOSS_TRIGGER_FRAC = 0.81
@@ -487,7 +488,7 @@ class Enemy:
     """Low-poly enemy unit with archetype-specific entry, movement, and attack behaviors."""
 
     enemy_id: int
-    kind: str  # "flank", "swoop", "ambush", "choke", "spiral", "charger"
+    kind: str  # "flank", "swoop", "ambush", "choke", "spiral", "charger", "chain"
     trigger_s: float
     base_s: float
     s: float
@@ -518,6 +519,10 @@ class Enemy:
     hold_duration: float = CHARGER_HOLD_DURATION
     charger_state: ChargerState = "rush"
     spin_angle: float = 0.0
+    chain_pattern: str = ""
+    chain_delay: float = 0.0
+    chain_duration: float = 0.0
+    chain_started: bool = False
 
 
 ENEMY_FORMATIONS: dict[str, tuple[tuple[float, float, float], ...]] = {
@@ -1251,6 +1256,34 @@ def _build_moon_enemies(rail: RailPath) -> list[Enemy]:
     return enemies
 
 
+def sample_chain_path(pattern: str, t_norm: float) -> tuple[float, float, float]:
+    """Sample (ahead_dist, u, v) along a wide full-screen Gaplus-style chain curve for t_norm in [0, 1]."""
+    t = max(0.0, min(1.0, t_norm))
+    entry_end = 0.14
+    exit_start = 0.86
+
+    if t < entry_end:
+        e = 1.0 - (1.0 - t / entry_end) ** 2
+        ahead = 112.0 + (42.0 - 112.0) * e
+    elif t > exit_start:
+        e = ((t - exit_start) / (1.0 - exit_start)) ** 2
+        ahead = 42.0 + (104.0 - 42.0) * e
+    else:
+        ahead = 42.0
+
+    if pattern == "figure8":
+        # Grand full-screen horizontal figure-8 sweeping wide across top/bottom/left/right
+        theta = -0.25 + t * (2.0 * math.pi + 0.50)
+        u = 42.0 * math.sin(theta)
+        v = -3.0 + 20.0 * math.sin(2.0 * theta)
+        return (ahead, u, v)
+
+    # Default "s_sweep": dramatic wide S-ribbon whipping across upper/lower/left/right screen edges
+    u = -44.0 * math.cos(math.pi * t) + 12.0 * math.sin(2.0 * math.pi * t)
+    v = -2.0 + 22.0 * math.sin(2.5 * math.pi * t + 0.45)
+    return (ahead, u, v)
+
+
 def compute_barrier_basis(
     frame_right: Vec3,
     frame_up: Vec3,
@@ -1441,7 +1474,7 @@ def _build_space_enemies(rail: RailPath) -> list[Enemy]:
     # (trig_frac, members: tuple of (ahead, spawn_u, spawn_v, hold_u, hold_v, hold_dist))
     charger_waves: tuple[tuple[float, tuple[tuple[float, float, float, float, float, float], ...]], ...] = (
         (
-            0.44,
+            0.45,
             (
                 (104.0, -4.5, ring_axis_v + 3.0, -11.5, ring_axis_v + 10.5, CHARGER_HOLD_DIST - 1.5),
                 (122.0, 4.5, ring_axis_v + 3.0, 11.5, ring_axis_v + 10.5, CHARGER_HOLD_DIST + 3.0),
@@ -1485,6 +1518,48 @@ def _build_space_enemies(rail: RailPath) -> list[Enemy]:
                     formation_id=0,
                     hold_dist=h_dist,
                     hold_duration=CHARGER_HOLD_DURATION,
+                )
+            )
+
+    # Gaplus-style chain streams: many 1-HP drones following the exact same 3D path nose-to-tail
+    # so pinning the auto-laser on one spot shreds the entire chain consecutively
+    # (trig_frac, pattern, count, duration)
+    chain_waves: tuple[tuple[float, str, int, float], ...] = (
+        (0.18, "s_sweep", 8, 6.2),
+        (0.41, "figure8", 12, 7.6),
+    )
+    for chain_idx, (trig_frac, pattern, count, duration) in enumerate(chain_waves, start=1):
+        trigger_s = trig_frac * total
+        init_ahead, init_u, init_v = sample_chain_path(pattern, 0.0)
+        base_s = min(total - 14.0, trigger_s + init_ahead)
+        frame = rail.sample(trigger_s)
+        init_pos = frame.position + frame.forward * init_ahead + frame.right * init_u + frame.up * init_v
+        for m_idx in range(count):
+            enemies.append(
+                Enemy(
+                    enemy_id=len(enemies) + 1,
+                    kind="chain",
+                    trigger_s=trigger_s,
+                    base_s=base_s,
+                    s=base_s,
+                    u=init_u,
+                    v=init_v,
+                    spawn_u=init_u,
+                    spawn_v=init_v,
+                    target_u=init_u,
+                    target_v=init_v,
+                    close_speed=0.0,
+                    position=init_pos,
+                    facing=frame.forward * -1.0,
+                    radius=1.35,
+                    hp=1,
+                    max_hp=1,
+                    fire_timer=2.8 + (m_idx % 3) * 0.85 if m_idx % 3 == 0 else 999.0,
+                    phase=chain_idx * 1.7 + m_idx * 0.3,
+                    formation_id=0,
+                    chain_pattern=pattern,
+                    chain_delay=m_idx * CHAIN_SPACING_T,
+                    chain_duration=duration,
                 )
             )
 
@@ -2541,7 +2616,7 @@ class GameWorld:
         if kind == "enemy":
             for enemy in self.enemies:
                 if enemy.enemy_id == target_id and enemy.alive and enemy.active:
-                    if enemy.kind == "charger" and enemy.charger_state == "hold":
+                    if enemy.kind == "chain" or (enemy.kind == "charger" and enemy.charger_state == "hold"):
                         fwd_boost = self.player.speed
                     else:
                         fwd_boost = max(0.0, -enemy.close_speed)
@@ -3429,6 +3504,9 @@ class GameWorld:
             elif enemy.kind == "charger":
                 bonus = 180
                 burst_col = (1.0, 0.36, 0.16, 1.0)
+            elif enemy.kind == "chain":
+                bonus = 120
+                burst_col = (0.38, 1.0, 0.72, 1.0)
             else:
                 bonus = 150 if enemy.kind in ("ambush", "choke") else 100
                 burst_col = (1.0, 0.45, 0.25, 1.0)
@@ -3485,7 +3563,7 @@ class GameWorld:
         targets: list[Vec3] = [
             e.position
             for e in self.enemies
-            if e.alive and e.active and e.kind != "spiral" and e.s > self.player.s + 10.0
+            if e.alive and e.active and e.kind not in ("spiral", "chain") and e.s > self.player.s + 10.0
         ]
         if self.active_boss is not None and self.active_boss.alive and not self.active_boss.is_approaching:
             if not self.active_boss.has_active_barrier:
@@ -3616,6 +3694,7 @@ class GameWorld:
             enemy.hold_timer = 0.0
             enemy.charger_state = "rush"
             enemy.spin_angle = 0.0
+            enemy.chain_started = False
             frame = self.rail.sample(enemy.s)
             enemy.position = frame.to_world(enemy.u, enemy.v)
             enemy.facing = frame.forward * -1.0
@@ -3659,6 +3738,10 @@ class GameWorld:
 
         for enemy in self.enemies:
             if not enemy.alive:
+                continue
+
+            if enemy.kind == "chain":
+                self._update_chain_enemy(enemy, dt)
                 continue
 
             if not enemy.active:
@@ -3813,6 +3896,58 @@ class GameWorld:
             enemy.facing = to_player.normalize()
         else:
             enemy.facing = frame.forward * -1.0
+
+    def _update_chain_enemy(self, enemy: Enemy, dt: float) -> None:
+        """Advance a Gaplus-style chain drone along a shared parametric curve in the player's moving frame."""
+        if not enemy.chain_started:
+            if self.player.s > enemy.trigger_s + 40.0:
+                enemy.alive = False
+                return
+            if self.player.s >= enemy.trigger_s:
+                enemy.chain_started = True
+                enemy.age = 0.0
+            else:
+                return
+
+        enemy.age += dt
+        tau = enemy.age - enemy.chain_delay
+        if tau < 0.0:
+            return
+
+        duration = max(0.5, enemy.chain_duration)
+        if tau >= duration:
+            enemy.alive = False
+            enemy.active = False
+            return
+
+        enemy.active = True
+        t_norm = tau / duration
+        ahead, u, v = sample_chain_path(enemy.chain_pattern, t_norm)
+        t_next = min(1.0, t_norm + 0.015)
+        ahead_n, u_n, v_n = sample_chain_path(enemy.chain_pattern, t_next)
+
+        frame = self.rail.sample(self.player.s)
+        pos = frame.position + frame.forward * ahead + frame.right * u + frame.up * v
+        pos_n = frame.position + frame.forward * ahead_n + frame.right * u_n + frame.up * v_n
+
+        enemy.s = min(self.rail.total_length - 4.0, self.player.s + ahead)
+        enemy.u = u
+        enemy.v = v
+        enemy.position = pos
+
+        tangent = pos_n - pos
+        if tangent.length() > 1e-3:  # noqa: PLR2004
+            enemy.facing = tangent.normalize()
+        else:
+            enemy.facing = frame.forward * -1.0
+        # Subtle aerodynamic bank into horizontal curves
+        enemy.spin_angle = max(-0.65, min(0.65, -(u_n - u) * 0.25))
+
+        if 0.20 < t_norm < 0.80:  # noqa: PLR2004
+            enemy.fire_timer -= dt
+            if enemy.fire_timer <= 0.0:
+                self._spawn_enemy_shot(enemy)
+                enemy.fire_timer = 3.6
 
     def _spawn_enemy_shot(self, enemy: Enemy) -> None:
         if self.stage == "asteroid":

@@ -668,6 +668,42 @@ def build_charger_mesh() -> FlatMeshData:
     return _pack_flat_triangles(triangles, edge_color=(1.0, 0.72, 0.26, 1.0))
 
 
+def build_chain_drone_mesh() -> FlatMeshData:
+    """Build a nimble emerald-turquoise swallowtail dart facing +Z for Gaplus-style chain streams."""
+    nose = Vec3(0.0, 0.0, 1.45)
+    top = Vec3(0.0, 0.32, 0.05)
+    bot = Vec3(0.0, -0.24, 0.05)
+    tail_c = Vec3(0.0, 0.04, -0.75)
+    wing_l = Vec3(-1.28, 0.02, -0.95)
+    wing_r = Vec3(1.28, 0.02, -0.95)
+    mid_l = Vec3(-0.42, 0.08, 0.10)
+    mid_r = Vec3(0.42, 0.08, 0.10)
+
+    body_hi = (0.28, 0.94, 0.74, 1.0)
+    body_md = (0.16, 0.68, 0.78, 1.0)
+    wing_accent = (0.98, 0.88, 0.32, 1.0)
+    belly = (0.14, 0.42, 0.56, 1.0)
+
+    triangles: list[tuple[Vec3, Vec3, Vec3, tuple[float, float, float, float]]] = [
+        # Upper dart fuselage
+        (nose, mid_r, top, body_hi),
+        (nose, top, mid_l, body_hi),
+        (top, mid_r, tail_c, body_md),
+        (top, tail_c, mid_l, body_md),
+        # Swept swallowtail wings (upper)
+        (mid_r, wing_r, tail_c, wing_accent),
+        (mid_l, tail_c, wing_l, wing_accent),
+        # Lower hull & wings
+        (nose, bot, mid_r, belly),
+        (nose, mid_l, bot, belly),
+        (bot, tail_c, mid_r, belly),
+        (bot, mid_l, tail_c, belly),
+        (mid_r, tail_c, wing_r, body_md),
+        (mid_l, wing_l, tail_c, body_md),
+    ]
+    return _pack_flat_triangles(triangles, edge_color=(0.72, 1.0, 0.88, 1.0))
+
+
 def build_shot_mesh() -> FlatMeshData:
     """Build a small low-poly diamond bolt for player and enemy projectiles."""
     tip = Vec3(0.0, 0.0, -1.0)

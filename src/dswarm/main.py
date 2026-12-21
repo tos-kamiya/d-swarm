@@ -26,6 +26,7 @@ from dswarm.graphics import (
     build_boss_core_mesh,
     build_boss_pod_mesh,
     build_box_mesh,
+    build_chain_drone_mesh,
     build_charger_mesh,
     build_crater_wall_mesh,
     build_dome_mesh,
@@ -204,6 +205,8 @@ def enemy_tint_color(enemy: Enemy, elapsed: float = 0.0) -> tuple[float, float, 
             pulse = 0.5 + 0.5 * math.sin(elapsed * 16.0 + enemy.phase)
             return (1.0, 0.82 + 0.18 * pulse, 0.72 + 0.28 * pulse, 1.0)
         return (1.0, 1.0, 1.0, 1.0)
+    if enemy.kind == "chain":
+        return (1.0, 1.0, 1.0, 1.0)
     if enemy.kind == "ambush":
         return (1.0, 0.72, 0.25, 1.0)
     if enemy.kind == "choke":
@@ -302,6 +305,7 @@ class GameWindow(pyglet.window.Window):
         self._enemy_gpu = _GpuMesh(build_enemy_mesh(), self._lit_program, self._unlit_program)
         self._spiral_gpu = _GpuMesh(build_spiral_carrier_mesh(), self._lit_program, self._unlit_program)
         self._charger_gpu = _GpuMesh(build_charger_mesh(), self._lit_program, self._unlit_program)
+        self._chain_gpu = _GpuMesh(build_chain_drone_mesh(), self._lit_program, self._unlit_program)
         self._barrier_face_vlist = self._unlit_program.vertex_list(
             3,
             gl.GL_TRIANGLES,
@@ -738,6 +742,8 @@ class GameWindow(pyglet.window.Window):
             return self._spiral_gpu
         if kind == "charger":
             return self._charger_gpu
+        if kind == "chain":
+            return self._chain_gpu
         return self._enemy_gpu
 
     def _enemy_model_matrix(self, enemy: Enemy) -> Mat4:
@@ -746,7 +752,7 @@ class GameWindow(pyglet.window.Window):
         right = fwd.cross(ref_up).normalize()
         up = right.cross(fwd).normalize()
         basis = build_basis_matrix(enemy.position, right, up, fwd * -1.0)
-        if enemy.kind in ("spiral", "charger"):
+        if enemy.kind in ("spiral", "charger", "chain"):
             return basis @ Mat4.from_rotation(enemy.spin_angle, Vec3(0.0, 0.0, 1.0))
         return basis
 

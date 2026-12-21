@@ -12,6 +12,7 @@ from dswarm.input import InputState
 from dswarm.main import compute_edge_warning, compute_ring_projection_segment, enemy_tint_color
 from dswarm.world import (
     BASE_SPEED,
+    CHAIN_SPACING_T,
     CHARGER_HOLD_DIST,
     LOCKON_HALF_H,
     LOCKON_HALF_W,
@@ -37,6 +38,7 @@ from dswarm.world import (
     compute_outward_ship_frame,
     compute_strike_beam_geometry,
     is_inside_lockon_prism,
+    sample_chain_path,
 )
 
 
@@ -1041,3 +1043,68 @@ def test_space_stage_beacon_carrier_boss_octahedral_barrier_and_kinetic_beacons(
     world._apply_damage_to_boss(boss, damage=boss.hp, from_wingman=False)  # noqa: SLF001
     assert boss.alive is False
     assert world.space_cleared is True
+
+
+def test_space_stage_chain_enemies_follow_same_path_and_allow_consecutive_laser_kills() -> None:
+    world = GameWorld(stage="space")
+    chains = [e for e in world.enemies if e.kind == "chain"]
+    assert len(chains) >= 16
+
+    # Pick the 12-ship figure-8 chain wave and verify wide screen-spanning horizontal & vertical sweeps
+    fig8 = [e for e in chains if e.chain_pattern == "figure8"]
+    assert len(fig8) == 12
+    assert all(e.hp == 1 for e in fig8)
+    for pattern in ("s_sweep", "figure8"):
+        pts = [sample_chain_path(pattern, i / 40.0) for i in range(41)]
+        us = [p[1] for p in pts]
+        vs = [p[2] for p in pts]
+        assert max(us) - min(us) > 70.0
+        assert max(vs) - min(vs) > 34.0
+
+    # Disable unrelated enemies/beacons so only the chain wave is tested
+    for enemy in world.enemies:
+        if enemy not in fig8:
+            enemy.alive = False
+    for beacon in world.beacons:
+        beacon.alive = False
+
+    # 1) Verify consecutive drones follow the exact same (ahead, u, v) curve staggered by CHAIN_SPACING_T
+    world.player.s = fig8[0].trigger_s + 0.5
+    # Advance so drone 0 reaches mid-curve (t = 0.50 -> center crossing of figure-8)
+    target_tau = fig8[0].chain_duration * 0.50
+    steps_to_mid = round(target_tau / 0.04)
+    for _ in range(steps_to_mid):
+        world.update(0.04, InputState())
+    d0_u, d0_v = fig8[0].u, fig8[0].v
+
+    # Advance by CHAIN_SPACING_T -> drone 1 arrives at the exact same (u, v) spot drone 0 just passed!
+    steps_spacing = round(CHAIN_SPACING_T / 0.04)
+    for _ in range(steps_spacing):
+        world.update(0.04, InputState())
+    assert math.isclose(fig8[1].u, d0_u, abs_tol=0.6)
+    assert math.isclose(fig8[1].v, d0_v, abs_tol=0.6)
+
+    # 2) Pin the player's laser aim on ONE fixed spot (center of the figure-8) and hold fire=True:
+    # every single drone in the 12-ship chain is destroyed consecutively as it streams through that spot!
+    kill_world = GameWorld(stage="space")
+    kill_fig8 = [e for e in kill_world.enemies if e.kind == "chain" and e.chain_pattern == "figure8"]
+    for enemy in kill_world.enemies:
+        if enemy not in kill_fig8:
+            enemy.alive = False
+    for beacon in kill_world.beacons:
+        beacon.alive = False
+
+    kill_world.player.s = kill_fig8[0].trigger_s + 0.5
+    # Aim at the exact figure-8 crossing point (t=0.50) in the player's frame: (ahead=42, u=0, v=center_v)
+    spot_ahead, spot_u, spot_v = sample_chain_path("figure8", 0.50)
+    fixed_aim_u = spot_u / spot_ahead
+    fixed_aim_v = spot_v / spot_ahead
+
+    # Hold fire continuously without moving the fixed aim spot
+    for _ in range(210):  # 8.4 seconds (covers all 12 drones passing the fixed laser spot)
+        kill_world.player.aim_u = fixed_aim_u
+        kill_world.player.aim_v = fixed_aim_v
+        kill_world.update(0.04, InputState(fire=True))
+
+    assert kill_world.player.kills == len(kill_fig8)
+    assert all(not e.alive for e in kill_fig8)
