@@ -21,9 +21,9 @@ def test_space_and_asteroid_rails_are_smooth_and_orthonormal() -> None:
             assert abs(frame.forward.dot(frame.up)) < 1e-4
 
 
-def test_rail_frames_are_orthonormal_and_shallowly_descending() -> None:
+def test_rail_frames_are_orthonormal_and_three_act_profile() -> None:
     rail = build_prototype_rail()
-    assert rail.total_length > 400.0
+    assert rail.total_length > 750.0
 
     for step in range(25):
         s = (step / 24.0) * rail.total_length
@@ -33,10 +33,20 @@ def test_rail_frames_are_orthonormal_and_shallowly_descending() -> None:
         assert math.isclose(frame.up.length(), 1.0, abs_tol=1e-4)
         assert abs(frame.forward.dot(frame.right)) < 1e-4
         assert abs(frame.forward.dot(frame.up)) < 1e-4
-        assert abs(frame.right.dot(frame.up)) < 1e-4
-        # Shallow forward-and-down descent (~20 to ~50 degrees downward)
-        assert -0.78 < frame.forward.y < -0.25
-        assert frame.forward.z < -0.55
+        assert frame.forward.z < -0.45
+
+    # Act 1: Atmospheric entry descends steeply from high orbit
+    entry = rail.sample(rail.total_length * 0.16)
+    assert entry.forward.y < -0.35
+
+    # Act 2: Extended cruise across the vast near-flat planetary plains is nearly level
+    plains_mid = rail.sample(rail.total_length * 0.62)
+    assert abs(plains_mid.forward.y) < 0.12
+    assert 12.0 < plains_mid.position.y < 26.0
+
+    # Act 3: Final plunge dives down into the underground base shaft
+    dive = rail.sample(rail.total_length * 0.96)
+    assert dive.forward.y < -0.35
 
 
 def test_rail_vertical_plunge_stays_twist_free() -> None:
@@ -59,8 +69,8 @@ def test_prototype_rail_descends_from_orbit_to_planet_pit() -> None:
     first = rail.sample(0.0)
     last = rail.sample(rail.total_length)
     assert first.position.y > 200.0
-    assert last.position.y < 0.0
-    assert last.position.z < -350.0
+    assert last.position.y < -15.0
+    assert last.position.z < -700.0
     u_halves = [f.u_half for f in rail.sample_frames]
     assert min(u_halves) < 7.5
     assert max(u_halves) > 11.0

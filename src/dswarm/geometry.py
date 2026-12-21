@@ -15,7 +15,7 @@ if TYPE_CHECKING:
 
 EPSILON = 1e-6
 PLANET_CENTER_X = 0.0
-PLANET_CENTER_Z = -380.0
+PLANET_CENTER_Z = -760.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -214,36 +214,42 @@ def point_hits_obstacle(point: Vec3, radius: float, obs: Obstacle) -> bool:
 
 
 def _planet_elevation(r: float, theta: float) -> float:
-    """Deterministic low-poly planetary elevation: central fortress pit, crater rim, wide curved globe."""
-    if r < 18.0:  # noqa: PLR2004
-        pit_y = -24.0 + (r / 18.0) * 6.0
-        return pit_y + math.sin(theta * 6.0) * 0.9
-    if r < 38.0:  # noqa: PLR2004
-        t = (r - 18.0) / 20.0
-        rim = -18.0 + t * 30.0
-        return rim + math.sin(theta * 5.0 + 0.6) * 2.8
+    """Deterministic low-poly elevation for a huge near-flat planet with an underground base pit."""
+    if r < 22.0:  # noqa: PLR2004
+        pit_y = -34.0 + (r / 22.0) * 8.0
+        return pit_y + math.sin(theta * 6.0) * 0.6
+    if r < 46.0:  # noqa: PLR2004
+        t = (r - 22.0) / 24.0
+        rim = -26.0 + t * 34.0
+        return rim + math.sin(theta * 6.0 + 0.4) * 1.4
 
-    ridge = math.sin(theta * 5.0 + r * 0.03) * 5.0 + math.cos(theta * 3.0 - r * 0.025) * 4.0
-    rim_falloff = max(0.0, 1.0 - (r - 38.0) / 60.0) * 10.0
-    # Broad planetary curvature so the curved horizon sweeps across the upper screen
-    curvature = -((r - 38.0) ** 2) / 920.0
-    return 4.0 + rim_falloff + ridge + curvature
+    rim_falloff = max(0.0, 1.0 - (r - 46.0) / 48.0) * 7.0
+    plains_wave = math.sin(theta * 5.0 + r * 0.012) * 1.4 + math.cos(theta * 3.0 - r * 0.010) * 1.1
+    # Very large effective planetary radius (~18 km) so the surface reads as vast near-flat plains
+    curvature = -((r - 46.0) ** 2) / 36000.0
+    return 0.5 + rim_falloff + plains_wave + curvature
 
 
 def _planet_band_color(r: float, theta: float) -> tuple[float, float, float, float]:
-    """Color planet facets by feature: core pit, crater rim, continents, and curved dark crust."""
-    if r < 16.0:  # noqa: PLR2004
-        return (0.28, 0.20, 0.25, 1.0)  # Fortress pit floor/walls
-    if r < 34.0:  # noqa: PLR2004
-        return (0.50, 0.42, 0.36, 1.0)  # Crater rim rock
-    continent = math.sin(theta * 3.0 + r * 0.018) + math.cos(theta * 2.0 - r * 0.015)
-    if r < 145.0 and continent > -0.15:  # noqa: PLR2004
-        return (0.40, 0.37, 0.34, 1.0)  # Continental rocky highlands
-    return (0.18, 0.28, 0.44, 1.0)  # Deep planetary ocean / dark crust
+    """Color planet facets: underground base shaft, fortress rim, wide continental plains, distant seas."""
+    if r < 22.0:  # noqa: PLR2004
+        return (0.22, 0.15, 0.22, 1.0)  # Underground base entry shaft
+    if r < 46.0:  # noqa: PLR2004
+        return (0.48, 0.36, 0.34, 1.0)  # Armored fortress crater rim
+    if r < 120.0:  # noqa: PLR2004
+        return (0.36, 0.35, 0.38, 1.0)  # Outer fortress perimeter apron
+    # Keep approach corridor (+Z side, theta near +pi/2) as broad continental plains
+    corridor_bias = 0.55 * math.sin(theta)
+    continent = math.sin(theta * 3.0 + r * 0.0045) + math.cos(theta * 2.0 - r * 0.0038) + corridor_bias
+    if r < 720.0 or continent > -0.15:  # noqa: PLR2004
+        if continent > 0.45:  # noqa: PLR2004
+            return (0.40, 0.37, 0.32, 1.0)  # Sunlit rocky highlands
+        return (0.33, 0.35, 0.31, 1.0)  # Vast flat planetary plains
+    return (0.17, 0.27, 0.43, 1.0)  # Distant planetary ocean
 
 
 class PlanetSurface:
-    """Huge low-poly curved planetary globe/surface looming below the descending ship."""
+    """Vast low-poly near-flat planetary surface culminating in an underground base shaft."""
 
     def __init__(self, center_x: float = PLANET_CENTER_X, center_z: float = PLANET_CENTER_Z) -> None:
         self.center_x = center_x
@@ -253,8 +259,25 @@ class PlanetSurface:
         self._build_planet()
 
     def _build_planet(self) -> None:
-        radii = [0.0, 16.0, 26.0, 38.0, 56.0, 80.0, 112.0, 150.0, 195.0, 248.0, 310.0, 380.0, 460.0]
-        sectors = 28
+        radii = [
+            0.0,
+            20.0,
+            32.0,
+            46.0,
+            72.0,
+            110.0,
+            160.0,
+            225.0,
+            305.0,
+            405.0,
+            525.0,
+            665.0,
+            825.0,
+            1010.0,
+            1220.0,
+            1450.0,
+        ]
+        sectors = 36
 
         rings: list[list[Vec3]] = []
         for r in radii:
@@ -348,7 +371,7 @@ class PlanetSurface:
         for tri in self.triangles:
             dx = tri.center_xz[0] - origin.x
             dz = tri.center_xz[1] - origin.z
-            if dx * dx + dz * dz > 320.0 * 320.0:
+            if dx * dx + dz * dz > 480.0 * 480.0:
                 continue
             hit = ray_triangle_intersect(origin, direction, tri)
             if (
@@ -362,18 +385,17 @@ class PlanetSurface:
 
 
 def build_prototype_obstacles(rail: RailPath) -> list[Obstacle]:
-    """Place layered vertical-descent obstacles: floating asteroids, orbital station decks, and planetary towers."""
+    """Place atmosphere-entry debris, orbital gate pillars, vast-plains defense towers, and base entrance pylons."""
     total = rail.total_length
     obstacles: list[Obstacle] = []
 
-    # 1) High-altitude floating asteroid layer (spaced in altitude & XZ so you weave downward through them)
+    # 1) High-altitude atmosphere-entry debris & floating rocks
     rock_specs: list[tuple[float, float, float, float, Vec3]] = [
-        (0.18, -0.42, 0.20, 2.8, Vec3(3.1, 2.5, 2.9)),
-        (0.22, 0.45, -0.22, 3.1, Vec3(3.4, 2.7, 3.0)),
-        (0.26, -0.08, -0.35, 2.7, Vec3(2.9, 2.4, 2.8)),
-        (0.30, 0.32, 0.32, 3.2, Vec3(3.5, 2.9, 3.1)),
-        (0.35, -0.48, -0.10, 2.9, Vec3(3.2, 2.6, 3.0)),
-        (0.39, 0.08, 0.12, 2.6, Vec3(2.8, 2.3, 2.7)),
+        (0.12, -0.44, 0.20, 2.8, Vec3(3.1, 2.5, 2.9)),
+        (0.16, 0.46, -0.22, 3.1, Vec3(3.4, 2.7, 3.0)),
+        (0.20, -0.10, -0.34, 2.7, Vec3(2.9, 2.4, 2.8)),
+        (0.24, 0.34, 0.30, 3.2, Vec3(3.5, 2.9, 3.1)),
+        (0.28, -0.46, -0.10, 2.9, Vec3(3.2, 2.6, 3.0)),
     ]
     for idx, (frac, u_ratio, v_ratio, radius, scale) in enumerate(rock_specs):
         s = frac * total
@@ -396,17 +418,14 @@ def build_prototype_obstacles(rail: RailPath) -> list[Obstacle]:
             )
         )
 
-    # 2) Orbital station structural pillars (narrow choke gates using pillars, no flat deck plates)
-    station_pillar_specs: list[tuple[float, float, float, float]] = [
-        # (rail_frac, u_off, v_off, height)
-        (0.47, -5.2, -1.0, 28.0),
-        (0.47, 5.2, -1.0, 28.0),
-        (0.55, -3.8, -0.5, 26.0),
-        (0.55, 6.0, -0.5, 26.0),
-        (0.62, -5.0, -0.8, 28.0),
-        (0.62, 5.0, -0.8, 28.0),
+    # 2) Upper-atmosphere defense relay pillars (narrow choke gates before leveling over the plains)
+    gate_pillar_specs: list[tuple[float, float, float, float]] = [
+        (0.34, -5.6, -1.0, 28.0),
+        (0.34, 5.6, -1.0, 28.0),
+        (0.40, -4.4, -0.6, 26.0),
+        (0.40, 6.2, -0.6, 26.0),
     ]
-    for frac, u_off, v_off, height in station_pillar_specs:
+    for frac, u_off, v_off, height in gate_pillar_specs:
         s = frac * total
         frame = rail.sample(s)
         pos = frame.to_world(u_off, v_off)
@@ -425,24 +444,55 @@ def build_prototype_obstacles(rail: RailPath) -> list[Obstacle]:
             )
         )
 
-    # 3) Rising planetary fortress towers protruding straight UP from the planet surface along the final sweep
-    tower_specs: list[tuple[float, float, float, float]] = [
-        # (world_x, world_z, base_y, height)
-        (-24.0, -255.0, -4.0, 56.0),
-        (10.0, -268.0, -4.0, 52.0),
-        (-22.0, -295.0, 0.0, 48.0),
-        (14.0, -308.0, 2.0, 50.0),
-        (-16.0, -338.0, 4.0, 44.0),
-        (15.0, -342.0, 4.0, 44.0),
-        (-11.0, -366.0, -6.0, 36.0),
-        (11.0, -366.0, -6.0, 36.0),
+    # 3) Rising defense towers across the vast near-flat plains leading toward the underground base
+    plains_tower_specs: list[tuple[float, float, float]] = [
+        # (rail_frac, u_offset, height)
+        (0.47, -14.5, 42.0),
+        (0.50, 13.5, 46.0),
+        (0.55, -13.0, 44.0),
+        (0.58, 14.0, 40.0),
+        (0.64, -12.5, 48.0),
+        (0.64, 13.5, 48.0),
+        (0.71, -11.5, 44.0),
+        (0.74, 11.5, 46.0),
+        (0.80, -10.5, 50.0),
+        (0.80, 10.5, 50.0),
     ]
-    for wx, wz, base_y, height in tower_specs:
-        half_ext = Vec3(2.4, height * 0.5, 2.4)
+    for frac, u_off, height in plains_tower_specs:
+        s = frac * total
+        frame = rail.sample(s)
+        base_pt = frame.to_world(u_off, 0.0)
+        base_y = -12.0
+        full_height = height + 10.0
+        half_ext = Vec3(2.4, full_height * 0.5, 2.4)
+        pos = Vec3(base_pt.x, base_y + full_height * 0.5, base_pt.z)
+        obstacles.append(
+            Obstacle(
+                s=s,
+                u=u_off,
+                v=0.0,
+                position=pos,
+                radius=half_ext.length(),
+                half_extents=half_ext,
+                scale=Vec3(half_ext.x * 2.0, full_height, half_ext.z * 2.0),
+                kind="tower",
+                color=(0.44, 0.36, 0.42, 1.0),
+            )
+        )
+
+    # 4) Underground base shaft perimeter pylons framing the final dive entrance
+    entrance_specs: list[tuple[float, float, float, float]] = [
+        (-13.5, PLANET_CENTER_Z + 34.0, -12.0, 50.0),
+        (13.5, PLANET_CENTER_Z + 34.0, -12.0, 50.0),
+        (-24.0, PLANET_CENTER_Z + 12.0, -12.0, 60.0),
+        (24.0, PLANET_CENTER_Z + 12.0, -12.0, 60.0),
+    ]
+    for wx, wz, base_y, height in entrance_specs:
+        half_ext = Vec3(2.8, height * 0.5, 2.8)
         pos = Vec3(wx, base_y + height * 0.5, wz)
         obstacles.append(
             Obstacle(
-                s=total * 0.85,
+                s=total * 0.90,
                 u=0.0,
                 v=0.0,
                 position=pos,
@@ -450,11 +500,177 @@ def build_prototype_obstacles(rail: RailPath) -> list[Obstacle]:
                 half_extents=half_ext,
                 scale=Vec3(half_ext.x * 2.0, height, half_ext.z * 2.0),
                 kind="tower",
-                color=(0.44, 0.36, 0.42, 1.0),
+                color=(0.54, 0.28, 0.32, 1.0),
             )
         )
 
     return obstacles
+
+
+CRATER_WALL_PROFILE: tuple[tuple[float, float], ...] = (
+    (-0.50, 0.62),
+    (-0.22, 0.84),
+    (-0.06, 1.08),
+    (0.06, 1.08),
+    (0.22, 0.84),
+    (0.50, 0.62),
+)
+CRATER_WALL_TOP_Z_RATIO = 0.18
+CRATER_WALL_BASE_Z_RATIO = 0.50
+CRATER_WALL_MAX_HEIGHT_RATIO = 1.08
+
+
+def moon_floor_height(x: float, z: float) -> float:
+    """Return deterministic height of the lunar surface plain at world (x, z)."""
+    valley = max(0.0, abs(x) - 26.0) * 0.14
+    ripples = math.sin(x * 0.08 + z * 0.04) * 0.55 + math.cos(z * 0.07 - x * 0.05) * 0.45
+    return max(0.0, valley + ripples * 0.55)
+
+
+def _ray_raw_triangle_intersect(
+    origin: Vec3,
+    direction: Vec3,
+    a: Vec3,
+    b: Vec3,
+    c: Vec3,
+) -> RayHit | None:
+    """Möller-Trumbore ray-triangle intersection against raw vertices (a, b, c)."""
+    edge1 = b - a
+    edge2 = c - a
+    h = direction.cross(edge2)
+    det = edge1.dot(h)
+    if abs(det) < EPSILON:
+        return None
+    inv_det = 1.0 / det
+    s_vec = origin - a
+    u = inv_det * s_vec.dot(h)
+    if u < 0.0 or u > 1.0:
+        return None
+    q = s_vec.cross(edge1)
+    v = inv_det * direction.dot(q)
+    if v < 0.0 or u + v > 1.0:
+        return None
+    t = inv_det * edge2.dot(q)
+    if t <= EPSILON:
+        return None
+    hit_point = origin + direction * t
+    normal = compute_face_normal(a, b, c)
+    if normal.dot(direction) > 0.0:
+        normal = normal * -1.0
+    return RayHit(point=hit_point, normal=normal, distance=t, is_obstacle=True)
+
+
+def ray_crater_ridge_intersect(origin: Vec3, direction: Vec3, ridge: CraterRidge) -> RayHit | None:
+    """Intersect a ray against the exact sloped, arched crater wall mesh of ``ridge``."""
+    max_h = ridge.height * CRATER_WALL_MAX_HEIGHT_RATIO
+    broad_center = Vec3(ridge.position.x, ridge.position.y + max_h * 0.5, ridge.position.z)
+    broad_half = Vec3(ridge.width * 0.5, max_h * 0.5, ridge.depth * CRATER_WALL_BASE_Z_RATIO)
+    if ray_aabb_intersect(origin, direction, broad_center, broad_half) is None:
+        return None
+
+    cx, cy, cz = ridge.position.x, ridge.position.y, ridge.position.z
+    hz_base = ridge.depth * CRATER_WALL_BASE_Z_RATIO
+    hz_top = ridge.depth * CRATER_WALL_TOP_Z_RATIO
+
+    front_base = [Vec3(cx + rx * ridge.width, cy, cz + hz_base) for rx, _ in CRATER_WALL_PROFILE]
+    front_top = [Vec3(cx + rx * ridge.width, cy + rh * ridge.height, cz + hz_top) for rx, rh in CRATER_WALL_PROFILE]
+    back_top = [Vec3(cx + rx * ridge.width, cy + rh * ridge.height, cz - hz_top) for rx, rh in CRATER_WALL_PROFILE]
+    back_base = [Vec3(cx + rx * ridge.width, cy, cz - hz_base) for rx, _ in CRATER_WALL_PROFILE]
+
+    best_hit: RayHit | None = None
+    seg_count = len(CRATER_WALL_PROFILE) - 1
+    tris: list[tuple[Vec3, Vec3, Vec3]] = []
+    for i in range(seg_count):
+        tris.extend(
+            (
+                (front_base[i], front_base[i + 1], front_top[i + 1]),
+                (front_base[i], front_top[i + 1], front_top[i]),
+                (front_top[i], front_top[i + 1], back_top[i + 1]),
+                (front_top[i], back_top[i + 1], back_top[i]),
+                (back_top[i], back_top[i + 1], back_base[i + 1]),
+                (back_top[i], back_base[i + 1], back_base[i]),
+            )
+        )
+    tris.extend(
+        (
+            (back_base[0], front_base[0], front_top[0]),
+            (back_base[0], front_top[0], back_top[0]),
+            (front_base[-1], back_base[-1], back_top[-1]),
+            (front_base[-1], back_top[-1], front_top[-1]),
+        )
+    )
+
+    for a, b, c in tris:
+        hit = _ray_raw_triangle_intersect(origin, direction, a, b, c)
+        if hit is not None and (best_hit is None or hit.distance < best_hit.distance):
+            best_hit = hit
+    return best_hit
+
+
+def ray_moon_floor_intersect(
+    origin: Vec3,
+    direction: Vec3,
+    *,
+    max_distance: float = 900.0,
+) -> RayHit | None:
+    """Intersect a ray with the lunar ground surface ``y = moon_floor_height(x, z)``."""
+    step = 4.0
+    prev_t = 0.0
+    prev_diff = origin.y - moon_floor_height(origin.x, origin.z)
+    if prev_diff <= 0.0:
+        return None
+
+    t = step
+    while t <= max_distance:
+        pt = origin + direction * t
+        diff = pt.y - moon_floor_height(pt.x, pt.z)
+        if diff <= 0.0:
+            lo = prev_t
+            hi = t
+            for _ in range(14):
+                mid = 0.5 * (lo + hi)
+                mp = origin + direction * mid
+                if mp.y - moon_floor_height(mp.x, mp.z) <= 0.0:
+                    hi = mid
+                else:
+                    lo = mid
+            hit_pt = origin + direction * hi
+            eps = 0.5
+            hx = (moon_floor_height(hit_pt.x + eps, hit_pt.z) - moon_floor_height(hit_pt.x - eps, hit_pt.z)) / (
+                2.0 * eps
+            )
+            hz = (moon_floor_height(hit_pt.x, hit_pt.z + eps) - moon_floor_height(hit_pt.x, hit_pt.z - eps)) / (
+                2.0 * eps
+            )
+            normal = Vec3(-hx, 1.0, -hz).normalize()
+            return RayHit(point=hit_pt, normal=normal, distance=hi, is_obstacle=False)
+        prev_t = t
+        t += step
+    return None
+
+
+def raycast_moon_terrain(
+    origin: Vec3,
+    direction: Vec3,
+    ridges: list[CraterRidge],
+    *,
+    max_distance: float = 900.0,
+) -> RayHit | None:
+    """Return the nearest intersection of a ray with any lunar crater wall or the lunar ground."""
+    best_hit: RayHit | None = None
+    best_dist = max_distance
+
+    for ridge in ridges:
+        hit = ray_crater_ridge_intersect(origin, direction, ridge)
+        if hit is not None and hit.distance <= best_dist:
+            best_hit = hit
+            best_dist = hit.distance
+
+    floor_hit = ray_moon_floor_intersect(origin, direction, max_distance=best_dist)
+    if floor_hit is not None and floor_hit.distance <= best_dist:
+        best_hit = floor_hit
+
+    return best_hit
 
 
 @dataclass(frozen=True, slots=True)

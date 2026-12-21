@@ -328,29 +328,28 @@ def build_space_rail() -> RailPath:
 
 
 def build_prototype_rail() -> RailPath:
-    """Create a shallow (~30-42 deg) hovering descent path sweeping forward-and-down toward the planet.
+    """Create a 3-act planetary infiltration rail: atmospheric entry, vast plains cruise, and underground base dive.
 
-    1) High Orbit Approach (~30 deg shallow descent toward the curved planet horizon)
-    2) Asteroid Layer (gentle lateral weave while descending)
-    3) Orbital Station Gate (slightly steeper ~36 deg drop through narrow structural openings)
-    4) Crater Approach & Planet Surface (~28 deg low-altitude sweep between rising towers)
-    5) Core Pit Drop (~42 deg final descent into the planetary crater basin)
+    1) High Orbit & Atmospheric Entry (descending from y ~ 230m into the upper atmosphere)
+    2) Vast Planetary Plains (long low-altitude near-level cruise across the massive near-flat surface)
+    3) Fortress Approach & Underground Base (diving into the deep central subterranean shaft at z = -760)
     """
     nodes = [
         # Lead-in behind start for smooth initial camera tangent
-        RailNode(Vec3(0.0, 224.0, 42.0), u_half=12.0, v_half=7.0, section_name="HIGH ORBIT"),
-        # 1. Shallow orbit approach over the planet horizon
-        RailNode(Vec3(0.0, 196.0, 0.0), u_half=12.0, v_half=7.0, section_name="HIGH ORBIT"),
-        RailNode(Vec3(6.0, 166.0, -52.0), u_half=11.5, v_half=6.8, section_name="ASTEROID LAYER"),
-        RailNode(Vec3(12.0, 136.0, -104.0), u_half=10.5, v_half=6.4, section_name="ASTEROID LAYER"),
-        # 2. Orbital station structures (choke openings)
-        RailNode(Vec3(4.0, 102.0, -154.0), u_half=8.0, v_half=5.4, section_name="ORBITAL STATION"),
-        RailNode(Vec3(-8.0, 72.0, -206.0), u_half=7.5, v_half=5.0, section_name="ORBITAL STATION"),
-        # 3. Shallow sweep over crater rim & rising planetary towers
-        RailNode(Vec3(-16.0, 48.0, -260.0), u_half=9.0, v_half=5.8, section_name="CRATER APPROACH"),
-        RailNode(Vec3(-6.0, 28.0, -312.0), u_half=8.0, v_half=5.2, section_name="PLANET SURFACE"),
-        # 4. Final angled drop into the central fortress crater pit
-        RailNode(Vec3(0.0, 12.0, -356.0), u_half=6.8, v_half=4.6, section_name="CORE PIT"),
-        RailNode(Vec3(0.0, -14.0, -396.0), u_half=6.8, v_half=4.6, section_name="CORE PIT"),
+        RailNode(Vec3(0.0, 232.0, 46.0), u_half=12.0, v_half=7.0, section_name="HIGH ORBIT"),
+        # 1. Atmospheric entry descent toward the vast planetary horizon
+        RailNode(Vec3(0.0, 198.0, 0.0), u_half=12.0, v_half=7.0, section_name="HIGH ORBIT"),
+        RailNode(Vec3(8.0, 146.0, -76.0), u_half=11.5, v_half=6.8, section_name="ATMOSPHERE ENTRY"),
+        RailNode(Vec3(14.0, 96.0, -154.0), u_half=10.5, v_half=6.4, section_name="ATMOSPHERE ENTRY"),
+        RailNode(Vec3(4.0, 52.0, -236.0), u_half=8.4, v_half=5.6, section_name="LOWER ATMOSPHERE"),
+        # 2. Level off and cruise low across the vast near-flat planetary plains
+        RailNode(Vec3(-10.0, 24.0, -326.0), u_half=9.8, v_half=6.0, section_name="PLANET PLAINS"),
+        RailNode(Vec3(-18.0, 19.0, -424.0), u_half=10.5, v_half=6.0, section_name="PLANET PLAINS"),
+        RailNode(Vec3(6.0, 18.0, -522.0), u_half=10.5, v_half=6.0, section_name="PLANET PLAINS"),
+        RailNode(Vec3(12.0, 17.0, -618.0), u_half=9.2, v_half=5.6, section_name="FORTRESS APPROACH"),
+        RailNode(Vec3(0.0, 15.0, -694.0), u_half=8.0, v_half=5.2, section_name="FORTRESS APPROACH"),
+        # 3. Final dive into the underground base shaft
+        RailNode(Vec3(0.0, 4.0, -736.0), u_half=6.8, v_half=4.6, section_name="UNDERGROUND BASE"),
+        RailNode(Vec3(0.0, -24.0, -764.0), u_half=6.8, v_half=4.6, section_name="UNDERGROUND BASE"),
     ]
     return RailPath(nodes, closed=False, samples_per_segment=18)

@@ -10,7 +10,13 @@ from typing import TYPE_CHECKING
 from pyglet.graphics.shader import Shader, ShaderProgram
 from pyglet.math import Mat4, Vec3
 
-from dswarm.geometry import compute_face_normal
+from dswarm.geometry import (
+    CRATER_WALL_BASE_Z_RATIO,
+    CRATER_WALL_PROFILE,
+    CRATER_WALL_TOP_Z_RATIO,
+    compute_face_normal,
+    moon_floor_height,
+)
 
 if TYPE_CHECKING:
     from dswarm.geometry import PlanetSurface
@@ -853,13 +859,7 @@ def build_moon_floor_mesh(
     xs = [-half_width + (2.0 * half_width * c) / cols for c in range(cols + 1)]
     zs = [z_start + (z_end - z_start) * r / rows for r in range(rows + 1)]
 
-    def moon_y(x: float, z: float) -> float:
-        # Flat-ish lunar basins along the corridor, gently rising rim hills outside |x| > 26
-        valley = max(0.0, abs(x) - 26.0) * 0.14
-        ripples = math.sin(x * 0.08 + z * 0.04) * 0.55 + math.cos(z * 0.07 - x * 0.05) * 0.45
-        return max(0.0, valley + ripples * 0.55)
-
-    grid = [[Vec3(x, moon_y(x, z), z) for x in xs] for z in zs]
+    grid = [[Vec3(x, moon_floor_height(x, z), z) for x in xs] for z in zs]
     triangles: list[tuple[Vec3, Vec3, Vec3, tuple[float, float, float, float]]] = []
     edge_positions: list[float] = []
     edge_colors: list[float] = []
@@ -898,18 +898,11 @@ def build_crater_wall_mesh(
     height: float = 1.0,
 ) -> FlatMeshData:
     """Build a simple, wide lunar crater wall with a gently raised center arch."""
-    hz_base = depth * 0.5
-    hz_top = depth * 0.18
+    hz_base = depth * CRATER_WALL_BASE_Z_RATIO
+    hz_top = depth * CRATER_WALL_TOP_Z_RATIO
 
     # 5 clean symmetric segments: slightly taller broad arch near center, sloping gently toward both edges
-    profile: tuple[tuple[float, float], ...] = (
-        (-0.50, 0.62),
-        (-0.22, 0.84),
-        (-0.06, 1.08),
-        (0.06, 1.08),
-        (0.22, 0.84),
-        (0.50, 0.62),
-    )
+    profile = CRATER_WALL_PROFILE
 
     front_base = [Vec3(rx * width, 0.0, hz_base) for rx, _ in profile]
     front_top = [Vec3(rx * width, rh * height, hz_top) for rx, rh in profile]

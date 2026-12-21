@@ -57,17 +57,19 @@ from dswarm.world import (
     GameWorld,
     StageId,
     StationCylinder,
+    compute_moon_beam_geometry,
     compute_outward_ship_frame,
-    compute_strike_beam_geometry,
 )
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
 FOG_COLOR = (0.02, 0.04, 0.08)
+PLANET_ATMO_FOG_COLOR = (0.05, 0.10, 0.18)
 STRONGHOLD_FOG_COLOR = (0.06, 0.025, 0.035)
 FOG_NEAR = 28.0
 FOG_FAR = 260.0
+PLANET_FOG_FAR = 560.0
 PLANET_FOG_MAX = 0.68
 OBJECT_FOG_MAX = 0.90
 LIGHT_DIR = (0.45, 0.82, 0.35)
@@ -682,6 +684,30 @@ class GameWindow(pyglet.window.Window):
         up = right.cross(fwd).normalize()
         return build_basis_matrix(enemy_pos, right, up, fwd * -1.0)
 
+    def _current_fog_color(self) -> tuple[float, float, float]:
+        if self.world.stage == "stronghold":
+            return STRONGHOLD_FOG_COLOR
+        if self.world.stage != "planet":
+            return FOG_COLOR
+        alt = self.world.player.world_pos.y
+        if alt >= 145.0:  # noqa: PLR2004
+            return FOG_COLOR
+        if alt >= 70.0:  # noqa: PLR2004
+            t = (145.0 - alt) / 75.0
+            return (
+                FOG_COLOR[0] + (PLANET_ATMO_FOG_COLOR[0] - FOG_COLOR[0]) * t,
+                FOG_COLOR[1] + (PLANET_ATMO_FOG_COLOR[1] - FOG_COLOR[1]) * t,
+                FOG_COLOR[2] + (PLANET_ATMO_FOG_COLOR[2] - FOG_COLOR[2]) * t,
+            )
+        if alt >= 12.0:  # noqa: PLR2004
+            return PLANET_ATMO_FOG_COLOR
+        t = max(0.0, min(1.0, (12.0 - alt) / 22.0))
+        return (
+            PLANET_ATMO_FOG_COLOR[0] + (STRONGHOLD_FOG_COLOR[0] - PLANET_ATMO_FOG_COLOR[0]) * t,
+            PLANET_ATMO_FOG_COLOR[1] + (STRONGHOLD_FOG_COLOR[1] - PLANET_ATMO_FOG_COLOR[1]) * t,
+            PLANET_ATMO_FOG_COLOR[2] + (STRONGHOLD_FOG_COLOR[2] - PLANET_ATMO_FOG_COLOR[2]) * t,
+        )
+
     def _configure_fog_uniforms(
         self,
         program: pyglet.graphics.shader.ShaderProgram,
@@ -693,8 +719,7 @@ class GameWindow(pyglet.window.Window):
         near_alpha: float = 1.0,
     ) -> None:
         p = self.world.player
-        fog_col = STRONGHOLD_FOG_COLOR if self.world.stage == "stronghold" else FOG_COLOR
-        program["fog_color"] = fog_col
+        program["fog_color"] = self._current_fog_color()
         program["fog_near"] = FOG_NEAR
         program["fog_far"] = fog_far
         program["fog_max"] = fog_max
@@ -779,24 +804,47 @@ class GameWindow(pyglet.window.Window):
             self._unlit_program["tint_color"] = core_color
             self._laser_line_vlist.draw(gl.GL_LINES)
 
+        def draw_terrain_impact(
+            hit_pos: Vec3,
+            hit_normal: Vec3,
+            *,
+            color: tuple[float, float, float, float],
+            radius: float,
+        ) -> None:
+            """Draw a glowing surface-aligned ring where a tower laser terminates on a lunar wall or floor."""
+            self._configure_fog_uniforms(self._unlit_program, fog_on=False)
+            n = hit_normal.normalize() if hit_normal.length() > 1e-4 else Vec3(0.0, 1.0, 0.0)  # noqa: PLR2004
+            ref = Vec3(0.0, 1.0, 0.0) if abs(n.y) < 0.9 else Vec3(1.0, 0.0, 0.0)  # noqa: PLR2004
+            t_right = n.cross(ref).normalize()
+            t_up = t_right.cross(n).normalize()
+            surf_pos = hit_pos + n * 0.16
+            self._unlit_program["model"] = build_basis_matrix(surf_pos, t_right, t_up, n, Vec3(radius, radius, 1.0))
+            self._unlit_program["tint_color"] = color
+            gl.glLineWidth(2.6)
+            self._unit_circle_vlist.draw(gl.GL_LINES)
+
         gl.glDepthMask(gl.GL_FALSE)
 
         # Beam 1: Continuously firing sweeping laser blade slicing across player & wingmen
         blade = self.world.moon_blade_laser
         if blade is not None:
-            blade_geom = compute_strike_beam_geometry(
+            blade_geom = compute_moon_beam_geometry(
                 blade.origin,
                 blade.target_pos,
                 p_cur.world_pos,
                 p_cur.forward,
+                self.world.crater_ridges,
             )
-            b_hit, b_end = blade_geom if blade_geom is not None else (blade.target_pos, blade.target_pos)
+            b_hit = blade_geom.plane_hit if blade_geom is not None else blade.target_pos
+            b_end = blade_geom.beam_end if blade_geom is not None else blade.target_pos
+            b_reaches = blade_geom.reaches_player_plane if blade_geom is not None else True
+            b_terrain = blade_geom.terrain_hit if blade_geom is not None else None
             b_basis = build_beam_basis(blade.origin, b_end)
             slash_boost = 1.15 if blade.is_slashing else 0.92
             blade_outer = (1.0, 0.14, 0.42, 0.82 if blade.is_slashing else 0.68)
             blade_core = (1.0, 0.94, 0.98, 0.98)
 
-            # Far half (tower -> player plane)
+            # Far half (tower -> player plane, clipped at lunar wall/floor if blocked earlier)
             draw_beam_pass(
                 origin=blade.origin,
                 beam_end=b_end,
@@ -811,74 +859,87 @@ class GameWindow(pyglet.window.Window):
                 core_r=0.20 * slash_boost,
             )
 
-            # Slash trail arc and blade circle on the plane perpendicular to travel containing the player
-            self._configure_fog_uniforms(self._unlit_program, fog_on=False)
-            trail_len = len(blade.trail_uv)
-            if trail_len >= 2:  # noqa: PLR2004
-                frame = self.world.rail.sample(p_cur.s)
-                self._unlit_program["model"] = Mat4()
-                gl.glLineWidth(2.2)
-                for idx in range(trail_len - 1):
-                    u0, v0 = blade.trail_uv[idx]
-                    u1, v1 = blade.trail_uv[idx + 1]
-                    p0 = frame.to_world(u0, v0)
-                    p1 = frame.to_world(u1, v1)
-                    frac = (idx + 1) / (trail_len - 1)
-                    self._laser_line_vlist.set_attribute_data("position", (p0.x, p0.y, p0.z, p1.x, p1.y, p1.z))
-                    self._unlit_program["tint_color"] = (1.0, 0.24, 0.50, 0.65 * frac * frac)
-                    self._laser_line_vlist.draw(gl.GL_LINES)
+            if b_reaches and b_hit is not None:
+                # Slash trail arc and blade circle on the plane perpendicular to travel containing the player
+                self._configure_fog_uniforms(self._unlit_program, fog_on=False)
+                trail_len = len(blade.trail_uv)
+                if trail_len >= 2:  # noqa: PLR2004
+                    frame = self.world.rail.sample(p_cur.s)
+                    self._unlit_program["model"] = Mat4()
+                    gl.glLineWidth(2.2)
+                    for idx in range(trail_len - 1):
+                        u0, v0 = blade.trail_uv[idx]
+                        u1, v1 = blade.trail_uv[idx + 1]
+                        p0 = frame.to_world(u0, v0)
+                        p1 = frame.to_world(u1, v1)
+                        frac = (idx + 1) / (trail_len - 1)
+                        self._laser_line_vlist.set_attribute_data("position", (p0.x, p0.y, p0.z, p1.x, p1.y, p1.z))
+                        self._unlit_program["tint_color"] = (1.0, 0.24, 0.50, 0.65 * frac * frac)
+                        self._laser_line_vlist.draw(gl.GL_LINES)
 
-            self._unlit_program["model"] = build_basis_matrix(
-                b_hit,
-                p_cur.right,
-                p_cur.up,
-                p_cur.forward,
-                Vec3(blade.radius, blade.radius, 1.0),
-            )
-            self._unlit_program["tint_color"] = (1.0, 0.22, 0.48, 0.98 if blade.is_slashing else 0.85)
-            gl.glLineWidth(2.8 if blade.is_slashing else 2.2)
-            self._unit_circle_vlist.draw(gl.GL_LINES)
+                self._unlit_program["model"] = build_basis_matrix(
+                    b_hit,
+                    p_cur.right,
+                    p_cur.up,
+                    p_cur.forward,
+                    Vec3(blade.radius, blade.radius, 1.0),
+                )
+                self._unlit_program["tint_color"] = (1.0, 0.22, 0.48, 0.98 if blade.is_slashing else 0.85)
+                gl.glLineWidth(2.8 if blade.is_slashing else 2.2)
+                self._unit_circle_vlist.draw(gl.GL_LINES)
 
-            self._unlit_program["model"] = build_basis_matrix(
-                b_hit,
-                p_cur.right,
-                p_cur.up,
-                p_cur.forward,
-                Vec3(0.56, 0.56, 1.0),
-            )
-            self._unlit_program["tint_color"] = (1.0, 0.90, 0.96, 0.95)
-            gl.glLineWidth(2.0)
-            self._unit_circle_vlist.draw(gl.GL_LINES)
+                self._unlit_program["model"] = build_basis_matrix(
+                    b_hit,
+                    p_cur.right,
+                    p_cur.up,
+                    p_cur.forward,
+                    Vec3(0.56, 0.56, 1.0),
+                )
+                self._unlit_program["tint_color"] = (1.0, 0.90, 0.96, 0.95)
+                gl.glLineWidth(2.0)
+                self._unit_circle_vlist.draw(gl.GL_LINES)
 
-            # Near half (player plane -> camera side: translucent)
-            draw_beam_pass(
-                origin=blade.origin,
-                beam_end=b_end,
-                is_firing=True,
-                charge_progress=1.0,
-                beam_basis=b_basis,
-                clip_mode=-1.0,
-                near_alpha=near_beam_alpha,
-                outer_color=blade_outer,
-                core_color=blade_core,
-                outer_r=0.52 * slash_boost,
-                core_r=0.20 * slash_boost,
-            )
+                # Near half (player plane -> terrain impact or camera side: translucent)
+                draw_beam_pass(
+                    origin=blade.origin,
+                    beam_end=b_end,
+                    is_firing=True,
+                    charge_progress=1.0,
+                    beam_basis=b_basis,
+                    clip_mode=-1.0,
+                    near_alpha=near_beam_alpha,
+                    outer_color=blade_outer,
+                    core_color=blade_core,
+                    outer_r=0.52 * slash_boost,
+                    core_r=0.20 * slash_boost,
+                )
+
+            if b_terrain is not None:
+                draw_terrain_impact(
+                    b_terrain.point,
+                    b_terrain.normal,
+                    color=(1.0, 0.30, 0.55, 0.50 if b_reaches else 0.95),
+                    radius=1.55,
+                )
 
         # Beam 2: Intermittent telegraphed laser strike
         for strike in self.world.tower_strikes:
             if strike.age < 0.0:
                 continue
-            beam_geom = compute_strike_beam_geometry(
+            beam_geom = compute_moon_beam_geometry(
                 strike.origin,
                 strike.target_pos,
                 p_cur.world_pos,
                 p_cur.forward,
+                self.world.crater_ridges,
             )
-            plane_hit, beam_end = beam_geom if beam_geom is not None else (strike.target_pos, strike.target_pos)
+            plane_hit = beam_geom.plane_hit if beam_geom is not None else strike.target_pos
+            beam_end = beam_geom.beam_end if beam_geom is not None else strike.target_pos
+            reaches_plane = beam_geom.reaches_player_plane if beam_geom is not None else True
+            terrain_hit = beam_geom.terrain_hit if beam_geom is not None else None
             beam_basis = build_beam_basis(strike.origin, beam_end)
 
-            # 1. Far half of sightline / laser beam (from tower up to the player's plane)
+            # 1. Far half of sightline / laser beam (from tower up to player plane or blocking terrain)
             draw_beam_pass(
                 origin=strike.origin,
                 beam_end=beam_end,
@@ -889,54 +950,63 @@ class GameWindow(pyglet.window.Window):
                 near_alpha=1.0,
             )
 
-            # 2. Red danger circle projected onto the plane perpendicular to travel containing the player
-            self._configure_fog_uniforms(self._unlit_program, fog_on=False)
-            pulse = 0.72 + 0.28 * math.sin(self.world.elapsed * 20.0)
-            self._unlit_program["model"] = build_basis_matrix(
-                plane_hit,
-                p_cur.right,
-                p_cur.up,
-                p_cur.forward,
-                Vec3(strike.radius, strike.radius, 1.0),
-            )
-            if strike.is_firing:
-                self._unlit_program["tint_color"] = (1.0, 0.30, 0.20, 1.0)
-                gl.glLineWidth(3.0)
-            else:
-                self._unlit_program["tint_color"] = (1.0, 0.24, 0.18, 0.95 * pulse)
-                gl.glLineWidth(2.6)
-            self._unit_circle_vlist.draw(gl.GL_LINES)
-
-            if not strike.is_firing:
-                inner_r = max(0.25, strike.radius * (1.0 - strike.charge_progress * 0.86))
-                self._unlit_program["model"] = build_basis_matrix(
-                    plane_hit, p_cur.right, p_cur.up, p_cur.forward, Vec3(inner_r, inner_r, 1.0)
-                )
-                self._unlit_program["tint_color"] = (1.0, 0.78, 0.24, 0.92)
-                gl.glLineWidth(2.0)
-                self._unit_circle_vlist.draw(gl.GL_LINES)
-            else:
+            if reaches_plane and plane_hit is not None:
+                # 2. Red danger circle projected onto the plane perpendicular to travel containing the player
+                self._configure_fog_uniforms(self._unlit_program, fog_on=False)
+                pulse = 0.72 + 0.28 * math.sin(self.world.elapsed * 20.0)
                 self._unlit_program["model"] = build_basis_matrix(
                     plane_hit,
                     p_cur.right,
                     p_cur.up,
                     p_cur.forward,
-                    Vec3(pierce_ring_radius, pierce_ring_radius, 1.0),
+                    Vec3(strike.radius, strike.radius, 1.0),
                 )
-                self._unlit_program["tint_color"] = (1.0, 0.92, 0.75, 0.95)
-                gl.glLineWidth(2.2)
+                if strike.is_firing:
+                    self._unlit_program["tint_color"] = (1.0, 0.30, 0.20, 1.0)
+                    gl.glLineWidth(3.0)
+                else:
+                    self._unlit_program["tint_color"] = (1.0, 0.24, 0.18, 0.95 * pulse)
+                    gl.glLineWidth(2.6)
                 self._unit_circle_vlist.draw(gl.GL_LINES)
 
-            # 3. Near half of sightline / laser beam (closer to camera than the player's plane: translucent)
-            draw_beam_pass(
-                origin=strike.origin,
-                beam_end=beam_end,
-                is_firing=strike.is_firing,
-                charge_progress=strike.charge_progress,
-                beam_basis=beam_basis,
-                clip_mode=-1.0,
-                near_alpha=near_beam_alpha,
-            )
+                if not strike.is_firing:
+                    inner_r = max(0.25, strike.radius * (1.0 - strike.charge_progress * 0.86))
+                    self._unlit_program["model"] = build_basis_matrix(
+                        plane_hit, p_cur.right, p_cur.up, p_cur.forward, Vec3(inner_r, inner_r, 1.0)
+                    )
+                    self._unlit_program["tint_color"] = (1.0, 0.78, 0.24, 0.92)
+                    gl.glLineWidth(2.0)
+                    self._unit_circle_vlist.draw(gl.GL_LINES)
+                else:
+                    self._unlit_program["model"] = build_basis_matrix(
+                        plane_hit,
+                        p_cur.right,
+                        p_cur.up,
+                        p_cur.forward,
+                        Vec3(pierce_ring_radius, pierce_ring_radius, 1.0),
+                    )
+                    self._unlit_program["tint_color"] = (1.0, 0.92, 0.75, 0.95)
+                    gl.glLineWidth(2.2)
+                    self._unit_circle_vlist.draw(gl.GL_LINES)
+
+                # 3. Near half of sightline / laser beam (player plane -> terrain impact or camera side: translucent)
+                draw_beam_pass(
+                    origin=strike.origin,
+                    beam_end=beam_end,
+                    is_firing=strike.is_firing,
+                    charge_progress=strike.charge_progress,
+                    beam_basis=beam_basis,
+                    clip_mode=-1.0,
+                    near_alpha=near_beam_alpha,
+                )
+
+            if terrain_hit is not None and strike.is_firing:
+                draw_terrain_impact(
+                    terrain_hit.point,
+                    terrain_hit.normal,
+                    color=(1.0, 0.32, 0.20, 0.50 if reaches_plane else 0.95),
+                    radius=1.8,
+                )
 
         gl.glDepthMask(gl.GL_TRUE)
         self._configure_fog_uniforms(self._unlit_program, fog_on=False)
@@ -981,7 +1051,7 @@ class GameWindow(pyglet.window.Window):
                 line.x, line.y, line.x2, line.y2 = x1, y1, x2, y2
 
     def on_draw(self) -> None:
-        base_bg = STRONGHOLD_FOG_COLOR if self.world.stage == "stronghold" else FOG_COLOR
+        base_bg = self._current_fog_color()
         if self.world.hit_flash_timer > 0.0:
             flash = self.world.hit_flash_timer * 1.4
             gl.glClearColor(min(1.0, base_bg[0] + flash), base_bg[1], base_bg[2], 1.0)
@@ -990,7 +1060,7 @@ class GameWindow(pyglet.window.Window):
         self.clear()
 
         aspect = self.width / max(self.height, 1)
-        projection = Mat4.perspective_projection(aspect, z_near=0.2, z_far=850.0, fov=62.0)
+        projection = Mat4.perspective_projection(aspect, z_near=0.2, z_far=1400.0, fov=62.0)
         cam = self.world.camera
         view = Mat4.look_at(cam.position, cam.target, cam.up)
         self.projection = projection
@@ -1071,7 +1141,12 @@ class GameWindow(pyglet.window.Window):
             self._lit_program["light_dir"] = LIGHT_DIR
 
             if self._planet_gpu is not None:
-                self._configure_fog_uniforms(self._lit_program, fog_on=self.fog_enabled, fog_max=PLANET_FOG_MAX)
+                self._configure_fog_uniforms(
+                    self._lit_program,
+                    fog_on=self.fog_enabled,
+                    fog_max=PLANET_FOG_MAX,
+                    fog_far=PLANET_FOG_FAR,
+                )
                 self._lit_program["model"] = Mat4()
                 self._lit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
                 self._planet_gpu.triangles.draw(gl.GL_TRIANGLES)
@@ -1189,7 +1264,12 @@ class GameWindow(pyglet.window.Window):
                 self._unlit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
 
                 if self._planet_gpu is not None and self._planet_gpu.edges is not None:
-                    self._configure_fog_uniforms(self._unlit_program, fog_on=self.fog_enabled, fog_max=PLANET_FOG_MAX)
+                    self._configure_fog_uniforms(
+                        self._unlit_program,
+                        fog_on=self.fog_enabled,
+                        fog_max=PLANET_FOG_MAX,
+                        fog_far=PLANET_FOG_FAR,
+                    )
                     self._unlit_program["model"] = Mat4()
                     self._planet_gpu.edges.draw(gl.GL_LINES)
 

@@ -27,6 +27,7 @@ from dswarm.world import (
     Missile,
     Projectile,
     compute_lockon_frame,
+    compute_moon_beam_geometry,
     compute_outward_ship_frame,
     compute_strike_beam_geometry,
     is_inside_lockon_prism,
@@ -611,6 +612,48 @@ def test_moon_stage_crater_cover_and_telegraphed_tower_laser() -> None:
         if hit_world.player.hp < hp_before:
             break
     assert hit_world.player.hp < hp_before
+
+    # Laser aimed into a crater wall stops at the wall before reaching the player plane;
+    # laser clearing the wall stops cleanly at the lunar floor or a rear crater wall behind the player
+    clip_world = GameWorld(stage="moon")
+    ridge1 = clip_world.crater_ridges[0]
+    clip_world.player.s = ridge1.s - 30.0
+    clip_world.update(0.05, InputState())
+    p_pos = clip_world.player.world_pos
+    p_fwd = clip_world.player.forward
+
+    blocked_geom = compute_moon_beam_geometry(
+        clip_world.moon_tower_emitter,
+        Vec3(0.0, 4.0, ridge1.position.z),
+        p_pos,
+        p_fwd,
+        clip_world.crater_ridges,
+    )
+    assert blocked_geom is not None
+    assert blocked_geom.reaches_player_plane is False
+    assert blocked_geom.plane_hit is None
+    assert blocked_geom.terrain_hit is not None
+    assert blocked_geom.beam_end.z <= ridge1.position.z
+
+    ridge2 = clip_world.crater_ridges[1]
+    clip_world.player.s = ridge2.s - 30.0
+    clip_world.update(0.05, InputState())
+    p2_pos = clip_world.player.world_pos
+    p2_fwd = clip_world.player.forward
+    clear_geom = compute_moon_beam_geometry(
+        clip_world.moon_tower_emitter,
+        Vec3(0.0, ridge2.height + 2.5, ridge2.position.z),
+        p2_pos,
+        p2_fwd,
+        clip_world.crater_ridges,
+    )
+    assert clear_geom is not None
+    assert clear_geom.reaches_player_plane is True
+    assert clear_geom.plane_hit is not None
+    assert clear_geom.terrain_hit is not None
+    # Terminates cleanly at the rear crater wall or lunar ground behind the player
+    assert clear_geom.beam_end.y >= -0.05
+    assert clear_geom.beam_end.z <= ridge1.position.z + ridge1.depth
 
 
 def test_stronghold_multi_layer_dome_boss_rush_and_descent() -> None:

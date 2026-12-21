@@ -18,8 +18,10 @@ from dswarm.geometry import (
     build_prototype_obstacles,
     point_hits_obstacle,
     ray_aabb_intersect,
+    ray_crater_ridge_intersect,
     ray_cylinder_intersect,
     ray_sphere_intersect,
+    raycast_moon_terrain,
 )
 from dswarm.rail import (
     RailFrame,
@@ -506,20 +508,27 @@ def _point_to_segment_distance(point: Vec3, seg_a: Vec3, seg_b: Vec3) -> float:
     return (point - closest).length()
 
 
-def compute_strike_beam_geometry(
+@dataclass(frozen=True, slots=True)
+class StrikeBeamGeometry:
+    """Resolved 3D geometry of a lunar tower laser beam clipped against crater walls and ground."""
+
+    plane_hit: Vec3 | None
+    beam_end: Vec3
+    terrain_hit: RayHit | None = None
+    reaches_player_plane: bool = True
+
+
+def compute_moon_beam_geometry(
     origin: Vec3,
     target_pos: Vec3,
     plane_origin: Vec3,
     plane_normal: Vec3,
+    crater_ridges: list[CraterRidge] | None = None,
     *,
     near_extension: float = TOWER_BEAM_NEAR_EXTENSION,
-) -> tuple[Vec3, Vec3] | None:
-    """Return (plane_hit, beam_end) where a tower laser crosses the player's perpendicular plane.
-
-    ``plane_hit`` is the intersection of the ray ``origin -> target_pos`` with the plane through
-    ``plane_origin`` perpendicular to ``plane_normal``. ``beam_end`` extends along the same ray
-    past ``plane_hit`` toward the near (camera) side so the laser does not cut off in mid-air.
-    """
+    clip_terrain: bool = True,
+) -> StrikeBeamGeometry | None:
+    """Compute a tower laser's intersection with the player plane and clipping against lunar terrain."""
     delta = target_pos - origin
     target_dist = delta.length()
     if target_dist < 1e-4:  # noqa: PLR2004
@@ -532,8 +541,54 @@ def compute_strike_beam_geometry(
     if t_plane <= 1e-4:  # noqa: PLR2004
         return None
     plane_hit = origin + ray_dir * t_plane
-    beam_end = origin + ray_dir * (max(t_plane, target_dist) + near_extension)
-    return (plane_hit, beam_end)
+    max_beam_dist = max(t_plane, target_dist) + near_extension
+
+    terrain_hit = (
+        raycast_moon_terrain(origin, ray_dir, crater_ridges or [], max_distance=max_beam_dist) if clip_terrain else None
+    )
+    if terrain_hit is not None:
+        if terrain_hit.distance < t_plane - 1e-3:
+            return StrikeBeamGeometry(
+                plane_hit=None,
+                beam_end=terrain_hit.point,
+                terrain_hit=terrain_hit,
+                reaches_player_plane=False,
+            )
+        return StrikeBeamGeometry(
+            plane_hit=plane_hit,
+            beam_end=terrain_hit.point,
+            terrain_hit=terrain_hit,
+            reaches_player_plane=True,
+        )
+
+    return StrikeBeamGeometry(
+        plane_hit=plane_hit,
+        beam_end=origin + ray_dir * max_beam_dist,
+        terrain_hit=None,
+        reaches_player_plane=True,
+    )
+
+
+def compute_strike_beam_geometry(
+    origin: Vec3,
+    target_pos: Vec3,
+    plane_origin: Vec3,
+    plane_normal: Vec3,
+    *,
+    near_extension: float = TOWER_BEAM_NEAR_EXTENSION,
+) -> tuple[Vec3, Vec3] | None:
+    """Return (plane_hit, beam_end) where a tower laser crosses the player's perpendicular plane."""
+    geom = compute_moon_beam_geometry(
+        origin,
+        target_pos,
+        plane_origin,
+        plane_normal,
+        near_extension=near_extension,
+        clip_terrain=False,
+    )
+    if geom is None or geom.plane_hit is None:
+        return None
+    return (geom.plane_hit, geom.beam_end)
 
 
 def _append_enemy_formation(
@@ -1172,14 +1227,19 @@ def _build_planet_enemies(rail: RailPath, obstacles: list[Obstacle]) -> list[Ene
 
     # (pattern, kind, trig_frac, ahead, su_m, sv_m, tu_r, tv_r, close_spd)
     formation_specs: list[tuple[str, str, float, float, float, float, float, float, float]] = [
-        ("v_wedge", "flank", 0.14, 64.0, -3.2, 0.30, -0.18, 0.10, 7.5),
-        ("echelon_right", "flank", 0.23, 66.0, 3.2, 0.15, 0.20, 0.12, 8.0),
-        ("diamond", "swoop", 0.33, 68.0, -0.35, 2.9, -0.12, 0.14, 8.0),
-        ("tri_wing", "choke", 0.45, 62.0, 3.0, 0.12, 0.12, 0.08, 6.5),
-        ("echelon_left", "choke", 0.55, 62.0, -3.0, 0.18, -0.10, 0.10, 6.5),
-        ("line_abreast", "flank", 0.67, 66.0, -3.2, 0.35, -0.14, 0.12, 8.5),
-        ("tri_wing", "swoop", 0.76, 66.0, 0.40, -2.8, 0.15, -0.06, 8.5),
-        ("v_wedge", "choke", 0.84, 62.0, 3.0, 0.10, 0.06, 0.04, 7.0),
+        # Atmospheric entry squadrons
+        ("v_wedge", "flank", 0.10, 64.0, -3.2, 0.30, -0.18, 0.10, 7.5),
+        ("echelon_right", "flank", 0.19, 66.0, 3.2, 0.15, 0.20, 0.12, 8.0),
+        ("diamond", "swoop", 0.28, 68.0, -0.35, 2.9, -0.12, 0.14, 8.0),
+        ("tri_wing", "choke", 0.36, 62.0, 3.0, 0.12, 0.12, 0.08, 6.5),
+        # Vast planetary plains low-altitude patrols
+        ("echelon_left", "flank", 0.45, 66.0, -3.2, 0.28, -0.14, 0.10, 8.5),
+        ("line_abreast", "flank", 0.54, 68.0, 3.2, 0.25, 0.14, 0.10, 8.5),
+        ("v_wedge", "swoop", 0.63, 68.0, -0.30, 2.8, -0.10, 0.12, 8.5),
+        ("diamond", "flank", 0.72, 66.0, -3.2, 0.20, 0.12, 0.08, 8.5),
+        # Underground base perimeter & entrance defenders
+        ("echelon_right", "choke", 0.80, 64.0, 3.0, 0.18, 0.08, 0.06, 7.0),
+        ("v_wedge", "choke", 0.88, 62.0, -3.0, 0.12, 0.04, 0.04, 7.0),
     ]
     for fid, (pattern, kind, trig_frac, ahead, su_m, sv_m, tu_r, tv_r, close_spd) in enumerate(
         formation_specs, start=1
@@ -1905,10 +1965,15 @@ class GameWorld:
             )
             if hit is not None and hit.distance < nearest:
                 nearest = hit.distance
-        for ridge in self.crater_ridges:
-            r_hit = ray_aabb_intersect(origin, direction, ridge.aabb_center, ridge.half_extents)
-            if r_hit is not None and r_hit.distance < nearest:
-                nearest = r_hit.distance
+        if self.stage == "moon":
+            moon_hit = raycast_moon_terrain(origin, direction, self.crater_ridges, max_distance=nearest)
+            if moon_hit is not None and moon_hit.distance < nearest:
+                nearest = moon_hit.distance
+        else:
+            for ridge in self.crater_ridges:
+                r_hit = ray_aabb_intersect(origin, direction, ridge.aabb_center, ridge.half_extents)
+                if r_hit is not None and r_hit.distance < nearest:
+                    nearest = r_hit.distance
         for meteor in self.meteors:
             if not meteor.active or meteor.passed:
                 continue
@@ -2339,7 +2404,7 @@ class GameWorld:
             return False
         direction = to_tower * (1.0 / dist)
         for ridge in self.crater_ridges:
-            hit = ray_aabb_intersect(point, direction, ridge.aabb_center, ridge.half_extents)
+            hit = ray_crater_ridge_intersect(point, direction, ridge)
             if hit is not None and hit.distance < dist:
                 return True
         return False
@@ -2459,14 +2524,24 @@ class GameWorld:
         blade.y = y
         blade_v = y - frame.position.y
         blade.target_pos = frame.to_world(u, blade_v)
-        blade.trail_uv.append((u, blade_v))
-        if len(blade.trail_uv) > TOWER_BLADE_TRAIL_LEN:
-            del blade.trail_uv[: len(blade.trail_uv) - TOWER_BLADE_TRAIL_LEN]
 
-        if not self.player_in_crater_cover:
-            dist_on_plane = (self.player.world_pos - blade.target_pos).length()
-            if dist_on_plane <= blade.radius + PLAYER_RADIUS:
-                self._damage_player(1)
+        blade_geom = compute_moon_beam_geometry(
+            blade.origin,
+            blade.target_pos,
+            self.player.world_pos,
+            self.player.forward,
+            self.crater_ridges,
+        )
+        if blade_geom is not None and blade_geom.reaches_player_plane and blade_geom.plane_hit is not None:
+            blade.trail_uv.append((u, blade_v))
+            if len(blade.trail_uv) > TOWER_BLADE_TRAIL_LEN:
+                del blade.trail_uv[: len(blade.trail_uv) - TOWER_BLADE_TRAIL_LEN]
+            if not self.player_in_crater_cover:
+                dist_on_plane = (self.player.world_pos - blade_geom.plane_hit).length()
+                if dist_on_plane <= blade.radius + PLAYER_RADIUS:
+                    self._damage_player(1)
+        else:
+            blade.trail_uv.clear()
 
     def _update_moon_stage(self, dt: float) -> None:
         """Evaluate crater-wall cover, continuous blade laser, and intermittent tower strikes."""
@@ -2506,28 +2581,37 @@ class GameWorld:
                 continue
 
             if strike.is_firing:
-                beam_geom = compute_strike_beam_geometry(
+                beam_geom = compute_moon_beam_geometry(
                     strike.origin,
                     strike.target_pos,
                     self.player.world_pos,
                     self.player.forward,
+                    self.crater_ridges,
                 )
                 if not strike.burst_spawned:
                     strike.burst_spawned = True
-                    burst_pos = beam_geom[0] if beam_geom is not None else strike.target_pos
+                    if beam_geom is not None:
+                        burst_pos = beam_geom.plane_hit if beam_geom.plane_hit is not None else beam_geom.beam_end
+                    else:
+                        burst_pos = strike.target_pos
                     self.bursts.append(BurstEffect(position=burst_pos, duration=0.45, color=(1.0, 0.28, 0.20, 1.0)))
 
                 if not strike.hit_player and not self.player_in_crater_cover:
                     if beam_geom is not None:
-                        plane_hit, beam_end = beam_geom
-                        dist_to_zone = (self.player.world_pos - plane_hit).length()
-                        beam_dist = _point_to_segment_distance(self.player.world_pos, strike.origin, beam_end)
+                        if beam_geom.reaches_player_plane and beam_geom.plane_hit is not None:
+                            dist_to_zone = (self.player.world_pos - beam_geom.plane_hit).length()
+                            beam_dist = _point_to_segment_distance(
+                                self.player.world_pos, strike.origin, beam_geom.beam_end
+                            )
+                            if dist_to_zone <= strike.radius + PLAYER_RADIUS or beam_dist <= strike.radius * 0.55:
+                                strike.hit_player = True
+                                self._damage_player(1)
                     else:
                         dist_to_zone = (self.player.world_pos - strike.target_pos).length()
                         beam_dist = _point_to_segment_distance(self.player.world_pos, strike.origin, strike.target_pos)
-                    if dist_to_zone <= strike.radius + PLAYER_RADIUS or beam_dist <= strike.radius * 0.55:
-                        strike.hit_player = True
-                        self._damage_player(1)
+                        if dist_to_zone <= strike.radius + PLAYER_RADIUS or beam_dist <= strike.radius * 0.55:
+                            strike.hit_player = True
+                            self._damage_player(1)
 
             remaining.append(strike)
         self.tower_strikes = remaining
