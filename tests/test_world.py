@@ -538,10 +538,26 @@ def test_asteroid_stage_crabs_perch_on_meteors_leap_in_zero_g_and_ram_without_sh
     crabs = [e for e in world.enemies if e.kind == "crab"]
     assert len(crabs) >= 8
 
-    # Crabs are small 1-HP rammers riding ONLY on the combat meteors (never on the quiet intro small rocks)
-    intro_ids = {m.meteor_id for m in world.meteors if m.radius <= 2.2}
-    assert all(c.host_meteor_id not in intro_ids for c in crabs)
+    # First 5 non-small asteroids have NO crabs; after a quiet pause ("間"), infested asteroids arrive with crabs
+    intro_meteors = [m for m in world.meteors if m.radius <= 2.2]
+    non_small_meteors = [m for m in world.meteors if m.radius > 2.2]
+    crab_free_meteors = [m for m in non_small_meteors if not m.has_crabs]
+    infested_meteors = [m for m in non_small_meteors if m.has_crabs]
+    assert len(crab_free_meteors) == 5
+    assert len(infested_meteors) >= 4
+
+    infested_ids = {m.meteor_id for m in infested_meteors}
+    intro_ids = {m.meteor_id for m in intro_meteors}
+    assert all(c.host_meteor_id in infested_ids and c.host_meteor_id not in intro_ids for c in crabs)
     assert all(c.radius < 1.0 and c.hp == 1 and c.crab_state == "perched" for c in crabs)
+
+    # Distinct quiet pause ("間") between the last crab-free asteroid crossing and the first infested asteroid
+    last_clean_cross = max(m.cross_s for m in crab_free_meteors)
+    first_infested_trig = min(m.trigger_s for m in infested_meteors)
+    assert first_infested_trig - last_clean_cross >= 120.0
+    # No regular enemy formations trigger during that quiet pause
+    regular_triggers = [e.trigger_s for e in world.enemies if e.kind not in ("spiral", "crab")]
+    assert not any(last_clean_cross <= ts <= first_infested_trig for ts in regular_triggers)
 
     # Isolate crabs so we can inspect perched tracking, zero-G leaping, and ramming cleanly
     for enemy in world.enemies:

@@ -327,6 +327,7 @@ class CrossingMeteor:
     spin_y: float = 0.7
     active: bool = False
     passed: bool = False
+    has_crabs: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -934,21 +935,25 @@ def _build_asteroid_meteors(rail: RailPath) -> list[CrossingMeteor]:
 
     meteor_vel_s = BASE_SPEED * (2.0 / 3.0)  # +16 u/s -> relative pass-by speed = 8 u/s (1/3 of 24 u/s)
     rel_speed = BASE_SPEED - meteor_vel_s
-    # Main belt meteors arrive once combat begins after the solo spiral exits
-    # (cross_frac, lead_s, start_u, start_v, cross_u, cross_v, radius, color)
-    specs: list[tuple[float, float, float, float, float, float, float, tuple[float, float, float, float]]] = [
-        # 1. Medium-large rock grazing upper-left lane from right
-        (0.52, 40.0, 90.0, 8.0, -7.0, 4.5, 4.0, (0.58, 0.48, 0.40, 1.0)),
-        # 2. Colossal boulder sweeping left-to-right across lower-center
-        (0.67, 46.0, -104.0, -5.0, -1.5, -3.5, 8.8, (0.50, 0.41, 0.35, 1.0)),
-        # 3. Enormous asteroid rising diagonally from bottom-left
-        (0.81, 48.0, -68.0, -64.0, -4.0, 1.0, 9.8, (0.47, 0.39, 0.35, 1.0)),
-        # 4. Final colossal asteroid plunging across right-center from top
-        (0.95, 48.0, 18.0, 66.0, 4.5, -1.5, 10.2, (0.48, 0.39, 0.34, 1.0)),
+    # Act 2 (5 crab-free asteroids) -> Quiet Drift ("間") -> Act 3 (4 crab-carrying asteroids)
+    # (cross_s, lead_s, start_u, start_v, cross_u, cross_v, radius, color, has_crabs)
+    specs: list[tuple[float, float, float, float, float, float, float, tuple[float, float, float, float], bool]] = [
+        # Act 2: First 5 non-small asteroids have NO crabs
+        (550.0, 40.0, 90.0, 8.0, -7.0, 4.5, 4.0, (0.58, 0.48, 0.40, 1.0), False),
+        (665.0, 44.0, -96.0, 16.0, 5.0, -2.0, 6.2, (0.54, 0.45, 0.38, 1.0), False),
+        (785.0, 46.0, -104.0, -5.0, -1.5, -3.5, 8.8, (0.50, 0.41, 0.35, 1.0), False),
+        (895.0, 44.0, 92.0, -14.0, -4.0, 3.0, 5.4, (0.55, 0.46, 0.39, 1.0), False),
+        (1015.0, 48.0, -68.0, -64.0, -4.0, 1.0, 9.8, (0.47, 0.39, 0.35, 1.0), False),
+        # --- Quiet Drift ("間"): ~6s of calm space between s=1015 and s=1165 ---
+        # Act 3: Crab-infested asteroids arrive after the pause
+        (1285.0, 40.0, 90.0, 8.0, -7.0, 4.5, 4.6, (0.56, 0.46, 0.38, 1.0), True),
+        (1410.0, 46.0, -104.0, -5.0, -1.5, -3.5, 8.6, (0.50, 0.41, 0.35, 1.0), True),
+        (1535.0, 48.0, -68.0, -64.0, -4.0, 1.0, 9.6, (0.47, 0.39, 0.35, 1.0), True),
+        (1660.0, 48.0, 18.0, 66.0, 4.5, -1.5, 10.2, (0.48, 0.39, 0.34, 1.0), True),
     ]
-    for offset_idx, (cross_frac, lead_s, su, sv, cu, cv, radius, color) in enumerate(specs, start=1):
+    for offset_idx, (cross_s_raw, lead_s, su, sv, cu, cv, radius, color, has_crabs) in enumerate(specs, start=1):
         idx = len(meteors) + 1
-        cross_s = cross_frac * total
+        cross_s = min(total - 18.0, cross_s_raw)
         travel_time = lead_s / rel_speed
         trigger_s = max(START_S, cross_s - BASE_SPEED * travel_time)
         start_s = min(total - 10.0, trigger_s + lead_s)
@@ -979,20 +984,21 @@ def _build_asteroid_meteors(rail: RailPath) -> list[CrossingMeteor]:
                 rot_y=offset_idx * 1.1,
                 spin_x=0.22 + (offset_idx % 3) * 0.14,
                 spin_y=0.30 + (offset_idx % 4) * 0.12,
+                has_crabs=has_crabs,
             )
         )
     return meteors
 
 
 def _build_asteroid_enemies(rail: RailPath, meteors: list[CrossingMeteor]) -> list[Enemy]:
-    """Build Stage 2 enemies: quiet intro, solo spiral carrier, combat waves, and asteroid crab riders."""
+    """Build Stage 2 enemies: quiet intro, solo spiral, crab-free asteroid waves, quiet pause, then crab wave."""
     total = rail.total_length
     ring_axis_v = -SPACE_RING_RADIUS
     formation_v_bias = ring_axis_v * 0.55
     enemies: list[Enemy] = []
 
-    # Solo spiral carrier appearing once after the opening small-asteroid foreshadowing stretch (~6s in)
-    spiral_trig_s = 0.18 * total
+    # Solo spiral carrier appearing once after the opening small-asteroid foreshadowing stretch (~5.8s in)
+    spiral_trig_s = START_S + 140.0
     spiral_ahead = 86.0
     spiral_base_s = min(total - 18.0, spiral_trig_s + spiral_ahead)
     spiral_frame = rail.sample(spiral_base_s)
@@ -1028,26 +1034,29 @@ def _build_asteroid_enemies(rail: RailPath, meteors: list[CrossingMeteor]) -> li
         )
     )
 
-    # Main enemy attacks begin right as the solo spiral carrier sweeps past and exits (~0.39 of rail)
-    # (pattern, kind, trig_frac, ahead, su_m, sv_m, tu_r, tv_r, close_spd)
+    # Act 2 enemy waves begin as the solo spiral exits (~412m), pause across QUIET DRIFT (~860 -> 1225m),
+    # then resume in Act 3 alongside the crab-infested asteroids
+    # (pattern, kind, trig_s, ahead, su_m, sv_m, tu_r, tv_r, close_spd)
     formation_specs: list[tuple[str, str, float, float, float, float, float, float, float]] = [
-        ("tri_wing", "flank", 0.39, 66.0, -3.1, 0.30, -0.25, 0.22, 7.5),
-        ("echelon_right", "flank", 0.49, 68.0, 3.1, -0.20, 0.22, -0.14, 8.0),
-        ("tri_wing", "swoop", 0.59, 70.0, 0.35, 2.9, 0.18, 0.22, 8.0),
-        ("echelon_left", "flank", 0.69, 68.0, -3.2, -0.15, -0.20, -0.12, 8.5),
-        ("diamond", "swoop", 0.79, 70.0, -0.35, -2.8, -0.15, -0.14, 8.5),
-        ("tri_wing", "flank", 0.89, 68.0, 3.2, 0.25, 0.20, 0.18, 8.5),
+        # Act 2: Alongside the 5 crab-free asteroids
+        ("tri_wing", "flank", 412.0, 66.0, -3.1, 0.30, -0.25, 0.22, 7.5),
+        ("echelon_right", "flank", 560.0, 68.0, 3.1, -0.20, 0.22, -0.14, 8.0),
+        ("tri_wing", "swoop", 710.0, 70.0, 0.35, 2.9, 0.18, 0.22, 8.0),
+        ("echelon_left", "flank", 855.0, 68.0, -3.2, -0.15, -0.20, -0.12, 8.5),
+        # --- Quiet Drift ("間") ---
+        # Act 3: Alongside the 4 crab-carrying asteroids
+        ("diamond", "swoop", 1225.0, 70.0, -0.35, -2.8, -0.15, -0.14, 8.5),
+        ("tri_wing", "flank", 1380.0, 68.0, 3.2, 0.25, 0.20, 0.18, 8.5),
+        ("echelon_right", "flank", 1530.0, 68.0, -3.1, 0.20, -0.18, 0.14, 8.5),
     ]
-    for fid, (pattern, kind, trig_frac, ahead, su_m, sv_m, tu_r, tv_r, close_spd) in enumerate(
-        formation_specs, start=1
-    ):
+    for fid, (pattern, kind, trig_s, ahead, su_m, sv_m, tu_r, tv_r, close_spd) in enumerate(formation_specs, start=1):
         _append_enemy_formation(
             enemies,
             rail,
             formation_id=fid,
             pattern=pattern,
             kind=kind,
-            trig_frac=trig_frac,
+            trig_frac=min(0.95, trig_s / total),
             ahead=ahead,
             su_m=su_m,
             sv_m=sv_m,
@@ -1059,15 +1068,15 @@ def _build_asteroid_enemies(rail: RailPath, meteors: list[CrossingMeteor]) -> li
             v_bias=formation_v_bias,
         )
 
-    # Small crab-like legged hoppers clinging to player-facing facets of the 4 combat asteroids
-    combat_meteors = [m for m in meteors if m.radius >= 3.5]  # noqa: PLR2004
+    # Small 6-legged hoppers ride ONLY on the Act 3 infested asteroids (after the 5 crab-free rocks + quiet pause)
+    infested_meteors = [m for m in meteors if m.has_crabs]
     crab_face_layouts: tuple[tuple[int, ...], ...] = (
-        (4, 7),
-        (7, 3),
-        (4, 5),
-        (1, 6, 5),
+        (1, 2),
+        (2, 5, 1),
+        (6, 7),
+        (4, 3),
     )
-    for m_idx, meteor in enumerate(combat_meteors):
+    for m_idx, meteor in enumerate(infested_meteors):
         faces = crab_face_layouts[min(m_idx, len(crab_face_layouts) - 1)]
         for face_idx in faces:
             pos, normal, tangent = compute_rock_surface_pose(
