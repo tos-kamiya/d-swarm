@@ -274,6 +274,44 @@ def test_planet_stage_uses_v_chevron_formation_with_player_in_front() -> None:
     assert right_count == 2
 
 
+def test_planet_stage_mounts_destructible_turrets_atop_selected_towers() -> None:
+    world = GameWorld(stage="planet")
+    towers = [o for o in world.obstacles if o.kind == "tower"]
+    turreted_towers = [o for o in towers if o.has_turret]
+    assert len(towers) >= 12
+    assert 3 <= len(turreted_towers) < len(towers) // 2
+    assert len(world.turrets) == len(turreted_towers)
+
+    # Every turret sits squarely atop its rectangular tower pointing upward (+Y)
+    for turret, tower in zip(world.turrets, turreted_towers, strict=True):
+        assert turret.cylinder_id == 0
+        expected_y = tower.position.y + tower.half_extents.y + STATION_TURRET_HEIGHT
+        assert math.isclose(turret.position.x, tower.position.x, abs_tol=1e-4)
+        assert math.isclose(turret.position.y, expected_y, abs_tol=1e-4)
+        assert math.isclose(turret.position.z, tower.position.z, abs_tol=1e-4)
+        assert turret.normal == Vec3(0.0, 1.0, 0.0)
+
+    # Approaching a tower turret lets the player lock on and destroy it with a missile salvo
+    target = world.turrets[0]
+    world.player.s = max(50.0, target.s - 45.0)
+    world.update(0.05, InputState())
+    aim_dir = (target.position - world.player.world_pos).normalize()
+    world.player.aim_dir = aim_dir
+    world.player.lock_right, world.player.lock_up, world.player.lock_forward = compute_lockon_frame(
+        aim_dir, world.player.up, bank_angle=0.0
+    )
+    world._update_lockon_targets()  # noqa: SLF001
+    assert any(t.target_kind == "turret" and t.target_id == target.turret_id for t in world.locked_targets)
+
+    world._fire_missile_salvo()  # noqa: SLF001
+    for _ in range(90):
+        world._update_missiles(0.04)  # noqa: SLF001
+        if not target.alive:
+            break
+    assert target.alive is False
+    assert world.player.turrets_destroyed >= 1
+
+
 def test_space_stage_in_plane_ring_offsets() -> None:
     world = GameWorld(stage="space")
     assert len(world.wingmen) == SPACE_WINGMAN_COUNT

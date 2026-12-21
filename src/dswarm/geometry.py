@@ -54,6 +54,7 @@ class Obstacle:
     kind: str  # "rock" or "tower"
     color: tuple[float, float, float, float]
     yaw: float = 0.0
+    has_turret: bool = False
 
 
 def compute_face_normal(a: Vec3, b: Vec3, c: Vec3) -> Vec3:
@@ -445,25 +446,25 @@ def build_prototype_obstacles(rail: RailPath) -> list[Obstacle]:
         )
 
     # 3) Rising defense towers across the vast near-flat plains leading toward the underground base
-    plains_tower_specs: list[tuple[float, float, float]] = [
-        # (rail_frac, u_offset, height)
-        (0.47, -14.5, 42.0),
-        (0.50, 13.5, 46.0),
-        (0.55, -13.0, 44.0),
-        (0.58, 14.0, 40.0),
-        (0.64, -12.5, 48.0),
-        (0.64, 13.5, 48.0),
-        (0.71, -11.5, 44.0),
-        (0.74, 11.5, 46.0),
-        (0.80, -10.5, 50.0),
-        (0.80, 10.5, 50.0),
+    # (rail_frac, u_offset, top_y, has_turret) — roughly 1 in 3 towers carries a rooftop turret
+    plains_tower_specs: list[tuple[float, float, float, bool]] = [
+        (0.47, -14.5, 40.0, False),
+        (0.50, 13.5, 23.0, True),
+        (0.55, -13.0, 42.0, False),
+        (0.58, 14.0, 38.0, False),
+        (0.64, -12.5, 24.0, True),
+        (0.64, 13.5, 46.0, False),
+        (0.71, -11.5, 42.0, False),
+        (0.74, 11.5, 23.0, True),
+        (0.80, -10.5, 48.0, False),
+        (0.80, 10.5, 48.0, False),
     ]
-    for frac, u_off, height in plains_tower_specs:
+    for frac, u_off, top_y, has_turret in plains_tower_specs:
         s = frac * total
         frame = rail.sample(s)
         base_pt = frame.to_world(u_off, 0.0)
         base_y = -12.0
-        full_height = height + 10.0
+        full_height = top_y - base_y
         half_ext = Vec3(2.4, full_height * 0.5, 2.4)
         pos = Vec3(base_pt.x, base_y + full_height * 0.5, base_pt.z)
         obstacles.append(
@@ -477,22 +478,25 @@ def build_prototype_obstacles(rail: RailPath) -> list[Obstacle]:
                 scale=Vec3(half_ext.x * 2.0, full_height, half_ext.z * 2.0),
                 kind="tower",
                 color=(0.44, 0.36, 0.42, 1.0),
+                has_turret=has_turret,
             )
         )
 
     # 4) Underground base shaft perimeter pylons framing the final dive entrance
-    entrance_specs: list[tuple[float, float, float, float]] = [
-        (-13.5, PLANET_CENTER_Z + 34.0, -12.0, 50.0),
-        (13.5, PLANET_CENTER_Z + 34.0, -12.0, 50.0),
-        (-24.0, PLANET_CENTER_Z + 12.0, -12.0, 60.0),
-        (24.0, PLANET_CENTER_Z + 12.0, -12.0, 60.0),
+    # (world_x, world_z, base_y, top_y, rail_frac, has_turret)
+    entrance_specs: list[tuple[float, float, float, float, float, bool]] = [
+        (-13.5, PLANET_CENTER_Z + 34.0, -12.0, 23.0, 0.88, True),
+        (13.5, PLANET_CENTER_Z + 34.0, -12.0, 38.0, 0.88, False),
+        (-24.0, PLANET_CENTER_Z + 12.0, -12.0, 48.0, 0.92, False),
+        (24.0, PLANET_CENTER_Z + 12.0, -12.0, 26.0, 0.92, True),
     ]
-    for wx, wz, base_y, height in entrance_specs:
+    for wx, wz, base_y, top_y, frac, has_turret in entrance_specs:
+        height = top_y - base_y
         half_ext = Vec3(2.8, height * 0.5, 2.8)
         pos = Vec3(wx, base_y + height * 0.5, wz)
         obstacles.append(
             Obstacle(
-                s=total * 0.90,
+                s=total * frac,
                 u=0.0,
                 v=0.0,
                 position=pos,
@@ -501,6 +505,7 @@ def build_prototype_obstacles(rail: RailPath) -> list[Obstacle]:
                 scale=Vec3(half_ext.x * 2.0, height, half_ext.z * 2.0),
                 kind="tower",
                 color=(0.54, 0.28, 0.32, 1.0),
+                has_turret=has_turret,
             )
         )
 

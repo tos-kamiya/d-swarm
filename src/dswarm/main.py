@@ -1098,9 +1098,15 @@ class GameWindow(pyglet.window.Window):
         visible_cyls = self.world.visible_station_cylinders() if self._station_gpu is not None else []
         station_models = [self._station_model_matrix(c) for c in visible_cyls]
         visible_cyl_ids = {c.cylinder_id for c in visible_cyls}
-        alive_turrets = [t for t in self.world.turrets if t.alive and t.cylinder_id in visible_cyl_ids]
+        alive_turrets = [
+            t for t in self.world.turrets if t.alive and (t.cylinder_id == 0 or t.cylinder_id in visible_cyl_ids)
+        ]
         turret_models = [
-            build_surface_matrix(t.position - t.normal * STATION_TURRET_HEIGHT, t.normal, scale=1.25)
+            build_surface_matrix(
+                t.position - t.normal * STATION_TURRET_HEIGHT,
+                t.normal,
+                scale=1.25 if t.cylinder_id != 0 else 1.65,
+            )
             for t in alive_turrets
         ]
         crater_models = [
@@ -1199,6 +1205,20 @@ class GameWindow(pyglet.window.Window):
                     self._lit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
                     self._station_gpu.triangles.draw(gl.GL_TRIANGLES)
 
+            if turret_models:
+                if self.world.stage == "station":
+                    self._configure_fog_uniforms(
+                        self._lit_program,
+                        fog_on=self.fog_enabled,
+                        fog_max=1.0,
+                        fog_far=STATION_VIS_RANGE,
+                    )
+                else:
+                    self._configure_fog_uniforms(
+                        self._lit_program,
+                        fog_on=self.fog_enabled,
+                        fog_max=OBJECT_FOG_MAX,
+                    )
                 for model in turret_models:
                     self._lit_program["model"] = model
                     self._lit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
@@ -1322,10 +1342,23 @@ class GameWindow(pyglet.window.Window):
                         self._unlit_program["model"] = model
                         self._station_gpu.edges.draw(gl.GL_LINES)
 
-                    if self._turret_gpu.edges is not None:
-                        for model in turret_models:
-                            self._unlit_program["model"] = model
-                            self._turret_gpu.edges.draw(gl.GL_LINES)
+                if self._turret_gpu.edges is not None and turret_models:
+                    if self.world.stage == "station":
+                        self._configure_fog_uniforms(
+                            self._unlit_program,
+                            fog_on=self.fog_enabled,
+                            fog_max=1.0,
+                            fog_far=STATION_VIS_RANGE,
+                        )
+                    else:
+                        self._configure_fog_uniforms(
+                            self._unlit_program,
+                            fog_on=self.fog_enabled,
+                            fog_max=OBJECT_FOG_MAX,
+                        )
+                    for model in turret_models:
+                        self._unlit_program["model"] = model
+                        self._turret_gpu.edges.draw(gl.GL_LINES)
 
                 self._configure_fog_uniforms(self._unlit_program, fog_on=self.fog_enabled, fog_max=OBJECT_FOG_MAX)
 

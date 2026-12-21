@@ -976,6 +976,32 @@ def _build_station_turrets(cylinders: list[StationCylinder]) -> list[StationTurr
     return turrets
 
 
+def _build_planet_turrets(obstacles: list[Obstacle]) -> list[StationTurret]:
+    """Mount single-barrel defense turrets atop selected rectangular planetary towers."""
+    turrets: list[StationTurret] = []
+    up_normal = Vec3(0.0, 1.0, 0.0)
+    next_id = 1
+    for obs in obstacles:
+        if obs.kind != "tower" or not obs.has_turret:
+            continue
+        top_center = Vec3(obs.position.x, obs.position.y + obs.half_extents.y, obs.position.z)
+        turrets.append(
+            StationTurret(
+                turret_id=next_id,
+                cylinder_id=0,
+                s=obs.s,
+                base_angle=math.pi * 0.5,
+                position=top_center + up_normal * STATION_TURRET_HEIGHT,
+                normal=up_normal,
+                radius=1.9,
+                hp=2,
+                fire_timer=1.1 + (next_id % 3) * 0.35,
+            )
+        )
+        next_id += 1
+    return turrets
+
+
 def _build_station_enemies(rail: RailPath) -> list[Enemy]:
     """Build occasional escort fighter formations in the open gaps between station drums."""
     formation_specs: list[tuple[str, str, float, float, float, float, float, float, float]] = [
@@ -1367,7 +1393,12 @@ class GameWorld:
         self.obstacles: list[Obstacle] = build_prototype_obstacles(self.rail) if stage == "planet" else []
         self.beacons: list[Beacon] = _build_space_beacons(self.rail) if stage == "space" else []
         self.meteors: list[CrossingMeteor] = _build_asteroid_meteors(self.rail) if stage == "asteroid" else []
-        self.turrets: list[StationTurret] = _build_station_turrets(self.station_cylinders) if stage == "station" else []
+        if stage == "station":
+            self.turrets: list[StationTurret] = _build_station_turrets(self.station_cylinders)
+        elif stage == "planet":
+            self.turrets = _build_planet_turrets(self.obstacles)
+        else:
+            self.turrets = []
         if stage == "space":
             self.enemies = _build_space_enemies(self.rail)
         elif stage == "asteroid":
@@ -1473,7 +1504,12 @@ class GameWorld:
         self.meteors = _build_asteroid_meteors(self.rail) if self.stage == "asteroid" else []
         self.station_cylinders = _build_station_cylinders(self.rail) if self.stage == "station" else []
         self._station_cyl_by_id = {c.cylinder_id: c for c in self.station_cylinders}
-        self.turrets = _build_station_turrets(self.station_cylinders) if self.stage == "station" else []
+        if self.stage == "station":
+            self.turrets = _build_station_turrets(self.station_cylinders)
+        elif self.stage == "planet":
+            self.turrets = _build_planet_turrets(self.obstacles)
+        else:
+            self.turrets = []
         self.crater_ridges = build_moon_crater_ridges(self.rail) if self.stage == "moon" else []
         if self.stage == "space":
             self.enemies = _build_space_enemies(self.rail)
@@ -1998,7 +2034,9 @@ class GameWorld:
         return nearest
 
     def _is_turret_visible_to_player(self, turret: StationTurret) -> bool:
-        """Return True only when a hull turret has rotated over its cylinder's horizon into line-of-sight."""
+        """Return True when a hull or tower turret is in unobstructed line-of-sight of the player."""
+        if turret.cylinder_id == 0:
+            return True
         cyl = self._station_cyl_by_id.get(turret.cylinder_id)
         if cyl is None:
             return False
@@ -2348,8 +2386,8 @@ class GameWorld:
             self.bursts.append(BurstEffect(position=turret.position, duration=0.18, color=(0.55, 0.95, 1.0, 1.0)))
 
     def _update_station_turrets(self, dt: float) -> None:
-        """Rotate each cylindrical station drum slowly around its axis and fire visible hull turrets."""
-        if not self.station_cylinders:
+        """Rotate station cylinder drums and fire visible hull or rooftop tower turrets."""
+        if not self.turrets and not self.station_cylinders:
             return
         for cyl in self.station_cylinders:
             cyl.angle = self.elapsed * cyl.spin_rate
@@ -2358,24 +2396,26 @@ class GameWorld:
             if not turret.alive:
                 continue
             t_cyl = self._station_cyl_by_id.get(turret.cylinder_id)
-            if t_cyl is None:
-                continue
-            angle = turret.base_angle + t_cyl.angle
-            axis_pt = t_cyl.axis_origin + t_cyl.axis_dir * (turret.s - t_cyl.s_start)
-            normal = (t_cyl.right * math.cos(angle) + t_cyl.up * math.sin(angle)).normalize()
-            turret.normal = normal
-            turret.position = axis_pt + normal * (t_cyl.radius + STATION_TURRET_HEIGHT)
+            if t_cyl is not None:
+                angle = turret.base_angle + t_cyl.angle
+                axis_pt = t_cyl.axis_origin + t_cyl.axis_dir * (turret.s - t_cyl.s_start)
+                normal = (t_cyl.right * math.cos(angle) + t_cyl.up * math.sin(angle)).normalize()
+                turret.normal = normal
+                turret.position = axis_pt + normal * (t_cyl.radius + STATION_TURRET_HEIGHT)
+            else:
+                normal = turret.normal
 
             ahead = turret.s - self.player.s
-            if not (14.0 < ahead < 105.0):  # noqa: PLR2004
+            max_ahead = 105.0 if t_cyl is not None else 120.0
+            if not (14.0 < ahead < max_ahead):  # noqa: PLR2004
                 continue
             to_player = self.player.world_pos - turret.position
             dist = to_player.length()
             if dist < 1e-4:  # noqa: PLR2004
                 continue
             dir_to_player = to_player * (1.0 / dist)
-            # Only fire once the turret has rotated clearly over the cylinder horizon into view
-            if normal.dot(dir_to_player) <= 0.16:  # noqa: PLR2004
+            # Station hull turrets only fire once rotated clearly over the cylinder horizon into view
+            if t_cyl is not None and normal.dot(dir_to_player) <= 0.16:  # noqa: PLR2004
                 continue
 
             turret.fire_timer -= dt
@@ -2385,9 +2425,10 @@ class GameWorld:
                 aim_len = aim.length()
                 if aim_len > 1e-4:  # noqa: PLR2004
                     shot_dir = aim * (1.0 / aim_len)
+                    muzzle_offset = normal * (1.45 if t_cyl is not None else 2.2)
                     self.projectiles.append(
                         Projectile(
-                            position=turret.position + normal * 1.45,
+                            position=turret.position + muzzle_offset,
                             velocity=shot_dir * ENEMY_SHOT_SPEED,
                             friendly=False,
                             ttl=3.8,
