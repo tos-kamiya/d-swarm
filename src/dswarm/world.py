@@ -94,6 +94,7 @@ CRAB_LEAP_TTL = 5.5
 CRAB_ONSCREEN_NDC_X = 0.78
 CRAB_ONSCREEN_NDC_Y = 0.76
 METEOR_SOLID_CORE_RATIO = 0.58
+METEOR_CHAIN_SPACING_T = 0.28  # Time interval (> PLAYER_FIRE_INTERVAL) between asteroid-shielded chain drones
 
 # Stage 1 Boss (Beacon-Layer Mothership with 6-vertex octahedral barrier)
 SPACE_BOSS_TRIGGER_FRAC = 0.81
@@ -328,6 +329,7 @@ class CrossingMeteor:
     active: bool = False
     passed: bool = False
     has_crabs: bool = False
+    has_chain: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -935,23 +937,41 @@ def _build_asteroid_meteors(rail: RailPath) -> list[CrossingMeteor]:
 
     meteor_vel_s = BASE_SPEED * (2.0 / 3.0)  # +16 u/s -> relative pass-by speed = 8 u/s (1/3 of 24 u/s)
     rel_speed = BASE_SPEED - meteor_vel_s
-    # Act 2 (5 crab-free asteroids) -> Quiet Drift ("間") -> Act 3 (4 crab-carrying asteroids)
-    # (cross_s, lead_s, start_u, start_v, cross_u, cross_v, radius, color, has_crabs)
-    specs: list[tuple[float, float, float, float, float, float, float, tuple[float, float, float, float], bool]] = [
-        # Act 2: First 5 non-small asteroids have NO crabs
-        (550.0, 40.0, 90.0, 8.0, -7.0, 4.5, 4.0, (0.58, 0.48, 0.40, 1.0), False),
-        (665.0, 44.0, -96.0, 16.0, 5.0, -2.0, 6.2, (0.54, 0.45, 0.38, 1.0), False),
-        (785.0, 46.0, -104.0, -5.0, -1.5, -3.5, 8.8, (0.50, 0.41, 0.35, 1.0), False),
-        (895.0, 44.0, 92.0, -14.0, -4.0, 3.0, 5.4, (0.55, 0.46, 0.39, 1.0), False),
-        (1015.0, 48.0, -68.0, -64.0, -4.0, 1.0, 9.8, (0.47, 0.39, 0.35, 1.0), False),
-        # --- Quiet Drift ("間"): ~6s of calm space between s=1015 and s=1165 ---
-        # Act 3: Crab-infested asteroids arrive after the pause
-        (1285.0, 40.0, 90.0, 8.0, -7.0, 4.5, 4.6, (0.56, 0.46, 0.38, 1.0), True),
-        (1410.0, 46.0, -104.0, -5.0, -1.5, -3.5, 8.6, (0.50, 0.41, 0.35, 1.0), True),
-        (1535.0, 48.0, -68.0, -64.0, -4.0, 1.0, 9.6, (0.47, 0.39, 0.35, 1.0), True),
-        (1660.0, 48.0, 18.0, 66.0, 4.5, -1.5, 10.2, (0.48, 0.39, 0.34, 1.0), True),
+    # Act 2 (5 clean asteroids) -> Pause #1 -> Act 3 (4 infested asteroids) -> Pause #2 -> Act 4 (3 chain-shielded)
+    # (cross_s, lead_s, start_u, start_v, cross_u, cross_v, radius, color, has_crabs, has_chain)
+    specs: list[
+        tuple[float, float, float, float, float, float, float, tuple[float, float, float, float], bool, bool]
+    ] = [
+        # Act 2: First 5 non-small asteroids have NO crabs and NO trailing chains
+        (550.0, 40.0, 90.0, 8.0, -7.0, 4.5, 4.0, (0.58, 0.48, 0.40, 1.0), False, False),
+        (665.0, 44.0, -96.0, 16.0, 5.0, -2.0, 6.2, (0.54, 0.45, 0.38, 1.0), False, False),
+        (785.0, 46.0, -104.0, -5.0, -1.5, -3.5, 8.8, (0.50, 0.41, 0.35, 1.0), False, False),
+        (895.0, 44.0, 92.0, -14.0, -4.0, 3.0, 5.4, (0.55, 0.46, 0.39, 1.0), False, False),
+        (1015.0, 48.0, -68.0, -64.0, -4.0, 1.0, 9.8, (0.47, 0.39, 0.35, 1.0), False, False),
+        # --- Quiet Drift #1 ("間"): ~6s calm between s=1015 and s=1165 ---
+        # Act 3: Crab-infested asteroids arrive after the first pause
+        (1285.0, 40.0, 90.0, 8.0, -7.0, 4.5, 4.6, (0.56, 0.46, 0.38, 1.0), True, False),
+        (1410.0, 46.0, -104.0, -5.0, -1.5, -3.5, 8.6, (0.50, 0.41, 0.35, 1.0), True, False),
+        (1535.0, 48.0, -68.0, -64.0, -4.0, 1.0, 9.6, (0.47, 0.39, 0.35, 1.0), True, False),
+        (1660.0, 48.0, 18.0, 66.0, 4.5, -1.5, 10.2, (0.48, 0.39, 0.34, 1.0), True, False),
+        # --- Quiet Drift #2 ("2度目の間"): ~6.4s calm between s=1660 and s=1813 ---
+        # Act 4: Chain streams trailing directly behind diagonally approaching shield asteroids
+        (1985.0, 56.0, 34.0, 8.0, -4.0, -2.0, 6.0, (0.54, 0.44, 0.37, 1.0), False, True),
+        (2150.0, 58.0, -34.0, -6.0, 5.0, 2.0, 6.8, (0.50, 0.41, 0.35, 1.0), False, True),
+        (2315.0, 60.0, 12.0, 28.0, -3.0, -6.0, 7.4, (0.48, 0.39, 0.34, 1.0), False, True),
     ]
-    for offset_idx, (cross_s_raw, lead_s, su, sv, cu, cv, radius, color, has_crabs) in enumerate(specs, start=1):
+    for offset_idx, (
+        cross_s_raw,
+        lead_s,
+        su,
+        sv,
+        cu,
+        cv,
+        radius,
+        color,
+        has_crabs,
+        has_chain,
+    ) in enumerate(specs, start=1):
         idx = len(meteors) + 1
         cross_s = min(total - 18.0, cross_s_raw)
         travel_time = lead_s / rel_speed
@@ -985,6 +1005,7 @@ def _build_asteroid_meteors(rail: RailPath) -> list[CrossingMeteor]:
                 spin_x=0.22 + (offset_idx % 3) * 0.14,
                 spin_y=0.30 + (offset_idx % 4) * 0.12,
                 has_crabs=has_crabs,
+                has_chain=has_chain,
             )
         )
     return meteors
@@ -1048,6 +1069,10 @@ def _build_asteroid_enemies(rail: RailPath, meteors: list[CrossingMeteor]) -> li
         ("diamond", "swoop", 1225.0, 70.0, -0.35, -2.8, -0.15, -0.14, 8.5),
         ("tri_wing", "flank", 1380.0, 68.0, 3.2, 0.25, 0.20, 0.18, 8.5),
         ("echelon_right", "flank", 1530.0, 68.0, -3.1, 0.20, -0.18, 0.14, 8.5),
+        # --- Quiet Drift #2 ("2度目の間") ---
+        # Act 4: Light escorts alongside the 3 asteroid-shielded chain streams
+        ("tri_wing", "flank", 1940.0, 68.0, -3.1, -0.15, -0.22, -0.12, 8.5),
+        ("tri_wing", "swoop", 2120.0, 68.0, 0.30, 2.8, 0.18, 0.16, 8.5),
     ]
     for fid, (pattern, kind, trig_s, ahead, su_m, sv_m, tu_r, tv_r, close_spd) in enumerate(formation_specs, start=1):
         _append_enemy_formation(
@@ -1108,6 +1133,53 @@ def _build_asteroid_enemies(rail: RailPath, meteors: list[CrossingMeteor]) -> li
                     host_face_index=face_idx,
                     crab_state="perched",
                     surface_normal=normal,
+                )
+            )
+
+    # Act 4: Chain streams trailing directly behind approaching asteroids along the exact same trajectory
+    shielded_meteors = [m for m in meteors if m.has_chain]
+    chain_counts = (8, 10, 10)
+    for c_idx, meteor in enumerate(shielded_meteors):
+        count = chain_counts[min(c_idx, len(chain_counts) - 1)]
+        rel_speed = max(1.0, BASE_SPEED - meteor.vel_s)
+        lead_s = max(12.0, meteor.start_s - meteor.trigger_s)
+        v_3d = math.hypot(rel_speed, meteor.vel_u, meteor.vel_v)
+        lead_delay = (meteor.radius + 2.4) / max(1.0, v_3d)
+        duration = (lead_s + ENEMY_DESPAWN_BEHIND) / rel_speed + 0.5
+        trig_frame = rail.sample(meteor.trigger_s)
+        init_pos = (
+            trig_frame.position
+            + trig_frame.forward * lead_s
+            + trig_frame.right * meteor.start_u
+            + trig_frame.up * meteor.start_v
+        )
+        for m_idx in range(count):
+            enemies.append(
+                Enemy(
+                    enemy_id=len(enemies) + 1,
+                    kind="chain",
+                    trigger_s=meteor.trigger_s,
+                    base_s=meteor.start_s,
+                    s=meteor.start_s,
+                    u=meteor.start_u,
+                    v=meteor.start_v,
+                    spawn_u=meteor.start_u,
+                    spawn_v=meteor.start_v,
+                    target_u=meteor.start_u,
+                    target_v=meteor.start_v,
+                    close_speed=0.0,
+                    position=init_pos,
+                    facing=trig_frame.forward * -1.0,
+                    radius=1.35,
+                    hp=1,
+                    max_hp=1,
+                    fire_timer=2.6 + (m_idx % 3) * 0.85 if m_idx % 3 == 0 else 999.0,
+                    phase=float(meteor.meteor_id * 2 + m_idx * 0.3),
+                    formation_id=0,
+                    chain_pattern="meteor_trail",
+                    chain_delay=lead_delay + m_idx * METEOR_CHAIN_SPACING_T,
+                    chain_duration=duration,
+                    host_meteor_id=meteor.meteor_id,
                 )
             )
     return enemies
@@ -2704,6 +2776,26 @@ class GameWorld:
         self.lasers.append(LaserBeam(start=origin, end=target_pos, hit_target=True))
         return True
 
+    def _is_enemy_occluded_by_meteor(self, enemy: Enemy) -> bool:
+        """Return True if an active asteroid core lies directly between the player and enemy."""
+        to_enemy = enemy.position - self.player.world_pos
+        dist = to_enemy.length()
+        if dist < 1e-4:  # noqa: PLR2004
+            return False
+        ray_dir = to_enemy * (1.0 / dist)
+        for meteor in self.meteors:
+            if not meteor.active or meteor.passed:
+                continue
+            hit = ray_sphere_intersect(
+                self.player.world_pos,
+                ray_dir,
+                meteor.position,
+                meteor.radius * METEOR_SOLID_CORE_RATIO,
+            )
+            if hit is not None and hit.distance < dist - 0.5:
+                return True
+        return False
+
     def _update_lockon_targets(self) -> None:
         """Scan visible enemies, beacons, and hull turrets inside the tilted rectangular lock-on prism."""
         p = self.player
@@ -2716,6 +2808,8 @@ class GameWorld:
                 to_p = p.world_pos - enemy.position
                 if to_p.length() > 1e-4 and enemy.surface_normal.dot(to_p.normalize()) <= -0.05:  # noqa: PLR2004
                     continue
+            if enemy.kind == "chain" and enemy.host_meteor_id > 0 and self._is_enemy_occluded_by_meteor(enemy):
+                continue
             depth = is_inside_lockon_prism(
                 p.world_pos,
                 p.lock_right,
@@ -4158,7 +4252,7 @@ class GameWorld:
             enemy.facing = frame.forward * -1.0
 
     def _update_chain_enemy(self, enemy: Enemy, dt: float) -> None:
-        """Advance a Gaplus-style chain drone along a shared parametric curve in the player's moving frame."""
+        """Advance a Gaplus-style chain drone along a shared parametric curve or asteroid wake."""
         if not enemy.chain_started:
             if self.player.s > enemy.trigger_s + 40.0:
                 enemy.alive = False
@@ -4172,6 +4266,44 @@ class GameWorld:
         enemy.age += dt
         tau = enemy.age - enemy.chain_delay
         if tau < 0.0:
+            return
+
+        if enemy.chain_pattern == "meteor_trail":
+            host = self._meteor_by_id.get(enemy.host_meteor_id)
+            if host is None:
+                enemy.alive = False
+                enemy.active = False
+                return
+            rel_speed = max(1.0, BASE_SPEED - host.vel_s)
+            lead_s = max(12.0, host.start_s - host.trigger_s)
+            ahead = lead_s - rel_speed * tau
+            if ahead < -ENEMY_DESPAWN_BEHIND:
+                enemy.alive = False
+                enemy.active = False
+                return
+            enemy.active = True
+            u = host.start_u + host.vel_u * tau
+            v = host.start_v + host.vel_v * tau
+            dt_look = 0.08
+            ahead_n = lead_s - rel_speed * (tau + dt_look)
+            u_n = host.start_u + host.vel_u * (tau + dt_look)
+            v_n = host.start_v + host.vel_v * (tau + dt_look)
+
+            frame = self.rail.sample(self.player.s)
+            pos = frame.position + frame.forward * ahead + frame.right * u + frame.up * v
+            pos_n = frame.position + frame.forward * ahead_n + frame.right * u_n + frame.up * v_n
+            enemy.s = max(0.0, min(self.rail.total_length - 4.0, self.player.s + ahead))
+            enemy.u = u
+            enemy.v = v
+            enemy.position = pos
+            tangent = pos_n - pos
+            enemy.facing = tangent.normalize() if tangent.length() > 1e-3 else frame.forward * -1.0  # noqa: PLR2004
+            enemy.spin_angle = 0.0
+            if ahead > 12.0 and not self._is_enemy_occluded_by_meteor(enemy):  # noqa: PLR2004
+                enemy.fire_timer -= dt
+                if enemy.fire_timer <= 0.0:
+                    self._spawn_enemy_shot(enemy)
+                    enemy.fire_timer = 3.6
             return
 
         duration = max(0.5, enemy.chain_duration)

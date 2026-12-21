@@ -236,7 +236,7 @@ class RailPath:
 
 
 def build_asteroid_rail() -> RailPath:
-    """Create a winding deep-space asteroid belt course with quiet intro, mid-stage pause, and infested core."""
+    """Create a winding deep-space asteroid belt course with quiet pauses, infested rocks, and shielded chains."""
     nodes = [
         RailNode(Vec3(0.0, 22.0, 45.0), u_half=12.5, v_half=7.5, section_name="BELT APPROACH"),
         RailNode(Vec3(0.0, 16.0, 0.0), u_half=12.5, v_half=7.5, section_name="BELT APPROACH"),
@@ -255,9 +255,16 @@ def build_asteroid_rail() -> RailPath:
         RailNode(Vec3(-14.0, 0.0, -1165.0), u_half=12.0, v_half=7.2, section_name="INFESTED FIELD"),
         RailNode(Vec3(-30.0, 10.0, -1255.0), u_half=11.0, v_half=6.8, section_name="INFESTED FIELD"),
         RailNode(Vec3(-6.0, 4.0, -1345.0), u_half=11.0, v_half=6.8, section_name="INFESTED FIELD"),
-        RailNode(Vec3(24.0, -8.0, -1435.0), u_half=11.5, v_half=7.0, section_name="CORE DRIFT"),
-        RailNode(Vec3(32.0, -14.0, -1525.0), u_half=11.5, v_half=7.0, section_name="CORE DRIFT"),
-        RailNode(Vec3(12.0, -10.0, -1615.0), u_half=12.5, v_half=7.5, section_name="ASTEROID BELT"),
+        RailNode(Vec3(24.0, -8.0, -1435.0), u_half=11.5, v_half=7.0, section_name="INFESTED FIELD"),
+        RailNode(Vec3(32.0, -14.0, -1525.0), u_half=11.5, v_half=7.0, section_name="INFESTED FIELD"),
+        RailNode(Vec3(16.0, -12.0, -1615.0), u_half=12.5, v_half=7.5, section_name="QUIET DRIFT"),
+        RailNode(Vec3(-4.0, -6.0, -1705.0), u_half=12.5, v_half=7.5, section_name="QUIET DRIFT"),
+        RailNode(Vec3(-24.0, 2.0, -1795.0), u_half=12.0, v_half=7.2, section_name="SHIELDED STREAM"),
+        RailNode(Vec3(-28.0, 12.0, -1885.0), u_half=11.5, v_half=7.0, section_name="SHIELDED STREAM"),
+        RailNode(Vec3(-4.0, 6.0, -1975.0), u_half=11.5, v_half=7.0, section_name="SHIELDED STREAM"),
+        RailNode(Vec3(24.0, -6.0, -2065.0), u_half=11.5, v_half=7.0, section_name="CORE DRIFT"),
+        RailNode(Vec3(28.0, -12.0, -2155.0), u_half=12.0, v_half=7.4, section_name="CORE DRIFT"),
+        RailNode(Vec3(8.0, -8.0, -2245.0), u_half=12.5, v_half=7.5, section_name="ASTEROID BELT"),
     ]
     return RailPath(nodes, closed=False, samples_per_segment=18)
 
