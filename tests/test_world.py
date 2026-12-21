@@ -814,6 +814,22 @@ def test_asteroid_stage_mining_boss_offscreen_entry_rocks_and_pyramid_barrier() 
     assert driver.alive is False
     assert boss.alive is False
     assert world.asteroid_cleared is True
+    # Giant boss asteroid remains in space while player & wingmen bank and veer around it!
+    assert world.active_boss is boss
+
+    for _ in range(56):  # ~2.8s into flyby (peak evasive course change)
+        world.update(0.05, InputState())
+    assert world.asteroid_evade_turn > 0.75
+    assert abs(world.player.bank_angle) > 0.35
+    assert all(abs(wm.bank_angle) > 0.35 for wm in world.wingmen)
+    assert abs(world.ring_center_u) > 2.5
+
+    # Continue flyby until the giant asteroid sweeps cleanly behind the formation and wings level back out
+    for _ in range(70):  # +3.5s (total 6.3s > 5.6s flyby)
+        world.update(0.05, InputState())
+    assert world.asteroid_evade_turn == 0.0
+    rel_after = boss.asteroid_pos - world.player.world_pos
+    assert rel_after.dot(world.player.forward) < -100.0
 
 
 def test_meteor_dodge_slip_assists_when_steering_away_from_giant_meteor() -> None:

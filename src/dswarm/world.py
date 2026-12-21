@@ -119,6 +119,7 @@ ASTEROID_BOSS_FAST_ROCK_REL_SPEED = 62.0  # Mass Driver: high-speed railgun rock
 ASTEROID_BOSS_SLOW_ROCK_INTERVAL = 2.45
 ASTEROID_BOSS_FAST_ROCK_INTERVAL = 2.65
 ASTEROID_BOSS_DRIVER_CHARGE_TIME = 0.65
+ASTEROID_BOSS_FLYBY_DURATION = 5.6  # Duration of post-clear course-change flyby around the giant asteroid
 PYRAMID_LOCAL_VERTS: tuple[Vec3, ...] = (
     Vec3(0.0, 0.0, 1.0),  # 0: apex (+Z toward player)
     Vec3(-1.0, -1.0, -0.35),  # 1: bottom-left base
@@ -2185,6 +2186,11 @@ class GameWorld:
         self.space_cleared: bool = False
         self.asteroid_boss_spawned: bool = False
         self.asteroid_cleared: bool = False
+        self.asteroid_clear_age: float = 0.0
+        self.asteroid_evade_sign: float = -1.0  # -1 = veer left around rock, +1 = veer right
+        self.asteroid_evade_turn: float = 0.0
+        self._asteroid_evade_start_u: float = 0.0
+        self._asteroid_evade_start_v: float = 0.0
         self._next_beacon_id: int = 100
         self._next_boss_rock_id: int = 1
 
@@ -2273,6 +2279,11 @@ class GameWorld:
         self.space_cleared = False
         self.asteroid_boss_spawned = False
         self.asteroid_cleared = False
+        self.asteroid_clear_age = 0.0
+        self.asteroid_evade_sign = -1.0
+        self.asteroid_evade_turn = 0.0
+        self._asteroid_evade_start_u = 0.0
+        self._asteroid_evade_start_v = 0.0
         self._next_beacon_id = 100
         self._next_boss_rock_id = 1
         self.active_boss = None
@@ -2400,7 +2411,9 @@ class GameWorld:
         self.player.missile_cooldown = max(0.0, self.player.missile_cooldown - dt)
 
         target_speed = BASE_SPEED
-        if inp.boost and not inp.brake:
+        if self.stage == "asteroid" and self.asteroid_cleared:
+            target_speed = BASE_SPEED + 12.0 * self.asteroid_evade_turn
+        elif inp.boost and not inp.brake:
             target_speed = BOOST_SPEED
         elif inp.brake and not inp.boost:
             target_speed = BRAKE_SPEED
@@ -2514,6 +2527,9 @@ class GameWorld:
 
         target_bank = -(inp.move_x * 0.35 + self.player.aim_u * 0.22)
         target_pitch = -inp.move_y * 0.14 + self.player.aim_v * 0.20
+        if self.stage == "asteroid" and self.asteroid_cleared and self.asteroid_evade_turn > 1e-4:  # noqa: PLR2004
+            target_bank = -self.asteroid_evade_sign * 0.62 * self.asteroid_evade_turn
+            target_pitch = 0.22 * self.asteroid_evade_turn
         att_blend = min(1.0, dt * 10.0)
         self.player.bank_angle += (target_bank - self.player.bank_angle) * att_blend
         self.player.pitch_angle += (target_pitch - self.player.pitch_angle) * att_blend
@@ -2564,10 +2580,11 @@ class GameWorld:
             return
 
         self.ring_radius = SPACE_RING_RADIUS
-        self.ring_center_u = 0.0
-        self.ring_center_v = -self.ring_radius
+        evade_turn = self.asteroid_evade_turn if (self.stage == "asteroid" and self.asteroid_cleared) else 0.0
+        self.ring_center_u = self.asteroid_evade_sign * 5.2 * evade_turn
+        self.ring_center_v = -self.ring_radius + 3.0 * evade_turn
         self.player.base_u = self.ring_center_u
-        self.player.base_v = 0.0
+        self.player.base_v = 3.0 * evade_turn
 
         for wm in self.wingmen:
             cos_a = math.cos(wm.angle_rad)
@@ -2607,7 +2624,10 @@ class GameWorld:
             wm.offset_u += (target_ou - wm.offset_u) * w_blend
             wm.offset_v += (target_ov - wm.offset_v) * w_blend
 
-            if dt > 1e-4:  # noqa: PLR2004
+            if evade_turn > 1e-4:  # noqa: PLR2004
+                target_wm_bank = -self.asteroid_evade_sign * 0.62 * evade_turn
+                wm.bank_angle += (target_wm_bank - wm.bank_angle) * min(1.0, dt * 8.0)
+            elif dt > 1e-4:  # noqa: PLR2004
                 lateral_vel = (wm.offset_u - prev_ou) / dt
                 target_wm_bank = max(-0.45, min(0.45, -lateral_vel * 0.08))
                 wm.bank_angle += (target_wm_bank - wm.bank_angle) * min(1.0, dt * 8.0)
@@ -3739,6 +3759,13 @@ class GameWorld:
                     if boss.hp <= 0:
                         boss.alive = False
                         self.asteroid_cleared = True
+                        self.asteroid_clear_age = 0.0
+                        cur_f = self.rail.sample(self.player.s)
+                        rel_ast = boss.asteroid_pos - cur_f.position
+                        self._asteroid_evade_start_u = rel_ast.dot(cur_f.right)
+                        self._asteroid_evade_start_v = rel_ast.dot(cur_f.up)
+                        # Veer away from whichever side the giant asteroid currently sits on
+                        self.asteroid_evade_sign = -1.0 if self._asteroid_evade_start_u >= 0.0 else 1.0
                         self.player.score += 1500
                         for rem in boss.pods:
                             if rem.alive:
@@ -3970,7 +3997,18 @@ class GameWorld:
             self.active_boss = _build_asteroid_mining_boss(frame)
 
         boss = self.active_boss
-        if boss is None or not boss.alive or boss.kind != "asteroid_mining":
+        if boss is None or boss.kind != "asteroid_mining":
+            return
+
+        if not boss.alive:
+            # Keep the colossal asteroid in space while the formation banks & changes course to fly around it
+            self.asteroid_clear_age += dt
+            phase = min(1.0, self.asteroid_clear_age / ASTEROID_BOSS_FLYBY_DURATION)
+            self.asteroid_evade_turn = math.sin(math.pi * phase) ** 0.85 if phase < 1.0 else 0.0
+            ahead = ASTEROID_BOSS_CENTER_AHEAD - 260.0 * (phase**2.0)
+            evade_u = self._asteroid_evade_start_u - self.asteroid_evade_sign * 210.0 * (phase**1.1)
+            evade_v = self._asteroid_evade_start_v - 34.0 * (phase**1.1)
+            boss.asteroid_pos = frame.position + frame.forward * ahead + frame.right * evade_u + frame.up * evade_v
             return
 
         # Glide slowly in from off-screen right, then smoothly trace a circle on screen
@@ -4496,6 +4534,11 @@ class GameWorld:
         if self.stage == "asteroid":
             self.asteroid_boss_spawned = False
             self.asteroid_cleared = False
+            self.asteroid_clear_age = 0.0
+            self.asteroid_evade_sign = -1.0
+            self.asteroid_evade_turn = 0.0
+            self._asteroid_evade_start_u = 0.0
+            self._asteroid_evade_start_v = 0.0
             self.active_boss = None
             self.boss_rocks.clear()
         for meteor in self.meteors:
@@ -5025,15 +5068,23 @@ class GameWorld:
             self.camera.smooth_v += (self.player.v - self.camera.smooth_v) * cam_blend
             cam_frame = self.rail.sample(max(0.0, self.player.s - SPACE_CAMERA_BACK_DIST))
             look_frame = self.rail.sample(min(self.rail.total_length, self.player.s + CAMERA_LOOK_AHEAD))
+            evade_turn = self.asteroid_evade_turn if (self.stage == "asteroid" and self.asteroid_cleared) else 0.0
+            evade_look_u = self.asteroid_evade_sign * 14.0 * evade_turn
+            evade_look_v = 4.5 * evade_turn
             self.camera.position = cam_frame.to_world(
                 self.camera.smooth_u * 0.45,
                 self.camera.smooth_v * 0.40 + SPACE_CAMERA_ABOVE_OFFSET,
             )
             self.camera.target = look_frame.to_world(
-                self.camera.smooth_u * 0.25,
-                self.camera.smooth_v * 0.22 + SPACE_CAMERA_LOOK_DOWN_OFFSET,
+                self.camera.smooth_u * 0.25 + evade_look_u,
+                self.camera.smooth_v * 0.22 + SPACE_CAMERA_LOOK_DOWN_OFFSET + evade_look_v,
             )
-            self.camera.up = cam_frame.up
+            if evade_turn > 1e-4:  # noqa: PLR2004
+                cam_roll = -self.asteroid_evade_sign * 0.16 * evade_turn
+                cr, sr = math.cos(cam_roll), math.sin(cam_roll)
+                self.camera.up = (cam_frame.up * cr - cam_frame.right * sr).normalize()
+            else:
+                self.camera.up = cam_frame.up
             return
 
         if self.stage == "stronghold":

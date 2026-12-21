@@ -655,7 +655,12 @@ class GameWindow(pyglet.window.Window):
             flare_rad=base_flare + p.pitch_angle,
         )
         basis = build_basis_matrix(p.world_pos, ship_r, ship_u, ship_f)
-        attitude = Mat4.from_rotation(-p.aim_u * 0.28, Vec3(0.0, 1.0, 0.0)) @ Mat4.from_rotation(
+        evade_yaw = (
+            -self.world.asteroid_evade_sign * 0.34 * self.world.asteroid_evade_turn
+            if self.world.stage == "asteroid" and self.world.asteroid_cleared
+            else 0.0
+        )
+        attitude = Mat4.from_rotation(-p.aim_u * 0.28 + evade_yaw, Vec3(0.0, 1.0, 0.0)) @ Mat4.from_rotation(
             p.bank_angle, Vec3(0.0, 0.0, 1.0)
         )
         return basis @ attitude
@@ -665,13 +670,21 @@ class GameWindow(pyglet.window.Window):
         base_flare = (
             OUTWARD_FLARE_RAD if self.world.stage in ("space", "asteroid", "station") else PLANET_HOVER_FLARE_RAD
         )
+        evade_turn = (
+            self.world.asteroid_evade_turn if (self.world.stage == "asteroid" and self.world.asteroid_cleared) else 0.0
+        )
         ship_r, ship_u, ship_f = compute_outward_ship_frame(
             p.forward,
             outward_dir,
-            flare_rad=base_flare,
+            flare_rad=base_flare + 0.22 * evade_turn,
         )
         basis = build_basis_matrix(position, ship_r, ship_u, ship_f)
-        return basis @ Mat4.from_rotation(bank_angle, Vec3(0.0, 0.0, 1.0))
+        evade_yaw = -self.world.asteroid_evade_sign * 0.34 * evade_turn
+        return (
+            basis
+            @ Mat4.from_rotation(evade_yaw, Vec3(0.0, 1.0, 0.0))
+            @ Mat4.from_rotation(bank_angle, Vec3(0.0, 0.0, 1.0))
+        )
 
     def _station_model_matrix(self, cyl: StationCylinder) -> Mat4:
         ang = cyl.angle
@@ -1271,70 +1284,73 @@ class GameWindow(pyglet.window.Window):
         boss_pod_draws: list[tuple[Mat4, _GpuMesh, tuple[float, float, float, float]]] = []
         boss_is_carrier = False
         boss_is_mining = False
-        if self.world.active_boss is not None and self.world.active_boss.alive:
+        if self.world.active_boss is not None and (
+            self.world.active_boss.alive or self.world.active_boss.kind == "asteroid_mining"
+        ):
             boss = self.world.active_boss
             boss_is_carrier = boss.kind == "beacon_carrier"
             boss_is_mining = boss.kind == "asteroid_mining"
             p_cur = self.world.player
-            if boss_is_carrier:
-                b_scale = boss.radius * 0.65
-                boss_core_model = build_basis_matrix(
-                    boss.position,
-                    p_cur.right,
-                    p_cur.up,
-                    p_cur.forward,
-                    Vec3(b_scale, b_scale, b_scale),
-                ) @ Mat4.from_rotation(math.sin(boss.spin * 0.5) * 0.22, Vec3(0.0, 0.0, 1.0))
-            elif boss_is_mining:
+            if boss_is_mining:
                 boss_asteroid_model = build_basis_matrix(
                     boss.asteroid_pos,
                     p_cur.right,
                     p_cur.up,
                     p_cur.forward,
                 )
-            else:
-                b_scale = boss.radius * 0.72
-                boss_core_model = (
-                    Mat4.from_translation(boss.position)
-                    @ Mat4.from_rotation(boss.spin, Vec3(0.0, 1.0, 0.0))
-                    @ Mat4.from_rotation(boss.spin * 0.45, Vec3(1.0, 0.0, 0.0))
-                    @ Mat4.from_scale(Vec3(b_scale, b_scale, b_scale))
-                )
-            for pod in boss.pods:
-                if not pod.alive:
-                    continue
-                if boss_is_mining:
-                    if pod.pod_kind == "mining_robot":
-                        pod_gpu = self._mining_robot_gpu
-                        p_tint = (1.0, 1.0, 1.0, 1.0)
-                        p_mat = build_basis_matrix(pod.position, p_cur.right, p_cur.up, p_cur.forward)
-                    elif pod.pod_kind == "mass_driver":
-                        pod_gpu = self._mass_driver_gpu
-                        chg = boss.mass_driver_charge
-                        p_tint = (1.0 + 0.35 * chg, 1.0 + 0.25 * chg, 1.0 + 0.40 * chg, 1.0)
-                        p_mat = build_basis_matrix(pod.position, p_cur.right, p_cur.up, p_cur.forward)
-                    else:
-                        pod_gpu = self._barrier_gen_gpu
-                        p_tint = (1.0, 1.0, 1.0, 1.0)
-                        p_scale = pod.radius * 0.78
-                        p_mat = (
-                            Mat4.from_translation(pod.position)
-                            @ Mat4.from_rotation(-boss.spin * 1.4, Vec3(0.0, 1.0, 0.0))
-                            @ Mat4.from_scale(Vec3(p_scale, p_scale, p_scale))
-                        )
-                    boss_pod_draws.append((p_mat, pod_gpu, p_tint))
-                else:
-                    p_scale = pod.radius * 0.78
-                    pod_gpu = self._barrier_gen_gpu if boss_is_carrier else self._boss_pod_gpu
-                    boss_pod_draws.append(
-                        (
-                            Mat4.from_translation(pod.position)
-                            @ Mat4.from_rotation(-boss.spin * 1.4, Vec3(0.0, 1.0, 0.0))
-                            @ Mat4.from_scale(Vec3(p_scale, p_scale, p_scale)),
-                            pod_gpu,
-                            (1.0, 1.0, 1.0, 1.0),
-                        )
+            if boss.alive:
+                if boss_is_carrier:
+                    b_scale = boss.radius * 0.65
+                    boss_core_model = build_basis_matrix(
+                        boss.position,
+                        p_cur.right,
+                        p_cur.up,
+                        p_cur.forward,
+                        Vec3(b_scale, b_scale, b_scale),
+                    ) @ Mat4.from_rotation(math.sin(boss.spin * 0.5) * 0.22, Vec3(0.0, 0.0, 1.0))
+                elif not boss_is_mining:
+                    b_scale = boss.radius * 0.72
+                    boss_core_model = (
+                        Mat4.from_translation(boss.position)
+                        @ Mat4.from_rotation(boss.spin, Vec3(0.0, 1.0, 0.0))
+                        @ Mat4.from_rotation(boss.spin * 0.45, Vec3(1.0, 0.0, 0.0))
+                        @ Mat4.from_scale(Vec3(b_scale, b_scale, b_scale))
                     )
+                for pod in boss.pods:
+                    if not pod.alive:
+                        continue
+                    if boss_is_mining:
+                        if pod.pod_kind == "mining_robot":
+                            pod_gpu = self._mining_robot_gpu
+                            p_tint = (1.0, 1.0, 1.0, 1.0)
+                            p_mat = build_basis_matrix(pod.position, p_cur.right, p_cur.up, p_cur.forward)
+                        elif pod.pod_kind == "mass_driver":
+                            pod_gpu = self._mass_driver_gpu
+                            chg = boss.mass_driver_charge
+                            p_tint = (1.0 + 0.35 * chg, 1.0 + 0.25 * chg, 1.0 + 0.40 * chg, 1.0)
+                            p_mat = build_basis_matrix(pod.position, p_cur.right, p_cur.up, p_cur.forward)
+                        else:
+                            pod_gpu = self._barrier_gen_gpu
+                            p_tint = (1.0, 1.0, 1.0, 1.0)
+                            p_scale = pod.radius * 0.78
+                            p_mat = (
+                                Mat4.from_translation(pod.position)
+                                @ Mat4.from_rotation(-boss.spin * 1.4, Vec3(0.0, 1.0, 0.0))
+                                @ Mat4.from_scale(Vec3(p_scale, p_scale, p_scale))
+                            )
+                        boss_pod_draws.append((p_mat, pod_gpu, p_tint))
+                    else:
+                        p_scale = pod.radius * 0.78
+                        pod_gpu = self._barrier_gen_gpu if boss_is_carrier else self._boss_pod_gpu
+                        boss_pod_draws.append(
+                            (
+                                Mat4.from_translation(pod.position)
+                                @ Mat4.from_rotation(-boss.spin * 1.4, Vec3(0.0, 1.0, 0.0))
+                                @ Mat4.from_scale(Vec3(p_scale, p_scale, p_scale)),
+                                pod_gpu,
+                                (1.0, 1.0, 1.0, 1.0),
+                            )
+                        )
         alive_boss_rocks = [r for r in self.world.boss_rocks if r.alive]
         boss_rock_models = [
             self._meteor_model_matrix(
