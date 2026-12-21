@@ -599,19 +599,40 @@ def build_starfield_mesh(count: int = 380, radius: float = 360.0) -> LineMeshDat
     return LineMeshData(positions=tuple(positions), colors=tuple(colors))
 
 
-def build_ring_guide_mesh(segments: int = 36) -> LineMeshData:
+def build_ring_guide_mesh(
+    segments: int = 36,
+    color: tuple[float, float, float, float] = (0.35, 0.85, 0.95, 0.40),
+) -> LineMeshData:
     """Build a unit-radius circle on the XY plane (perpendicular to -Z travel) for formation visualization."""
     positions: list[float] = []
     colors: list[float] = []
-    ring_col = (0.35, 0.85, 0.95, 0.40)
 
     for i in range(segments):
         a0 = (2.0 * math.pi * i) / segments
         a1 = (2.0 * math.pi * (i + 1)) / segments
         positions.extend((math.cos(a0), math.sin(a0), 0.0, math.cos(a1), math.sin(a1), 0.0))
-        colors.extend(ring_col * 2)
+        colors.extend(color * 2)
 
     return LineMeshData(positions=tuple(positions), colors=tuple(colors))
+
+
+def build_beam_cylinder_mesh(radius: float = 1.0, segments: int = 12) -> FlatMeshData:
+    """Build an open unit-length cylinder along local -Z ([0, -1]) for 3D laser beams."""
+    triangles: list[tuple[Vec3, Vec3, Vec3, tuple[float, float, float, float]]] = []
+    white = (1.0, 1.0, 1.0, 1.0)
+    cos_t = [math.cos((2.0 * math.pi * i) / segments) for i in range(segments)]
+    sin_t = [math.sin((2.0 * math.pi * i) / segments) for i in range(segments)]
+
+    for i in range(segments):
+        i_next = (i + 1) % segments
+        p00 = Vec3(radius * cos_t[i], radius * sin_t[i], 0.0)
+        p10 = Vec3(radius * cos_t[i_next], radius * sin_t[i_next], 0.0)
+        p01 = Vec3(radius * cos_t[i], radius * sin_t[i], -1.0)
+        p11 = Vec3(radius * cos_t[i_next], radius * sin_t[i_next], -1.0)
+        triangles.append((p00, p11, p10, white))
+        triangles.append((p00, p01, p11, white))
+
+    return _pack_flat_triangles(triangles, edge_color=white)
 
 
 def build_lockon_rect_mesh() -> LineMeshData:

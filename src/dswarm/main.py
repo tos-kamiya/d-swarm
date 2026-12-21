@@ -17,6 +17,7 @@ from dswarm.graphics import (
     FlatMeshData,
     build_basis_matrix,
     build_beacon_mesh,
+    build_beam_cylinder_mesh,
     build_boss_core_mesh,
     build_boss_pod_mesh,
     build_box_mesh,
@@ -57,6 +58,7 @@ from dswarm.world import (
     StageId,
     StationCylinder,
     compute_outward_ship_frame,
+    compute_strike_beam_geometry,
 )
 
 if TYPE_CHECKING:
@@ -274,6 +276,20 @@ class GameWindow(pyglet.window.Window):
             gl.GL_LINES,
             position=("f", ring_guide.positions),
             color=("f", ring_guide.colors),
+        )
+        unit_circle = build_ring_guide_mesh(segments=36, color=(1.0, 1.0, 1.0, 1.0))
+        self._unit_circle_vlist = self._unlit_program.vertex_list(
+            unit_circle.vertex_count,
+            gl.GL_LINES,
+            position=("f", unit_circle.positions),
+            color=("f", unit_circle.colors),
+        )
+        beam_cyl = build_beam_cylinder_mesh(radius=1.0, segments=12)
+        self._beam_cyl_vlist = self._unlit_program.vertex_list(
+            beam_cyl.vertex_count,
+            gl.GL_TRIANGLES,
+            position=("f", beam_cyl.positions),
+            color=("f", beam_cyl.colors),
         )
         lockon_rect = build_lockon_rect_mesh()
         self._lockon_rect_vlist = self._unlit_program.vertex_list(
@@ -687,6 +703,243 @@ class GameWindow(pyglet.window.Window):
         program["plane_normal"] = (p.forward.x, p.forward.y, p.forward.z)
         program["clip_mode"] = clip_mode
         program["near_alpha"] = near_alpha
+
+    def _draw_moon_tower_strikes(self) -> None:
+        """Render moon tower lasers: continuous sweeping blade beam + intermittent telegraphed beam.
+
+        Both beams project a circle onto the plane perpendicular to travel containing the player
+        and extend past that plane toward the camera, rendering translucent on the near side.
+        """
+        p_cur = self.world.player
+        near_beam_alpha = 0.26
+        outer_beam_radius = 0.62
+        core_beam_radius = 0.22
+        pierce_ring_radius = 0.68
+
+        def build_beam_basis(origin: Vec3, beam_end: Vec3) -> tuple[Vec3, Vec3, Vec3, float] | None:
+            beam_delta = beam_end - origin
+            beam_len = beam_delta.length()
+            if beam_len <= 1e-4:  # noqa: PLR2004
+                return None
+            b_dir = beam_delta * (1.0 / beam_len)
+            ref_up = Vec3(0.0, 1.0, 0.0) if abs(b_dir.y) < 0.9 else Vec3(1.0, 0.0, 0.0)  # noqa: PLR2004
+            b_right = b_dir.cross(ref_up).normalize()
+            b_up = b_right.cross(b_dir).normalize()
+            return (b_right, b_up, b_dir, beam_len)
+
+        def draw_beam_pass(
+            *,
+            origin: Vec3,
+            beam_end: Vec3,
+            is_firing: bool,
+            charge_progress: float,
+            beam_basis: tuple[Vec3, Vec3, Vec3, float] | None,
+            clip_mode: float,
+            near_alpha: float,
+            outer_color: tuple[float, float, float, float] = (1.0, 0.16, 0.14, 0.78),
+            core_color: tuple[float, float, float, float] = (1.0, 0.96, 0.90, 0.95),
+            outer_r: float = outer_beam_radius,
+            core_r: float = core_beam_radius,
+        ) -> None:
+            self._configure_fog_uniforms(
+                self._unlit_program,
+                fog_on=False,
+                clip_mode=clip_mode,
+                near_alpha=near_alpha,
+            )
+            self._laser_line_vlist.set_attribute_data(
+                "position",
+                (origin.x, origin.y, origin.z, beam_end.x, beam_end.y, beam_end.z),
+            )
+            if not is_firing:
+                self._unlit_program["model"] = Mat4()
+                self._unlit_program["tint_color"] = (1.0, 0.24, 0.20, 0.34 + 0.44 * charge_progress)
+                gl.glLineWidth(1.6)
+                self._laser_line_vlist.draw(gl.GL_LINES)
+                return
+
+            if beam_basis is not None:
+                b_right, b_up, b_dir, b_len = beam_basis
+                gl.glEnable(gl.GL_CULL_FACE)
+                self._unlit_program["model"] = build_basis_matrix(
+                    origin, b_right, b_up, b_dir, Vec3(outer_r, outer_r, b_len)
+                )
+                self._unlit_program["tint_color"] = outer_color
+                self._beam_cyl_vlist.draw(gl.GL_TRIANGLES)
+
+                self._unlit_program["model"] = build_basis_matrix(
+                    origin, b_right, b_up, b_dir, Vec3(core_r, core_r, b_len)
+                )
+                self._unlit_program["tint_color"] = core_color
+                self._beam_cyl_vlist.draw(gl.GL_TRIANGLES)
+                gl.glDisable(gl.GL_CULL_FACE)
+
+            self._unlit_program["model"] = Mat4()
+            gl.glLineWidth(2.6)
+            self._unlit_program["tint_color"] = core_color
+            self._laser_line_vlist.draw(gl.GL_LINES)
+
+        gl.glDepthMask(gl.GL_FALSE)
+
+        # Beam 1: Continuously firing sweeping laser blade slicing across player & wingmen
+        blade = self.world.moon_blade_laser
+        if blade is not None:
+            blade_geom = compute_strike_beam_geometry(
+                blade.origin,
+                blade.target_pos,
+                p_cur.world_pos,
+                p_cur.forward,
+            )
+            b_hit, b_end = blade_geom if blade_geom is not None else (blade.target_pos, blade.target_pos)
+            b_basis = build_beam_basis(blade.origin, b_end)
+            slash_boost = 1.15 if blade.is_slashing else 0.92
+            blade_outer = (1.0, 0.14, 0.42, 0.82 if blade.is_slashing else 0.68)
+            blade_core = (1.0, 0.94, 0.98, 0.98)
+
+            # Far half (tower -> player plane)
+            draw_beam_pass(
+                origin=blade.origin,
+                beam_end=b_end,
+                is_firing=True,
+                charge_progress=1.0,
+                beam_basis=b_basis,
+                clip_mode=1.0,
+                near_alpha=1.0,
+                outer_color=blade_outer,
+                core_color=blade_core,
+                outer_r=0.52 * slash_boost,
+                core_r=0.20 * slash_boost,
+            )
+
+            # Slash trail arc and blade circle on the plane perpendicular to travel containing the player
+            self._configure_fog_uniforms(self._unlit_program, fog_on=False)
+            trail_len = len(blade.trail_uv)
+            if trail_len >= 2:  # noqa: PLR2004
+                frame = self.world.rail.sample(p_cur.s)
+                self._unlit_program["model"] = Mat4()
+                gl.glLineWidth(2.2)
+                for idx in range(trail_len - 1):
+                    u0, v0 = blade.trail_uv[idx]
+                    u1, v1 = blade.trail_uv[idx + 1]
+                    p0 = frame.to_world(u0, v0)
+                    p1 = frame.to_world(u1, v1)
+                    frac = (idx + 1) / (trail_len - 1)
+                    self._laser_line_vlist.set_attribute_data("position", (p0.x, p0.y, p0.z, p1.x, p1.y, p1.z))
+                    self._unlit_program["tint_color"] = (1.0, 0.24, 0.50, 0.65 * frac * frac)
+                    self._laser_line_vlist.draw(gl.GL_LINES)
+
+            self._unlit_program["model"] = build_basis_matrix(
+                b_hit,
+                p_cur.right,
+                p_cur.up,
+                p_cur.forward,
+                Vec3(blade.radius, blade.radius, 1.0),
+            )
+            self._unlit_program["tint_color"] = (1.0, 0.22, 0.48, 0.98 if blade.is_slashing else 0.85)
+            gl.glLineWidth(2.8 if blade.is_slashing else 2.2)
+            self._unit_circle_vlist.draw(gl.GL_LINES)
+
+            self._unlit_program["model"] = build_basis_matrix(
+                b_hit,
+                p_cur.right,
+                p_cur.up,
+                p_cur.forward,
+                Vec3(0.56, 0.56, 1.0),
+            )
+            self._unlit_program["tint_color"] = (1.0, 0.90, 0.96, 0.95)
+            gl.glLineWidth(2.0)
+            self._unit_circle_vlist.draw(gl.GL_LINES)
+
+            # Near half (player plane -> camera side: translucent)
+            draw_beam_pass(
+                origin=blade.origin,
+                beam_end=b_end,
+                is_firing=True,
+                charge_progress=1.0,
+                beam_basis=b_basis,
+                clip_mode=-1.0,
+                near_alpha=near_beam_alpha,
+                outer_color=blade_outer,
+                core_color=blade_core,
+                outer_r=0.52 * slash_boost,
+                core_r=0.20 * slash_boost,
+            )
+
+        # Beam 2: Intermittent telegraphed laser strike
+        for strike in self.world.tower_strikes:
+            if strike.age < 0.0:
+                continue
+            beam_geom = compute_strike_beam_geometry(
+                strike.origin,
+                strike.target_pos,
+                p_cur.world_pos,
+                p_cur.forward,
+            )
+            plane_hit, beam_end = beam_geom if beam_geom is not None else (strike.target_pos, strike.target_pos)
+            beam_basis = build_beam_basis(strike.origin, beam_end)
+
+            # 1. Far half of sightline / laser beam (from tower up to the player's plane)
+            draw_beam_pass(
+                origin=strike.origin,
+                beam_end=beam_end,
+                is_firing=strike.is_firing,
+                charge_progress=strike.charge_progress,
+                beam_basis=beam_basis,
+                clip_mode=1.0,
+                near_alpha=1.0,
+            )
+
+            # 2. Red danger circle projected onto the plane perpendicular to travel containing the player
+            self._configure_fog_uniforms(self._unlit_program, fog_on=False)
+            pulse = 0.72 + 0.28 * math.sin(self.world.elapsed * 20.0)
+            self._unlit_program["model"] = build_basis_matrix(
+                plane_hit,
+                p_cur.right,
+                p_cur.up,
+                p_cur.forward,
+                Vec3(strike.radius, strike.radius, 1.0),
+            )
+            if strike.is_firing:
+                self._unlit_program["tint_color"] = (1.0, 0.30, 0.20, 1.0)
+                gl.glLineWidth(3.0)
+            else:
+                self._unlit_program["tint_color"] = (1.0, 0.24, 0.18, 0.95 * pulse)
+                gl.glLineWidth(2.6)
+            self._unit_circle_vlist.draw(gl.GL_LINES)
+
+            if not strike.is_firing:
+                inner_r = max(0.25, strike.radius * (1.0 - strike.charge_progress * 0.86))
+                self._unlit_program["model"] = build_basis_matrix(
+                    plane_hit, p_cur.right, p_cur.up, p_cur.forward, Vec3(inner_r, inner_r, 1.0)
+                )
+                self._unlit_program["tint_color"] = (1.0, 0.78, 0.24, 0.92)
+                gl.glLineWidth(2.0)
+                self._unit_circle_vlist.draw(gl.GL_LINES)
+            else:
+                self._unlit_program["model"] = build_basis_matrix(
+                    plane_hit,
+                    p_cur.right,
+                    p_cur.up,
+                    p_cur.forward,
+                    Vec3(pierce_ring_radius, pierce_ring_radius, 1.0),
+                )
+                self._unlit_program["tint_color"] = (1.0, 0.92, 0.75, 0.95)
+                gl.glLineWidth(2.2)
+                self._unit_circle_vlist.draw(gl.GL_LINES)
+
+            # 3. Near half of sightline / laser beam (closer to camera than the player's plane: translucent)
+            draw_beam_pass(
+                origin=strike.origin,
+                beam_end=beam_end,
+                is_firing=strike.is_firing,
+                charge_progress=strike.charge_progress,
+                beam_basis=beam_basis,
+                clip_mode=-1.0,
+                near_alpha=near_beam_alpha,
+            )
+
+        gl.glDepthMask(gl.GL_TRUE)
+        self._configure_fog_uniforms(self._unlit_program, fog_on=False)
 
     def _update_reticle(self, projection: Mat4, view: Mat4) -> None:
         p = self.world.player
@@ -1105,81 +1358,88 @@ class GameWindow(pyglet.window.Window):
                 self._ring_guide_vlist.draw(gl.GL_LINES)
 
             # Moon & Stronghold Final Boss: telegraphed laser impact prediction markers & beam
-            if self.world.tower_strikes:
+            if self.world.tower_strikes or self.world.moon_blade_laser is not None:
                 self._configure_fog_uniforms(self._unlit_program, fog_on=False)
                 p_cur = self.world.player
                 if self.world.stage == "moon":
-                    # Subtle charge flash at the top of the rectangular monolith only while aiming/firing
+                    # Subtle charge flash at the top of the rectangular monolith while beams are active
                     halo_r = 2.6 + 0.5 * math.sin(self.world.elapsed * 12.0)
                     self._unlit_program["model"] = build_basis_matrix(
                         self.world.moon_tower_emitter, p_cur.right, p_cur.up, p_cur.forward, Vec3(halo_r, halo_r, 1.0)
                     )
                     self._unlit_program["tint_color"] = (1.0, 0.28, 0.22, 0.78)
                     gl.glLineWidth(2.0)
-                    self._ring_guide_vlist.draw(gl.GL_LINES)
+                    self._unit_circle_vlist.draw(gl.GL_LINES)
 
-                for strike in self.world.tower_strikes:
-                    if strike.age < 0.0:
-                        continue
-                    pulse = 0.72 + 0.28 * math.sin(self.world.elapsed * 20.0)
-                    # Outer predicted impact reticle at the crossing spot
-                    self._unlit_program["model"] = build_basis_matrix(
-                        strike.target_pos,
-                        p_cur.right,
-                        p_cur.up,
-                        p_cur.forward,
-                        Vec3(strike.radius, strike.radius, 1.0),
-                    )
-                    self._unlit_program["tint_color"] = (1.0, 0.30, 0.20, 0.95 * pulse)
-                    gl.glLineWidth(2.6)
-                    self._impact_marker_vlist.draw(gl.GL_LINES)
-
-                    if not strike.is_firing:
-                        # Shrinking countdown ring closing toward impact
-                        inner_r = max(0.25, strike.radius * (1.0 - strike.charge_progress * 0.86))
+                    self._draw_moon_tower_strikes()
+                else:
+                    for strike in self.world.tower_strikes:
+                        if strike.age < 0.0:
+                            continue
+                        pulse = 0.72 + 0.28 * math.sin(self.world.elapsed * 20.0)
+                        # Outer predicted impact reticle at the crossing spot
                         self._unlit_program["model"] = build_basis_matrix(
-                            strike.target_pos, p_cur.right, p_cur.up, p_cur.forward, Vec3(inner_r, inner_r, 1.0)
+                            strike.target_pos,
+                            p_cur.right,
+                            p_cur.up,
+                            p_cur.forward,
+                            Vec3(strike.radius, strike.radius, 1.0),
                         )
-                        self._unlit_program["tint_color"] = (1.0, 0.78, 0.28, 0.92)
-                        gl.glLineWidth(2.0)
-                        self._ring_guide_vlist.draw(gl.GL_LINES)
-
-                        # Thin crimson targeting sightline from tower peak to impact prediction marker
-                        self._laser_line_vlist.set_attribute_data(
-                            "position",
-                            (
-                                strike.origin.x,
-                                strike.origin.y,
-                                strike.origin.z,
-                                strike.target_pos.x,
-                                strike.target_pos.y,
-                                strike.target_pos.z,
-                            ),
-                        )
-                        self._unlit_program["model"] = Mat4()
-                        self._unlit_program["tint_color"] = (1.0, 0.24, 0.20, 0.28 + 0.42 * strike.charge_progress)
-                        gl.glLineWidth(1.5)
-                        self._laser_line_vlist.draw(gl.GL_LINES)
-                    else:
-                        # Blazing crimson + white-core tower laser beam firing onto the impact marker
-                        self._laser_line_vlist.set_attribute_data(
-                            "position",
-                            (
-                                strike.origin.x,
-                                strike.origin.y,
-                                strike.origin.z,
-                                strike.target_pos.x,
-                                strike.target_pos.y,
-                                strike.target_pos.z,
-                            ),
-                        )
-                        self._unlit_program["model"] = Mat4()
-                        gl.glLineWidth(7.5)
-                        self._unlit_program["tint_color"] = (1.0, 0.16, 0.16, 0.85)
-                        self._laser_line_vlist.draw(gl.GL_LINES)
+                        self._unlit_program["tint_color"] = (1.0, 0.30, 0.20, 0.95 * pulse)
                         gl.glLineWidth(2.6)
-                        self._unlit_program["tint_color"] = (1.0, 0.95, 0.90, 1.0)
-                        self._laser_line_vlist.draw(gl.GL_LINES)
+                        self._impact_marker_vlist.draw(gl.GL_LINES)
+
+                        if not strike.is_firing:
+                            # Shrinking countdown ring closing toward impact
+                            inner_r = max(0.25, strike.radius * (1.0 - strike.charge_progress * 0.86))
+                            self._unlit_program["model"] = build_basis_matrix(
+                                strike.target_pos, p_cur.right, p_cur.up, p_cur.forward, Vec3(inner_r, inner_r, 1.0)
+                            )
+                            self._unlit_program["tint_color"] = (1.0, 0.78, 0.28, 0.92)
+                            gl.glLineWidth(2.0)
+                            self._ring_guide_vlist.draw(gl.GL_LINES)
+
+                            # Thin crimson targeting sightline from tower peak to impact prediction marker
+                            self._laser_line_vlist.set_attribute_data(
+                                "position",
+                                (
+                                    strike.origin.x,
+                                    strike.origin.y,
+                                    strike.origin.z,
+                                    strike.target_pos.x,
+                                    strike.target_pos.y,
+                                    strike.target_pos.z,
+                                ),
+                            )
+                            self._unlit_program["model"] = Mat4()
+                            self._unlit_program["tint_color"] = (
+                                1.0,
+                                0.24,
+                                0.20,
+                                0.28 + 0.42 * strike.charge_progress,
+                            )
+                            gl.glLineWidth(1.5)
+                            self._laser_line_vlist.draw(gl.GL_LINES)
+                        else:
+                            # Blazing crimson + white-core tower laser beam firing onto the impact marker
+                            self._laser_line_vlist.set_attribute_data(
+                                "position",
+                                (
+                                    strike.origin.x,
+                                    strike.origin.y,
+                                    strike.origin.z,
+                                    strike.target_pos.x,
+                                    strike.target_pos.y,
+                                    strike.target_pos.z,
+                                ),
+                            )
+                            self._unlit_program["model"] = Mat4()
+                            gl.glLineWidth(7.5)
+                            self._unlit_program["tint_color"] = (1.0, 0.16, 0.16, 0.85)
+                            self._laser_line_vlist.draw(gl.GL_LINES)
+                            gl.glLineWidth(2.6)
+                            self._unlit_program["tint_color"] = (1.0, 0.95, 0.90, 1.0)
+                            self._laser_line_vlist.draw(gl.GL_LINES)
                 gl.glLineWidth(1.2)
 
             if self.shadow_enabled and self.world.stage in ("planet", "station", "moon", "stronghold"):

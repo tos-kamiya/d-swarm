@@ -12,6 +12,7 @@ from dswarm.geometry import PlanetSurface
 from dswarm.graphics import (
     build_basis_matrix,
     build_beacon_mesh,
+    build_beam_cylinder_mesh,
     build_boss_core_mesh,
     build_boss_pod_mesh,
     build_box_mesh,
@@ -45,6 +46,7 @@ def test_low_poly_meshes_have_unit_normals_and_edges() -> None:
     for mesh in (
         build_player_ship_mesh(),
         build_beacon_mesh(),
+        build_beam_cylinder_mesh(segments=8),
         build_rock_mesh(),
         build_box_mesh(),
         build_pillar_mesh(),

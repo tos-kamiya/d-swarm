@@ -92,6 +92,13 @@ MOON_TOWER_EMITTER_HEIGHT = 44.0
 TOWER_STRIKE_CHARGE_TIME = 1.55
 TOWER_STRIKE_FIRE_TIME = 0.55
 TOWER_STRIKE_RADIUS = 3.2
+TOWER_BEAM_NEAR_EXTENSION = 140.0
+TOWER_BLADE_RADIUS = 2.0
+TOWER_BLADE_WINDUP_TIME = 1.05
+TOWER_BLADE_SLASH_TIME = 1.65
+TOWER_BLADE_HOLD_TIME = 0.50
+TOWER_BLADE_CYCLE_TIME = TOWER_BLADE_WINDUP_TIME + TOWER_BLADE_SLASH_TIME + TOWER_BLADE_HOLD_TIME
+TOWER_BLADE_TRAIL_LEN = 14
 MOON_FLOOR_CLEARANCE = 1.8
 
 # Stronghold multi-layer underground dome boss rush parameters
@@ -325,7 +332,7 @@ class BurstEffect:
 
 @dataclass(slots=True)
 class TowerLaserStrike:
-    """Telegraphed laser cannon strike from the distant lunar tower onto a crossing prediction marker."""
+    """Telegraphed intermittent laser cannon strike from the distant lunar tower."""
 
     strike_id: int
     ridge_id: int
@@ -352,6 +359,27 @@ class TowerLaserStrike:
     @property
     def charge_progress(self) -> float:
         return max(0.0, min(1.0, self.age / self.charge_duration))
+
+
+@dataclass(slots=True)
+class TowerBladeLaser:
+    """Continuously firing sweeping laser blade from the distant lunar tower."""
+
+    origin: Vec3
+    target_pos: Vec3
+    u: float = -24.0
+    y: float = 21.5
+    radius: float = TOWER_BLADE_RADIUS
+    cycle_time: float = 0.0
+    slash_index: int = 0
+    prev_u: float = -24.0
+    prev_y: float = 21.5
+    start_u: float = -24.0
+    start_y: float = 21.5
+    end_u: float = 24.0
+    end_y: float = 9.0
+    is_slashing: bool = False
+    trail_uv: list[tuple[float, float]] = field(default_factory=list)
 
 
 @dataclass(slots=True)
@@ -476,6 +504,36 @@ def _point_to_segment_distance(point: Vec3, seg_a: Vec3, seg_b: Vec3) -> float:
     t = max(0.0, min(1.0, (point - seg_a).dot(ab) / ab_len_sq))
     closest = seg_a + ab * t
     return (point - closest).length()
+
+
+def compute_strike_beam_geometry(
+    origin: Vec3,
+    target_pos: Vec3,
+    plane_origin: Vec3,
+    plane_normal: Vec3,
+    *,
+    near_extension: float = TOWER_BEAM_NEAR_EXTENSION,
+) -> tuple[Vec3, Vec3] | None:
+    """Return (plane_hit, beam_end) where a tower laser crosses the player's perpendicular plane.
+
+    ``plane_hit`` is the intersection of the ray ``origin -> target_pos`` with the plane through
+    ``plane_origin`` perpendicular to ``plane_normal``. ``beam_end`` extends along the same ray
+    past ``plane_hit`` toward the near (camera) side so the laser does not cut off in mid-air.
+    """
+    delta = target_pos - origin
+    target_dist = delta.length()
+    if target_dist < 1e-4:  # noqa: PLR2004
+        return None
+    ray_dir = delta * (1.0 / target_dist)
+    denom = ray_dir.dot(plane_normal)
+    if abs(denom) < 1e-4:  # noqa: PLR2004
+        return None
+    t_plane = (plane_origin - origin).dot(plane_normal) / denom
+    if t_plane <= 1e-4:  # noqa: PLR2004
+        return None
+    plane_hit = origin + ray_dir * t_plane
+    beam_end = origin + ray_dir * (max(t_plane, target_dist) + near_extension)
+    return (plane_hit, beam_end)
 
 
 def _append_enemy_formation(
@@ -1219,6 +1277,9 @@ class GameWorld:
         self.moon_tower_base: Vec3 = Vec3(end_frame.position.x, 0.0, end_frame.position.z - 42.0)
         self.moon_tower_emitter: Vec3 = Vec3(self.moon_tower_base.x, MOON_TOWER_EMITTER_HEIGHT, self.moon_tower_base.z)
         self.tower_strikes: list[TowerLaserStrike] = []
+        self.moon_blade_laser: TowerBladeLaser | None = (
+            self._create_moon_blade_laser(start_frame) if stage == "moon" else None
+        )
         self.player_in_crater_cover: bool = False
         self._triggered_ridge_ids: set[int] = set()
         self._next_strike_id: int = 1
@@ -1372,6 +1433,7 @@ class GameWorld:
         self.elapsed = 0.0
         self.hit_flash_timer = 0.0
         start_frame = self.rail.sample(self._start_s)
+        self.moon_blade_laser = self._create_moon_blade_laser(start_frame) if self.stage == "moon" else None
         is_open_space = self.stage in ("space", "asteroid", "station")
         self.ring_radius = SPACE_RING_RADIUS if is_open_space else 0.0
         start_player_v = -2.4 if self.stage == "moon" else 0.0
@@ -1658,9 +1720,26 @@ class GameWorld:
             target_ou = math.sin(self.elapsed * 1.5 + phase) * 0.55
             target_ov = math.cos(self.elapsed * 1.2 + phase) * 0.40
 
-            w_blend = min(1.0, dt * 4.5) if dt > 0.0 else 1.0
+            # Wingmen dodge aside when the lunar tower's sweeping laser blade slices near them
+            blade = self.moon_blade_laser
+            if blade is not None:
+                blade_v = blade.y - frame.position.y
+                du_b = wm.base_u - blade.u
+                dv_b = wm.base_v - blade_v
+                dist_b = math.hypot(du_b, dv_b)
+                evade_range = 8.5
+                if 1e-3 < dist_b < evade_range:  # noqa: PLR2004
+                    evade = (evade_range - dist_b) * 0.55
+                    target_ou += (du_b / dist_b) * evade
+                    target_ov += (dv_b / dist_b) * evade
+
+            prev_ou = wm.offset_u
+            w_blend = min(1.0, dt * 5.0) if dt > 0.0 else 1.0
             wm.offset_u += (target_ou - wm.offset_u) * w_blend
             wm.offset_v += (target_ov - wm.offset_v) * w_blend
+            if blade is not None and dt > 1e-4:  # noqa: PLR2004
+                lat_vel = (wm.offset_u - prev_ou) / dt
+                wm.bank_angle += (max(-0.55, min(0.55, -lat_vel * 0.07)) - wm.bank_angle) * min(1.0, dt * 8.0)
 
             target_u = wm.base_u + wm.offset_u
             target_v = wm.base_v + wm.offset_v
@@ -2292,14 +2371,112 @@ class GameWorld:
         )
         self._next_strike_id += 1
 
+    def _create_moon_blade_laser(self, frame: RailFrame) -> TowerBladeLaser:
+        """Create the continuously active sweeping laser blade originating from the lunar tower."""
+        init_u = -24.0
+        init_y = 21.5
+        init_v = init_y - frame.position.y
+        return TowerBladeLaser(
+            origin=self.moon_tower_emitter,
+            target_pos=frame.to_world(init_u, init_v),
+            u=init_u,
+            y=init_y,
+            prev_u=init_u,
+            prev_y=init_y,
+            start_u=init_u,
+            start_y=init_y,
+            end_u=24.0,
+            end_y=9.0,
+            trail_uv=[(init_u, init_v)],
+        )
+
+    def _plan_next_blade_slash(self, blade: TowerBladeLaser) -> None:
+        """Select the next sweeping slash endpoints aimed across the player and V-formation wingmen."""
+        pattern = blade.slash_index % 4
+        p_u = self.player.u
+        p_y = self.player.world_pos.y
+        if pattern == 0:
+            # Diagonal downward kesa-giri from upper-left toward player & right wingmen
+            blade.start_u = max(-28.0, min(-16.0, p_u - 22.0))
+            blade.start_y = 21.5
+            blade.end_u = min(28.0, max(16.0, p_u + 24.0))
+            blade.end_y = max(7.5, min(12.5, p_y - 1.5))
+        elif pattern == 1:
+            # Reverse diagonal slash from upper-right toward player & left wingmen
+            blade.start_u = min(28.0, max(16.0, p_u + 22.0))
+            blade.start_y = 21.5
+            blade.end_u = max(-28.0, min(-16.0, p_u - 24.0))
+            blade.end_y = max(7.5, min(12.5, p_y - 1.5))
+        elif pattern == 2:  # noqa: PLR2004
+            # Wide horizontal sweep cutting across all wingmen and the player's current altitude
+            sweep_y = max(9.5, min(16.0, p_y + 0.6))
+            blade.start_u = -28.0
+            blade.start_y = sweep_y
+            blade.end_u = 28.0
+            blade.end_y = sweep_y
+        else:
+            # Diagonal upward cross-slash from lower-right wingman through player to upper-left wingman
+            blade.start_u = 28.0
+            blade.start_y = max(8.0, min(13.0, p_y - 1.0))
+            blade.end_u = -28.0
+            blade.end_y = max(14.0, min(21.5, p_y + 5.5))
+
+    def _update_moon_blade_laser(self, dt: float) -> None:
+        """Advance the continuously firing laser blade sweeping to slice the player and wingmen."""
+        blade = self.moon_blade_laser
+        if blade is None:
+            return
+
+        frame = self.rail.sample(self.player.s)
+        blade.origin = self.moon_tower_emitter
+        blade.cycle_time += dt
+        while blade.cycle_time >= TOWER_BLADE_CYCLE_TIME:
+            blade.cycle_time -= TOWER_BLADE_CYCLE_TIME
+            blade.prev_u = blade.end_u
+            blade.prev_y = blade.end_y
+            blade.slash_index += 1
+            self._plan_next_blade_slash(blade)
+
+        if blade.cycle_time < TOWER_BLADE_WINDUP_TIME:
+            blade.is_slashing = False
+            t = blade.cycle_time / TOWER_BLADE_WINDUP_TIME
+            ease = 0.5 - 0.5 * math.cos(math.pi * t)
+            u = blade.prev_u + (blade.start_u - blade.prev_u) * ease
+            y = blade.prev_y + (blade.start_y - blade.prev_y) * ease + math.sin(math.pi * t) * 3.0
+        elif blade.cycle_time < TOWER_BLADE_WINDUP_TIME + TOWER_BLADE_SLASH_TIME:
+            blade.is_slashing = True
+            t = (blade.cycle_time - TOWER_BLADE_WINDUP_TIME) / TOWER_BLADE_SLASH_TIME
+            ease = 0.5 - 0.5 * math.cos(math.pi * (t**1.15))
+            u = blade.start_u + (blade.end_u - blade.start_u) * ease
+            arc_dip = -math.sin(math.pi * t) * 1.8
+            y = max(6.5, blade.start_y + (blade.end_y - blade.start_y) * ease + arc_dip)
+        else:
+            blade.is_slashing = False
+            u = blade.end_u
+            y = blade.end_y
+
+        blade.u = u
+        blade.y = y
+        blade_v = y - frame.position.y
+        blade.target_pos = frame.to_world(u, blade_v)
+        blade.trail_uv.append((u, blade_v))
+        if len(blade.trail_uv) > TOWER_BLADE_TRAIL_LEN:
+            del blade.trail_uv[: len(blade.trail_uv) - TOWER_BLADE_TRAIL_LEN]
+
+        if not self.player_in_crater_cover:
+            dist_on_plane = (self.player.world_pos - blade.target_pos).length()
+            if dist_on_plane <= blade.radius + PLAYER_RADIUS:
+                self._damage_player(1)
+
     def _update_moon_stage(self, dt: float) -> None:
-        """Evaluate crater-wall cover and telegraph/fire distant tower laser strikes."""
+        """Evaluate crater-wall cover, continuous blade laser, and intermittent tower strikes."""
         if self.stage != "moon":
             return
 
         self._update_moon_cover()
+        self._update_moon_blade_laser(dt)
 
-        # Trigger predicted impact markers over each crater wall as the player approaches to hop over it
+        # Trigger one intermittent telegraphed strike over each crater wall as the player approaches
         for ridge in self.crater_ridges:
             if ridge.ridge_id in self._triggered_ridge_ids:
                 continue
@@ -2308,10 +2485,6 @@ class GameWorld:
                 self._triggered_ridge_ids.add(ridge.ridge_id)
                 crest_y = ridge.height + 2.2
                 self._spawn_tower_strike(ridge.ridge_id, ridge.s, self.player.u, crest_y, delay=0.0)
-                if ridge.ridge_id >= 3:  # noqa: PLR2004
-                    # Add a second offset marker on later ridges to narrow the safe crossing lane
-                    alt_u = self.player.u + (8.2 if self.player.u <= 0.0 else -8.2)
-                    self._spawn_tower_strike(ridge.ridge_id, ridge.s, alt_u, crest_y + 0.4, delay=0.35)
 
         # Punish staying exposed high above the craters between walls with a telegraphed intercept strike
         self._exposed_strike_cooldown = max(0.0, self._exposed_strike_cooldown - dt)
@@ -2333,15 +2506,25 @@ class GameWorld:
                 continue
 
             if strike.is_firing:
+                beam_geom = compute_strike_beam_geometry(
+                    strike.origin,
+                    strike.target_pos,
+                    self.player.world_pos,
+                    self.player.forward,
+                )
                 if not strike.burst_spawned:
                     strike.burst_spawned = True
-                    self.bursts.append(
-                        BurstEffect(position=strike.target_pos, duration=0.45, color=(1.0, 0.28, 0.20, 1.0))
-                    )
+                    burst_pos = beam_geom[0] if beam_geom is not None else strike.target_pos
+                    self.bursts.append(BurstEffect(position=burst_pos, duration=0.45, color=(1.0, 0.28, 0.20, 1.0)))
 
                 if not strike.hit_player and not self.player_in_crater_cover:
-                    dist_to_zone = (self.player.world_pos - strike.target_pos).length()
-                    beam_dist = _point_to_segment_distance(self.player.world_pos, strike.origin, strike.target_pos)
+                    if beam_geom is not None:
+                        plane_hit, beam_end = beam_geom
+                        dist_to_zone = (self.player.world_pos - plane_hit).length()
+                        beam_dist = _point_to_segment_distance(self.player.world_pos, strike.origin, beam_end)
+                    else:
+                        dist_to_zone = (self.player.world_pos - strike.target_pos).length()
+                        beam_dist = _point_to_segment_distance(self.player.world_pos, strike.origin, strike.target_pos)
                     if dist_to_zone <= strike.radius + PLAYER_RADIUS or beam_dist <= strike.radius * 0.55:
                         strike.hit_player = True
                         self._damage_player(1)
@@ -2816,6 +2999,8 @@ class GameWorld:
             self.player.score = max(0, self.player.score - 200)
 
     def _respawn_stage_entities(self) -> None:
+        if self.moon_blade_laser is not None:
+            self.moon_blade_laser.trail_uv.clear()
         for enemy in self.enemies:
             enemy.alive = True
             enemy.active = False

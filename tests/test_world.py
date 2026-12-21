@@ -28,6 +28,7 @@ from dswarm.world import (
     Projectile,
     compute_lockon_frame,
     compute_outward_ship_frame,
+    compute_strike_beam_geometry,
     is_inside_lockon_prism,
 )
 
@@ -523,6 +524,27 @@ def test_moon_stage_crater_cover_and_telegraphed_tower_laser() -> None:
     assert any(r.peak_offset_x > 10.0 for r in world.crater_ridges)
     assert world.ring_radius == 0.0
     assert len(world.wingmen) == PLANET_WINGMAN_COUNT
+    assert world.moon_blade_laser is not None
+
+    # Continuous sweeping laser blade stays on the player's perpendicular plane and slices across u
+    blade_world = GameWorld(stage="moon")
+    blade = blade_world.moon_blade_laser
+    assert blade is not None
+    u_samples: list[float] = []
+    saw_slash = False
+    for _ in range(70):
+        blade_world.update(0.05, InputState())
+        u_samples.append(blade.u)
+        saw_slash = saw_slash or blade.is_slashing
+        assert math.isclose(
+            (blade.target_pos - blade_world.player.world_pos).dot(blade_world.player.forward),
+            0.0,
+            abs_tol=1e-4,
+        )
+    assert saw_slash is True
+    assert min(u_samples) < -18.0
+    assert max(u_samples) > 18.0
+    assert len(blade.trail_uv) >= 2
 
     # Flying low behind the first crater wall shelters the player from the distant laser tower
     first_ridge = world.crater_ridges[0]
@@ -538,6 +560,19 @@ def test_moon_stage_crater_cover_and_telegraphed_tower_laser() -> None:
     assert strike.is_firing is False
     assert strike.target_pos.y > first_ridge.height
 
+    # Beam geometry projects the strike onto the plane perpendicular to travel containing the player
+    # and extends the beam past that plane toward the near (camera) side
+    beam_geom = compute_strike_beam_geometry(
+        strike.origin,
+        strike.target_pos,
+        world.player.world_pos,
+        world.player.forward,
+    )
+    assert beam_geom is not None
+    plane_hit, beam_end = beam_geom
+    assert math.isclose((plane_hit - world.player.world_pos).dot(world.player.forward), 0.0, abs_tol=1e-4)
+    assert (beam_end - world.player.world_pos).dot(world.player.forward) < -50.0
+
     # Climbing high above the crater ridge exposes the player to the distant tower's line of sight
     world.player.offset_v = 7.5
     world.update(0.05, InputState())
@@ -550,6 +585,32 @@ def test_moon_stage_crater_cover_and_telegraphed_tower_laser() -> None:
         world.player.offset_u = dodge_u - world.player.base_u
         world.update(0.05, InputState())
     assert world.player.hp == initial_hp
+
+    # Staying inside the projected red circle on the player's plane when exposed takes laser damage
+    hit_world = GameWorld(stage="moon")
+    hit_ridge = hit_world.crater_ridges[0]
+    hit_world.player.s = hit_ridge.s - 34.0
+    hit_world.player.offset_v = 5.0
+    hit_world.update(0.05, InputState())
+    assert hit_world.tower_strikes
+    active_strike = hit_world.tower_strikes[0]
+    hp_before = hit_world.player.hp
+    for _ in range(45):
+        geom = compute_strike_beam_geometry(
+            active_strike.origin,
+            active_strike.target_pos,
+            hit_world.player.world_pos,
+            hit_world.player.forward,
+        )
+        if geom is not None:
+            frame = hit_world.rail.sample(hit_world.player.s)
+            rel = geom[0] - frame.position
+            hit_world.player.offset_u = rel.dot(frame.right) - hit_world.player.base_u
+            hit_world.player.offset_v = rel.dot(frame.up) - hit_world.player.base_v
+        hit_world.update(0.05, InputState())
+        if hit_world.player.hp < hp_before:
+            break
+    assert hit_world.player.hp < hp_before
 
 
 def test_stronghold_multi_layer_dome_boss_rush_and_descent() -> None:
