@@ -32,6 +32,7 @@ from dswarm.graphics import (
     build_dome_mesh,
     build_enemy_mesh,
     build_lockon_rect_mesh,
+    build_missile_mesh,
     build_moon_floor_mesh,
     build_moon_tower_mesh,
     build_planet_mesh,
@@ -41,6 +42,7 @@ from dswarm.graphics import (
     build_shadow_disc_mesh,
     build_shot_mesh,
     build_spacedust_mesh,
+    build_sphere_mesh,
     build_spiral_carrier_mesh,
     build_starfield_mesh,
     build_station_cylinder_mesh,
@@ -306,6 +308,14 @@ class GameWindow(pyglet.window.Window):
         self._spiral_gpu = _GpuMesh(build_spiral_carrier_mesh(), self._lit_program, self._unlit_program)
         self._charger_gpu = _GpuMesh(build_charger_mesh(), self._lit_program, self._unlit_program)
         self._chain_gpu = _GpuMesh(build_chain_drone_mesh(), self._lit_program, self._unlit_program)
+        self._missile_gpu = _GpuMesh(build_missile_mesh(), self._lit_program, self._unlit_program)
+        flame_orb = build_sphere_mesh(radius=1.0, rings=5, segments=10)
+        self._flame_orb_vlist = self._unlit_program.vertex_list(
+            flame_orb.vertex_count,
+            gl.GL_TRIANGLES,
+            position=("f", flame_orb.positions),
+            color=("f", flame_orb.colors),
+        )
         self._barrier_face_vlist = self._unlit_program.vertex_list(
             3,
             gl.GL_TRIANGLES,
@@ -1743,40 +1753,39 @@ class GameWindow(pyglet.window.Window):
             gl.glDisable(gl.GL_BLEND)
 
         if self.world.missiles:
+            missile_draws: list[tuple[Mat4, Vec3, float]] = []
+            for idx, missile in enumerate(self.world.missiles):
+                speed = missile.velocity.length()
+                fwd = missile.velocity * (1.0 / speed) if speed > 1e-4 else self.world.player.forward  # noqa: PLR2004
+                ref_up = Vec3(0.0, 1.0, 0.0) if abs(fwd.y) < 0.9 else Vec3(1.0, 0.0, 0.0)  # noqa: PLR2004
+                right = fwd.cross(ref_up).normalize()
+                up = right.cross(fwd).normalize()
+                model = build_basis_matrix(missile.position, right, up, fwd, Vec3(1.0, 1.0, 1.0))
+                tail_pos = missile.position - fwd * 0.72
+                flicker = (0.17 + 0.03 * math.sin(self.world.elapsed * 32.0 + idx * 1.7)) * 1.2
+                missile_draws.append((model, tail_pos, flicker))
+
+            with self._lit_program:
+                self._lit_program["light_dir"] = LIGHT_DIR
+                self._configure_fog_uniforms(self._lit_program, fog_on=self.fog_enabled, fog_max=OBJECT_FOG_MAX)
+                self._lit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
+                for model, _, _ in missile_draws:
+                    self._lit_program["model"] = model
+                    self._missile_gpu.triangles.draw(gl.GL_TRIANGLES)
+
+            # Translucent blue spherical rocket flame attached at the tail of each missile
             gl.glEnable(gl.GL_BLEND)
             gl.glBlendFunc(gl.GL_SRC_ALPHA, gl.GL_ONE_MINUS_SRC_ALPHA)
+            gl.glDepthMask(gl.GL_FALSE)
             with self._unlit_program:
                 self._configure_fog_uniforms(self._unlit_program, fog_on=self.fog_enabled, fog_max=OBJECT_FOG_MAX)
-                for missile in self.world.missiles:
-                    speed = missile.velocity.length()
-                    fwd = missile.velocity * (1.0 / speed) if speed > 1e-4 else self.world.player.forward  # noqa: PLR2004
-                    ref_up = Vec3(0.0, 1.0, 0.0) if abs(fwd.y) < 0.9 else Vec3(1.0, 0.0, 0.0)  # noqa: PLR2004
-                    right = fwd.cross(ref_up).normalize()
-                    up = right.cross(fwd).normalize()
-                    self._unlit_program["model"] = build_basis_matrix(
-                        missile.position, right, up, fwd, Vec3(0.90, 0.90, 2.4)
+                self._unlit_program["tint_color"] = (0.72, 0.90, 1.0, 0.42)
+                for _, tail_pos, flame_r in missile_draws:
+                    self._unlit_program["model"] = Mat4.from_translation(tail_pos) @ Mat4.from_scale(
+                        Vec3(flame_r, flame_r, flame_r)
                     )
-                    self._unlit_program["tint_color"] = (1.0, 0.85, 0.30, 1.0)
-                    self._shot_vlist.draw(gl.GL_TRIANGLES)
-
-                    # Short glowing exhaust trail
-                    tail_end = missile.prev_position - fwd * 4.0
-                    self._laser_line_vlist.set_attribute_data(
-                        "position",
-                        (
-                            missile.position.x,
-                            missile.position.y,
-                            missile.position.z,
-                            tail_end.x,
-                            tail_end.y,
-                            tail_end.z,
-                        ),
-                    )
-                    self._unlit_program["model"] = Mat4()
-                    self._unlit_program["tint_color"] = (1.0, 0.62, 0.20, 0.85)
-                    gl.glLineWidth(2.8)
-                    self._laser_line_vlist.draw(gl.GL_LINES)
-                gl.glLineWidth(1.2)
+                    self._flame_orb_vlist.draw(gl.GL_TRIANGLES)
+            gl.glDepthMask(gl.GL_TRUE)
             gl.glDisable(gl.GL_BLEND)
 
         if self.world.projectiles:

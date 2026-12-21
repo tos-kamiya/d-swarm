@@ -728,6 +728,89 @@ def build_shot_mesh() -> FlatMeshData:
     return _pack_flat_triangles(triangles, edge_color=white)
 
 
+def build_missile_mesh(radius: float = 0.13, length: float = 1.25, segments: int = 10) -> FlatMeshData:
+    """Build a compact white capped cylinder along local -Z for player homing missiles."""
+    z_front = -length * 0.56
+    z_rear = length * 0.44
+    body_hi = (0.98, 0.99, 1.0, 1.0)
+    body_lo = (0.90, 0.93, 0.97, 1.0)
+    cap_col = (1.0, 1.0, 1.0, 1.0)
+
+    front_ring = [
+        Vec3(
+            math.cos((2.0 * math.pi * i) / segments) * radius,
+            math.sin((2.0 * math.pi * i) / segments) * radius,
+            z_front,
+        )
+        for i in range(segments)
+    ]
+    rear_ring = [
+        Vec3(
+            math.cos((2.0 * math.pi * i) / segments) * radius, math.sin((2.0 * math.pi * i) / segments) * radius, z_rear
+        )
+        for i in range(segments)
+    ]
+    front_hub = Vec3(0.0, 0.0, z_front)
+    rear_hub = Vec3(0.0, 0.0, z_rear)
+
+    triangles: list[tuple[Vec3, Vec3, Vec3, tuple[float, float, float, float]]] = []
+    for i in range(segments):
+        inext = (i + 1) % segments
+        col = body_hi if i % 2 == 0 else body_lo
+        # Outward cylindrical side quad
+        triangles.append((rear_ring[i], front_ring[i], front_ring[inext], col))
+        triangles.append((rear_ring[i], front_ring[inext], rear_ring[inext], col))
+        # Front cap (-Z outward) and rear cap (+Z outward)
+        triangles.append((front_hub, front_ring[inext], front_ring[i], cap_col))
+        triangles.append((rear_hub, rear_ring[i], rear_ring[inext], body_lo))
+
+    return _pack_flat_triangles(triangles, edge_color=(0.82, 0.90, 0.98, 1.0))
+
+
+def build_sphere_mesh(radius: float = 1.0, rings: int = 5, segments: int = 10) -> FlatMeshData:
+    """Build a compact low-poly sphere (used for translucent blue spherical missile tail flames)."""
+    top = Vec3(0.0, radius, 0.0)
+    bot = Vec3(0.0, -radius, 0.0)
+    c_hi = (0.58, 0.88, 1.0, 1.0)
+    c_lo = (0.16, 0.48, 1.0, 1.0)
+
+    lat_rings: list[list[Vec3]] = []
+    for r_idx in range(1, rings):
+        phi = (math.pi * r_idx) / rings
+        y = math.cos(phi) * radius
+        r_xz = math.sin(phi) * radius
+        ring = [
+            Vec3(
+                math.cos((2.0 * math.pi * s) / segments) * r_xz,
+                y,
+                math.sin((2.0 * math.pi * s) / segments) * r_xz,
+            )
+            for s in range(segments)
+        ]
+        lat_rings.append(ring)
+
+    triangles: list[tuple[Vec3, Vec3, Vec3, tuple[float, float, float, float]]] = []
+    # Top cap
+    for s in range(segments):
+        sn = (s + 1) % segments
+        triangles.append((top, lat_rings[0][sn], lat_rings[0][s], c_hi))
+    # Middle bands
+    for r_idx in range(len(lat_rings) - 1):
+        upper = lat_rings[r_idx]
+        lower = lat_rings[r_idx + 1]
+        for s in range(segments):
+            sn = (s + 1) % segments
+            col = c_hi if (r_idx + s) % 2 == 0 else c_lo
+            triangles.append((upper[s], upper[sn], lower[sn], col))
+            triangles.append((upper[s], lower[sn], lower[s], col))
+    # Bottom cap
+    for s in range(segments):
+        sn = (s + 1) % segments
+        triangles.append((bot, lat_rings[-1][s], lat_rings[-1][sn], c_lo))
+
+    return _pack_flat_triangles(triangles, edge_color=(1.0, 0.90, 0.55, 1.0))
+
+
 def build_shadow_disc_mesh(segments: int = 12, radius: float = 1.0) -> tuple[FlatMeshData, LineMeshData]:
     """Build a low-poly projected drop shadow disc and outer ring on the XZ plane."""
     center = Vec3(0.0, 0.0, 0.0)
