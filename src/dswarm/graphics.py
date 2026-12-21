@@ -694,15 +694,13 @@ def build_chain_drone_mesh() -> FlatMeshData:
 
 
 def build_crab_mesh() -> FlatMeshData:
-    """Build a small low-poly crab-like asteroid hopper (feet at y=0, dorsal +Y, pincers +Z)."""
+    """Build a small geometric asteroid hopper: a thick square plate with 6 jointed legs (feet at y=0)."""
     triangles: list[tuple[Vec3, Vec3, Vec3, tuple[float, float, float, float]]] = []
 
-    shell_hi = (0.98, 0.30, 0.20, 1.0)
-    shell_md = (0.82, 0.22, 0.16, 1.0)
-    belly_c = (0.52, 0.14, 0.14, 1.0)
-    leg_c = (0.94, 0.42, 0.20, 1.0)
-    claw_c = (1.0, 0.60, 0.22, 1.0)
-    eye_c = (1.0, 0.94, 0.42, 1.0)
+    top_c = (0.96, 0.34, 0.22, 1.0)
+    side_c = (0.78, 0.22, 0.16, 1.0)
+    bot_c = (0.48, 0.14, 0.14, 1.0)
+    leg_c = (0.94, 0.56, 0.24, 1.0)
 
     def add_limb(
         p0: Vec3,
@@ -730,56 +728,56 @@ def build_crab_mesh() -> FlatMeshData:
         triangles.append((b[0], b[2], b[1], col))
         triangles.append((b[0], b[3], b[2], col))
 
-    # Compact wide hexagonal crab carapace
-    top = Vec3(0.0, 0.38, 0.0)
-    bot = Vec3(0.0, 0.12, 0.0)
-    rim = (
-        Vec3(0.28, 0.23, 0.30),
-        Vec3(0.48, 0.22, 0.02),
-        Vec3(0.30, 0.23, -0.28),
-        Vec3(-0.30, 0.23, -0.28),
-        Vec3(-0.48, 0.22, 0.02),
-        Vec3(-0.28, 0.23, 0.30),
+    # Thick square armored plate body (0.84 x 0.24 x 0.84)
+    h = 0.42
+    y0 = 0.16
+    y1 = 0.40
+    b0 = Vec3(-h, y0, -h)
+    b1 = Vec3(h, y0, -h)
+    b2 = Vec3(h, y0, h)
+    b3 = Vec3(-h, y0, h)
+    t0 = Vec3(-h, y1, -h)
+    t1 = Vec3(h, y1, -h)
+    t2 = Vec3(h, y1, h)
+    t3 = Vec3(-h, y1, h)
+    triangles.extend(
+        (
+            # +Y top
+            (t3, t2, t1, top_c),
+            (t3, t1, t0, top_c),
+            # -Y bottom
+            (b0, b1, b2, bot_c),
+            (b0, b2, b3, bot_c),
+            # +Z front
+            (b3, b2, t2, side_c),
+            (b3, t2, t3, side_c),
+            # -Z back
+            (b1, b0, t0, side_c),
+            (b1, t0, t1, side_c),
+            # +X right
+            (b2, b1, t1, side_c),
+            (b2, t1, t2, side_c),
+            # -X left
+            (b0, b3, t3, side_c),
+            (b0, t3, t0, side_c),
+        )
     )
-    for i in range(len(rim)):
-        inext = (i + 1) % len(rim)
-        c_top = shell_hi if i % 2 == 0 else shell_md
-        triangles.append((top, rim[i], rim[inext], c_top))
-        triangles.append((bot, rim[inext], rim[i], belly_c))
 
-    # 6 jointed crab legs (3 left, 3 right) arching upward at the knee and gripping y=0
+    # 6 jointed mechanical legs (3 on each side of the square plate) gripping y=0
     leg_layouts = (
-        (0.14, 0.22, 0.30),
-        (-0.04, -0.06, -0.08),
-        (-0.22, -0.34, -0.44),
+        (0.28, 0.34, 0.40),
+        (0.0, 0.0, 0.0),
+        (-0.28, -0.34, -0.40),
     )
     for sign in (1.0, -1.0):
         for z_root, z_knee, z_foot in leg_layouts:
-            root = Vec3(sign * 0.40, 0.22, z_root)
-            knee = Vec3(sign * 0.72, 0.36, z_knee)
-            foot = Vec3(sign * 0.88, 0.0, z_foot)
-            add_limb(root, knee, 0.055, 0.042, leg_c)
-            add_limb(knee, foot, 0.042, 0.022, leg_c)
+            root = Vec3(sign * h, 0.26, z_root)
+            knee = Vec3(sign * 0.74, 0.36, z_knee)
+            foot = Vec3(sign * 0.90, 0.0, z_foot)
+            add_limb(root, knee, 0.052, 0.040, leg_c)
+            add_limb(knee, foot, 0.040, 0.022, leg_c)
 
-        # Curved front pincer arm + twin claw tips facing +Z
-        arm_base = Vec3(sign * 0.28, 0.22, 0.28)
-        arm_elbow = Vec3(sign * 0.48, 0.24, 0.52)
-        claw_outer = Vec3(sign * 0.34, 0.24, 0.74)
-        claw_inner = Vec3(sign * 0.24, 0.23, 0.64)
-        add_limb(arm_base, arm_elbow, 0.065, 0.072, claw_c)
-        add_limb(arm_elbow, claw_outer, 0.072, 0.026, claw_c)
-        add_limb(arm_elbow, claw_inner, 0.046, 0.020, eye_c)
-
-        # Tiny glowing raised stalk-eye
-        add_limb(
-            Vec3(sign * 0.14, 0.30, 0.22),
-            Vec3(sign * 0.18, 0.46, 0.30),
-            0.036,
-            0.050,
-            eye_c,
-        )
-
-    return _pack_flat_triangles(triangles, edge_color=(1.0, 0.80, 0.46, 1.0))
+    return _pack_flat_triangles(triangles, edge_color=(1.0, 0.82, 0.50, 1.0))
 
 
 def build_shot_mesh() -> FlatMeshData:
