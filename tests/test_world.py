@@ -453,7 +453,7 @@ def test_asteroid_stage_crossing_meteors_and_edge_warnings() -> None:
     world = GameWorld(stage="asteroid")
     assert world.stage == "asteroid"
     assert world.planet is None
-    assert 3 <= len(world.meteors) <= 5
+    assert len(world.meteors) >= 6
 
     first_meteor = world.meteors[0]
     assert first_meteor.active is False
@@ -483,6 +483,53 @@ def test_asteroid_stage_crossing_meteors_and_edge_warnings() -> None:
     assert 60 <= large_off.color[3] <= 180
     # Left-side off-screen meteor places warning tip near the left border
     assert small_off.x1 < 50.0
+
+
+def test_asteroid_stage_opening_pacing_small_meteors_solo_spiral_then_attacks() -> None:
+    world = GameWorld(stage="asteroid")
+
+    # Stage 2 features exactly one spiral carrier, preceded by small foreshadowing asteroids and no enemies
+    spirals = [e for e in world.enemies if e.kind == "spiral"]
+    attackers = [e for e in world.enemies if e.kind != "spiral"]
+    assert len(spirals) == 1
+    assert len(attackers) >= 18
+    spiral = spirals[0]
+
+    small_meteors = [m for m in world.meteors if m.radius <= 2.2]
+    large_meteors = [m for m in world.meteors if m.radius >= 3.5]
+    assert len(small_meteors) == 2
+    assert len(large_meteors) >= 4
+    # Small foreshadowing asteroids cross more slowly than the main heavy meteors
+    assert all(m.trigger_s < spiral.trigger_s for m in small_meteors)
+    assert all(abs(m.vel_u) < 14.0 for m in small_meteors)
+    assert all(m.vel_s > BASE_SPEED * 0.75 for m in small_meteors)
+
+    # Phase 1 (first 5.0 seconds): small asteroids drift slowly across while NO enemies appear
+    for _ in range(100):  # 5.0s
+        world.update(0.05, InputState())
+    assert any(m.active for m in small_meteors)
+    assert all(not e.active for e in world.enemies)
+
+    # Phase 2: the solo spiral carrier activates while main attack formations remain inactive
+    spiral_activated = False
+    for _ in range(60):  # up to +3.0s
+        world.update(0.05, InputState())
+        if spiral.active:
+            spiral_activated = True
+            break
+    assert spiral_activated is True
+    assert all(not e.active for e in attackers)
+
+    # Phase 3: main enemy attacks trigger right around the time the solo spiral sweeps past/exits
+    first_attack_ahead: float | None = None
+    for _ in range(260):  # up to +13.0s
+        world.update(0.05, InputState())
+        if any(e.active for e in attackers):
+            first_attack_ahead = spiral.s - world.player.s
+            break
+    assert first_attack_ahead is not None
+    # Spiral is right near the player plane / exiting when the first enemy attack wave triggers
+    assert -15.0 <= first_attack_ahead <= 14.0
 
 
 def test_meteor_dodge_slip_assists_when_steering_away_from_giant_meteor() -> None:

@@ -865,28 +865,71 @@ def _build_planet_wingmen() -> list[Wingman]:
 
 
 def _build_asteroid_meteors(rail: RailPath) -> list[CrossingMeteor]:
-    """Build varied-size (including colossal) asteroid chunks passing at 1/3 relative speed.
+    """Build opening small foreshadowing asteroids followed by medium-to-colossal crossing meteors.
 
-    Meteors drift along the orbital stream (vel_s = +16 u/s vs player BASE_SPEED = 24 u/s),
-    yielding 1/3 relative pass-by speed (8 u/s) and 1/3 lateral crossing speed while still
-    spawning off-screen (lead_s ~40-48m ahead of the player) to trigger edge warning triangles.
+    The stage opens with small asteroids drifting slowly across the screen while no enemies are
+    present, telegraphing the approaching asteroid belt. Once combat begins after the solo spiral
+    carrier exits, larger and colossal meteors sweep across the corridor at 1/3 relative speed.
     """
     total = rail.total_length
+    meteors: list[CrossingMeteor] = []
+
+    # Opening foreshadowing pebbles: 2 small, well-spaced rocks drifting gently across the forward view
+    # (trigger_offset_s, lead_s, start_u, start_v, vel_u, vel_v, vel_s, radius, color)
+    intro_specs: tuple[
+        tuple[float, float, float, float, float, float, float, float, tuple[float, float, float, float]], ...
+    ] = (
+        (2.0, 38.0, -48.0, -3.0, 11.5, -1.2, 19.5, 1.65, (0.62, 0.53, 0.44, 1.0)),
+        (82.0, 42.0, 56.0, 5.0, -11.0, -1.6, 19.5, 1.45, (0.64, 0.55, 0.47, 1.0)),
+    )
+    for idx, (trig_off, lead_s, su, sv, vu, vv, vs, radius, color) in enumerate(intro_specs, start=1):
+        trigger_s = START_S + trig_off
+        start_s = min(total - 10.0, trigger_s + lead_s)
+        rel_spd = max(1.0, BASE_SPEED - vs)
+        cross_s = min(total - 10.0, trigger_s + BASE_SPEED * (lead_s / rel_spd))
+        frame = rail.sample(start_s)
+        scale = Vec3(radius * 1.15, radius * 0.92, radius * 1.08)
+        meteors.append(
+            CrossingMeteor(
+                meteor_id=idx,
+                trigger_s=trigger_s,
+                start_s=start_s,
+                cross_s=cross_s,
+                s=start_s,
+                u=su,
+                v=sv,
+                start_u=su,
+                start_v=sv,
+                vel_u=vu,
+                vel_v=vv,
+                vel_s=vs,
+                radius=radius,
+                scale=scale,
+                position=frame.to_world(su, sv),
+                color=color,
+                rot_x=idx * 0.9,
+                rot_y=idx * 1.3,
+                spin_x=0.28 + (idx % 3) * 0.08,
+                spin_y=0.36 + (idx % 3) * 0.10,
+            )
+        )
+
     meteor_vel_s = BASE_SPEED * (2.0 / 3.0)  # +16 u/s -> relative pass-by speed = 8 u/s (1/3 of 24 u/s)
     rel_speed = BASE_SPEED - meteor_vel_s
+    # Main belt meteors arrive once combat begins after the solo spiral exits
     # (cross_frac, lead_s, start_u, start_v, cross_u, cross_v, radius, color)
     specs: list[tuple[float, float, float, float, float, float, float, tuple[float, float, float, float]]] = [
         # 1. Medium-large rock grazing upper-left lane from right
-        (0.26, 40.0, 90.0, 8.0, -7.0, 4.5, 4.0, (0.58, 0.48, 0.40, 1.0)),
+        (0.52, 40.0, 90.0, 8.0, -7.0, 4.5, 4.0, (0.58, 0.48, 0.40, 1.0)),
         # 2. Colossal boulder sweeping left-to-right across lower-center
-        (0.49, 46.0, -104.0, -5.0, -1.5, -3.5, 8.8, (0.50, 0.41, 0.35, 1.0)),
+        (0.67, 46.0, -104.0, -5.0, -1.5, -3.5, 8.8, (0.50, 0.41, 0.35, 1.0)),
         # 3. Enormous asteroid rising diagonally from bottom-left
-        (0.72, 48.0, -68.0, -64.0, -4.0, 1.0, 9.8, (0.47, 0.39, 0.35, 1.0)),
+        (0.81, 48.0, -68.0, -64.0, -4.0, 1.0, 9.8, (0.47, 0.39, 0.35, 1.0)),
         # 4. Final colossal asteroid plunging across right-center from top
-        (0.94, 48.0, 18.0, 66.0, 4.5, -1.5, 10.2, (0.48, 0.39, 0.34, 1.0)),
+        (0.95, 48.0, 18.0, 66.0, 4.5, -1.5, 10.2, (0.48, 0.39, 0.34, 1.0)),
     ]
-    meteors: list[CrossingMeteor] = []
-    for idx, (cross_frac, lead_s, su, sv, cu, cv, radius, color) in enumerate(specs, start=1):
+    for offset_idx, (cross_frac, lead_s, su, sv, cu, cv, radius, color) in enumerate(specs, start=1):
+        idx = len(meteors) + 1
         cross_s = cross_frac * total
         travel_time = lead_s / rel_speed
         trigger_s = max(START_S, cross_s - BASE_SPEED * travel_time)
@@ -914,27 +957,69 @@ def _build_asteroid_meteors(rail: RailPath) -> list[CrossingMeteor]:
                 scale=scale,
                 position=frame.to_world(su, sv),
                 color=color,
-                rot_x=idx * 0.7,
-                rot_y=idx * 1.1,
-                spin_x=0.22 + (idx % 3) * 0.14,
-                spin_y=0.30 + (idx % 4) * 0.12,
+                rot_x=offset_idx * 0.7,
+                rot_y=offset_idx * 1.1,
+                spin_x=0.22 + (offset_idx % 3) * 0.14,
+                spin_y=0.30 + (offset_idx % 4) * 0.12,
             )
         )
     return meteors
 
 
 def _build_asteroid_enemies(rail: RailPath) -> list[Enemy]:
-    """Build compact enemy formations weaving through the asteroid belt (relaxed scatter fire)."""
+    """Build Stage 2 enemies: quiet intro, then one solo spiral carrier, then attacks as it exits."""
+    total = rail.total_length
+    ring_axis_v = -SPACE_RING_RADIUS
+    formation_v_bias = ring_axis_v * 0.55
+    enemies: list[Enemy] = []
+
+    # Solo spiral carrier appearing once after the opening small-asteroid foreshadowing stretch (~6s in)
+    spiral_trig_s = 0.18 * total
+    spiral_ahead = 86.0
+    spiral_base_s = min(total - 18.0, spiral_trig_s + spiral_ahead)
+    spiral_frame = rail.sample(spiral_base_s)
+    spiral_phase = -0.30
+    init_scale = 0.35
+    spiral_su = math.cos(spiral_phase) * SPIRAL_RADIUS_U * init_scale
+    spiral_sv = ring_axis_v + math.sin(spiral_phase) * SPIRAL_RADIUS_V * init_scale
+    enemies.append(
+        Enemy(
+            enemy_id=1,
+            kind="spiral",
+            trigger_s=spiral_trig_s,
+            base_s=spiral_base_s,
+            s=spiral_base_s,
+            u=spiral_su,
+            v=spiral_sv,
+            spawn_u=spiral_su,
+            spawn_v=spiral_sv,
+            target_u=0.0,
+            target_v=ring_axis_v,
+            close_speed=SPIRAL_CLOSE_SPEED,
+            position=spiral_frame.to_world(spiral_su, spiral_sv),
+            facing=spiral_frame.forward * -1.0,
+            radius=1.90,
+            hp=3,
+            max_hp=3,
+            fire_timer=999.0,
+            phase=spiral_phase,
+            formation_id=0,
+            spiral_radius_u=SPIRAL_RADIUS_U,
+            spiral_radius_v=SPIRAL_RADIUS_V,
+            spiral_speed=SPIRAL_ANGULAR_SPEED,
+        )
+    )
+
+    # Main enemy attacks begin right as the solo spiral carrier sweeps past and exits (~0.39 of rail)
     # (pattern, kind, trig_frac, ahead, su_m, sv_m, tu_r, tv_r, close_spd)
     formation_specs: list[tuple[str, str, float, float, float, float, float, float, float]] = [
-        ("tri_wing", "flank", 0.14, 66.0, -3.1, 0.30, -0.25, 0.22, 7.5),
-        ("echelon_right", "flank", 0.27, 68.0, 3.1, -0.20, 0.22, -0.14, 8.0),
-        ("tri_wing", "swoop", 0.40, 70.0, 0.35, 2.9, 0.18, 0.22, 8.0),
-        ("echelon_left", "flank", 0.54, 68.0, -3.2, -0.15, -0.20, -0.12, 8.5),
-        ("diamond", "swoop", 0.68, 70.0, -0.35, -2.8, -0.15, -0.14, 8.5),
-        ("tri_wing", "flank", 0.82, 68.0, 3.2, 0.25, 0.20, 0.18, 8.5),
+        ("tri_wing", "flank", 0.39, 66.0, -3.1, 0.30, -0.25, 0.22, 7.5),
+        ("echelon_right", "flank", 0.49, 68.0, 3.1, -0.20, 0.22, -0.14, 8.0),
+        ("tri_wing", "swoop", 0.59, 70.0, 0.35, 2.9, 0.18, 0.22, 8.0),
+        ("echelon_left", "flank", 0.69, 68.0, -3.2, -0.15, -0.20, -0.12, 8.5),
+        ("diamond", "swoop", 0.79, 70.0, -0.35, -2.8, -0.15, -0.14, 8.5),
+        ("tri_wing", "flank", 0.89, 68.0, 3.2, 0.25, 0.20, 0.18, 8.5),
     ]
-    enemies: list[Enemy] = []
     for fid, (pattern, kind, trig_frac, ahead, su_m, sv_m, tu_r, tv_r, close_spd) in enumerate(
         formation_specs, start=1
     ):
@@ -953,6 +1038,7 @@ def _build_asteroid_enemies(rail: RailPath) -> list[Enemy]:
             close_spd=close_spd,
             base_fire_delay=1.9,
             fire_stagger=0.65,
+            v_bias=formation_v_bias,
         )
     return enemies
 
