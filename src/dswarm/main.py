@@ -338,7 +338,7 @@ class GameWindow(pyglet.window.Window):
             2,
             gl.GL_LINES,
             position=("f", (0.0, 0.0, 0.0, 1.0, 0.0, 0.0)),
-            color=("f", (0.35, 0.85, 0.95, 0.45, 0.35, 0.85, 0.95, 0.72)),
+            color=("f", (1.0, 1.0, 1.0, 0.50, 1.0, 1.0, 1.0, 0.88)),
         )
 
         stars = build_starfield_mesh()
@@ -1427,7 +1427,7 @@ class GameWindow(pyglet.window.Window):
                 self._unlit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
                 self._ring_guide_vlist.draw(gl.GL_LINES)
 
-                # Piloting guide lines on the circle plane (same cyan as the ring) with a circle marker at proj_pt
+                # Piloting guide lines on the circle plane tinted to match each asteroid's rocky brown hue
                 if active_meteors:
                     ring_center = self.world.ring_center_world
                     p_cur = self.world.player
@@ -1446,24 +1446,27 @@ class GameWindow(pyglet.window.Window):
                         if seg is None:
                             continue
                         rim_pt, proj_pt = seg
+                        mc = meteor.color
+                        line_col = (min(1.0, mc[0] * 1.55), min(1.0, mc[1] * 1.55), min(1.0, mc[2] * 1.55), 1.0)
+                        ring_col = (min(1.0, mc[0] * 1.75), min(1.0, mc[1] * 1.75), min(1.0, mc[2] * 1.75), 0.95)
                         delta = proj_pt - rim_pt
                         seg_len = delta.length()
                         if seg_len > marker_r:
                             line_end = proj_pt - delta * (marker_r / seg_len)
                             self._unlit_program["model"] = Mat4()
-                            self._unlit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
+                            self._unlit_program["tint_color"] = line_col
                             self._radial_line_vlist.set_attribute_data(
                                 "position",
                                 (rim_pt.x, rim_pt.y, rim_pt.z, line_end.x, line_end.y, line_end.z),
                             )
                             self._radial_line_vlist.draw(gl.GL_LINES)
 
-                        # Emphasized cyan single-circle marker at the meteor-side projected endpoint
-                        self._unlit_program["tint_color"] = (1.4, 1.4, 1.4, 2.2)
+                        # Asteroid-tinted single-circle marker at the meteor-side projected endpoint
+                        self._unlit_program["tint_color"] = ring_col
                         self._unlit_program["model"] = build_basis_matrix(
                             proj_pt, p_cur.right, p_cur.up, p_cur.forward, scale=Vec3(marker_r, marker_r, 1.0)
                         )
-                        self._ring_guide_vlist.draw(gl.GL_LINES)
+                        self._unit_circle_vlist.draw(gl.GL_LINES)
                     self._unlit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
                     gl.glLineWidth(1.2)
 
