@@ -8,9 +8,10 @@ import math
 from pyglet.math import Mat4, Vec3
 
 from dswarm.input import InputState
-from dswarm.main import compute_edge_warning, compute_ring_projection_segment
+from dswarm.main import compute_edge_warning, compute_ring_projection_segment, enemy_tint_color
 from dswarm.world import (
     BASE_SPEED,
+    CHARGER_HOLD_DIST,
     LOCKON_HALF_H,
     LOCKON_HALF_W,
     LOCKON_MAX_DIST,
@@ -69,16 +70,61 @@ def test_world_boost_and_brake() -> None:
 
 
 def test_world_diagonal_aim_fires_instant_laser() -> None:
-    world = GameWorld()
+    world = GameWorld(stage="space")
     for _ in range(15):
         world.update(0.05, InputState(aim_x=1.0, aim_y=0.5, fire=False))
+
+    # Holding fire with no target in the laser sight does not emit empty laser lines
+    world.update(0.05, InputState(aim_x=1.0, aim_y=0.5, fire=True))
+    assert len(world.lasers) == 0
+
+    # When a target sits inside the diagonal laser sight while fire is held, an instant line connects directly to it
+    beacon = world.beacons[0]
+    beacon.alive = True
+    beacon.hp = 2
+    beacon.position = world.player.world_pos + world.player.aim_dir * 42.0
     world.update(0.05, InputState(aim_x=1.0, aim_y=0.5, fire=True))
 
     assert len(world.lasers) == 1
     beam = world.lasers[-1]
+    assert beam.hit_target is True
+    assert (beam.end - beacon.position).length() < 1e-4
     beam_dir = (beam.end - beam.start).normalize()
     assert beam_dir.dot(world.player.forward) > 0.75
     assert beam_dir.dot(world.player.right) > 0.25
+
+
+def test_single_button_hold_auto_laser_and_press_or_release_missile() -> None:
+    world = GameWorld(stage="space")
+    for b in world.beacons:
+        b.alive = False
+    # Start holding fire continuously before any target enters the lock-on prism
+    world.update(0.05, InputState(fire=True))
+    assert len(world.missiles) == 0
+
+    # Place a beacon inside the lock-on prism (offset off the central laser sight)
+    beacon = world.beacons[0]
+    beacon.alive = True
+    beacon.hp = 3
+    beacon.position = world.player.world_pos + world.player.lock_forward * 40.0 + world.player.lock_right * 3.8
+
+    # Still holding fire -> target locks on, but missiles do NOT launch while holding
+    world.update(0.05, InputState(fire=True))
+    assert any(t.target_kind == "beacon" and t.target_id == beacon.beacon_id for t in world.locked_targets)
+    assert len(world.missiles) == 0
+
+    # 1) Release edge (True -> False) launches homing missiles immediately when locked on!
+    beacon.position = world.player.world_pos + world.player.lock_forward * 40.0 + world.player.lock_right * 3.8
+    world.update(0.05, InputState(fire=False))
+    assert len(world.missiles) >= 1
+
+    # 2) After cooldown while released, press edge (False -> True) ALSO launches homing missiles!
+    world.missiles.clear()
+    world.player.missile_cooldown = 0.0
+    beacon.alive = True
+    beacon.position = world.player.world_pos + world.player.lock_forward * 40.0 + world.player.lock_right * 3.8
+    world.update(0.05, InputState(fire=True))
+    assert len(world.missiles) >= 1
 
 
 def test_instant_laser_hits_enemy_in_single_tick() -> None:
@@ -149,9 +195,11 @@ def test_homing_missile_salvo_locks_and_destroys_target() -> None:
 
 def test_enemy_formations_multi_lock_and_salvo_wipeout() -> None:
     world = GameWorld(stage="space")
-    # Every space wave is a cohesive multi-ship formation (3 to 6 ships sharing formation_id, trigger_s, phase)
+    # Every flank/swoop space wave is a cohesive multi-ship formation (3 to 6 ships sharing formation_id, trigger_s, phase)
     formations: dict[int, list[int]] = {}
     for enemy in world.enemies:
+        if enemy.kind not in ("flank", "swoop"):
+            continue
         assert enemy.formation_id > 0
         formations.setdefault(enemy.formation_id, []).append(enemy.enemy_id)
     assert len(formations) >= 6
@@ -790,3 +838,113 @@ def test_stronghold_multi_layer_dome_boss_rush_and_descent() -> None:
     world._apply_damage_to_boss(world.active_boss, damage=world.active_boss.hp, from_wingman=False)  # noqa: SLF001
     assert world.stronghold_cleared is True
     assert world.stronghold_phase == "cleared"
+
+
+def test_flank_and_swoop_share_identical_visual_tint() -> None:
+    world = GameWorld(stage="space")
+    flanker = next(e for e in world.enemies if e.kind == "flank")
+    swooper = next(e for e in world.enemies if e.kind == "swoop")
+    assert enemy_tint_color(flanker, 1.0) == enemy_tint_color(swooper, 1.0)
+
+
+def test_space_stage_spiral_carrier_approaches_slowly_in_helix() -> None:
+    world = GameWorld(stage="space")
+    spirals = [e for e in world.enemies if e.kind == "spiral"]
+    assert len(spirals) >= 2
+
+    carrier = spirals[0]
+    assert carrier.active is False
+    # Activates early in Stage 1, starts deep ahead, and orbits the formation ring's central axis
+    assert carrier.trigger_s < world.rail.total_length * 0.15
+    assert carrier.base_s - carrier.trigger_s > 80.0
+    assert math.isclose(carrier.target_u, world.ring_center_u, abs_tol=1e-4)
+    assert math.isclose(carrier.target_v, world.ring_center_v, abs_tol=1e-4)
+
+    world.player.s = carrier.trigger_s + 0.5
+    u_samples: list[float] = []
+    v_samples: list[float] = []
+    initial_ahead = carrier.s - world.player.s
+    initial_proj_count = len(world.projectiles)
+
+    for _ in range(80):  # 4.0 seconds
+        world.update(0.05, InputState())
+        if carrier.active and carrier.alive:
+            u_samples.append(carrier.u)
+            v_samples.append(carrier.v)
+
+    assert carrier.active is True
+    assert carrier.alive is True
+    # Closes slowly compared to normal enemies (still ahead of the player after 4 seconds)
+    current_ahead = carrier.s - world.player.s
+    assert 20.0 < current_ahead < initial_ahead - 15.0
+    # Traces a slow graceful spiral sweeping across both U and V axes without firing at the player
+    assert max(u_samples) - min(u_samples) > 4.5
+    assert max(v_samples) - min(v_samples) > 4.0
+    assert abs(carrier.spin_angle) > 4.0
+    assert not any(not p.friendly and p.ttl > 3.7 for p in world.projectiles[initial_proj_count:])
+
+    # Locking onto the live moving spiral carrier and pressing fire launches a missile that reliably hits it
+    aim_dir = (carrier.position - world.player.world_pos).normalize()
+    world.player.aim_dir = aim_dir
+    world.player.lock_right, world.player.lock_up, world.player.lock_forward = compute_lockon_frame(
+        aim_dir, world.player.up, bank_angle=0.0
+    )
+    world._update_lockon_targets()  # noqa: SLF001
+    assert any(t.target_kind == "enemy" and t.target_id == carrier.enemy_id for t in world.locked_targets)
+
+    score_before = world.player.score
+    world._fire_missile_salvo()  # noqa: SLF001
+    for _ in range(80):
+        world.update(0.05, InputState())
+        if not carrier.alive:
+            break
+    assert carrier.alive is False
+    assert world.player.score >= score_before + 300
+
+
+def test_space_stage_charger_rushes_brakes_hovers_and_lunges() -> None:
+    world = GameWorld(stage="space")
+    chargers = [e for e in world.enemies if e.kind == "charger"]
+    assert len(chargers) >= 4
+    # Chargers appear after Stage 1 progresses (mid-to-late stage)
+    assert all(c.trigger_s >= world.rail.total_length * 0.35 for c in chargers)
+
+    charger = chargers[0]
+    assert charger.charger_state == "rush"
+    world.player.s = charger.trigger_s + 0.5
+    world.update(0.05, InputState())
+    assert charger.active is True
+
+    # Phase 1: High-speed rush quickly closes gap from ~108m down to hold_dist
+    start_ahead = charger.s - world.player.s
+    assert start_ahead > 80.0
+    reached_hold = False
+    for _ in range(55):  # up to 2.75s
+        world.update(0.05, InputState())
+        if charger.charger_state == "hold":
+            reached_hold = True
+            break
+    assert reached_hold is True
+    assert abs((charger.s - world.player.s) - charger.hold_dist) < 3.0
+
+    # Phase 2: Lingers at close range on screen ahead of the player for > 2 seconds, spread across the viewport
+    hold_aheads: list[float] = []
+    for _ in range(45):  # 2.25s while holding
+        world.update(0.05, InputState())
+        if charger.charger_state == "hold":
+            hold_aheads.append(charger.s - world.player.s)
+    assert len(hold_aheads) >= 35
+    assert all(CHARGER_HOLD_DIST - 4.5 <= d <= CHARGER_HOLD_DIST + 5.0 for d in hold_aheads)
+    # Second charger of the same wave holds well separated laterally from the first
+    mate = chargers[1]
+    assert mate.active is True
+    assert math.hypot(charger.u - mate.u, charger.v - mate.v) > 10.0
+
+    # Phase 3: Eventually transitions to final lunge past the player
+    reached_lunge = False
+    for _ in range(50):
+        world.update(0.05, InputState())
+        if charger.charger_state == "lunge" or not charger.alive:
+            reached_lunge = True
+            break
+    assert reached_lunge is True

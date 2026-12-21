@@ -39,6 +39,7 @@ if TYPE_CHECKING:
 StageId = Literal["planet", "space", "asteroid", "station", "moon", "stronghold"]
 TargetKind = Literal["enemy", "beacon", "turret", "boss", "boss_pod"]
 StrongholdPhase = Literal["orbit", "descent", "cleared"]
+ChargerState = Literal["rush", "hold", "lunge"]
 
 START_S = 50.0
 END_MARGIN_S = 26.0
@@ -51,12 +52,15 @@ PLAYER_FIRE_INTERVAL = 0.14
 PLAYER_SHOT_SPEED = 140.0
 LASER_RANGE = 170.0
 LASER_DURATION = 0.11
+LASER_SIGHT_PADDING = 1.15
+LASER_SIGHT_CONE_TAN = 0.024
+LASER_SIGHT_MAX_PAD = 2.6
 MISSILE_COOLDOWN = 0.55
 MISSILE_SPEED = 82.0 / 3.0
 MISSILE_DAMAGE = 3
 LOCKON_FRAME_DIST = 12.0  # Distance of the tilted 3D lock-on rectangle ahead of the player
-LOCKON_HALF_W = 4.8  # Half-width of the lock-on rectangle / prism cross-section
-LOCKON_HALF_H = 3.2  # Half-height of the lock-on rectangle / prism cross-section
+LOCKON_HALF_W = 6.24  # Half-width of the lock-on rectangle / prism cross-section (1.3x)
+LOCKON_HALF_H = 4.16  # Half-height of the lock-on rectangle / prism cross-section (1.3x)
 LOCKON_MIN_DIST = 4.0
 LOCKON_MAX_DIST = 115.0  # Maximum lock-on range limit along the prism
 MAX_LOCKONS = 6
@@ -65,6 +69,18 @@ ENEMY_SHOT_SPEED = 32.0
 CHOKE_WIDTH_THRESHOLD = 8.2
 INVULN_DURATION = 1.1
 ENEMY_DESPAWN_BEHIND = 12.0
+
+# Stage 1 special enemy parameters (spiral power-up carrier & close-range kamikaze charger)
+SPIRAL_CLOSE_SPEED = -15.5  # Moves slowly forward along s so relative approach is ~8.5 u/s
+SPIRAL_ANGULAR_SPEED = 0.42  # Slow, graceful helical rotation concentric with the formation ring (rad/s)
+SPIRAL_RADIUS_U = 13.0
+SPIRAL_RADIUS_V = 13.0
+SPIRAL_EXPAND_TIME = 3.5
+CHARGER_RUSH_CLOSE_SPEED = 46.0  # High-speed rush toward player (~70 u/s relative)
+CHARGER_BRAKE_BAND = 24.0  # Deceleration distance band before holding at close range
+CHARGER_HOLD_DIST = 23.0  # Close-range hover distance ahead of the formation ring plane
+CHARGER_HOLD_DURATION = 3.5  # Time hovering at close range on screen before final lunge
+CHARGER_LUNGE_SPEED = 32.0
 
 # Formation geometry
 SPACE_WINGMAN_COUNT = 5
@@ -426,10 +442,10 @@ class Missile:
 
 @dataclass(slots=True)
 class Enemy:
-    """Low-poly enemy unit that swoops in from off-screen or ambushes from behind terrain."""
+    """Low-poly enemy unit with archetype-specific entry, movement, and attack behaviors."""
 
     enemy_id: int
-    kind: str  # "flank", "swoop", "ambush", "choke"
+    kind: str  # "flank", "swoop", "ambush", "choke", "spiral", "charger"
     trigger_s: float
     base_s: float
     s: float
@@ -444,12 +460,22 @@ class Enemy:
     facing: Vec3 = field(default_factory=lambda: Vec3(0.0, 0.0, 1.0))
     radius: float = 1.5
     hp: int = 2
+    max_hp: int = 2
     alive: bool = True
     active: bool = False
     entry_t: float = 0.0
+    age: float = 0.0
     fire_timer: float = 0.9
     phase: float = 0.0
     formation_id: int = 0
+    spiral_radius_u: float = 0.0
+    spiral_radius_v: float = 0.0
+    spiral_speed: float = 0.0
+    hold_dist: float = 0.0
+    hold_timer: float = 0.0
+    hold_duration: float = CHARGER_HOLD_DURATION
+    charger_state: ChargerState = "rush"
+    spin_angle: float = 0.0
 
 
 ENEMY_FORMATIONS: dict[str, tuple[tuple[float, float, float], ...]] = {
@@ -612,6 +638,7 @@ def _append_enemy_formation(
     base_fire_delay: float,
     fire_stagger: float,
     hp: int = 2,
+    v_bias: float = 0.0,
 ) -> None:
     """Append a cohesive multi-ship enemy squadron sharing trigger_s, phase, and close_speed."""
     total = rail.total_length
@@ -619,9 +646,9 @@ def _append_enemy_formation(
     leader_base_s = min(total - 24.0, trigger_s + ahead)
     leader_frame = rail.sample(leader_base_s)
     leader_spawn_u = su_m * leader_frame.u_half
-    leader_spawn_v = sv_m * leader_frame.v_half
+    leader_spawn_v = sv_m * leader_frame.v_half + v_bias
     leader_target_u = tu_r * leader_frame.u_half
-    leader_target_v = tv_r * leader_frame.v_half
+    leader_target_v = tv_r * leader_frame.v_half + v_bias
     shared_phase = formation_id * 1.15
 
     offsets = ENEMY_FORMATIONS[pattern]
@@ -650,6 +677,7 @@ def _append_enemy_formation(
                 position=frame.to_world(spawn_u, spawn_v),
                 facing=frame.forward * -1.0,
                 hp=hp,
+                max_hp=hp,
                 fire_timer=base_fire_delay + member_idx * fire_stagger,
                 phase=shared_phase,
                 formation_id=formation_id,
@@ -754,7 +782,7 @@ def _build_space_wingmen() -> list[Wingman]:
             Wingman(
                 slot_index=slot,
                 angle_rad=angle,
-                fire_cooldown=0.45 + slot * 0.18,
+                fire_cooldown=0.95 + slot * 0.30,
             )
         )
     return wingmen
@@ -1213,27 +1241,26 @@ def _build_space_beacons(rail: RailPath) -> list[Beacon]:
 
 
 def _build_space_enemies(rail: RailPath) -> list[Enemy]:
-    """Build cohesive multi-ship enemy formations sized for multi-target missile lock-ons."""
+    """Build Stage 1 enemy waves centered around the formation ring's central axis (0, -SPACE_RING_RADIUS)."""
+    ring_axis_v = -SPACE_RING_RADIUS
+    # Center flank/swoop formations around the formation ring interior (upper half around the central axis)
+    formation_v_bias = ring_axis_v * 0.55
     # (pattern, kind, trig_frac, ahead, su_m, sv_m, tu_r, tv_r, close_spd)
     formation_specs: list[tuple[str, str, float, float, float, float, float, float, float]] = [
-        # Wave 1: 5-ship V-wedge sweeping in from the left
-        ("v_wedge", "flank", 0.11, 64.0, -3.1, 0.25, -0.18, 0.10, 7.5),
-        # Wave 2: 4-ship right-tilted echelon diving from top-right (great for banked lock-on!)
-        ("echelon_right", "flank", 0.20, 66.0, 3.1, 0.35, 0.20, 0.14, 8.0),
-        # Wave 3: 4-ship diamond surging up from below
-        ("diamond", "swoop", 0.29, 68.0, -0.35, -2.8, -0.14, -0.10, 8.5),
-        # Wave 4: 4-ship left-tilted echelon flanking from left
-        ("echelon_left", "flank", 0.38, 66.0, -3.2, 0.20, -0.16, 0.12, 8.5),
-        # Wave 5: 6-ship 2x3 box squadron (full 6/6 multi-lock!)
-        ("wall_box", "swoop", 0.48, 70.0, 0.25, 2.9, 0.08, 0.08, 8.5),
-        # Wave 6: 4-ship horizontal line sweeping in from right
-        ("line_abreast", "flank", 0.58, 66.0, 3.2, -0.15, 0.14, -0.08, 9.0),
-        # Wave 7: 5-ship V-wedge diving from top
-        ("v_wedge", "swoop", 0.68, 68.0, -0.20, 2.9, -0.10, 0.12, 9.0),
-        # Wave 8: 4-ship right echelon sweeping from bottom-left
-        ("echelon_right", "flank", 0.77, 66.0, -3.2, -0.25, -0.12, -0.06, 9.0),
-        # Wave 9: Final 6-ship box squadron guarding the sector exit
-        ("wall_box", "flank", 0.85, 68.0, 3.2, 0.15, 0.06, 0.06, 9.0),
+        # Wave 1: 5-ship V-wedge sweeping in from the left toward the upper-left ring interior
+        ("v_wedge", "flank", 0.11, 64.0, -3.1, 0.35, -0.26, 0.40, 7.5),
+        # Wave 2: 4-ship right-tilted echelon diving from upper-right into the ring core
+        ("echelon_right", "flank", 0.21, 68.0, 3.1, 0.45, 0.48, 0.25, 8.0),
+        # Wave 3: 4-ship diamond surging up from below the ring axis
+        ("diamond", "swoop", 0.30, 68.0, -0.45, -2.6, -0.35, -0.35, 8.5),
+        # Wave 4: 4-ship left-tilted echelon flanking from left across the ring axis
+        ("echelon_left", "flank", 0.39, 68.0, -3.2, 0.15, -0.48, -0.10, 8.5),
+        # Wave 5: 6-ship 2x3 box squadron descending across the upper-right ring interior
+        ("wall_box", "swoop", 0.53, 72.0, 0.35, 3.0, 0.35, 0.30, 8.5),
+        # Wave 6: 5-ship V-wedge diving from top-left toward the ring center
+        ("v_wedge", "swoop", 0.70, 70.0, -0.40, 3.0, -0.32, 0.15, 9.0),
+        # Wave 7: Final 6-ship box squadron guarding the ring axis at sector exit
+        ("wall_box", "flank", 0.85, 70.0, 3.2, -0.15, 0.28, -0.25, 9.0),
     ]
     enemies: list[Enemy] = []
     for fid, (pattern, kind, trig_frac, ahead, su_m, sv_m, tu_r, tv_r, close_spd) in enumerate(
@@ -1254,7 +1281,113 @@ def _build_space_enemies(rail: RailPath) -> list[Enemy]:
             close_spd=close_spd,
             base_fire_delay=1.25,
             fire_stagger=0.48,
+            v_bias=formation_v_bias,
         )
+
+    total = rail.total_length
+
+    # Spiral power-up carriers orbiting slowly around the formation ring's exact central axis
+    # (trig_frac, ahead, center_u, center_v, phase, spin_sign)
+    spiral_specs: tuple[tuple[float, float, float, float, float, float], ...] = (
+        (0.08, 92.0, 0.0, ring_axis_v, -0.25, 1.0),
+        (0.35, 94.0, 0.0, ring_axis_v, 3.35, -1.0),
+        (0.67, 94.0, 0.0, ring_axis_v, -0.15, 1.0),
+    )
+    for trig_frac, ahead, cu, cv, phase, spin_sign in spiral_specs:
+        trigger_s = trig_frac * total
+        base_s = min(total - 18.0, trigger_s + ahead)
+        frame = rail.sample(base_s)
+        init_scale = 0.35
+        su = cu + math.cos(phase) * SPIRAL_RADIUS_U * init_scale
+        sv = cv + math.sin(phase) * SPIRAL_RADIUS_V * init_scale
+        enemies.append(
+            Enemy(
+                enemy_id=len(enemies) + 1,
+                kind="spiral",
+                trigger_s=trigger_s,
+                base_s=base_s,
+                s=base_s,
+                u=su,
+                v=sv,
+                spawn_u=su,
+                spawn_v=sv,
+                target_u=cu,
+                target_v=cv,
+                close_speed=SPIRAL_CLOSE_SPEED,
+                position=frame.to_world(su, sv),
+                facing=frame.forward * -1.0,
+                radius=1.90,
+                hp=3,
+                max_hp=3,
+                fire_timer=999.0,
+                phase=phase,
+                formation_id=0,
+                spiral_radius_u=SPIRAL_RADIUS_U,
+                spiral_radius_v=SPIRAL_RADIUS_V,
+                spiral_speed=SPIRAL_ANGULAR_SPEED * spin_sign,
+            )
+        )
+
+    # High-speed kamikaze chargers streaking down the formation ring's central axis, then braking
+    # and fanning out symmetrically around the ring cross-section (centered on ring_axis_v)
+    # (trig_frac, members: tuple of (ahead, spawn_u, spawn_v, hold_u, hold_v, hold_dist))
+    charger_waves: tuple[tuple[float, tuple[tuple[float, float, float, float, float, float], ...]], ...] = (
+        (
+            0.46,
+            (
+                (104.0, -4.5, ring_axis_v + 3.0, -11.5, ring_axis_v + 10.5, CHARGER_HOLD_DIST - 1.5),
+                (122.0, 4.5, ring_axis_v + 3.0, 11.5, ring_axis_v + 10.5, CHARGER_HOLD_DIST + 3.0),
+            ),
+        ),
+        (
+            0.62,
+            (
+                (104.0, 0.0, ring_axis_v + 5.0, 0.0, ring_axis_v + 15.5, CHARGER_HOLD_DIST - 2.0),
+                (120.0, -6.0, ring_axis_v - 1.0, -14.5, ring_axis_v + 6.0, CHARGER_HOLD_DIST + 2.0),
+                (136.0, 6.0, ring_axis_v - 1.0, 14.5, ring_axis_v + 6.0, CHARGER_HOLD_DIST + 5.5),
+            ),
+        ),
+        (
+            0.76,
+            (
+                (104.0, 0.0, ring_axis_v, 0.0, ring_axis_v + 7.5, CHARGER_HOLD_DIST),
+                (118.0, -5.5, ring_axis_v + 4.5, -13.0, ring_axis_v + 14.0, CHARGER_HOLD_DIST - 1.5),
+                (134.0, 5.5, ring_axis_v + 4.5, 13.0, ring_axis_v + 14.0, CHARGER_HOLD_DIST + 4.5),
+            ),
+        ),
+    )
+    for wave_idx, (trig_frac, members) in enumerate(charger_waves, start=1):
+        trigger_s = trig_frac * total
+        for m_idx, (ahead, su, sv, hu, hv, h_dist) in enumerate(members):
+            base_s = min(total - 14.0, trigger_s + ahead)
+            frame = rail.sample(base_s)
+            enemies.append(
+                Enemy(
+                    enemy_id=len(enemies) + 1,
+                    kind="charger",
+                    trigger_s=trigger_s,
+                    base_s=base_s,
+                    s=base_s,
+                    u=su,
+                    v=sv,
+                    spawn_u=su,
+                    spawn_v=sv,
+                    target_u=hu,
+                    target_v=hv,
+                    close_speed=CHARGER_RUSH_CLOSE_SPEED,
+                    position=frame.to_world(su, sv),
+                    facing=frame.forward * -1.0,
+                    radius=1.65,
+                    hp=2,
+                    max_hp=2,
+                    fire_timer=0.85 + m_idx * 0.35,
+                    phase=wave_idx * 1.4 + m_idx * 0.9,
+                    formation_id=0,
+                    hold_dist=h_dist,
+                    hold_duration=CHARGER_HOLD_DURATION,
+                )
+            )
+
     return enemies
 
 
@@ -1435,6 +1568,8 @@ class GameWorld:
         self.bursts: list[BurstEffect] = []
         self.elapsed: float = 0.0
         self.hit_flash_timer: float = 0.0
+        self._prev_fire: bool = False
+        self.laser_sight_locked: bool = False
 
         if stage == "stronghold":
             start_frame = sample_stronghold_frame(
@@ -1548,6 +1683,8 @@ class GameWorld:
         )
         self.elapsed = 0.0
         self.hit_flash_timer = 0.0
+        self._prev_fire = False
+        self.laser_sight_locked = False
         start_frame = self.rail.sample(self._start_s)
         self.moon_blade_laser = self._create_moon_blade_laser(start_frame) if self.stage == "moon" else None
         is_open_space = self.stage in ("space", "asteroid", "station")
@@ -1727,13 +1864,22 @@ class GameWorld:
         self._update_beacons(dt)
         self._update_lockon_targets()
 
-        if inp.fire and self.player.fire_cooldown <= 0.0:
-            self._fire_instant_laser()
-            self.player.fire_cooldown = PLAYER_FIRE_INTERVAL
+        sight_origin = self.player.world_pos + self.player.aim_dir * 1.4
+        sight_target = self._find_laser_sight_target(sight_origin, self.player.aim_dir)
+        self.laser_sight_locked = sight_target is not None
 
-        if inp.missile and self.player.missile_cooldown <= 0.0 and self.locked_targets:
+        fire_edge = inp.fire != self._prev_fire
+        self._prev_fire = inp.fire
+
+        fired_missile = False
+        if (fire_edge or inp.missile) and self.player.missile_cooldown <= 0.0 and self.locked_targets:
             self._fire_missile_salvo()
             self.player.missile_cooldown = MISSILE_COOLDOWN
+            fired_missile = True
+
+        if inp.fire and not fired_missile and self.player.fire_cooldown <= 0.0 and sight_target is not None:
+            self._fire_instant_laser()
+            self.player.fire_cooldown = PLAYER_FIRE_INTERVAL
 
         self._check_player_collisions(frame)
         self._update_wingman_fire(dt)
@@ -2079,102 +2225,84 @@ class GameWorld:
         )
         return hull_hit is None or hull_hit.distance >= dist - 0.5
 
-    def _fire_instant_laser(self) -> None:
-        """Fire an instant-hit forward laser beam along player.aim_dir."""
-        origin = self.player.world_pos + self.player.aim_dir * 1.8
-        direction = self.player.aim_dir
+    def _find_laser_sight_target(
+        self,
+        origin: Vec3,
+        direction: Vec3,
+    ) -> tuple[TargetKind, int, Vec3] | None:
+        """Return the nearest unobstructed target inside the player's forward laser sight."""
         max_dist = self._raycast_blocker_distance(origin, direction, LASER_RANGE)
-
         best_dist = max_dist
-        best_point = origin + direction * max_dist
-        best_enemy: Enemy | None = None
-        best_beacon: Beacon | None = None
-        best_turret: StationTurret | None = None
-        best_boss: DomeBoss | None = None
-        best_pod: BossPod | None = None
-        hit_padding = 0.60
+        best_hit: tuple[TargetKind, int, Vec3] | None = None
+
+        def check_candidate(kind: TargetKind, target_id: int, pos: Vec3, radius: float) -> None:
+            nonlocal best_dist, best_hit
+            rel = pos - origin
+            depth = rel.dot(direction)
+            if depth <= 0.5 or depth >= best_dist:  # noqa: PLR2004
+                return
+            perp_sq = max(0.0, rel.dot(rel) - depth * depth)
+            pad = min(LASER_SIGHT_MAX_PAD, max(LASER_SIGHT_PADDING, depth * LASER_SIGHT_CONE_TAN))
+            sight_r = radius + pad
+            if perp_sq <= sight_r * sight_r:
+                best_dist = depth
+                best_hit = (kind, target_id, pos)
 
         for enemy in self.enemies:
-            if not enemy.alive or not enemy.active:
-                continue
-            hit = ray_sphere_intersect(origin, direction, enemy.position, enemy.radius + hit_padding)
-            if hit is not None and hit.distance < best_dist:
-                best_dist = hit.distance
-                best_point = hit.point
-                best_enemy = enemy
-                best_beacon = None
-                best_turret = None
-                best_boss = None
-                best_pod = None
+            if enemy.alive and enemy.active:
+                check_candidate("enemy", enemy.enemy_id, enemy.position, enemy.radius)
 
         for beacon in self.beacons:
-            if not beacon.alive:
-                continue
-            hit = ray_sphere_intersect(origin, direction, beacon.position, beacon.radius + hit_padding)
-            if hit is not None and hit.distance < best_dist:
-                best_dist = hit.distance
-                best_point = hit.point
-                best_beacon = beacon
-                best_enemy = None
-                best_turret = None
-                best_boss = None
-                best_pod = None
+            if beacon.alive:
+                check_candidate("beacon", beacon.beacon_id, beacon.position, beacon.radius)
 
         for turret in self.turrets:
-            if not turret.alive:
-                continue
-            hit = ray_sphere_intersect(origin, direction, turret.position, turret.radius + hit_padding)
-            if hit is not None and hit.distance < best_dist:
-                best_dist = hit.distance
-                best_point = hit.point
-                best_turret = turret
-                best_enemy = None
-                best_beacon = None
-                best_boss = None
-                best_pod = None
+            if turret.alive and self._is_turret_visible_to_player(turret):
+                check_candidate("turret", turret.turret_id, turret.position, turret.radius)
 
         if self.active_boss is not None and self.active_boss.alive:
             boss = self.active_boss
-            b_hit = ray_sphere_intersect(origin, direction, boss.position, boss.radius + hit_padding)
-            if b_hit is not None and b_hit.distance < best_dist:
-                best_dist = b_hit.distance
-                best_point = b_hit.point
-                best_boss = boss
-                best_pod = None
-                best_enemy = None
-                best_beacon = None
-                best_turret = None
+            check_candidate("boss", boss.boss_id, boss.position, boss.radius)
             for pod in boss.pods:
-                if not pod.alive:
-                    continue
-                p_hit = ray_sphere_intersect(origin, direction, pod.position, pod.radius + hit_padding)
-                if p_hit is not None and p_hit.distance < best_dist:
-                    best_dist = p_hit.distance
-                    best_point = p_hit.point
-                    best_pod = pod
-                    best_boss = None
-                    best_enemy = None
-                    best_beacon = None
-                    best_turret = None
+                if pod.alive:
+                    check_candidate("boss_pod", pod.pod_id, pod.position, pod.radius)
 
-        hit_something = False
-        if best_enemy is not None:
-            self._apply_damage_to_enemy(best_enemy, damage=1, from_wingman=False)
-            hit_something = True
-        elif best_beacon is not None:
-            self._apply_damage_to_beacon(best_beacon, damage=1, from_wingman=False)
-            hit_something = True
-        elif best_turret is not None:
-            self._apply_damage_to_turret(best_turret, damage=1, from_wingman=False)
-            hit_something = True
-        elif best_pod is not None:
-            self._apply_damage_to_boss_pod(best_pod, damage=1, from_wingman=False)
-            hit_something = True
-        elif best_boss is not None:
-            self._apply_damage_to_boss(best_boss, damage=1, from_wingman=False)
-            hit_something = True
+        return best_hit
 
-        self.lasers.append(LaserBeam(start=origin, end=best_point, hit_target=hit_something))
+    def _fire_instant_laser(self) -> bool:
+        """Fire an instant-hit laser line directly from the player ship to the sighted target."""
+        origin = self.player.world_pos + self.player.aim_dir * 1.4
+        direction = self.player.aim_dir
+        target = self._find_laser_sight_target(origin, direction)
+        if target is None:
+            return False
+
+        kind, target_id, target_pos = target
+        if kind == "enemy":
+            for enemy in self.enemies:
+                if enemy.enemy_id == target_id and enemy.alive and enemy.active:
+                    self._apply_damage_to_enemy(enemy, damage=1, from_wingman=False)
+                    break
+        elif kind == "beacon":
+            for beacon in self.beacons:
+                if beacon.beacon_id == target_id and beacon.alive:
+                    self._apply_damage_to_beacon(beacon, damage=1, from_wingman=False)
+                    break
+        elif kind == "turret":
+            for turret in self.turrets:
+                if turret.turret_id == target_id and turret.alive:
+                    self._apply_damage_to_turret(turret, damage=1, from_wingman=False)
+                    break
+        elif kind == "boss_pod" and self.active_boss is not None:
+            for pod in self.active_boss.pods:
+                if pod.pod_id == target_id and pod.alive:
+                    self._apply_damage_to_boss_pod(pod, damage=1, from_wingman=False)
+                    break
+        elif kind == "boss" and self.active_boss is not None and self.active_boss.alive:
+            self._apply_damage_to_boss(self.active_boss, damage=1, from_wingman=False)
+
+        self.lasers.append(LaserBeam(start=origin, end=target_pos, hit_target=True))
+        return True
 
     def _update_lockon_targets(self) -> None:
         """Scan visible enemies, beacons, and hull turrets inside the tilted rectangular lock-on prism."""
@@ -2272,30 +2400,35 @@ class GameWorld:
                 )
             )
 
-    def _find_locked_position(self, kind: TargetKind, target_id: int) -> tuple[Vec3, float] | None:
+    def _find_locked_position(self, kind: TargetKind, target_id: int) -> tuple[Vec3, float, float] | None:
+        """Return (position, radius, forward_speed_boost) for a locked target."""
         if kind == "enemy":
             for enemy in self.enemies:
                 if enemy.enemy_id == target_id and enemy.alive and enemy.active:
-                    return (enemy.position, enemy.radius)
+                    if enemy.kind == "charger" and enemy.charger_state == "hold":
+                        fwd_boost = self.player.speed
+                    else:
+                        fwd_boost = max(0.0, -enemy.close_speed)
+                    return (enemy.position, enemy.radius, fwd_boost)
             return None
         if kind == "beacon":
             for beacon in self.beacons:
                 if beacon.beacon_id == target_id and beacon.alive:
-                    return (beacon.position, beacon.radius)
+                    return (beacon.position, beacon.radius, 0.0)
             return None
         if kind == "turret":
             for turret in self.turrets:
                 if turret.turret_id == target_id and turret.alive:
-                    return (turret.position, turret.radius)
+                    return (turret.position, turret.radius, 0.0)
             return None
         if kind == "boss":
             if self.active_boss is not None and self.active_boss.alive and self.active_boss.boss_id == target_id:
-                return (self.active_boss.position, self.active_boss.radius)
+                return (self.active_boss.position, self.active_boss.radius, self.player.speed)
             return None
         if self.active_boss is not None and self.active_boss.alive:
             for pod in self.active_boss.pods:
                 if pod.pod_id == target_id and pod.alive:
-                    return (pod.position, pod.radius)
+                    return (pod.position, pod.radius, self.player.speed)
         return None
 
     def _update_missiles(self, dt: float) -> None:
@@ -2311,7 +2444,7 @@ class GameWorld:
                 # Target was destroyed or left the area; discard the stray missile
                 continue
 
-            target_pos, _ = target_info
+            target_pos, _, forward_boost = target_info
             missile.prev_position = missile.position
             to_target = target_pos - missile.position
             dist = to_target.length()
@@ -2323,8 +2456,9 @@ class GameWorld:
                 # Discard missiles that overshot / flew past their target
                 if missile.age >= 0.25 and desired.dot(cur_dir) < 0.0 and dist > missile.min_target_dist + 2.5:  # noqa: PLR2004
                     continue
-                blended = (cur_dir + (desired - cur_dir) * min(1.0, dt * 6.5)).normalize()
-                missile.velocity = blended * MISSILE_SPEED
+                blended = (cur_dir + (desired - cur_dir) * min(1.0, dt * 9.5)).normalize()
+                eff_speed = MISSILE_SPEED + min(26.0, forward_boost)
+                missile.velocity = blended * eff_speed
 
             missile.position = missile.position + missile.velocity * dt
 
@@ -3027,9 +3161,17 @@ class GameWorld:
         if enemy.hp <= 0:
             enemy.alive = False
             self.player.kills += 1
-            bonus = 150 if enemy.kind in ("ambush", "choke") else 100
+            if enemy.kind == "spiral":
+                bonus = 300
+                burst_col = (0.42, 1.0, 0.78, 1.0)
+            elif enemy.kind == "charger":
+                bonus = 180
+                burst_col = (1.0, 0.36, 0.16, 1.0)
+            else:
+                bonus = 150 if enemy.kind in ("ambush", "choke") else 100
+                burst_col = (1.0, 0.45, 0.25, 1.0)
             self.player.score += bonus if not from_wingman else bonus // 2
-            self.bursts.append(BurstEffect(position=enemy.position, color=(1.0, 0.45, 0.25, 1.0)))
+            self.bursts.append(BurstEffect(position=enemy.position, color=burst_col))
         else:
             self.bursts.append(BurstEffect(position=enemy.position, duration=0.18, color=(0.55, 0.95, 1.0, 1.0)))
 
@@ -3063,7 +3205,11 @@ class GameWorld:
 
     def _update_wingman_fire(self, dt: float) -> None:
         """Allow nearby wingmen on the ring to provide light covering fire against enemies and boss pods."""
-        targets: list[Vec3] = [e.position for e in self.enemies if e.alive and e.active and e.s > self.player.s + 10.0]
+        targets: list[Vec3] = [
+            e.position
+            for e in self.enemies
+            if e.alive and e.active and e.kind != "spiral" and e.s > self.player.s + 10.0
+        ]
         if self.active_boss is not None and self.active_boss.alive:
             targets.append(self.active_boss.position)
             targets.extend(p.position for p in self.active_boss.pods if p.alive)
@@ -3092,7 +3238,7 @@ class GameWorld:
                         from_wingman=True,
                     )
                 )
-                wm.fire_cooldown = 1.85
+                wm.fire_cooldown = 2.25
 
     def _check_player_collisions(self, frame: RailFrame) -> None:
         for obs in self.obstacles:
@@ -3116,6 +3262,14 @@ class GameWorld:
             if (self.player.world_pos - beacon.position).length() <= beacon.radius + PLAYER_RADIUS:
                 beacon.alive = False
                 self.bursts.append(BurstEffect(position=beacon.position, color=(1.0, 0.55, 0.20, 1.0)))
+                self._damage_player(1)
+
+        for enemy in self.enemies:
+            if not enemy.alive or not enemy.active:
+                continue
+            if (self.player.world_pos - enemy.position).length() <= enemy.radius + PLAYER_RADIUS:
+                enemy.alive = False
+                self.bursts.append(BurstEffect(position=enemy.position, color=(1.0, 0.36, 0.16, 1.0)))
                 self._damage_player(1)
 
         if self.stage == "moon":
@@ -3176,10 +3330,14 @@ class GameWorld:
             enemy.alive = True
             enemy.active = False
             enemy.entry_t = 0.0
-            enemy.hp = 3 if enemy.kind == "choke" else 2
+            enemy.age = 0.0
+            enemy.hp = enemy.max_hp
             enemy.s = enemy.base_s
             enemy.u = enemy.spawn_u
             enemy.v = enemy.spawn_v
+            enemy.hold_timer = 0.0
+            enemy.charger_state = "rush"
+            enemy.spin_angle = 0.0
             frame = self.rail.sample(enemy.s)
             enemy.position = frame.to_world(enemy.u, enemy.v)
             enemy.facing = frame.forward * -1.0
@@ -3224,8 +3382,19 @@ class GameWorld:
                 if self.player.s >= enemy.trigger_s:
                     enemy.active = True
                     enemy.entry_t = 0.0
+                    enemy.age = 0.0
+                    enemy.hold_timer = 0.0
+                    enemy.charger_state = "rush"
                 else:
                     continue
+
+            enemy.age += dt
+            if enemy.kind == "spiral":
+                self._update_spiral_enemy(enemy, dt)
+                continue
+            if enemy.kind == "charger":
+                self._update_charger_enemy(enemy, dt)
+                continue
 
             prev_pos = enemy.position
             enemy.entry_t = min(1.0, enemy.entry_t + dt * (1.45 if enemy.kind != "ambush" else 1.85))
@@ -3262,6 +3431,105 @@ class GameWorld:
                         enemy.fire_timer = 1.95 if enemy.kind == "choke" else 2.25
                     else:
                         enemy.fire_timer = 1.15 if enemy.kind == "choke" else 1.55
+
+    def _update_spiral_enemy(self, enemy: Enemy, dt: float) -> None:
+        """Move a power-up carrier slowly along a smooth helix emerging from deep ahead."""
+        enemy.s = min(self.rail.total_length - 8.0, max(0.0, enemy.s - enemy.close_speed * dt))
+        ahead_dist = enemy.s - self.player.s
+        if ahead_dist < -ENEMY_DESPAWN_BEHIND:
+            enemy.alive = False
+            return
+
+        radius_scale = 0.35 + 0.65 * min(1.0, enemy.age / SPIRAL_EXPAND_TIME)
+        theta = enemy.phase + enemy.age * enemy.spiral_speed
+        enemy.u = enemy.target_u + math.cos(theta) * enemy.spiral_radius_u * radius_scale
+        enemy.v = enemy.target_v + math.sin(theta) * enemy.spiral_radius_v * radius_scale
+
+        frame = self.rail.sample(enemy.s)
+        enemy.position = frame.to_world(enemy.u, enemy.v)
+        enemy.facing = frame.forward * -1.0
+        spin_dir = 1.0 if enemy.spiral_speed >= 0.0 else -1.0
+        enemy.spin_angle += dt * 1.9 * spin_dir
+
+    def _update_charger_enemy(self, enemy: Enemy, dt: float) -> None:
+        """Rush down the formation ring axis at high speed, brake and fan out around the ring, then lunge."""
+        hold_dist = enemy.hold_dist if enemy.hold_dist > 0.0 else CHARGER_HOLD_DIST
+        ahead_dist = enemy.s - self.player.s
+
+        if enemy.charger_state == "rush":
+            if ahead_dist > hold_dist + CHARGER_BRAKE_BAND:
+                enemy.s = max(0.0, enemy.s - enemy.close_speed * dt)
+            else:
+                frac = max(0.0, (ahead_dist - hold_dist) / CHARGER_BRAKE_BAND)
+                rel_close = max(4.0, (self.player.speed + enemy.close_speed) * (frac**0.75))
+                new_ahead = max(hold_dist, ahead_dist - rel_close * dt)
+                enemy.s = min(self.rail.total_length - 6.0, self.player.s + new_ahead)
+                if new_ahead <= hold_dist + 0.35:
+                    enemy.charger_state = "hold"
+                    enemy.hold_timer = 0.0
+
+            frame = self.rail.sample(enemy.s)
+            blend = min(1.0, dt * 2.4)
+            enemy.u += (enemy.target_u - enemy.u) * blend
+            enemy.v += (enemy.target_v - enemy.v) * blend
+            enemy.spin_angle += dt * 4.5
+        elif enemy.charger_state == "hold":
+            enemy.hold_timer += dt
+            bob_s = math.sin(enemy.hold_timer * 3.6 + enemy.phase) * 1.1
+            desired_s = min(self.rail.total_length - 6.0, self.player.s + hold_dist + bob_s)
+            # Match player forward speed first so hold_dist has zero steady-state lag
+            enemy.s = min(self.rail.total_length - 6.0, enemy.s + self.player.speed * dt)
+            enemy.s += (desired_s - enemy.s) * min(1.0, dt * 8.0)
+
+            frame = self.rail.sample(enemy.s)
+            jitter_u = math.sin(enemy.hold_timer * 4.4 + enemy.phase) * 0.90
+            jitter_v = math.cos(enemy.hold_timer * 3.8 + enemy.phase) * 0.70
+            goal_u = enemy.target_u + jitter_u
+            goal_v = enemy.target_v + jitter_v
+            prev_u = enemy.u
+            blend = min(1.0, dt * 2.6)
+            enemy.u += (goal_u - enemy.u) * blend
+            enemy.v += (goal_v - enemy.v) * blend
+            lat_vel = (enemy.u - prev_u) / max(dt, 1e-4)
+            target_roll = max(-0.55, min(0.55, -lat_vel * 0.06))
+            enemy.spin_angle += (target_roll - enemy.spin_angle) * min(1.0, dt * 8.0)
+
+            enemy.fire_timer -= dt
+            if enemy.fire_timer <= 0.0:
+                self._spawn_enemy_shot(enemy)
+                enemy.fire_timer = 1.45
+
+            if enemy.hold_timer >= enemy.hold_duration:
+                enemy.charger_state = "lunge"
+        else:
+            enemy.s = max(0.0, enemy.s - CHARGER_LUNGE_SPEED * dt)
+            ahead_dist = enemy.s - self.player.s
+            if ahead_dist < -ENEMY_DESPAWN_BEHIND:
+                enemy.alive = False
+                return
+            frame = self.rail.sample(enemy.s)
+            if ahead_dist > 5.0:  # noqa: PLR2004
+                # Lunge radially outward from the ring center toward the formation rim
+                du = enemy.target_u - self.ring_center_u
+                dv = enemy.target_v - self.ring_center_v
+                rad = math.hypot(du, dv)
+                if rad > 1e-3:  # noqa: PLR2004
+                    rim_u = self.ring_center_u + (du / rad) * self.ring_radius
+                    rim_v = self.ring_center_v + (dv / rad) * self.ring_radius
+                else:
+                    rim_u = self.player.u
+                    rim_v = self.player.v
+                blend = min(1.0, dt * 2.0)
+                enemy.u += (rim_u - enemy.u) * blend
+                enemy.v += (rim_v - enemy.v) * blend
+            enemy.spin_angle += dt * 7.5
+
+        enemy.position = frame.to_world(enemy.u, enemy.v)
+        to_player = self.player.world_pos - enemy.position
+        if to_player.length() > 1e-3:  # noqa: PLR2004
+            enemy.facing = to_player.normalize()
+        else:
+            enemy.facing = frame.forward * -1.0
 
     def _spawn_enemy_shot(self, enemy: Enemy) -> None:
         if self.stage == "asteroid":

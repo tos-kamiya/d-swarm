@@ -21,6 +21,7 @@ from dswarm.graphics import (
     build_boss_core_mesh,
     build_boss_pod_mesh,
     build_box_mesh,
+    build_charger_mesh,
     build_crater_wall_mesh,
     build_dome_mesh,
     build_enemy_mesh,
@@ -34,6 +35,7 @@ from dswarm.graphics import (
     build_shadow_disc_mesh,
     build_shot_mesh,
     build_spacedust_mesh,
+    build_spiral_carrier_mesh,
     build_starfield_mesh,
     build_station_cylinder_mesh,
     build_surface_matrix,
@@ -54,6 +56,7 @@ from dswarm.world import (
     STATION_TURRET_HEIGHT,
     STATION_VIS_RANGE,
     STRONGHOLD_OCULUS_RADIUS,
+    Enemy,
     GameWorld,
     StageId,
     StationCylinder,
@@ -185,6 +188,24 @@ def compute_ring_projection_segment(
     return (rim_pt, proj_pt)
 
 
+def enemy_tint_color(enemy: Enemy, elapsed: float = 0.0) -> tuple[float, float, float, float]:
+    """Return render tint color for an enemy archetype (flank and swoop share identical visuals)."""
+    if enemy.kind == "spiral":
+        shimmer = 0.94 + 0.06 * math.sin(elapsed * 6.0 + enemy.phase)
+        return (shimmer, 1.0, shimmer, 1.0)
+    if enemy.kind == "charger":
+        if enemy.charger_state in ("hold", "lunge"):
+            pulse = 0.5 + 0.5 * math.sin(elapsed * 16.0 + enemy.phase)
+            return (1.0, 0.82 + 0.18 * pulse, 0.72 + 0.28 * pulse, 1.0)
+        return (1.0, 1.0, 1.0, 1.0)
+    if enemy.kind == "ambush":
+        return (1.0, 0.72, 0.25, 1.0)
+    if enemy.kind == "choke":
+        return (1.0, 0.30, 0.35, 1.0)
+    # Unified appearance for both "flank" and "swoop"
+    return (0.95, 0.45, 0.30, 1.0)
+
+
 def _project_to_screen(
     world_pos: Vec3,
     projection: Mat4,
@@ -271,6 +292,8 @@ class GameWindow(pyglet.window.Window):
         self._boss_core_gpu = _GpuMesh(build_boss_core_mesh(), self._lit_program, self._unlit_program)
         self._boss_pod_gpu = _GpuMesh(build_boss_pod_mesh(), self._lit_program, self._unlit_program)
         self._enemy_gpu = _GpuMesh(build_enemy_mesh(), self._lit_program, self._unlit_program)
+        self._spiral_gpu = _GpuMesh(build_spiral_carrier_mesh(), self._lit_program, self._unlit_program)
+        self._charger_gpu = _GpuMesh(build_charger_mesh(), self._lit_program, self._unlit_program)
 
         ring_guide = build_ring_guide_mesh()
         self._ring_guide_vlist = self._unlit_program.vertex_list(
@@ -377,7 +400,7 @@ class GameWindow(pyglet.window.Window):
             batch=self._hud_batch,
         )
         self._help_label = pyglet.text.Label(
-            "Move: L-Stick/WASD | Aim: R-Stick/Arrows | Laser: A/Space | Missile: B/E | Tab:Stage | 1:Fog 2:Shadow 3:Edges I:InvertY R:Reset Esc:Quit",
+            "Move: L-Stick/WASD | Aim: R-Stick/Arrows | Fire (Hold:Auto-Laser / Press&Release:Missile): A/Space | Tab:Stage | 1:Fog 2:Shadow 3:Edges I:InvertY R:Reset Esc:Quit",
             x=12,
             y=14,
             font_size=10,
@@ -682,12 +705,22 @@ class GameWindow(pyglet.window.Window):
                 line.visible = True
                 line.x, line.y, line.x2, line.y2 = p0[0], p0[1], p1[0], p1[1]
 
-    def _enemy_model_matrix(self, enemy_pos: Vec3, enemy_facing: Vec3) -> Mat4:
-        fwd = enemy_facing.normalize() if enemy_facing.length() > 1e-4 else Vec3(0.0, 0.0, 1.0)  # noqa: PLR2004
+    def _enemy_gpu_mesh(self, kind: str) -> _GpuMesh:
+        if kind == "spiral":
+            return self._spiral_gpu
+        if kind == "charger":
+            return self._charger_gpu
+        return self._enemy_gpu
+
+    def _enemy_model_matrix(self, enemy: Enemy) -> Mat4:
+        fwd = enemy.facing.normalize() if enemy.facing.length() > 1e-4 else Vec3(0.0, 0.0, 1.0)  # noqa: PLR2004
         ref_up = Vec3(0.0, 1.0, 0.0) if abs(fwd.y) < 0.9 else Vec3(1.0, 0.0, 0.0)  # noqa: PLR2004
         right = fwd.cross(ref_up).normalize()
         up = right.cross(fwd).normalize()
-        return build_basis_matrix(enemy_pos, right, up, fwd * -1.0)
+        basis = build_basis_matrix(enemy.position, right, up, fwd * -1.0)
+        if enemy.kind in ("spiral", "charger"):
+            return basis @ Mat4.from_rotation(enemy.spin_angle, Vec3(0.0, 0.0, 1.0))
+        return basis
 
     def _current_fog_color(self) -> tuple[float, float, float]:
         if self.world.stage == "stronghold":
@@ -1025,6 +1058,10 @@ class GameWindow(pyglet.window.Window):
         near_world = p.world_pos + p.aim_dir * (AIM_AHEAD_DIST * 0.45)
         near_pt = _project_to_screen(near_world, projection, view, self.width, self.height)
 
+        sight_locked = self.world.laser_sight_locked
+        far_color = (255, 240, 120, 255) if sight_locked else (95, 235, 255, 230)
+        near_color = (255, 230, 130, 200) if sight_locked else (150, 245, 255, 130)
+
         if far_pt is None:
             for line in self._far_reticle_lines:
                 line.visible = False
@@ -1040,6 +1077,7 @@ class GameWindow(pyglet.window.Window):
             )
             for line, (x1, y1, x2, y2) in zip(self._far_reticle_lines, coords, strict=True):
                 line.visible = True
+                line.color = far_color
                 line.x, line.y, line.x2, line.y2 = x1, y1, x2, y2
 
         if near_pt is None:
@@ -1056,6 +1094,7 @@ class GameWindow(pyglet.window.Window):
             )
             for line, (x1, y1, x2, y2) in zip(self._near_reticle_lines, diamond, strict=True):
                 line.visible = True
+                line.color = near_color
                 line.x, line.y, line.x2, line.y2 = x1, y1, x2, y2
 
     def on_draw(self) -> None:
@@ -1149,7 +1188,7 @@ class GameWindow(pyglet.window.Window):
         active_meteors = [m for m in self.world.meteors if m.active and not m.passed]
         meteor_models = [self._meteor_model_matrix(m.position, m.rot_x, m.rot_y, m.scale) for m in active_meteors]
         alive_enemies = [e for e in self.world.enemies if e.alive and e.active]
-        enemy_models = [self._enemy_model_matrix(e.position, e.facing) for e in alive_enemies]
+        enemy_models = [self._enemy_model_matrix(e) for e in alive_enemies]
 
         with self._lit_program:
             self._lit_program["light_dir"] = LIGHT_DIR
@@ -1260,16 +1299,8 @@ class GameWindow(pyglet.window.Window):
 
             for enemy, model in zip(alive_enemies, enemy_models, strict=True):
                 self._lit_program["model"] = model
-                if enemy.kind == "ambush":
-                    tint = (1.0, 0.72, 0.25, 1.0)
-                elif enemy.kind == "choke":
-                    tint = (1.0, 0.30, 0.35, 1.0)
-                elif enemy.kind == "swoop":
-                    tint = (0.95, 0.42, 0.85, 1.0)
-                else:
-                    tint = (0.95, 0.45, 0.30, 1.0)
-                self._lit_program["tint_color"] = tint
-                self._enemy_gpu.triangles.draw(gl.GL_TRIANGLES)
+                self._lit_program["tint_color"] = enemy_tint_color(enemy, self.world.elapsed)
+                self._enemy_gpu_mesh(enemy.kind).triangles.draw(gl.GL_TRIANGLES)
 
             for model in wingman_models:
                 self._lit_program["model"] = model
@@ -1394,10 +1425,11 @@ class GameWindow(pyglet.window.Window):
                         self._unlit_program, fog_on=self.fog_enabled, fog_max=OBJECT_FOG_MAX, clip_mode=0.0
                     )
 
-                for model in enemy_models:
+                for enemy, model in zip(alive_enemies, enemy_models, strict=True):
                     self._unlit_program["model"] = model
-                    if self._enemy_gpu.edges is not None:
-                        self._enemy_gpu.edges.draw(gl.GL_LINES)
+                    e_gpu = self._enemy_gpu_mesh(enemy.kind)
+                    if e_gpu.edges is not None:
+                        e_gpu.edges.draw(gl.GL_LINES)
 
                 if self._ship_gpu.edges is not None:
                     for model in wingman_models:

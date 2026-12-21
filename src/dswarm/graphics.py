@@ -524,6 +524,150 @@ def build_enemy_mesh() -> FlatMeshData:
     return _pack_flat_triangles(triangles, edge_color=(1.0, 0.72, 0.45, 1.0))
 
 
+def build_spiral_carrier_mesh() -> FlatMeshData:
+    """Build a gleaming ringed power-up carrier pod facing +Z with a bright cyan-emerald core."""
+    triangles: list[tuple[Vec3, Vec3, Vec3, tuple[float, float, float, float]]] = []
+
+    # Central glowing crystal core (octahedron)
+    core_hi = (0.38, 1.0, 0.86, 1.0)
+    core_lo = (0.18, 0.82, 0.96, 1.0)
+    cf = Vec3(0.0, 0.0, 1.05)
+    cb = Vec3(0.0, 0.0, -1.05)
+    ct = Vec3(0.0, 0.82, 0.0)
+    cd = Vec3(0.0, -0.82, 0.0)
+    cr = Vec3(0.82, 0.0, 0.0)
+    cl = Vec3(-0.82, 0.0, 0.0)
+    triangles.extend(
+        (
+            (cf, cr, ct, core_hi),
+            (cf, ct, cl, core_lo),
+            (cf, cd, cr, core_lo),
+            (cf, cl, cd, core_hi),
+            (cb, ct, cr, core_lo),
+            (cb, cl, ct, core_hi),
+            (cb, cr, cd, core_hi),
+            (cb, cd, cl, core_lo),
+        )
+    )
+
+    # Outer faceted golden-white carrier ring (8 segments in XY plane)
+    segments = 8
+    r_in = 1.28
+    r_out = 1.82
+    hz = 0.24
+    ring_gold = (1.0, 0.82, 0.26, 1.0)
+    ring_light = (0.96, 0.94, 0.84, 1.0)
+    ring_side = (0.86, 0.64, 0.18, 1.0)
+
+    cos_t = [math.cos((2.0 * math.pi * i) / segments) for i in range(segments)]
+    sin_t = [math.sin((2.0 * math.pi * i) / segments) for i in range(segments)]
+
+    for i in range(segments):
+        inext = (i + 1) % segments
+        c0, s0 = cos_t[i], sin_t[i]
+        c1, s1 = cos_t[inext], sin_t[inext]
+        fi0 = Vec3(r_in * c0, r_in * s0, hz)
+        fi1 = Vec3(r_in * c1, r_in * s1, hz)
+        fo0 = Vec3(r_out * c0, r_out * s0, hz)
+        fo1 = Vec3(r_out * c1, r_out * s1, hz)
+        bi0 = Vec3(r_in * c0, r_in * s0, -hz)
+        bi1 = Vec3(r_in * c1, r_in * s1, -hz)
+        bo0 = Vec3(r_out * c0, r_out * s0, -hz)
+        bo1 = Vec3(r_out * c1, r_out * s1, -hz)
+
+        face_col = ring_light if i % 2 == 0 else ring_gold
+        # Front (+Z) annulus
+        triangles.append((fi0, fo0, fo1, face_col))
+        triangles.append((fi0, fo1, fi1, face_col))
+        # Back (-Z) annulus
+        triangles.append((bi0, bo1, bo0, face_col))
+        triangles.append((bi0, bi1, bo1, face_col))
+        # Outer rim (outward radial normal)
+        triangles.append((fo0, bo0, bo1, ring_side))
+        triangles.append((fo0, bo1, fo1, ring_side))
+        # Inner rim (inward toward core)
+        triangles.append((fi0, bi1, bi0, ring_side))
+        triangles.append((fi0, fi1, bi1, ring_side))
+
+    # 4 slim radial carrier struts linking core to outer ring
+    strut_col = (0.94, 0.90, 0.72, 1.0)
+    hw = 0.14
+    for angle_deg in (0.0, 90.0, 180.0, 270.0):
+        rad = math.radians(angle_deg)
+        ca, sa = math.cos(rad), math.sin(rad)
+        tx, ty = -sa * hw, ca * hw
+        p_in_a = Vec3(ca * 0.65 + tx, sa * 0.65 + ty, 0.14)
+        p_in_b = Vec3(ca * 0.65 - tx, sa * 0.65 - ty, 0.14)
+        p_out_a = Vec3(ca * r_in + tx, sa * r_in + ty, 0.14)
+        p_out_b = Vec3(ca * r_in - tx, sa * r_in - ty, 0.14)
+        p_in_ab = Vec3(ca * 0.65 + tx, sa * 0.65 + ty, -0.14)
+        p_in_bb = Vec3(ca * 0.65 - tx, sa * 0.65 - ty, -0.14)
+        p_out_ab = Vec3(ca * r_in + tx, sa * r_in + ty, -0.14)
+        p_out_bb = Vec3(ca * r_in - tx, sa * r_in - ty, -0.14)
+        triangles.extend(
+            (
+                (p_in_b, p_out_b, p_out_a, strut_col),
+                (p_in_b, p_out_a, p_in_a, strut_col),
+                (p_in_ab, p_out_ab, p_out_bb, strut_col),
+                (p_in_ab, p_out_bb, p_in_bb, strut_col),
+            )
+        )
+
+    return _pack_flat_triangles(triangles, edge_color=(0.94, 1.0, 0.72, 1.0))
+
+
+def build_charger_mesh() -> FlatMeshData:
+    """Build a sharp forward-swept lance hull facing +Z for high-speed kamikaze chargers."""
+    nose = Vec3(0.0, 0.0, 2.20)
+    top_mid = Vec3(0.0, 0.46, 0.15)
+    bot_mid = Vec3(0.0, -0.36, 0.15)
+    left_mid = Vec3(-0.52, 0.0, -0.35)
+    right_mid = Vec3(0.52, 0.0, -0.35)
+    rear_top = Vec3(0.0, 0.28, -1.35)
+    rear_bot = Vec3(0.0, -0.24, -1.35)
+
+    # Twin forward-swept blade prongs flanking the nose
+    prong_l_tip = Vec3(-1.58, 0.06, 1.25)
+    prong_r_tip = Vec3(1.58, 0.06, 1.25)
+    prong_l_rear = Vec3(-1.05, -0.08, -1.05)
+    prong_r_rear = Vec3(1.05, -0.08, -1.05)
+
+    hull_hi = (0.92, 0.18, 0.22, 1.0)
+    hull_dk = (0.42, 0.16, 0.22, 1.0)
+    blade_c = (1.0, 0.54, 0.16, 1.0)
+    core_c = (1.0, 0.86, 0.28, 1.0)
+
+    triangles: list[tuple[Vec3, Vec3, Vec3, tuple[float, float, float, float]]] = [
+        # Spearhead central fuselage
+        (nose, right_mid, top_mid, hull_hi),
+        (nose, top_mid, left_mid, hull_hi),
+        (nose, bot_mid, right_mid, hull_dk),
+        (nose, left_mid, bot_mid, hull_dk),
+        (rear_top, top_mid, right_mid, hull_dk),
+        (rear_top, left_mid, top_mid, hull_dk),
+        (rear_bot, right_mid, bot_mid, hull_dk),
+        (rear_bot, bot_mid, left_mid, hull_dk),
+        # Glowing rear thruster transom
+        (rear_top, right_mid, rear_bot, core_c),
+        (rear_top, rear_bot, left_mid, core_c),
+        # Left forward-swept blade prong
+        (prong_l_tip, left_mid, top_mid, blade_c),
+        (prong_l_tip, bot_mid, left_mid, hull_dk),
+        (prong_l_tip, prong_l_rear, left_mid, blade_c),
+        (prong_l_tip, left_mid, prong_l_rear, hull_hi),
+        (left_mid, prong_l_rear, top_mid, hull_hi),
+        (left_mid, bot_mid, prong_l_rear, hull_dk),
+        # Right forward-swept blade prong
+        (prong_r_tip, top_mid, right_mid, blade_c),
+        (prong_r_tip, right_mid, bot_mid, hull_dk),
+        (prong_r_tip, right_mid, prong_r_rear, blade_c),
+        (prong_r_tip, prong_r_rear, right_mid, hull_hi),
+        (right_mid, top_mid, prong_r_rear, hull_hi),
+        (right_mid, prong_r_rear, bot_mid, hull_dk),
+    ]
+    return _pack_flat_triangles(triangles, edge_color=(1.0, 0.72, 0.26, 1.0))
+
+
 def build_shot_mesh() -> FlatMeshData:
     """Build a small low-poly diamond bolt for player and enemy projectiles."""
     tip = Vec3(0.0, 0.0, -1.0)
