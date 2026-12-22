@@ -36,6 +36,7 @@ from dswarm.graphics import (
     build_charger_mesh,
     build_crab_mesh,
     build_crater_wall_mesh,
+    build_dashed_segment_positions,
     build_dome_mesh,
     build_enemy_mesh,
     build_hatch_drone_mesh,
@@ -110,6 +111,7 @@ KEY_TOGGLE_SHADOW = ord("2")
 KEY_TOGGLE_EDGES = ord("3")
 STAGE_ORDER: tuple[StageId, ...] = ("space", "asteroid", "station", "moon", "planet", "stronghold")
 MAX_WARNING_TRIANGLES = 12
+MAX_DEPTH_DASHES = 120
 
 
 @dataclass(frozen=True, slots=True)
@@ -399,7 +401,7 @@ class GameWindow(pyglet.window.Window):
             color=("f", (1.0, 1.0, 1.0, 1.0) * 3),
         )
 
-        ring_guide = build_ring_guide_mesh()
+        ring_guide = build_ring_guide_mesh(segments=80, dashes=80, dash_ratio=0.55)
         self._ring_guide_vlist = self._unlit_program.vertex_list(
             ring_guide.vertex_count,
             gl.GL_LINES,
@@ -456,16 +458,10 @@ class GameWindow(pyglet.window.Window):
             color=("f", shadow_ring.colors),
         )
         self._depth_line_vlist = self._unlit_program.vertex_list(
-            2,
+            MAX_DEPTH_DASHES * 2,
             gl.GL_LINES,
-            position=("f", (0.0, 0.0, 0.0, 0.0, -1.0, 0.0)),
-            color=("f", (0.85, 0.95, 1.0, 0.65, 0.85, 0.95, 1.0, 0.18)),
-        )
-        self._radial_line_vlist = self._unlit_program.vertex_list(
-            2,
-            gl.GL_LINES,
-            position=("f", (0.0, 0.0, 0.0, 1.0, 0.0, 0.0)),
-            color=("f", (1.0, 1.0, 1.0, 0.50, 1.0, 1.0, 1.0, 0.88)),
+            position=("f", (0.0,) * (MAX_DEPTH_DASHES * 6)),
+            color=("f", (1.0, 1.0, 1.0, 0.0) * (MAX_DEPTH_DASHES * 2)),
         )
 
         stars = build_starfield_mesh()
@@ -512,7 +508,7 @@ class GameWindow(pyglet.window.Window):
             batch=self._hud_batch,
         )
         self._far_reticle_lines = [
-            pyglet.shapes.Line(0, 0, 0, 0, thickness=2, color=(85, 255, 130, 235), batch=self._hud_batch)
+            pyglet.shapes.Line(0, 0, 0, 0, thickness=2, color=(75, 165, 255, 215), batch=self._hud_batch)
             for _ in range(4)
         ]
         self._far_reticle_circle = pyglet.shapes.Arc(
@@ -522,12 +518,12 @@ class GameWindow(pyglet.window.Window):
             segments=24,
             angle=360.0,
             thickness=2,
-            color=(255, 240, 120, 255),
+            color=(160, 232, 255, 255),
             batch=self._hud_batch,
         )
         self._far_reticle_circle.visible = False
         self._near_reticle_lines = [
-            pyglet.shapes.Line(0, 0, 0, 0, thickness=1, color=(135, 255, 165, 140), batch=self._hud_batch)
+            pyglet.shapes.Line(0, 0, 0, 0, thickness=1, color=(110, 185, 255, 130), batch=self._hud_batch)
             for _ in range(4)
         ]
         # 2D HUD lock-on diamond marks over enemies/beacons inside the tilted lock-on prism
@@ -952,6 +948,23 @@ class GameWindow(pyglet.window.Window):
         program["clip_mode"] = clip_mode
         program["near_alpha"] = near_alpha
 
+    def _draw_dashed_segment(self, start: Vec3, end: Vec3, *, a_start: float, a_end: float) -> None:
+        """Draw a 3D dashed guide segment using the pre-allocated line buffer with an alpha gradient."""
+        pos_buf: list[float] = []
+        col_buf: list[float] = []
+        for p0, p1, t0, t1 in build_dashed_segment_positions(start, end, max_dashes=MAX_DEPTH_DASHES):
+            a0 = a_start + (a_end - a_start) * t0
+            a1 = a_start + (a_end - a_start) * t1
+            pos_buf.extend((p0.x, p0.y, p0.z, p1.x, p1.y, p1.z))
+            col_buf.extend((1.0, 1.0, 1.0, a0, 1.0, 1.0, 1.0, a1))
+        pad_segs = MAX_DEPTH_DASHES - (len(pos_buf) // 6)
+        if pad_segs > 0:
+            pos_buf.extend((0.0,) * (pad_segs * 6))
+            col_buf.extend((1.0, 1.0, 1.0, 0.0) * (pad_segs * 2))
+        self._depth_line_vlist.set_attribute_data("position", pos_buf)
+        self._depth_line_vlist.set_attribute_data("color", col_buf)
+        self._depth_line_vlist.draw(gl.GL_LINES)
+
     def _draw_tower_strikes(self) -> None:
         """Render moon & stronghold boss lasers projected onto the player's perpendicular plane.
 
@@ -1244,8 +1257,8 @@ class GameWindow(pyglet.window.Window):
         near_pt = _project_to_screen(near_world, projection, view, self.width, self.height)
 
         sight_locked = self.world.laser_sight_locked
-        far_color = (255, 240, 120, 255) if sight_locked else (85, 255, 130, 235)
-        near_color = (255, 230, 130, 200) if sight_locked else (135, 255, 165, 140)
+        far_color = (160, 232, 255, 255) if sight_locked else (75, 165, 255, 215)
+        near_color = (160, 232, 255, 200) if sight_locked else (110, 185, 255, 130)
 
         if far_pt is None:
             for line in self._far_reticle_lines:
@@ -1864,11 +1877,7 @@ class GameWindow(pyglet.window.Window):
                             line_end = proj_pt - delta * (marker_r / seg_len)
                             self._unlit_program["model"] = Mat4()
                             self._unlit_program["tint_color"] = line_col
-                            self._radial_line_vlist.set_attribute_data(
-                                "position",
-                                (rim_pt.x, rim_pt.y, rim_pt.z, line_end.x, line_end.y, line_end.z),
-                            )
-                            self._radial_line_vlist.draw(gl.GL_LINES)
+                            self._draw_dashed_segment(rim_pt, line_end, a_start=0.50, a_end=0.88)
 
                         # Asteroid-tinted single-circle marker at the meteor-side projected endpoint
                         self._unlit_program["tint_color"] = ring_col
@@ -1889,8 +1898,8 @@ class GameWindow(pyglet.window.Window):
                 self._unlit_program["model"] = build_basis_matrix(
                     burst.position, p.right, p.up, p.forward, scale=Vec3(radius, radius, 1.0)
                 )
-                self._unlit_program["tint_color"] = (burst.color[0], burst.color[1], burst.color[2], alpha)
-                self._ring_guide_vlist.draw(gl.GL_LINES)
+                self._unlit_program["tint_color"] = (burst.color[0], burst.color[1], burst.color[2], alpha * 0.65)
+                self._unit_circle_vlist.draw(gl.GL_LINES)
 
             # Translucent energy barrier curtains spanning between twin low pillars in front of Wave 2 Drum 3 turrets
             if station_barrier_quads:
@@ -2044,9 +2053,9 @@ class GameWindow(pyglet.window.Window):
                 ahead_hit = self.world.player.obstacle_ahead_hit
                 self._configure_fog_uniforms(self._unlit_program, fog_on=self.fog_enabled, fog_max=0.45)
                 p_pos = self.world.player.world_pos
-                for hit, ring_tint in (
-                    (shadow_hit, (0.40, 0.90, 1.0, 0.85)),
-                    (ahead_hit, (1.0, 0.45, 0.18, 0.95)),
+                for hit, ring_tint, dashed_line, draw_ring in (
+                    (shadow_hit, (1.0, 1.0, 1.0, 0.72), True, False),
+                    (ahead_hit, (1.0, 0.45, 0.18, 0.95), False, True),
                 ):
                     if hit is None:
                         continue
@@ -2058,16 +2067,23 @@ class GameWindow(pyglet.window.Window):
                     self._unlit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
                     self._shadow_disc_vlist.draw(gl.GL_TRIANGLES)
 
-                    self._unlit_program["tint_color"] = ring_tint
-                    self._shadow_ring_vlist.draw(gl.GL_LINES)
+                    if draw_ring:
+                        self._unlit_program["tint_color"] = ring_tint
+                        self._shadow_ring_vlist.draw(gl.GL_LINES)
 
-                    self._depth_line_vlist.set_attribute_data(
-                        "position",
-                        (p_pos.x, p_pos.y, p_pos.z, marker_pos.x, marker_pos.y, marker_pos.z),
-                    )
                     self._unlit_program["model"] = Mat4()
                     self._unlit_program["tint_color"] = ring_tint
-                    self._depth_line_vlist.draw(gl.GL_LINES)
+                    if dashed_line:
+                        self._draw_dashed_segment(p_pos, marker_pos, a_start=0.65, a_end=0.20)
+                    else:
+                        pos_buf = [p_pos.x, p_pos.y, p_pos.z, marker_pos.x, marker_pos.y, marker_pos.z]
+                        col_buf = [1.0, 1.0, 1.0, 0.65, 1.0, 1.0, 1.0, 0.20]
+                        pad_segs = MAX_DEPTH_DASHES - 1
+                        pos_buf.extend((0.0,) * (pad_segs * 6))
+                        col_buf.extend((1.0, 1.0, 1.0, 0.0) * (pad_segs * 2))
+                        self._depth_line_vlist.set_attribute_data("position", pos_buf)
+                        self._depth_line_vlist.set_attribute_data("color", col_buf)
+                        self._depth_line_vlist.draw(gl.GL_LINES)
 
         gl.glDisable(gl.GL_BLEND)
         gl.glEnable(gl.GL_CULL_FACE)
@@ -2126,13 +2142,13 @@ class GameWindow(pyglet.window.Window):
                         "position",
                         (beam.start.x, beam.start.y, beam.start.z, beam.end.x, beam.end.y, beam.end.z),
                     )
-                    # Outer green glow
+                    # Outer blue glow
                     gl.glLineWidth(4.0)
-                    self._unlit_program["tint_color"] = (0.22, 1.0, 0.38, 0.62 * fade)
+                    self._unlit_program["tint_color"] = (0.26, 0.72, 1.0, 0.65 * fade)
                     self._laser_line_vlist.draw(gl.GL_LINES)
-                    # Bright green-white core
+                    # Bright blue-white core
                     gl.glLineWidth(1.6)
-                    self._unlit_program["tint_color"] = (0.88, 1.0, 0.90, fade)
+                    self._unlit_program["tint_color"] = (0.88, 0.96, 1.0, fade)
                     self._laser_line_vlist.draw(gl.GL_LINES)
                 gl.glLineWidth(1.2)
             gl.glDisable(gl.GL_BLEND)
@@ -2189,7 +2205,7 @@ class GameWindow(pyglet.window.Window):
                     elif proj.from_wingman:
                         tint = (0.45, 0.95, 0.72, 1.0)
                     else:
-                        tint = (0.28, 1.0, 0.42, 1.0)
+                        tint = (0.30, 0.76, 1.0, 1.0)
                     self._unlit_program["tint_color"] = tint
                     self._shot_vlist.draw(gl.GL_TRIANGLES)
 

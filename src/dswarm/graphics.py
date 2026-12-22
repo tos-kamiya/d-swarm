@@ -887,8 +887,14 @@ def build_sphere_mesh(radius: float = 1.0, rings: int = 5, segments: int = 10) -
     return _pack_flat_triangles(triangles, edge_color=(1.0, 0.90, 0.55, 1.0))
 
 
-def build_shadow_disc_mesh(segments: int = 12, radius: float = 1.0) -> tuple[FlatMeshData, LineMeshData]:
-    """Build a low-poly projected drop shadow disc and outer ring on the XZ plane."""
+def build_shadow_disc_mesh(
+    segments: int = 12,
+    radius: float = 1.0,
+    *,
+    ring_dashes: int = 30,
+    dash_ratio: float = 0.55,
+) -> tuple[FlatMeshData, LineMeshData]:
+    """Build a low-poly projected drop shadow disc and dashed outer ring on the XZ plane."""
     center = Vec3(0.0, 0.0, 0.0)
     ring_pts = [
         Vec3(math.cos(2.0 * math.pi * i / segments) * radius, 0.0, math.sin(2.0 * math.pi * i / segments) * radius)
@@ -899,25 +905,49 @@ def build_shadow_disc_mesh(segments: int = 12, radius: float = 1.0) -> tuple[Fla
     triangles: list[tuple[Vec3, Vec3, Vec3, tuple[float, float, float, float]]] = []
     ring_positions: list[float] = []
     ring_colors: list[float] = []
-    ring_col = (0.35, 0.85, 1.0, 0.85)
+    ring_col = (1.0, 1.0, 1.0, 0.85)
 
     for i in range(segments):
         j = (i + 1) % segments
         # +Y facing triangle
         triangles.append((center, ring_pts[j], ring_pts[i], disc_color))
-        ring_positions.extend(
-            (
-                ring_pts[i].x,
-                0.02,
-                ring_pts[i].z,
-                ring_pts[j].x,
-                0.02,
-                ring_pts[j].z,
-            )
-        )
-        ring_colors.extend(ring_col * 2)
 
-    disc = _pack_flat_triangles(triangles, edge_color=(0.35, 0.85, 1.0, 0.6))
+    if ring_dashes > 0:
+        sub_segs = 1 if ring_dashes >= 24 else 2  # noqa: PLR2004
+        cycle = (2.0 * math.pi) / ring_dashes
+        dash_arc = cycle * dash_ratio
+        for d in range(ring_dashes):
+            a_start = d * cycle
+            for s in range(sub_segs):
+                a0 = a_start + (dash_arc * s) / sub_segs
+                a1 = a_start + (dash_arc * (s + 1)) / sub_segs
+                ring_positions.extend(
+                    (
+                        math.cos(a0) * radius,
+                        0.02,
+                        math.sin(a0) * radius,
+                        math.cos(a1) * radius,
+                        0.02,
+                        math.sin(a1) * radius,
+                    )
+                )
+                ring_colors.extend(ring_col * 2)
+    else:
+        for i in range(segments):
+            j = (i + 1) % segments
+            ring_positions.extend(
+                (
+                    ring_pts[i].x,
+                    0.02,
+                    ring_pts[i].z,
+                    ring_pts[j].x,
+                    0.02,
+                    ring_pts[j].z,
+                )
+            )
+            ring_colors.extend(ring_col * 2)
+
+    disc = _pack_flat_triangles(triangles, edge_color=(1.0, 1.0, 1.0, 0.6))
     ring = LineMeshData(positions=tuple(ring_positions), colors=tuple(ring_colors))
     return disc, ring
 
@@ -946,19 +976,64 @@ def build_starfield_mesh(count: int = 380, radius: float = 360.0) -> LineMeshDat
 
 def build_ring_guide_mesh(
     segments: int = 36,
-    color: tuple[float, float, float, float] = (0.35, 0.85, 0.95, 0.40),
+    color: tuple[float, float, float, float] = (1.0, 1.0, 1.0, 0.40),
+    *,
+    dashes: int = 0,
+    dash_ratio: float = 0.6,
 ) -> LineMeshData:
-    """Build a unit-radius circle on the XY plane (perpendicular to -Z travel) for formation visualization."""
+    """Build a unit-radius circle (solid or dashed) on the XY plane for formation visualization."""
     positions: list[float] = []
     colors: list[float] = []
 
-    for i in range(segments):
-        a0 = (2.0 * math.pi * i) / segments
-        a1 = (2.0 * math.pi * (i + 1)) / segments
-        positions.extend((math.cos(a0), math.sin(a0), 0.0, math.cos(a1), math.sin(a1), 0.0))
-        colors.extend(color * 2)
+    if dashes > 0:
+        sub_segs = 1 if dashes >= 48 else max(2, segments // dashes)  # noqa: PLR2004
+        cycle = (2.0 * math.pi) / dashes
+        dash_arc = cycle * dash_ratio
+        for d in range(dashes):
+            a_start = d * cycle
+            for s in range(sub_segs):
+                a0 = a_start + (dash_arc * s) / sub_segs
+                a1 = a_start + (dash_arc * (s + 1)) / sub_segs
+                positions.extend((math.cos(a0), math.sin(a0), 0.0, math.cos(a1), math.sin(a1), 0.0))
+                colors.extend(color * 2)
+    else:
+        for i in range(segments):
+            a0 = (2.0 * math.pi * i) / segments
+            a1 = (2.0 * math.pi * (i + 1)) / segments
+            positions.extend((math.cos(a0), math.sin(a0), 0.0, math.cos(a1), math.sin(a1), 0.0))
+            colors.extend(color * 2)
 
     return LineMeshData(positions=tuple(positions), colors=tuple(colors))
+
+
+def build_dashed_segment_positions(
+    start: Vec3,
+    end: Vec3,
+    *,
+    dash_len: float = 0.44,
+    gap_len: float = 0.30,
+    max_dashes: int = 120,
+) -> list[tuple[Vec3, Vec3, float, float]]:
+    """Split a 3D segment into evenly spaced dashes returning (p0, p1, t0, t1)."""
+    delta = end - start
+    total_len = delta.length()
+    if total_len <= 1e-4:  # noqa: PLR2004
+        return []
+    direction = delta * (1.0 / total_len)
+    base_step = dash_len + gap_len
+    duty = dash_len / base_step
+    step = max(base_step, total_len / max(1, max_dashes))
+    eff_dash = step * duty
+
+    result: list[tuple[Vec3, Vec3, float, float]] = []
+    dist = 0.0
+    while dist < total_len and len(result) < max_dashes:
+        d_end = min(total_len, dist + eff_dash)
+        t0 = dist / total_len
+        t1 = d_end / total_len
+        result.append((start + direction * dist, start + direction * d_end, t0, t1))
+        dist += step
+    return result
 
 
 def build_beam_cylinder_mesh(radius: float = 1.0, segments: int = 12) -> FlatMeshData:

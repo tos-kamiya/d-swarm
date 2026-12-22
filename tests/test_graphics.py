@@ -25,6 +25,7 @@ from dswarm.graphics import (
     build_charger_mesh,
     build_crab_mesh,
     build_crater_wall_mesh,
+    build_dashed_segment_positions,
     build_dome_mesh,
     build_enemy_mesh,
     build_hatch_drone_mesh,
@@ -117,13 +118,25 @@ def test_planet_shadow_and_starfield_meshes() -> None:
 
     disc, ring = build_shadow_disc_mesh()
     assert disc.vertex_count == 36
-    assert ring.vertex_count == 24
+    assert ring.vertex_count == 60
+    for i in range(0, len(ring.colors), 4):
+        assert ring.colors[i : i + 3] == (1.0, 1.0, 1.0)
 
     stars = build_starfield_mesh(count=64)
     assert stars.vertex_count == 64
 
     ring = build_ring_guide_mesh(segments=24)
     assert ring.vertex_count == 48
+    for i in range(0, len(ring.colors), 4):
+        assert ring.colors[i : i + 3] == (1.0, 1.0, 1.0)
+
+    dashed_ring = build_ring_guide_mesh(segments=80, dashes=80, dash_ratio=0.55)
+    assert dashed_ring.vertex_count == 160
+
+    dashes = build_dashed_segment_positions(Vec3(0.0, 12.0, 0.0), Vec3(0.0, 0.0, 0.0))
+    assert 15 <= len(dashes) <= 20
+    assert dashes[0][2] == 0.0
+    assert dashes[-1][3] <= 1.0
 
     lock_rect = build_lockon_rect_mesh()
     assert lock_rect.vertex_count == 16
