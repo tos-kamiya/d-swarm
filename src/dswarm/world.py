@@ -206,15 +206,20 @@ STATION_UPPER_CENTER_V = 14.4
 STATION_SPLIT_SLICE_COUNT = 6
 STATION_SPLIT_HALF_ARC = math.pi / STATION_SPLIT_SLICE_COUNT
 STATION_SPLIT_INNER_RADIUS = 0.0  # Solid 60-degree axial pie-wedges (firewood-style 6-way split)
-STATION_SPLIT_TRIGGER_AHEAD = 105.0  # Distance ahead of Drum 2 front cap where the 6-way axial split cracks open
-STATION_SPLIT_RADIAL_SPEED = 1.15  # Gentle steady radial separation speed (u/s) so pieces drift apart bit by bit
-STATION_SPLIT_RADIAL_RAMP = 0.45  # Smooth initial crack-open ramp duration (seconds)
-STATION_SPLIT_ENTRY_TIME = STATION_SPLIT_TRIGGER_AHEAD / BASE_SPEED  # Expected arrival time at s_start (~4.375s)
-STATION_SPLIT_PERP_TAU = 1.6  # Lateral alignment time constant so parallel walls frame the gap on entry
-STATION_SPLIT_CENTER_TIME = (
-    9.8  # Time for cluster center to settle on the corridor (player passes through the 6-way center)
+STATION_SPLIT_TRIGGER_AHEAD = 115.0  # Distance ahead of Drum 2 front cap where the 6-way axial split cracks open
+STATION_SPLIT_RADIAL_BURST = (
+    6.4  # Smooth opening amplitude so the canyon and 6-way gaps are wide enough for firing lines
 )
-STATION_SPLIT_CANYON_OFFSET = 2.4  # Gentle lateral offset off (0, 0) so the player steers into the widening gap
+STATION_SPLIT_RADIAL_TAU = 2.6  # Ease-out time constant for initial opening (seconds)
+STATION_SPLIT_RADIAL_SPEED = 0.80  # Continued gentle steady separation speed (u/s) as pieces drift apart bit by bit
+STATION_SPLIT_ENTRY_TIME = STATION_SPLIT_TRIGGER_AHEAD / BASE_SPEED  # Expected arrival time at s_start (~4.79s)
+STATION_SPLIT_PERP_TAU = 1.8  # Lateral alignment time constant so parallel walls frame the gap on entry
+STATION_SPLIT_CENTER_TIME = (
+    10.2  # Time for cluster center to settle on the corridor (player passes through the 6-way center)
+)
+STATION_SPLIT_CANYON_OFFSET = 3.9  # Lateral offset off (0, 0) so the player steers into the wide parallel gap
+STATION_SMALL_TURRET_HEIGHT = 0.42  # Hit-sphere center offset above the flat cut face for small pillbox turrets
+STATION_SMALL_TURRET_RADIUS = 1.05  # Compact hitbox radius for cut-face small turrets
 StationLane = Literal["bottom", "upper_left", "upper_right"]
 
 # Moon crater-cover & distant laser tower parameters
@@ -343,6 +348,7 @@ class StationCylinder:
     split_age: float = 0.0
     split_base_angle: float = 0.0
     split_seam_angle: float = 0.0
+    split_seam_index: int = 0
     split_entry_du: float = 0.0
     split_entry_dv: float = 0.0
 
@@ -465,6 +471,11 @@ class StationTurret:
     is_barrier_gen: bool = False
     pillar_base: Vec3 = field(default_factory=lambda: Vec3(0.0, 0.0, 0.0))
     split_piece_id: int = 0
+    is_cut_turret: bool = False
+    cut_group: int = 0  # 1: longitudinal line, 2: transverse row, 3: diagonal line, 4: 4-corner square
+    cut_rel_slice: int = 0  # Slice offset relative to cyl.split_seam_index (0..5)
+    cut_side: int = 0  # -1 (-half_arc wall) or +1 (+half_arc wall)
+    cut_radial: float = 0.0  # Distance from wedge central spine along the flat cut face (m)
 
 
 @dataclass(slots=True)
@@ -1687,6 +1698,77 @@ def _build_station_turrets(
                         barrier_group=group_id,
                         is_barrier_gen=True,
                         pillar_base=p_base,
+                    )
+                )
+                next_id += 1
+
+    # Wave 3 Drum 2 (splittable): 4 geometric groups of compact small turrets mounted on 4 distinct cut faces
+    # (group_id, rel_slice, cut_side, hp, base_fire_delay, points: tuple of (s_offset, cut_radial))
+    cut_group_specs: tuple[
+        tuple[int, int, int, int, float, tuple[tuple[float, float], ...]],
+        ...,
+    ] = (
+        # Group 1 (easiest): 5-turret straight longitudinal column along flight direction s on upper-right wall
+        (
+            1,
+            0,
+            -1,
+            1,
+            1.65,
+            ((22.0, 7.0), (28.0, 7.0), (34.0, 7.0), (40.0, 7.0), (46.0, 7.0)),
+        ),
+        # Group 2: 4-turret transverse row across the opposite lower-left cut wall at shared depth s
+        (
+            2,
+            5,
+            1,
+            1,
+            1.55,
+            ((64.0, 2.4), (64.0, 5.4), (64.0, 8.4), (64.0, 11.4)),
+        ),
+        # Group 3: 4-turret diagonal line stepping uniformly in both s and radial depth on a 3rd cut face
+        (
+            3,
+            1,
+            -1,
+            1,
+            1.45,
+            ((82.0, 2.0), (88.5, 4.6), (95.0, 7.2), (101.5, 9.8)),
+        ),
+        # Group 4 (hardest): 4 tougher turrets at the 4 vertices of a square on a 4th cut face
+        (
+            4,
+            4,
+            1,
+            2,
+            1.20,
+            ((116.0, 2.2), (116.0, 9.2), (132.0, 2.2), (132.0, 9.2)),
+        ),
+    )
+    for cyl in cylinders:
+        if not cyl.is_splittable:
+            continue
+        for group_id, rel_slice, cut_side, hp, base_fire, pts in cut_group_specs:
+            for p_idx, (s_off, cut_r) in enumerate(pts):
+                axis_pt = cyl.axis_origin + cyl.axis_dir * s_off
+                turrets.append(
+                    StationTurret(
+                        turret_id=next_id,
+                        cylinder_id=cyl.cylinder_id,
+                        s=cyl.s_start + s_off,
+                        base_angle=0.0,
+                        position=axis_pt,
+                        normal=cyl.up,
+                        radius=STATION_SMALL_TURRET_RADIUS,
+                        hp=hp,
+                        max_hp=hp,
+                        fire_timer=base_fire + p_idx * 0.28,
+                        pillar_base=axis_pt,
+                        is_cut_turret=True,
+                        cut_group=group_id,
+                        cut_rel_slice=rel_slice,
+                        cut_side=cut_side,
+                        cut_radial=cut_r,
                     )
                 )
                 next_id += 1
@@ -3702,6 +3784,8 @@ class GameWorld:
         cyl = self._station_cyl_by_id.get(turret.cylinder_id)
         if cyl is None:
             return False
+        if turret.is_cut_turret and not cyl.split_triggered:
+            return False
         to_player = self.player.world_pos - turret.position
         dist = to_player.length()
         if dist < 1e-4:  # noqa: PLR2004
@@ -3750,11 +3834,19 @@ class GameWorld:
         best_dist = max_dist
         best_hit: tuple[TargetKind, int, Vec3] | None = None
 
-        def check_candidate(kind: TargetKind, target_id: int, pos: Vec3, radius: float) -> None:
+        def check_candidate(
+            kind: TargetKind,
+            target_id: int,
+            pos: Vec3,
+            radius: float,
+            *,
+            limit_dist: float | None = None,
+        ) -> None:
             nonlocal best_dist, best_hit
             rel = pos - origin
             depth = rel.dot(direction)
-            if depth <= 0.5 or depth >= best_dist:  # noqa: PLR2004
+            cap = best_dist if limit_dist is None else min(best_dist, limit_dist)
+            if depth <= 0.5 or depth >= cap:  # noqa: PLR2004
                 return
             perp_sq = max(0.0, rel.dot(rel) - depth * depth)
             pad = min(LASER_SIGHT_MAX_PAD, max(LASER_SIGHT_PADDING, depth * LASER_SIGHT_CONE_TAN))
@@ -3773,7 +3865,20 @@ class GameWorld:
 
         for turret in self.turrets:
             if turret.alive and self._is_turret_visible_to_player(turret):
-                check_candidate("turret", turret.turret_id, turret.position, turret.radius)
+                if turret.is_cut_turret:
+                    # Visibility raycast already confirmed clear line-of-sight; allow grazing-angle shots
+                    # without the flat cut wall directly beneath the turret clipping the sight cone
+                    rel = turret.position - origin
+                    depth = rel.dot(direction)
+                    if 0.5 < depth < LASER_RANGE and (best_hit is None or depth < best_dist):  # noqa: PLR2004
+                        perp_sq = max(0.0, rel.dot(rel) - depth * depth)
+                        pad = min(LASER_SIGHT_MAX_PAD, max(LASER_SIGHT_PADDING, depth * LASER_SIGHT_CONE_TAN))
+                        sight_r = turret.radius + pad
+                        if perp_sq <= sight_r * sight_r:
+                            best_dist = depth
+                            best_hit = ("turret", turret.turret_id, turret.position)
+                else:
+                    check_candidate("turret", turret.turret_id, turret.position, turret.radius)
 
         for rock in self.boss_rocks:
             if rock.alive:
@@ -4215,6 +4320,7 @@ class GameWorld:
                     )
                     seam_ang = cyl.split_base_angle + best_k * sector_step
                     cyl.split_seam_angle = seam_ang
+                    cyl.split_seam_index = best_k
                     sux = math.cos(seam_ang)
                     suy = math.sin(seam_ang)
                     pux = -suy
@@ -4248,9 +4354,11 @@ class GameWorld:
             cyl.split_age += dt
             cyl.angle = cyl.split_base_angle
             t = cyl.split_age
-            # Gradual, steady radial separation so the 6 wedges drift apart bit by bit
-            eff_t = t - STATION_SPLIT_RADIAL_RAMP * (1.0 - math.exp(-t / STATION_SPLIT_RADIAL_RAMP))
-            r_disp = STATION_SPLIT_RADIAL_SPEED * eff_t
+            # Smoothly open a wide firing-friendly trench before entry, then keep separating bit by bit
+            r_disp = (
+                STATION_SPLIT_RADIAL_BURST * (1.0 - math.exp(-t / STATION_SPLIT_RADIAL_TAU))
+                + STATION_SPLIT_RADIAL_SPEED * t
+            )
 
             # Align laterally into the canyon mouth by entry, then glide the cluster center onto the corridor
             f_perp = min(1.0, (1.0 - math.exp(-t / STATION_SPLIT_PERP_TAU)) / perp_norm)
@@ -4282,37 +4390,59 @@ class GameWorld:
         self._update_station_split_pieces(dt)
 
         sector_step = (2.0 * math.pi) / STATION_SPLIT_SLICE_COUNT
+        split_by_cyl_slice: dict[tuple[int, int], StationSplitPiece] = {
+            (p.cylinder_id, p.slice_index): p for p in self.station_split_pieces
+        }
         for turret in self.turrets:
             t_cyl = self._station_cyl_by_id.get(turret.cylinder_id)
             if t_cyl is not None and (turret.alive or turret.is_barrier_gen):
-                split_piece = (
-                    self._station_split_by_id.get(turret.split_piece_id) if turret.split_piece_id > 0 else None
-                )
-                if split_piece is not None:
-                    local_rel = turret.base_angle - (split_piece.slice_index + 0.5) * sector_step
-                    angle = split_piece.angle + local_rel
-                    s_local = turret.s - split_piece.s_start
-                    axis_pt = split_piece.axis_origin + split_piece.axis_dir * s_local
-                    normal = (split_piece.right * math.cos(angle) + split_piece.up * math.sin(angle)).normalize()
-                    turret.normal = normal
-                    turret.position = axis_pt + normal * (split_piece.outer_radius + STATION_TURRET_HEIGHT)
-                else:
-                    angle = turret.base_angle + t_cyl.angle
-                    s_local = turret.s - t_cyl.s_start
-                    axis_pt = t_cyl.axis_origin + t_cyl.axis_dir * s_local
-                    normal = (t_cyl.right * math.cos(angle) + t_cyl.up * math.sin(angle)).normalize()
-                    turret.normal = normal
-                    if turret.is_barrier_gen:
-                        hull_r = _station_hull_radius_at(s_local, t_cyl.length)
-                        turret.pillar_base = axis_pt + normal * hull_r
-                        turret.position = turret.pillar_base + normal * STATION_BARRIER_PILLAR_HEIGHT
+                if turret.is_cut_turret:
+                    if not t_cyl.split_triggered:
                         continue
-                    if turret.is_heavy:
-                        hull_r = _station_hull_radius_at(s_local, t_cyl.length)
-                        turret.pillar_base = axis_pt + normal * hull_r
-                        turret.position = turret.pillar_base + normal * STATION_TURRET_HEIGHT
+                    target_slice = (t_cyl.split_seam_index + turret.cut_rel_slice) % STATION_SPLIT_SLICE_COUNT
+                    cut_piece = split_by_cyl_slice.get((t_cyl.cylinder_id, target_slice))
+                    if cut_piece is None:
+                        continue
+                    turret.split_piece_id = cut_piece.piece_id
+                    wall_ang = cut_piece.angle + turret.cut_side * cut_piece.half_arc
+                    wall_dir = (cut_piece.right * math.cos(wall_ang) + cut_piece.up * math.sin(wall_ang)).normalize()
+                    norm_ang = wall_ang + turret.cut_side * (math.pi * 0.5)
+                    normal = (cut_piece.right * math.cos(norm_ang) + cut_piece.up * math.sin(norm_ang)).normalize()
+                    s_local = turret.s - cut_piece.s_start
+                    axis_pt = cut_piece.axis_origin + cut_piece.axis_dir * s_local
+                    base_pos = axis_pt + wall_dir * turret.cut_radial
+                    turret.pillar_base = base_pos
+                    turret.normal = normal
+                    turret.position = base_pos + normal * STATION_SMALL_TURRET_HEIGHT
+                else:
+                    split_piece = (
+                        self._station_split_by_id.get(turret.split_piece_id) if turret.split_piece_id > 0 else None
+                    )
+                    if split_piece is not None:
+                        local_rel = turret.base_angle - (split_piece.slice_index + 0.5) * sector_step
+                        angle = split_piece.angle + local_rel
+                        s_local = turret.s - split_piece.s_start
+                        axis_pt = split_piece.axis_origin + split_piece.axis_dir * s_local
+                        normal = (split_piece.right * math.cos(angle) + split_piece.up * math.sin(angle)).normalize()
+                        turret.normal = normal
+                        turret.position = axis_pt + normal * (split_piece.outer_radius + STATION_TURRET_HEIGHT)
                     else:
-                        turret.position = axis_pt + normal * (t_cyl.radius + STATION_TURRET_HEIGHT)
+                        angle = turret.base_angle + t_cyl.angle
+                        s_local = turret.s - t_cyl.s_start
+                        axis_pt = t_cyl.axis_origin + t_cyl.axis_dir * s_local
+                        normal = (t_cyl.right * math.cos(angle) + t_cyl.up * math.sin(angle)).normalize()
+                        turret.normal = normal
+                        if turret.is_barrier_gen:
+                            hull_r = _station_hull_radius_at(s_local, t_cyl.length)
+                            turret.pillar_base = axis_pt + normal * hull_r
+                            turret.position = turret.pillar_base + normal * STATION_BARRIER_PILLAR_HEIGHT
+                            continue
+                        if turret.is_heavy:
+                            hull_r = _station_hull_radius_at(s_local, t_cyl.length)
+                            turret.pillar_base = axis_pt + normal * hull_r
+                            turret.position = turret.pillar_base + normal * STATION_TURRET_HEIGHT
+                        else:
+                            turret.position = axis_pt + normal * (t_cyl.radius + STATION_TURRET_HEIGHT)
             else:
                 normal = turret.normal
 
@@ -4320,7 +4450,7 @@ class GameWorld:
                 continue
 
             ahead = turret.s - self.player.s
-            base_ahead = 105.0 if t_cyl is not None else 120.0
+            base_ahead = 88.0 if turret.is_cut_turret else (105.0 if t_cyl is not None else 120.0)
             max_ahead = STATION_HEAVY_TURRET_RANGE if turret.is_heavy else base_ahead
             if not (14.0 < ahead < max_ahead):  # noqa: PLR2004
                 continue
@@ -4332,7 +4462,10 @@ class GameWorld:
             # Station hull turrets only fire once rotated clearly over the cylinder horizon into view;
             # heavy turrets check facing in the cylinder cross-section so they can engage from far downrange
             if t_cyl is not None:
-                if turret.is_heavy:
+                if turret.is_cut_turret:
+                    if not self._is_turret_visible_to_player(turret):
+                        continue
+                elif turret.is_heavy:
                     to_player_plane = to_player - t_cyl.axis_dir * to_player.dot(t_cyl.axis_dir)
                     plane_dist = to_player_plane.length()
                     if plane_dist <= 1e-4 or normal.dot(to_player_plane * (1.0 / plane_dist)) <= 0.25:  # noqa: PLR2004
@@ -4363,6 +4496,16 @@ class GameWorld:
                                     radius=0.50,
                                 )
                             )
+                    elif turret.is_cut_turret:
+                        self.projectiles.append(
+                            Projectile(
+                                position=turret.pillar_base + normal * 1.05,
+                                velocity=shot_dir * ENEMY_SHOT_SPEED,
+                                friendly=False,
+                                ttl=3.4,
+                                radius=0.38,
+                            )
+                        )
                     else:
                         muzzle_offset = normal * (1.45 if t_cyl is not None else 2.2)
                         self.projectiles.append(
@@ -4374,7 +4517,12 @@ class GameWorld:
                                 radius=0.45,
                             )
                         )
-                turret.fire_timer = 2.35 if turret.is_heavy else 2.15
+                if turret.is_heavy:
+                    turret.fire_timer = 2.35
+                elif turret.is_cut_turret:
+                    turret.fire_timer = 1.75 if turret.cut_group == 4 else 2.35  # noqa: PLR2004
+                else:
+                    turret.fire_timer = 2.15
 
         self._update_station_hatches(dt)
 
@@ -5657,6 +5805,7 @@ class GameWorld:
             cyl.split_age = 0.0
             cyl.split_base_angle = 0.0
             cyl.split_seam_angle = 0.0
+            cyl.split_seam_index = 0
             cyl.split_entry_du = 0.0
             cyl.split_entry_dv = 0.0
         for piece in self.station_split_pieces:

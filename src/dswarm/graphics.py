@@ -1711,6 +1711,89 @@ def build_turret_mesh() -> FlatMeshData:
     )
 
 
+def build_small_turret_mesh() -> FlatMeshData:
+    """Build a compact hexagonal low-profile pillbox turret for station cut faces along local +Y."""
+    triangles: list[tuple[Vec3, Vec3, Vec3, tuple[float, float, float, float]]] = []
+    edge_positions: list[float] = []
+    edge_colors: list[float] = []
+    edge_col = (1.0, 0.80, 0.48, 1.0)
+    muzzle_edge_col = (1.0, 0.94, 0.72, 1.0)
+
+    sides = 6
+    cos_a = [math.cos((2.0 * math.pi * k) / sides) for k in range(sides)]
+    sin_a = [math.sin((2.0 * math.pi * k) / sides) for k in range(sides)]
+
+    def add_hex_frustum(
+        y0: float,
+        y1: float,
+        r0: float,
+        r1: float,
+        side_col_a: tuple[float, float, float, float],
+        side_col_b: tuple[float, float, float, float],
+        top_col: tuple[float, float, float, float] | None,
+        e_col: tuple[float, float, float, float],
+    ) -> None:
+        b = [Vec3(r0 * cos_a[k], y0, r0 * sin_a[k]) for k in range(sides)]
+        t = [Vec3(r1 * cos_a[k], y1, r1 * sin_a[k]) for k in range(sides)]
+        for k in range(sides):
+            kn = (k + 1) % sides
+            sc = side_col_a if (k % 2 == 0) else side_col_b
+            # Outward-facing CCW around +Y (note +Z toward viewer: b[kn]-b[k] x t[k]-b[k] points outward)
+            triangles.append((b[k], t[kn], b[kn], sc))
+            triangles.append((b[k], t[k], t[kn], sc))
+            for p, q in ((b[k], b[kn]), (t[k], t[kn]), (b[k], t[k])):
+                edge_positions.extend((p.x, p.y, p.z, q.x, q.y, q.z))
+                edge_colors.extend(e_col * 2)
+        if top_col is not None:
+            hub = Vec3(0.0, y1, 0.0)
+            for k in range(sides):
+                kn = (k + 1) % sides
+                triangles.append((hub, t[kn], t[k], top_col))
+
+    # Compact octagonal-feel hexagonal mount collar flush on the cut bulkhead
+    add_hex_frustum(
+        0.0,
+        0.28,
+        0.64,
+        0.52,
+        (0.68, 0.20, 0.26, 1.0),
+        (0.56, 0.16, 0.22, 1.0),
+        None,
+        edge_col,
+    )
+    # Sloped compact armored cupola dome
+    add_hex_frustum(
+        0.28,
+        0.58,
+        0.52,
+        0.26,
+        (0.96, 0.36, 0.24, 1.0),
+        (0.84, 0.28, 0.20, 1.0),
+        (1.0, 0.56, 0.28, 1.0),
+        edge_col,
+    )
+    # Short central emitter nozzle pointing straight out of the cut face (+Y)
+    add_hex_frustum(
+        0.58,
+        0.96,
+        0.14,
+        0.09,
+        (1.0, 0.78, 0.36, 1.0),
+        (0.94, 0.68, 0.28, 1.0),
+        (1.0, 0.96, 0.72, 1.0),
+        muzzle_edge_col,
+    )
+
+    packed = _pack_flat_triangles(triangles, edge_color=edge_col)
+    return FlatMeshData(
+        positions=packed.positions,
+        normals=packed.normals,
+        colors=packed.colors,
+        edge_positions=tuple(edge_positions),
+        edge_colors=tuple(edge_colors),
+    )
+
+
 def build_heavy_turret_mesh() -> FlatMeshData:
     """Build a reinforced triple-barrel heavy station turret extending along local +Y (outward normal)."""
     triangles: list[tuple[Vec3, Vec3, Vec3, tuple[float, float, float, float]]] = []

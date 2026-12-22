@@ -53,6 +53,7 @@ from dswarm.graphics import (
     build_rock_mesh,
     build_shadow_disc_mesh,
     build_shot_mesh,
+    build_small_turret_mesh,
     build_spacedust_mesh,
     build_sphere_mesh,
     build_spiral_carrier_mesh,
@@ -327,6 +328,7 @@ class GameWindow(pyglet.window.Window):
         self._box_gpu = _GpuMesh(build_box_mesh(), self._lit_program, self._unlit_program)
         self._beacon_gpu = _GpuMesh(build_beacon_mesh(), self._lit_program, self._unlit_program)
         self._turret_gpu = _GpuMesh(build_turret_mesh(), self._lit_program, self._unlit_program)
+        self._small_turret_gpu = _GpuMesh(build_small_turret_mesh(), self._lit_program, self._unlit_program)
         self._heavy_turret_gpu = _GpuMesh(build_heavy_turret_mesh(), self._lit_program, self._unlit_program)
         self._barrier_pillar_gpu = _GpuMesh(
             build_barrier_pillar_mesh(height=STATION_BARRIER_PILLAR_HEIGHT),
@@ -1400,6 +1402,7 @@ class GameWindow(pyglet.window.Window):
             if t.alive
             and not t.is_heavy
             and not t.is_barrier_gen
+            and not t.is_cut_turret
             and (t.cylinder_id == 0 or t.cylinder_id in visible_cyl_ids)
         ]
         turret_models = [
@@ -1409,6 +1412,17 @@ class GameWindow(pyglet.window.Window):
                 scale=1.25 if t.cylinder_id != 0 else 1.65,
             )
             for t in alive_turrets
+        ]
+        small_cut_turret_draws: list[tuple[Mat4, tuple[float, float, float, float]]] = [
+            (
+                build_surface_matrix(t.pillar_base, t.normal, scale=1.0),
+                (1.18, 0.72, 0.96, 1.0) if t.max_hp >= 2 else (1.0, 1.0, 1.0, 1.0),  # noqa: PLR2004
+            )
+            for t in self.world.turrets
+            if t.alive
+            and t.is_cut_turret
+            and t.cylinder_id in visible_cyl_by_id
+            and visible_cyl_by_id[t.cylinder_id].split_triggered
         ]
         heavy_turret_models = [
             build_surface_matrix(t.pillar_base, t.normal, scale=1.0)
@@ -1640,7 +1654,7 @@ class GameWindow(pyglet.window.Window):
                     clip_mode=0.0,
                 )
 
-            if turret_models or heavy_turret_models or barrier_pillar_models:
+            if turret_models or small_cut_turret_draws or heavy_turret_models or barrier_pillar_models:
                 if self.world.stage == "station":
                     self._configure_fog_uniforms(
                         self._lit_program,
@@ -1658,6 +1672,10 @@ class GameWindow(pyglet.window.Window):
                     self._lit_program["model"] = model
                     self._lit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
                     self._turret_gpu.triangles.draw(gl.GL_TRIANGLES)
+                for model, tint in small_cut_turret_draws:
+                    self._lit_program["model"] = model
+                    self._lit_program["tint_color"] = tint
+                    self._small_turret_gpu.triangles.draw(gl.GL_TRIANGLES)
                 for model in heavy_turret_models:
                     self._lit_program["model"] = model
                     self._lit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
@@ -1837,7 +1855,7 @@ class GameWindow(pyglet.window.Window):
                     )
 
                 if self._turret_gpu.edges is not None and (
-                    turret_models or heavy_turret_models or barrier_pillar_models
+                    turret_models or small_cut_turret_draws or heavy_turret_models or barrier_pillar_models
                 ):
                     if self.world.stage == "station":
                         self._configure_fog_uniforms(
@@ -1855,6 +1873,10 @@ class GameWindow(pyglet.window.Window):
                     for model in turret_models:
                         self._unlit_program["model"] = model
                         self._turret_gpu.edges.draw(gl.GL_LINES)
+                    if self._small_turret_gpu.edges is not None:
+                        for model, _tint in small_cut_turret_draws:
+                            self._unlit_program["model"] = model
+                            self._small_turret_gpu.edges.draw(gl.GL_LINES)
                     if self._heavy_turret_gpu.edges is not None:
                         for model in heavy_turret_models:
                             self._unlit_program["model"] = model

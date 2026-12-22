@@ -1274,14 +1274,14 @@ def test_station_stage_wave3_drum1_chargers_and_drum2_six_way_axial_split() -> N
 
     # Approach Wave 3 Drum 2 without dodging: drum cracks gradually like firewood, obstructs (0, 0),
     # opens a parallel-walled trench on entry, then settles around the corridor so the player exits through the 6-way center
-    split_world.player.s = split_cyl.s_start - 110.0
+    split_world.player.s = split_cyl.s_start - 120.0
     split_world.player.invuln_timer = 0.0
     initial_hp = split_world.player.hp
     ever_pushed = False
     ever_damaged = False
     saw_parallel_canyon = False
     saw_six_way_center = False
-    for _ in range(240):
+    for _ in range(250):
         prev_hp = split_world.player.hp
         split_world.update(0.05, InputState())
         if split_cyl.s_start <= split_world.player.s <= split_cyl.s_end:
@@ -1291,9 +1291,10 @@ def test_station_stage_wave3_drum1_chargers_and_drum2_six_way_axial_split() -> N
                 ever_damaged = True
             perp_u = -math.sin(split_cyl.split_seam_angle)
             perp_v = math.cos(split_cyl.split_seam_angle)
-            canyon_u = perp_u * 2.4
-            canyon_v = perp_v * 2.4
-            from dswarm.world import _closest_point_to_split_piece  # noqa: PLC0415
+            from dswarm.world import STATION_SPLIT_CANYON_OFFSET, _closest_point_to_split_piece  # noqa: PLC0415
+
+            canyon_u = perp_u * STATION_SPLIT_CANYON_OFFSET
+            canyon_v = perp_v * STATION_SPLIT_CANYON_OFFSET
 
             wall_checks = sorted(
                 (d, nu, nv)
@@ -1302,13 +1303,13 @@ def test_station_stage_wave3_drum1_chargers_and_drum2_six_way_axial_split() -> N
             d0, nu0, nv0 = wall_checks[0]
             d1, nu1, nv1 = wall_checks[1]
             if (
-                d0 > 2.0
+                d0 > 4.0
                 and math.isclose(d0, d1, abs_tol=0.15)
                 and math.isclose(nu0 * nu1 + nv0 * nv1, -1.0, abs_tol=1e-4)
             ):
                 saw_parallel_canyon = True
             all_dists = [d for d, _nu, _nv in wall_checks]
-            if min(all_dists) > 8.0 and (max(all_dists) - min(all_dists)) < 0.75:
+            if min(all_dists) > 10.0 and (max(all_dists) - min(all_dists)) < 0.75:
                 saw_six_way_center = True
         if split_world.player.s > split_cyl.s_end + 4.0:
             break
@@ -1333,6 +1334,87 @@ def test_station_stage_wave3_drum1_chargers_and_drum2_six_way_axial_split() -> N
         and p.split_active is False
         for p in pieces
     )
+
+
+def test_station_stage_wave3_drum2_cut_face_small_turret_formations() -> None:
+    world = GameWorld(stage="station")
+    cyl8 = world.station_cylinders[7]
+    cut_turrets = [t for t in world.turrets if t.is_cut_turret and t.cylinder_id == cyl8.cylinder_id]
+    assert len(cut_turrets) == 17
+
+    by_group: dict[int, list[object]] = {}
+    for t in cut_turrets:
+        by_group.setdefault(t.cut_group, []).append(t)
+    assert set(by_group) == {1, 2, 3, 4}
+
+    g1 = [t for t in cut_turrets if t.cut_group == 1]
+    g2 = [t for t in cut_turrets if t.cut_group == 2]
+    g3 = [t for t in cut_turrets if t.cut_group == 3]
+    g4 = [t for t in cut_turrets if t.cut_group == 4]
+
+    # Each group sits on a distinct cut face (different (cut_rel_slice, cut_side) pair)
+    group_faces = [{(t.cut_rel_slice, t.cut_side) for t in grp} for grp in (g1, g2, g3, g4)]
+    assert all(len(f) == 1 for f in group_faces)
+    assert len({next(iter(f)) for f in group_faces}) == 4
+
+    # Group 1: longitudinal column along flight direction s (constant cut_radial, 1 HP)
+    assert len(g1) == 5
+    assert all(t.hp == 1 for t in g1)
+    assert len({round(t.cut_radial, 3) for t in g1}) == 1
+    assert [t.s for t in g1] == sorted(t.s for t in g1)
+    assert len({round(t.s, 3) for t in g1}) == 5
+
+    # Group 2: transverse row across the cut face (shared s, evenly spaced cut_radial, 1 HP)
+    assert len(g2) == 4
+    assert all(t.hp == 1 for t in g2)
+    assert len({round(t.s, 3) for t in g2}) == 1
+    assert [t.cut_radial for t in g2] == sorted(t.cut_radial for t in g2)
+    assert len({round(t.cut_radial, 3) for t in g2}) == 4
+
+    # Group 3: diagonal line (both s and cut_radial strictly increasing together, 1 HP)
+    assert len(g3) == 4
+    assert all(t.hp == 1 for t in g3)
+    assert all(g3[i].s < g3[i + 1].s and g3[i].cut_radial < g3[i + 1].cut_radial for i in range(3))
+
+    # Group 4: harder 4-corner square (2 distinct s x 2 distinct cut_radial, 2 HP)
+    assert len(g4) == 4
+    assert all(t.hp == 2 for t in g4)
+    assert len({round(t.s, 3) for t in g4}) == 2
+    assert len({round(t.cut_radial, 3) for t in g4}) == 2
+    assert len({(round(t.s, 3), round(t.cut_radial, 3)) for t in g4}) == 4
+
+    # Concealed inside the closed cylinder before split
+    world.player.s = cyl8.s_start - 140.0
+    world.update(0.05, InputState())
+    assert cyl8.split_triggered is False
+    assert all(world._is_turret_visible_to_player(t) is False for t in cut_turrets)  # noqa: SLF001
+
+    # After splitting, steer down the canyon into the 6-way center: every group becomes visible & laser-hittable
+    from dswarm.world import STATION_SPLIT_CANYON_OFFSET  # noqa: PLC0415
+
+    world.player.s = cyl8.s_start - 120.0
+    seen_visible_groups: set[int] = set()
+    seen_laser_groups: set[int] = set()
+    for _ in range(250):
+        world.update(0.05, InputState())
+        if cyl8.split_triggered:
+            # Position player smoothly on the canyon/6-way center to inspect unobstructed visibility & laser sight
+            pux = -math.sin(cyl8.split_seam_angle)
+            puy = math.cos(cyl8.split_seam_angle)
+            world.player.u = pux * STATION_SPLIT_CANYON_OFFSET
+            world.player.v = puy * STATION_SPLIT_CANYON_OFFSET
+            world.player.offset_u = world.player.u - world.player.base_u
+            world.player.offset_v = world.player.v - world.player.base_v
+            world._update_player_frame(world.rail.sample(world.player.s))  # noqa: SLF001
+            for t in cut_turrets:
+                if 10.0 <= t.s - world.player.s <= 85.0 and world._is_turret_visible_to_player(t):  # noqa: SLF001
+                    seen_visible_groups.add(t.cut_group)
+                    aim_dir = (t.position - world.player.world_pos).normalize()
+                    hit = world._find_laser_sight_target(world.player.world_pos + aim_dir * 1.4, aim_dir)  # noqa: SLF001
+                    if hit is not None and hit[0] == "turret" and hit[1] == t.turret_id:
+                        seen_laser_groups.add(t.cut_group)
+    assert seen_visible_groups == {1, 2, 3, 4}
+    assert seen_laser_groups == {1, 2, 3, 4}
 
 
 def test_moon_stage_crater_cover_and_telegraphed_tower_laser() -> None:
