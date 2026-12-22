@@ -51,6 +51,7 @@ from dswarm.graphics import (
     build_station_cylinder_mesh,
     build_station_hatch_bay_mesh,
     build_station_hatch_door_mesh,
+    build_station_split_slice_mesh,
     build_turret_mesh,
 )
 
@@ -77,6 +78,7 @@ def test_low_poly_meshes_have_unit_normals_and_edges() -> None:
         build_sphere_mesh(),
         build_shot_mesh(),
         build_station_cylinder_mesh(segments=12, bays=6),
+        build_station_split_slice_mesh(arc_segments=4, bays=6),
         build_station_hatch_bay_mesh(rows=1),
         build_station_hatch_bay_mesh(rows=2),
         build_station_hatch_door_mesh(rows=1),

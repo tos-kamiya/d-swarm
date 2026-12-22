@@ -16,9 +16,11 @@ from dswarm.geometry import (
     RayHit,
     build_moon_crater_ridges,
     build_prototype_obstacles,
+    closest_point_on_annular_sector_2d,
     compute_rock_surface_pose,
     point_hits_obstacle,
     ray_aabb_intersect,
+    ray_annular_sector_prism_intersect,
     ray_crater_ridge_intersect,
     ray_cylinder_intersect,
     ray_sphere_intersect,
@@ -201,6 +203,18 @@ STATION_HULL_CLEARANCE = 1.55
 STATION_BOTTOM_CENTER_V = -(STATION_RADIUS + 7.6)
 STATION_UPPER_CENTER_U = 22.5
 STATION_UPPER_CENTER_V = 14.4
+STATION_SPLIT_SLICE_COUNT = 6
+STATION_SPLIT_HALF_ARC = math.pi / STATION_SPLIT_SLICE_COUNT
+STATION_SPLIT_INNER_RADIUS = 0.0  # Solid 60-degree axial pie-wedges (firewood-style 6-way split)
+STATION_SPLIT_TRIGGER_AHEAD = 105.0  # Distance ahead of Drum 2 front cap where the 6-way axial split cracks open
+STATION_SPLIT_RADIAL_SPEED = 1.15  # Gentle steady radial separation speed (u/s) so pieces drift apart bit by bit
+STATION_SPLIT_RADIAL_RAMP = 0.45  # Smooth initial crack-open ramp duration (seconds)
+STATION_SPLIT_ENTRY_TIME = STATION_SPLIT_TRIGGER_AHEAD / BASE_SPEED  # Expected arrival time at s_start (~4.375s)
+STATION_SPLIT_PERP_TAU = 1.6  # Lateral alignment time constant so parallel walls frame the gap on entry
+STATION_SPLIT_CENTER_TIME = (
+    9.8  # Time for cluster center to settle on the corridor (player passes through the 6-way center)
+)
+STATION_SPLIT_CANYON_OFFSET = 2.4  # Gentle lateral offset off (0, 0) so the player steers into the widening gap
 StationLane = Literal["bottom", "upper_left", "upper_right"]
 
 # Moon crater-cover & distant laser tower parameters
@@ -324,6 +338,43 @@ class StationCylinder:
     up: Vec3
     angle: float = 0.0
     wave_index: int = 1
+    is_splittable: bool = False
+    split_triggered: bool = False
+    split_age: float = 0.0
+    split_base_angle: float = 0.0
+    split_seam_angle: float = 0.0
+    split_entry_du: float = 0.0
+    split_entry_dv: float = 0.0
+
+    @property
+    def length(self) -> float:
+        return self.s_end - self.s_start
+
+
+@dataclass(slots=True)
+class StationSplitPiece:
+    """One of 6 longitudinal 60-degree hull slabs split axially from Wave 3 Drum 2."""
+
+    piece_id: int
+    cylinder_id: int
+    slice_index: int
+    s_start: float
+    s_end: float
+    center_u: float
+    center_v: float
+    angle: float
+    vel_u: float = 0.0
+    vel_v: float = 0.0
+    roll_rate: float = 0.0
+    inner_radius: float = STATION_SPLIT_INNER_RADIUS
+    outer_radius: float = STATION_RADIUS
+    half_arc: float = STATION_SPLIT_HALF_ARC
+    axis_origin: Vec3 = field(default_factory=lambda: Vec3(0.0, 0.0, 0.0))
+    axis_dir: Vec3 = field(default_factory=lambda: Vec3(0.0, 0.0, -1.0))
+    right: Vec3 = field(default_factory=lambda: Vec3(1.0, 0.0, 0.0))
+    up: Vec3 = field(default_factory=lambda: Vec3(0.0, 1.0, 0.0))
+    split_active: bool = False
+    split_age: float = 0.0
 
     @property
     def length(self) -> float:
@@ -413,6 +464,7 @@ class StationTurret:
     barrier_group: int = 0
     is_barrier_gen: bool = False
     pillar_base: Vec3 = field(default_factory=lambda: Vec3(0.0, 0.0, 0.0))
+    split_piece_id: int = 0
 
 
 @dataclass(slots=True)
@@ -1434,6 +1486,7 @@ def _build_station_cylinders(rail: RailPath) -> list[StationCylinder]:
                     right=frame.right,
                     up=frame.up,
                     wave_index=wave_idx,
+                    is_splittable=(wave_idx == 3 and slot_idx == 1),  # noqa: PLR2004
                 )
             )
             cid += 1
@@ -1442,6 +1495,63 @@ def _build_station_cylinders(rail: RailPath) -> list[StationCylinder]:
             else:
                 s_cursor = s_end + STATION_INTER_WAVE_GAP
     return cylinders
+
+
+def _build_station_split_pieces(cylinders: list[StationCylinder]) -> list[StationSplitPiece]:
+    """Build 6 longitudinal 60-degree axial hull slabs for each splittable station drum (Wave 3 Drum 2)."""
+    pieces: list[StationSplitPiece] = []
+    next_id = 1
+    sector_step = (2.0 * math.pi) / STATION_SPLIT_SLICE_COUNT
+    for cyl in cylinders:
+        if not cyl.is_splittable:
+            continue
+        for slice_idx in range(STATION_SPLIT_SLICE_COUNT):
+            mid_angle = (slice_idx + 0.5) * sector_step
+            pieces.append(
+                StationSplitPiece(
+                    piece_id=next_id,
+                    cylinder_id=cyl.cylinder_id,
+                    slice_index=slice_idx,
+                    s_start=cyl.s_start,
+                    s_end=cyl.s_end,
+                    center_u=cyl.center_u,
+                    center_v=cyl.center_v,
+                    angle=mid_angle,
+                    axis_origin=cyl.axis_origin,
+                    axis_dir=cyl.axis_dir,
+                    right=cyl.right,
+                    up=cyl.up,
+                )
+            )
+            next_id += 1
+    return pieces
+
+
+def _closest_point_to_split_piece(
+    piece: StationSplitPiece,
+    u: float,
+    v: float,
+) -> tuple[float, float, float, float, float]:
+    """Return (signed_dist, qu, qv, nu, nv) from planar point (u, v) to a longitudinal split hull slab."""
+    dx = u - piece.center_u
+    dy = v - piece.center_v
+    cos_a = math.cos(piece.angle)
+    sin_a = math.sin(piece.angle)
+    # Transform (dx, dy) into slice local coordinates where bisector is +X
+    lx = dx * cos_a + dy * sin_a
+    ly = -dx * sin_a + dy * cos_a
+    signed_dist, lqx, lqy, lnx, lny = closest_point_on_annular_sector_2d(
+        lx,
+        ly,
+        piece.inner_radius,
+        piece.outer_radius,
+        piece.half_arc,
+    )
+    qu = piece.center_u + (lqx * cos_a - lqy * sin_a)
+    qv = piece.center_v + (lqx * sin_a + lqy * cos_a)
+    nu = lnx * cos_a - lny * sin_a
+    nv = lnx * sin_a + lny * cos_a
+    return (signed_dist, qu, qv, nu, nv)
 
 
 def _station_hull_radius_at(s_local: float, length: float = STATION_SEGMENT_LENGTH, bays: int = 12) -> float:
@@ -1499,6 +1609,7 @@ def _angle_diff_abs(a: float, b: float) -> float:
 def _build_station_turrets(
     cylinders: list[StationCylinder],
     hatches: list[StationHatch] | None = None,
+    split_pieces: list[StationSplitPiece] | None = None,
 ) -> list[StationTurret]:
     """Place helical hull turrets plus Wave 2 Drum 3 barrier-shielded heavy triple-shot turrets."""
     turrets: list[StationTurret] = []
@@ -1506,6 +1617,9 @@ def _build_station_turrets(
     hatches_by_cyl: dict[int, list[StationHatch]] = {}
     for hatch in hatches or ():
         hatches_by_cyl.setdefault(hatch.cylinder_id, []).append(hatch)
+    pieces_by_cyl: dict[int, list[StationSplitPiece]] = {}
+    for piece in split_pieces or ():
+        pieces_by_cyl.setdefault(piece.cylinder_id, []).append(piece)
 
     # Wave 2 Cylinder 3 (upper-right): 2 heavy 3-shot turrets each shielded by 2 low barrier-generator pillars
     heavy_footprints_by_cyl: dict[int, list[tuple[float, float]]] = {}
@@ -1624,6 +1738,12 @@ def _build_station_turrets(
                 axis_pt = cyl.axis_origin + cyl.axis_dir * (s - cyl.s_start)
                 normal = (cyl.right * math.cos(angle) + cyl.up * math.sin(angle)).normalize()
                 pos = axis_pt + normal * (cyl.radius + STATION_TURRET_HEIGHT)
+                split_piece_id = 0
+                cyl_pieces = pieces_by_cyl.get(cyl.cylinder_id)
+                if cyl_pieces:
+                    wrapped = angle % (2.0 * math.pi)
+                    sector_idx = int((wrapped / (2.0 * math.pi)) * len(cyl_pieces)) % len(cyl_pieces)
+                    split_piece_id = cyl_pieces[sector_idx].piece_id
                 turrets.append(
                     StationTurret(
                         turret_id=next_id,
@@ -1633,6 +1753,7 @@ def _build_station_turrets(
                         position=pos,
                         normal=normal,
                         fire_timer=1.2 + m_idx * 0.55 + (b_idx % 3) * 0.25,
+                        split_piece_id=split_piece_id,
                     )
                 )
                 next_id += 1
@@ -1978,6 +2099,61 @@ def _build_station_enemies(
                     surface_normal=normal,
                 )
             )
+
+    # Wave 3 Cylinder 1 (upper-right): standard rotating drum accompanied by Stage 1 high-speed chargers
+    # that rush in from deep ahead, briefly spin-brake and linger on screen, then lunge past
+    wave3_cyls = [c for c in cylinders if c.wave_index == 3]  # noqa: PLR2004
+    if wave3_cyls:
+        cyl7 = wave3_cyls[0]
+        # (trigger_offset_from_cyl7_start, members: (ahead, spawn_u, spawn_v, hold_u, hold_v, hold_dist))
+        w3_charger_waves: tuple[tuple[float, tuple[tuple[float, float, float, float, float, float], ...]], ...] = (
+            (
+                4.0,
+                (
+                    (104.0, -4.5, ring_axis_v + 4.0, -11.5, ring_axis_v + 12.5, CHARGER_HOLD_DIST - 1.5),
+                    (120.0, 3.5, ring_axis_v + 2.0, 9.5, ring_axis_v + 9.0, CHARGER_HOLD_DIST + 2.5),
+                ),
+            ),
+            (
+                74.0,
+                (
+                    (104.0, -2.0, ring_axis_v + 6.0, -2.5, ring_axis_v + 16.0, CHARGER_HOLD_DIST - 2.0),
+                    (120.0, -7.0, ring_axis_v + 0.0, -14.0, ring_axis_v + 7.5, CHARGER_HOLD_DIST + 2.0),
+                    (134.0, 4.5, ring_axis_v - 1.5, 12.5, ring_axis_v + 6.5, CHARGER_HOLD_DIST + 5.0),
+                ),
+            ),
+        )
+        for wave_idx, (trig_off, members) in enumerate(w3_charger_waves, start=1):
+            trigger_s = cyl7.s_start + trig_off
+            for m_idx, (ahead, su, sv, hu, hv, h_dist) in enumerate(members):
+                base_s = min(total - 14.0, trigger_s + ahead)
+                frame = rail.sample(base_s)
+                enemies.append(
+                    Enemy(
+                        enemy_id=len(enemies) + 1,
+                        kind="charger",
+                        trigger_s=trigger_s,
+                        base_s=base_s,
+                        s=base_s,
+                        u=su,
+                        v=sv,
+                        spawn_u=su,
+                        spawn_v=sv,
+                        target_u=hu,
+                        target_v=hv,
+                        close_speed=CHARGER_RUSH_CLOSE_SPEED,
+                        position=frame.to_world(su, sv),
+                        facing=frame.forward * -1.0,
+                        radius=1.65,
+                        hp=2,
+                        max_hp=2,
+                        fire_timer=0.85 + m_idx * 0.35,
+                        phase=wave_idx * 1.4 + m_idx * 0.9,
+                        formation_id=0,
+                        hold_dist=h_dist,
+                        hold_duration=CHARGER_HOLD_DURATION,
+                    )
+                )
     return enemies
 
 
@@ -2660,6 +2836,10 @@ class GameWorld:
             _build_station_cylinders(self.rail) if stage == "station" else []
         )
         self._station_cyl_by_id: dict[int, StationCylinder] = {c.cylinder_id: c for c in self.station_cylinders}
+        self.station_split_pieces: list[StationSplitPiece] = (
+            _build_station_split_pieces(self.station_cylinders) if stage == "station" else []
+        )
+        self._station_split_by_id: dict[int, StationSplitPiece] = {p.piece_id: p for p in self.station_split_pieces}
         self.station_hatches: list[StationHatch] = (
             _build_station_hatches(self.station_cylinders) if stage == "station" else []
         )
@@ -2706,7 +2886,9 @@ class GameWorld:
         self.meteors: list[CrossingMeteor] = _build_asteroid_meteors(self.rail) if stage == "asteroid" else []
         self._meteor_by_id: dict[int, CrossingMeteor] = {m.meteor_id: m for m in self.meteors}
         if stage == "station":
-            self.turrets: list[StationTurret] = _build_station_turrets(self.station_cylinders, self.station_hatches)
+            self.turrets: list[StationTurret] = _build_station_turrets(
+                self.station_cylinders, self.station_hatches, self.station_split_pieces
+            )
         elif stage == "planet":
             self.turrets = _build_planet_turrets(self.obstacles)
         else:
@@ -2849,10 +3031,16 @@ class GameWorld:
         self._meteor_by_id = {m.meteor_id: m for m in self.meteors}
         self.station_cylinders = _build_station_cylinders(self.rail) if self.stage == "station" else []
         self._station_cyl_by_id = {c.cylinder_id: c for c in self.station_cylinders}
+        self.station_split_pieces = (
+            _build_station_split_pieces(self.station_cylinders) if self.stage == "station" else []
+        )
+        self._station_split_by_id = {p.piece_id: p for p in self.station_split_pieces}
         self.station_hatches = _build_station_hatches(self.station_cylinders) if self.stage == "station" else []
         self._station_hatch_by_id = {h.hatch_id: h for h in self.station_hatches}
         if self.stage == "station":
-            self.turrets = _build_station_turrets(self.station_cylinders, self.station_hatches)
+            self.turrets = _build_station_turrets(
+                self.station_cylinders, self.station_hatches, self.station_split_pieces
+            )
         elif self.stage == "planet":
             self.turrets = _build_planet_turrets(self.obstacles)
         else:
@@ -2954,6 +3142,13 @@ class GameWorld:
             return []
         cam_s = max(0.0, self.player.s - SPACE_CAMERA_BACK_DIST) if camera_s is None else camera_s
         return [c for c in self.station_cylinders if c.s_end > cam_s and c.s_start < cam_s + STATION_VIS_RANGE]
+
+    def visible_station_split_pieces(self, camera_s: float | None = None) -> list[StationSplitPiece]:
+        """Return longitudinal split hull slabs currently within the camera's forward visibility window."""
+        if not self.station_split_pieces:
+            return []
+        cam_s = max(0.0, self.player.s - SPACE_CAMERA_BACK_DIST) if camera_s is None else camera_s
+        return [p for p in self.station_split_pieces if p.s_end > cam_s and p.s_start < cam_s + STATION_VIS_RANGE]
 
     def update(self, dt: float, inp: InputState) -> None:
         """Advance the stage simulation by dt seconds."""
@@ -3058,9 +3253,9 @@ class GameWorld:
         self.player.u = max(-max_u, min(max_u, self.player.base_u + self.player.offset_u))
         self.player.v = max(-max_v, min(max_v, self.player.base_v + self.player.offset_v))
         if self.stage == "station":
-            # Keep player safely outside whichever rotating cylindrical drum overlaps player.s
+            # Keep player safely outside whichever intact rotating cylindrical drum overlaps player.s
             for cyl in self.station_cylinders:
-                if not (cyl.s_start - 2.0 <= self.player.s <= cyl.s_end + 2.0):
+                if cyl.is_splittable or not (cyl.s_start - 2.0 <= self.player.s <= cyl.s_end + 2.0):
                     continue
                 du_c = self.player.u - cyl.center_u
                 dv_c = self.player.v - cyl.center_v
@@ -3351,10 +3546,25 @@ class GameWorld:
             )
             self.player.obstacle_ahead_hit = ahead_hit if (ahead_hit is not None and ahead_hit.is_obstacle) else None
         elif self.stage == "station":
-            # Project drop-shadow marker radially onto the currently adjacent cylinder hull (if any)
+            # Project drop-shadow marker radially onto the currently adjacent cylinder hull or split hull slab
             shadow_hit: RayHit | None = None
             for cyl in self.station_cylinders:
                 if not (cyl.s_start <= self.player.s <= cyl.s_end):
+                    continue
+                if cyl.is_splittable:
+                    best_dist = 26.0
+                    for piece in self.station_split_pieces:
+                        if piece.cylinder_id != cyl.cylinder_id:
+                            continue
+                        s_dist, qu, qv, nu, nv = _closest_point_to_split_piece(piece, self.player.u, self.player.v)
+                        clamped_d = max(0.0, s_dist)
+                        if clamped_d < best_dist:
+                            best_dist = clamped_d
+                            hit_pt = frame.to_world(qu, qv)
+                            hit_n = (frame.right * nu + frame.up * nv).normalize()
+                            shadow_hit = RayHit(point=hit_pt, normal=hit_n, distance=clamped_d, is_obstacle=True)
+                    if shadow_hit is not None:
+                        break
                     continue
                 axis_pt = cyl.axis_origin + cyl.axis_dir * (self.player.s - cyl.s_start)
                 to_axis = axis_pt - self.player.world_pos
@@ -3444,6 +3654,8 @@ class GameWorld:
             if hit is not None and hit.distance < nearest:
                 nearest = hit.distance
         for cyl in self.station_cylinders:
+            if cyl.is_splittable:
+                continue
             s_hit = ray_cylinder_intersect(
                 origin,
                 direction,
@@ -3454,6 +3666,22 @@ class GameWorld:
             )
             if s_hit is not None and s_hit.distance < nearest:
                 nearest = s_hit.distance
+        for piece in self.station_split_pieces:
+            p_hit = ray_annular_sector_prism_intersect(
+                origin,
+                direction,
+                piece.axis_origin,
+                piece.axis_dir,
+                piece.right,
+                piece.up,
+                piece.angle,
+                piece.inner_radius,
+                piece.outer_radius * 0.98,
+                piece.half_arc,
+                piece.length,
+            )
+            if p_hit is not None and p_hit.distance < nearest:
+                nearest = p_hit.distance
         if self.planet is not None:
             p_hit = self.planet.raycast(origin, direction, max_distance=nearest)
             if p_hit is not None and p_hit.distance < nearest:
@@ -3480,8 +3708,28 @@ class GameWorld:
             return True
         if turret.normal.dot(to_player * (1.0 / dist)) <= 0.02:  # noqa: PLR2004
             return False
-        # Verify the solid cylinder does not block the ray from player to turret
+        # Verify the solid cylinder or split hull slabs do not block the ray from player to turret
         ray_dir = (turret.position - self.player.world_pos) * (1.0 / dist)
+        if cyl.is_splittable:
+            for piece in self.station_split_pieces:
+                if piece.cylinder_id != cyl.cylinder_id:
+                    continue
+                p_hit = ray_annular_sector_prism_intersect(
+                    self.player.world_pos,
+                    ray_dir,
+                    piece.axis_origin,
+                    piece.axis_dir,
+                    piece.right,
+                    piece.up,
+                    piece.angle,
+                    piece.inner_radius,
+                    piece.outer_radius * 0.97,
+                    piece.half_arc,
+                    piece.length,
+                )
+                if p_hit is not None and p_hit.distance < dist - 0.5:
+                    return False
+            return True
         hull_hit = ray_cylinder_intersect(
             self.player.world_pos,
             ray_dir,
@@ -3591,6 +3839,8 @@ class GameWorld:
             return False
         ray_dir = to_enemy * (1.0 / dist)
         for cyl in self.station_cylinders:
+            if cyl.is_splittable:
+                continue
             hit = ray_cylinder_intersect(
                 self.player.world_pos,
                 ray_dir,
@@ -3600,6 +3850,22 @@ class GameWorld:
                 cyl.length,
             )
             if hit is not None and hit.distance < dist - 0.6:
+                return True
+        for piece in self.station_split_pieces:
+            p_hit = ray_annular_sector_prism_intersect(
+                self.player.world_pos,
+                ray_dir,
+                piece.axis_origin,
+                piece.axis_dir,
+                piece.right,
+                piece.up,
+                piece.angle,
+                piece.inner_radius,
+                piece.outer_radius,
+                piece.half_arc,
+                piece.length,
+            )
+            if p_hit is not None and p_hit.distance < dist - 0.6:
                 return True
         return False
 
@@ -3926,32 +4192,127 @@ class GameWorld:
         else:
             self.bursts.append(BurstEffect(position=turret.position, duration=0.18, color=(0.55, 0.95, 1.0, 1.0)))
 
+    def _update_station_split_pieces(self, dt: float) -> None:
+        """Crack Wave 3 Drum 2 gradually like firewood: enter the parallel trench, then pass through the 6-way center."""
+        if not self.station_split_pieces:
+            return
+        sector_step = (2.0 * math.pi) / STATION_SPLIT_SLICE_COUNT
+        perp_norm = 1.0 - math.exp(-STATION_SPLIT_ENTRY_TIME / STATION_SPLIT_PERP_TAU)
+
+        for cyl in self.station_cylinders:
+            if not cyl.is_splittable:
+                continue
+            cyl_pieces = [p for p in self.station_split_pieces if p.cylinder_id == cyl.cylinder_id]
+            if not cyl.split_triggered:
+                if cyl.s_start - STATION_SPLIT_TRIGGER_AHEAD <= self.player.s <= cyl.s_end:
+                    cyl.split_triggered = True
+                    cyl.split_age = 0.0
+                    cyl.split_base_angle = cyl.angle
+                    face_angle = math.atan2(-cyl.center_v, -cyl.center_u)
+                    best_k = min(
+                        range(STATION_SPLIT_SLICE_COUNT),
+                        key=lambda k: _angle_diff_abs(cyl.split_base_angle + k * sector_step, face_angle),
+                    )
+                    seam_ang = cyl.split_base_angle + best_k * sector_step
+                    cyl.split_seam_angle = seam_ang
+                    sux = math.cos(seam_ang)
+                    suy = math.sin(seam_ang)
+                    pux = -suy
+                    puy = sux
+                    goal_u = pux * STATION_SPLIT_CANYON_OFFSET
+                    goal_v = puy * STATION_SPLIT_CANYON_OFFSET
+                    du0 = goal_u - cyl.center_u
+                    dv0 = goal_v - cyl.center_v
+                    # Store (seam_distance, perp_distance) from initial cylinder center to the 6-way center goal
+                    cyl.split_entry_du = du0 * sux + dv0 * suy
+                    cyl.split_entry_dv = du0 * pux + dv0 * puy
+
+                    for piece in cyl_pieces:
+                        piece.vel_u = 0.0
+                        piece.vel_v = 0.0
+                        piece.roll_rate = 0.0
+                        piece.split_active = True
+                        piece.split_age = 0.0
+                        seam_angle = cyl.split_base_angle + piece.slice_index * sector_step
+                        seam_radial = cyl.right * math.cos(seam_angle) + cyl.up * math.sin(seam_angle)
+                        spark_pos = cyl.axis_origin + seam_radial * (cyl.radius * 0.65) + cyl.axis_dir * 4.0
+                        self.bursts.append(BurstEffect(position=spark_pos, duration=0.42, color=(1.0, 0.72, 0.28, 1.0)))
+                else:
+                    for piece in cyl_pieces:
+                        piece.center_u = cyl.center_u
+                        piece.center_v = cyl.center_v
+                        piece.angle = cyl.angle + (piece.slice_index + 0.5) * sector_step
+                        piece.axis_origin = cyl.axis_origin
+                    continue
+
+            cyl.split_age += dt
+            cyl.angle = cyl.split_base_angle
+            t = cyl.split_age
+            # Gradual, steady radial separation so the 6 wedges drift apart bit by bit
+            eff_t = t - STATION_SPLIT_RADIAL_RAMP * (1.0 - math.exp(-t / STATION_SPLIT_RADIAL_RAMP))
+            r_disp = STATION_SPLIT_RADIAL_SPEED * eff_t
+
+            # Align laterally into the canyon mouth by entry, then glide the cluster center onto the corridor
+            f_perp = min(1.0, (1.0 - math.exp(-t / STATION_SPLIT_PERP_TAU)) / perp_norm)
+            u_prog = min(1.0, t / STATION_SPLIT_CENTER_TIME)
+            f_seam = 1.0 - (1.0 - u_prog) ** 1.45
+            sux = math.cos(cyl.split_seam_angle)
+            suy = math.sin(cyl.split_seam_angle)
+            pux = -suy
+            puy = sux
+            clu = cyl.center_u + sux * (cyl.split_entry_du * f_seam) + pux * (cyl.split_entry_dv * f_perp)
+            clv = cyl.center_v + suy * (cyl.split_entry_du * f_seam) + puy * (cyl.split_entry_dv * f_perp)
+
+            start_frame = self.rail.sample(cyl.s_start)
+            for piece in cyl_pieces:
+                mid = cyl.split_base_angle + (piece.slice_index + 0.5) * sector_step
+                piece.split_age = cyl.split_age
+                piece.angle = mid
+                piece.center_u = clu + math.cos(mid) * r_disp
+                piece.center_v = clv + math.sin(mid) * r_disp
+                piece.axis_origin = start_frame.to_world(piece.center_u, piece.center_v)
+
     def _update_station_turrets(self, dt: float) -> None:
         """Rotate station cylinder drums and fire visible hull, heavy 3-shot, or rooftop tower turrets."""
         if not self.turrets and not self.station_cylinders:
             return
         for cyl in self.station_cylinders:
-            cyl.angle = self.elapsed * cyl.spin_rate
+            if not cyl.split_triggered:
+                cyl.angle = self.elapsed * cyl.spin_rate
+        self._update_station_split_pieces(dt)
 
+        sector_step = (2.0 * math.pi) / STATION_SPLIT_SLICE_COUNT
         for turret in self.turrets:
             t_cyl = self._station_cyl_by_id.get(turret.cylinder_id)
             if t_cyl is not None and (turret.alive or turret.is_barrier_gen):
-                angle = turret.base_angle + t_cyl.angle
-                s_local = turret.s - t_cyl.s_start
-                axis_pt = t_cyl.axis_origin + t_cyl.axis_dir * s_local
-                normal = (t_cyl.right * math.cos(angle) + t_cyl.up * math.sin(angle)).normalize()
-                turret.normal = normal
-                if turret.is_barrier_gen:
-                    hull_r = _station_hull_radius_at(s_local, t_cyl.length)
-                    turret.pillar_base = axis_pt + normal * hull_r
-                    turret.position = turret.pillar_base + normal * STATION_BARRIER_PILLAR_HEIGHT
-                    continue
-                if turret.is_heavy:
-                    hull_r = _station_hull_radius_at(s_local, t_cyl.length)
-                    turret.pillar_base = axis_pt + normal * hull_r
-                    turret.position = turret.pillar_base + normal * STATION_TURRET_HEIGHT
+                split_piece = (
+                    self._station_split_by_id.get(turret.split_piece_id) if turret.split_piece_id > 0 else None
+                )
+                if split_piece is not None:
+                    local_rel = turret.base_angle - (split_piece.slice_index + 0.5) * sector_step
+                    angle = split_piece.angle + local_rel
+                    s_local = turret.s - split_piece.s_start
+                    axis_pt = split_piece.axis_origin + split_piece.axis_dir * s_local
+                    normal = (split_piece.right * math.cos(angle) + split_piece.up * math.sin(angle)).normalize()
+                    turret.normal = normal
+                    turret.position = axis_pt + normal * (split_piece.outer_radius + STATION_TURRET_HEIGHT)
                 else:
-                    turret.position = axis_pt + normal * (t_cyl.radius + STATION_TURRET_HEIGHT)
+                    angle = turret.base_angle + t_cyl.angle
+                    s_local = turret.s - t_cyl.s_start
+                    axis_pt = t_cyl.axis_origin + t_cyl.axis_dir * s_local
+                    normal = (t_cyl.right * math.cos(angle) + t_cyl.up * math.sin(angle)).normalize()
+                    turret.normal = normal
+                    if turret.is_barrier_gen:
+                        hull_r = _station_hull_radius_at(s_local, t_cyl.length)
+                        turret.pillar_base = axis_pt + normal * hull_r
+                        turret.position = turret.pillar_base + normal * STATION_BARRIER_PILLAR_HEIGHT
+                        continue
+                    if turret.is_heavy:
+                        hull_r = _station_hull_radius_at(s_local, t_cyl.length)
+                        turret.pillar_base = axis_pt + normal * hull_r
+                        turret.position = turret.pillar_base + normal * STATION_TURRET_HEIGHT
+                    else:
+                        turret.position = axis_pt + normal * (t_cyl.radius + STATION_TURRET_HEIGHT)
             else:
                 normal = turret.normal
 
@@ -5237,6 +5598,21 @@ class GameWorld:
                     self._update_player_frame(frame)
                     self._damage_player(1)
 
+        for piece in self.station_split_pieces:
+            if not (piece.s_start - 1.0 <= self.player.s <= piece.s_end + 1.0):
+                continue
+            signed_dist, _qu, _qv, nu, nv = _closest_point_to_split_piece(piece, self.player.u, self.player.v)
+            if signed_dist < PLAYER_RADIUS:
+                push = (PLAYER_RADIUS - signed_dist) + 0.45
+                self.player.u += nu * push
+                self.player.v += nv * push
+                self.player.u = max(-frame.u_half + PLAYER_RADIUS, min(frame.u_half - PLAYER_RADIUS, self.player.u))
+                self.player.v = max(-frame.v_half + PLAYER_RADIUS, min(frame.v_half - PLAYER_RADIUS, self.player.v))
+                self.player.offset_u = self.player.u - self.player.base_u
+                self.player.offset_v = self.player.v - self.player.base_v
+                self._update_player_frame(frame)
+                self._damage_player(1)
+
         for meteor in self.meteors:
             if not meteor.active or meteor.passed:
                 continue
@@ -5275,6 +5651,26 @@ class GameWorld:
             hatch.state = "closed"
             hatch.open_angle = 0.0
             hatch.open_timer = 0.0
+        sector_step = (2.0 * math.pi) / STATION_SPLIT_SLICE_COUNT
+        for cyl in self.station_cylinders:
+            cyl.split_triggered = False
+            cyl.split_age = 0.0
+            cyl.split_base_angle = 0.0
+            cyl.split_seam_angle = 0.0
+            cyl.split_entry_du = 0.0
+            cyl.split_entry_dv = 0.0
+        for piece in self.station_split_pieces:
+            p_cyl = self._station_cyl_by_id.get(piece.cylinder_id)
+            if p_cyl is not None:
+                piece.center_u = p_cyl.center_u
+                piece.center_v = p_cyl.center_v
+                piece.axis_origin = p_cyl.axis_origin
+            piece.angle = (piece.slice_index + 0.5) * sector_step
+            piece.vel_u = 0.0
+            piece.vel_v = 0.0
+            piece.roll_rate = 0.0
+            piece.split_active = False
+            piece.split_age = 0.0
         for enemy in self.enemies:
             enemy.alive = True
             enemy.active = False
@@ -6043,11 +6439,24 @@ class GameWorld:
             if math.hypot(point.x - cx, point.y - cy, point.z - cz) <= radius:
                 return True
         for cyl in self.station_cylinders:
+            if cyl.is_splittable:
+                continue
             rel = point - cyl.axis_origin
             axial = rel.dot(cyl.axis_dir)
             if 0.0 <= axial <= cyl.length:
                 radial = rel - cyl.axis_dir * axial
                 if radial.length() <= cyl.radius + radius:
+                    return True
+        for piece in self.station_split_pieces:
+            rel = point - piece.axis_origin
+            axial = rel.dot(piece.axis_dir)
+            if 0.0 <= axial <= piece.length:
+                radial_u = rel.dot(piece.right)
+                radial_v = rel.dot(piece.up)
+                signed_dist, _qu, _qv, _nu, _nv = _closest_point_to_split_piece(
+                    piece, piece.center_u + radial_u, piece.center_v + radial_v
+                )
+                if signed_dist <= radius:
                     return True
         return any(
             m.active and not m.passed and (point - m.position).length() <= m.radius * METEOR_SOLID_CORE_RATIO + radius

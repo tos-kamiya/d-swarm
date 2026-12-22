@@ -1222,6 +1222,119 @@ def test_station_stage_wave2_drum3_shielded_heavy_triple_shot_turrets() -> None:
     assert h0.alive is False
 
 
+def test_station_stage_wave3_drum1_chargers_and_drum2_six_way_axial_split() -> None:
+    world = GameWorld(stage="station")
+    cyl7 = world.station_cylinders[6]
+    cyl8 = world.station_cylinders[7]
+    assert cyl7.wave_index == 3
+    assert cyl7.lane == "upper_right"
+    assert cyl7.is_splittable is False
+    assert cyl8.wave_index == 3
+    assert cyl8.lane == "upper_left"
+    assert cyl8.is_splittable is True
+
+    # Wave 3 Drum 1 has Stage-1 high-speed chargers triggering strictly after Drum 1 begins
+    w3_chargers = [e for e in world.enemies if e.kind == "charger"]
+    assert len(w3_chargers) == 5
+    assert all(cyl7.s_start < e.trigger_s < cyl7.s_end for e in w3_chargers)
+
+    # Fly through Wave 3 Drum 1 and verify chargers rush in, spin-brake into 'hold', then 'lunge'
+    world.player.s = cyl7.s_start - 10.0
+    world._update_player_frame(world.rail.sample(world.player.s))  # noqa: SLF001
+    saw_hold = False
+    saw_lunge = False
+    for _ in range(180):
+        world.update(0.05, InputState())
+        if any(e.active and e.charger_state == "hold" for e in w3_chargers):
+            saw_hold = True
+        if any(e.active and e.charger_state == "lunge" for e in w3_chargers):
+            saw_lunge = True
+        if saw_hold and saw_lunge:
+            break
+    assert saw_hold is True
+    assert saw_lunge is True
+
+    # Wave 3 Drum 2 owns 6 solid axial pie-wedges strictly parallel to cyl8.axis_dir
+    split_world = GameWorld(stage="station")
+    split_cyl = split_world.station_cylinders[7]
+    pieces = [p for p in split_world.station_split_pieces if p.cylinder_id == split_cyl.cylinder_id]
+    assert len(pieces) == 6
+    assert [p.slice_index for p in pieces] == [0, 1, 2, 3, 4, 5]
+    assert all(math.isclose(p.inner_radius, 0.0) for p in pieces)
+    assert all(math.isclose(p.axis_dir.dot(split_cyl.axis_dir), 1.0, abs_tol=1e-5) for p in pieces)
+    assert all(math.isclose(p.s_start, split_cyl.s_start) and math.isclose(p.s_end, split_cyl.s_end) for p in pieces)
+
+    # Before trigger, all 6 pieces remain assembled on the cylinder axis
+    split_world.player.s = split_cyl.s_start - 140.0
+    split_world.update(0.05, InputState())
+    assert split_cyl.split_triggered is False
+    assert all(
+        math.isclose(p.center_u, split_cyl.center_u) and math.isclose(p.center_v, split_cyl.center_v) for p in pieces
+    )
+
+    # Approach Wave 3 Drum 2 without dodging: drum cracks gradually like firewood, obstructs (0, 0),
+    # opens a parallel-walled trench on entry, then settles around the corridor so the player exits through the 6-way center
+    split_world.player.s = split_cyl.s_start - 110.0
+    split_world.player.invuln_timer = 0.0
+    initial_hp = split_world.player.hp
+    ever_pushed = False
+    ever_damaged = False
+    saw_parallel_canyon = False
+    saw_six_way_center = False
+    for _ in range(240):
+        prev_hp = split_world.player.hp
+        split_world.update(0.05, InputState())
+        if split_cyl.s_start <= split_world.player.s <= split_cyl.s_end:
+            if math.hypot(split_world.player.u, split_world.player.v) > 0.25:
+                ever_pushed = True
+            if split_world.player.hp < prev_hp or split_world.player.hp != initial_hp:
+                ever_damaged = True
+            perp_u = -math.sin(split_cyl.split_seam_angle)
+            perp_v = math.cos(split_cyl.split_seam_angle)
+            canyon_u = perp_u * 2.4
+            canyon_v = perp_v * 2.4
+            from dswarm.world import _closest_point_to_split_piece  # noqa: PLC0415
+
+            wall_checks = sorted(
+                (d, nu, nv)
+                for d, _qu, _qv, nu, nv in (_closest_point_to_split_piece(p, canyon_u, canyon_v) for p in pieces)
+            )
+            d0, nu0, nv0 = wall_checks[0]
+            d1, nu1, nv1 = wall_checks[1]
+            if (
+                d0 > 2.0
+                and math.isclose(d0, d1, abs_tol=0.15)
+                and math.isclose(nu0 * nu1 + nv0 * nv1, -1.0, abs_tol=1e-4)
+            ):
+                saw_parallel_canyon = True
+            all_dists = [d for d, _nu, _nv in wall_checks]
+            if min(all_dists) > 8.0 and (max(all_dists) - min(all_dists)) < 0.75:
+                saw_six_way_center = True
+        if split_world.player.s > split_cyl.s_end + 4.0:
+            break
+
+    assert split_cyl.split_triggered is True
+    assert saw_parallel_canyon is True
+    assert saw_six_way_center is True
+    assert all(math.isclose(p.roll_rate, 0.0) for p in pieces)
+    # All 6 pieces separated distinctly from the original cylinder axis and from each other
+    assert all(math.hypot(p.center_u - split_cyl.center_u, p.center_v - split_cyl.center_v) > 3.0 for p in pieces)
+    distinct_centers = {(round(p.center_u, 1), round(p.center_v, 1)) for p in pieces}
+    assert len(distinct_centers) == 6
+    assert ever_pushed is True
+    assert ever_damaged is True
+
+    # Respawning resets the split drum and all 6 pieces cleanly back to their assembled state
+    split_world._respawn_stage_entities()  # noqa: SLF001
+    assert split_cyl.split_triggered is False
+    assert all(
+        math.isclose(p.center_u, split_cyl.center_u)
+        and math.isclose(p.center_v, split_cyl.center_v)
+        and p.split_active is False
+        for p in pieces
+    )
+
+
 def test_moon_stage_crater_cover_and_telegraphed_tower_laser() -> None:
     world = GameWorld(stage="moon")
     assert world.stage == "moon"

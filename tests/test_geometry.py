@@ -12,10 +12,12 @@ from dswarm.geometry import (
     PlanetSurface,
     TerrainTriangle,
     build_prototype_obstacles,
+    closest_point_on_annular_sector_2d,
     compute_face_normal,
     moon_floor_height,
     point_hits_obstacle,
     ray_aabb_intersect,
+    ray_annular_sector_prism_intersect,
     ray_crater_ridge_intersect,
     ray_moon_floor_intersect,
     ray_sphere_intersect,
@@ -106,3 +108,84 @@ def test_moon_terrain_raycast_stops_at_crater_wall_and_floor() -> None:
     t_high = raycast_moon_terrain(origin, high_dir, [ridge])
     assert t_high is not None
     assert t_high.is_obstacle is False
+
+
+def test_annular_sector_2d_and_prism_raycast() -> None:
+    half_arc = math.pi / 6.0
+    # Outside outer arc along +X
+    dist, qx, qy, nx, ny = closest_point_on_annular_sector_2d(22.0, 0.0, 12.0, 18.0, half_arc)
+    assert math.isclose(dist, 4.0, abs_tol=1e-5)
+    assert math.isclose(qx, 18.0, abs_tol=1e-5)
+    assert math.isclose(qy, 0.0, abs_tol=1e-5)
+    assert math.isclose(nx, 1.0, abs_tol=1e-5)
+    assert math.isclose(ny, 0.0, abs_tol=1e-5)
+
+    # Inside hollow bore along +X -> normal points inward (-X)
+    dist_in, qx_in, _qy_in, nx_in, _ny_in = closest_point_on_annular_sector_2d(9.0, 0.0, 12.0, 18.0, half_arc)
+    assert math.isclose(dist_in, 3.0, abs_tol=1e-5)
+    assert math.isclose(qx_in, 12.0, abs_tol=1e-5)
+    assert math.isclose(nx_in, -1.0, abs_tol=1e-5)
+
+    # Strictly inside solid wall -> negative signed distance
+    dist_solid, _qxs, _qys, nxs, _nys = closest_point_on_annular_sector_2d(17.0, 0.0, 12.0, 18.0, half_arc)
+    assert math.isclose(dist_solid, -1.0, abs_tol=1e-5)
+    assert math.isclose(nxs, 1.0, abs_tol=1e-5)
+
+    # Solid pie-wedge (r_in = 0.0): interior near center pushes out through nearest radial cut wall
+    dist_wedge_in, _qwx, _qwy, nwx, nwy = closest_point_on_annular_sector_2d(4.0, 1.0, 0.0, 18.0, half_arc)
+    assert dist_wedge_in < 0.0
+    assert math.isclose(nwx, -math.sin(half_arc), abs_tol=1e-5)
+    assert math.isclose(nwy, math.cos(half_arc), abs_tol=1e-5)
+
+    # Ray hitting the outer wall, ray passing through hollow bore to inner wall, and ray missing outside angle
+    origin_out = Vec3(30.0, 0.0, -25.0)
+    hit_out = ray_annular_sector_prism_intersect(
+        origin_out,
+        Vec3(-1.0, 0.0, 0.0),
+        Vec3(0.0, 0.0, 0.0),
+        Vec3(0.0, 0.0, -1.0),
+        Vec3(1.0, 0.0, 0.0),
+        Vec3(0.0, 1.0, 0.0),
+        0.0,
+        12.0,
+        18.0,
+        half_arc,
+        100.0,
+    )
+    assert hit_out is not None
+    assert math.isclose(hit_out.distance, 12.0, abs_tol=1e-4)
+    assert math.isclose(hit_out.normal.x, 1.0, abs_tol=1e-4)
+
+    # Ray from central bore shooting along +X hits inner curved wall at r = 12
+    hit_bore = ray_annular_sector_prism_intersect(
+        Vec3(0.0, 0.0, -25.0),
+        Vec3(1.0, 0.0, 0.0),
+        Vec3(0.0, 0.0, 0.0),
+        Vec3(0.0, 0.0, -1.0),
+        Vec3(1.0, 0.0, 0.0),
+        Vec3(0.0, 1.0, 0.0),
+        0.0,
+        12.0,
+        18.0,
+        half_arc,
+        100.0,
+    )
+    assert hit_bore is not None
+    assert math.isclose(hit_bore.distance, 12.0, abs_tol=1e-4)
+    assert math.isclose(hit_bore.normal.x, -1.0, abs_tol=1e-4)
+
+    # Ray shooting along -X misses the +X 60-degree slice completely
+    miss = ray_annular_sector_prism_intersect(
+        Vec3(0.0, 0.0, -25.0),
+        Vec3(-1.0, 0.0, 0.0),
+        Vec3(0.0, 0.0, 0.0),
+        Vec3(0.0, 0.0, -1.0),
+        Vec3(1.0, 0.0, 0.0),
+        Vec3(0.0, 1.0, 0.0),
+        0.0,
+        12.0,
+        18.0,
+        half_arc,
+        100.0,
+    )
+    assert miss is None

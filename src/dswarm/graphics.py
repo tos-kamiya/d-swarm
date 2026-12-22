@@ -1209,6 +1209,192 @@ def build_station_cylinder_mesh(
     )
 
 
+def build_station_split_slice_mesh(
+    radius: float = 18.0,
+    inner_radius: float = 0.0,
+    length: float = 155.0,
+    arc_segments: int = 4,
+    bays: int = 12,
+    half_arc: float = math.pi / 6.0,
+) -> FlatMeshData:
+    """Build one solid 60-degree axial pie-wedge of a 6-way split station cylinder along local -Z."""
+    triangles: list[tuple[Vec3, Vec3, Vec3, tuple[float, float, float, float]]] = []
+    edge_positions: list[float] = []
+    edge_colors: list[float] = []
+
+    edge_col = (0.48, 0.72, 0.94, 1.0)
+    rib_edge_col = (0.68, 0.88, 1.0, 1.0)
+    inner_edge_col = (0.34, 0.54, 0.76, 1.0)
+    seam_edge_col = (0.92, 0.68, 0.34, 1.0)
+    deck_edge_col = (0.56, 0.68, 0.84, 1.0)
+
+    is_solid = inner_radius <= 1e-4  # noqa: PLR2004
+    ring_z = [-(length * i) / bays for i in range(bays + 1)]
+    ring_r = [radius * 1.055 if (0 < i < bays and i % 4 in (1, 2)) else radius for i in range(bays + 1)]
+    angles = [-half_arc + (2.0 * half_arc * s) / arc_segments for s in range(arc_segments + 1)]
+    cos_t = [math.cos(a) for a in angles]
+    sin_t = [math.sin(a) for a in angles]
+
+    # Radial interior deck strata on the two exposed cut faces (spine -> mid decks -> armored rim)
+    cut_bands: tuple[tuple[float, float], ...] = (
+        (0.0, 0.36),
+        (0.36, 0.72),
+        (0.72, 1.0),
+    )
+
+    cyan_seg = max(1, arc_segments // 2)
+    for i in range(bays):
+        z0 = ring_z[i]
+        z1 = ring_z[i + 1]
+        r0 = ring_r[i]
+        r1 = ring_r[i + 1]
+        is_rib_top = (i % 4) == 1
+        e_col = rib_edge_col if is_rib_top else edge_col
+
+        for s in range(arc_segments):
+            s_next = s + 1
+            # Outer ribbed hull wall (outward normal +R)
+            p00 = Vec3(r0 * cos_t[s], r0 * sin_t[s], z0)
+            p10 = Vec3(r0 * cos_t[s_next], r0 * sin_t[s_next], z0)
+            p01 = Vec3(r1 * cos_t[s], r1 * sin_t[s], z1)
+            p11 = Vec3(r1 * cos_t[s_next], r1 * sin_t[s_next], z1)
+
+            if is_rib_top:
+                col = (0.38, 0.46, 0.58, 1.0) if (s % 2 == 0) else (0.32, 0.40, 0.52, 1.0)
+            elif s == 0:
+                col = (0.72, 0.50, 0.22, 1.0) if (i % 2 == 0) else (0.58, 0.40, 0.20, 1.0)
+            elif s == cyan_seg:
+                col = (0.24, 0.44, 0.62, 1.0) if (i % 2 == 0) else (0.20, 0.36, 0.52, 1.0)
+            else:
+                col = (0.23, 0.28, 0.37, 1.0) if ((i + s) % 2 == 0) else (0.28, 0.34, 0.44, 1.0)
+
+            triangles.append((p00, p11, p10, col))
+            triangles.append((p00, p01, p11, col))
+
+            edge_positions.extend((p00.x, p00.y, p00.z, p10.x, p10.y, p10.z))
+            edge_colors.extend(e_col * 2)
+            edge_positions.extend((p00.x, p00.y, p00.z, p01.x, p01.y, p01.z))
+            edge_colors.extend((seam_edge_col if s == 0 else edge_col) * 2)
+
+            if not is_solid:
+                # Optional inner curved wall when inner_radius > 0
+                q00 = Vec3(inner_radius * cos_t[s], inner_radius * sin_t[s], z0)
+                q10 = Vec3(inner_radius * cos_t[s_next], inner_radius * sin_t[s_next], z0)
+                q01 = Vec3(inner_radius * cos_t[s], inner_radius * sin_t[s], z1)
+                q11 = Vec3(inner_radius * cos_t[s_next], inner_radius * sin_t[s_next], z1)
+                in_col = (0.17, 0.21, 0.29, 1.0) if ((i + s) % 2 == 0) else (0.21, 0.26, 0.35, 1.0)
+                triangles.append((q00, q10, q11, in_col))
+                triangles.append((q00, q11, q01, in_col))
+                edge_positions.extend((q00.x, q00.y, q00.z, q10.x, q10.y, q10.z))
+                edge_colors.extend(inner_edge_col * 2)
+                edge_positions.extend((q00.x, q00.y, q00.z, q01.x, q01.y, q01.z))
+                edge_colors.extend((seam_edge_col if s == 0 else inner_edge_col) * 2)
+
+        # Final longitudinal outer seam along +half_arc and central spine seam
+        p_end0 = Vec3(r0 * cos_t[-1], r0 * sin_t[-1], z0)
+        p_end1 = Vec3(r1 * cos_t[-1], r1 * sin_t[-1], z1)
+        edge_positions.extend((p_end0.x, p_end0.y, p_end0.z, p_end1.x, p_end1.y, p_end1.z))
+        edge_colors.extend(seam_edge_col * 2)
+        if is_solid:
+            edge_positions.extend((0.0, 0.0, z0, 0.0, 0.0, z1))
+            edge_colors.extend(seam_edge_col * 2)
+        else:
+            q_end0 = Vec3(inner_radius * cos_t[-1], inner_radius * sin_t[-1], z0)
+            q_end1 = Vec3(inner_radius * cos_t[-1], inner_radius * sin_t[-1], z1)
+            edge_positions.extend((q_end0.x, q_end0.y, q_end0.z, q_end1.x, q_end1.y, q_end1.z))
+            edge_colors.extend(seam_edge_col * 2)
+
+        # Two full-depth flat radial fracture/cut walls at -half_arc (idx 0) and +half_arc (idx -1)
+        for band_idx, (f_lo, f_hi) in enumerate(cut_bands):
+            ra0 = inner_radius + (r0 - inner_radius) * f_lo
+            rb0 = inner_radius + (r0 - inner_radius) * f_hi
+            ra1 = inner_radius + (r1 - inner_radius) * f_lo
+            rb1 = inner_radius + (r1 - inner_radius) * f_hi
+            if band_idx == 0:
+                # Warm reactor core spine plating
+                wcol = (0.40, 0.30, 0.22, 1.0) if (i % 2 == 0) else (0.33, 0.25, 0.20, 1.0)
+            elif band_idx == 1:
+                # Interior structural deck compartments
+                wcol = (0.25, 0.29, 0.36, 1.0) if (i % 2 == 0) else (0.21, 0.25, 0.32, 1.0)
+            else:
+                # Outer armored bulkhead collar
+                wcol = (0.32, 0.34, 0.39, 1.0) if (i % 2 == 0) else (0.27, 0.29, 0.35, 1.0)
+
+            # -half_arc cut face (outward normal -phi)
+            m_in0 = Vec3(ra0 * cos_t[0], ra0 * sin_t[0], z0)
+            m_out0 = Vec3(rb0 * cos_t[0], rb0 * sin_t[0], z0)
+            m_in1 = Vec3(ra1 * cos_t[0], ra1 * sin_t[0], z1)
+            m_out1 = Vec3(rb1 * cos_t[0], rb1 * sin_t[0], z1)
+            triangles.append((m_in0, m_out1, m_out0, wcol))
+            triangles.append((m_in0, m_in1, m_out1, wcol))
+
+            # +half_arc cut face (outward normal +phi)
+            p_in0 = Vec3(ra0 * cos_t[-1], ra0 * sin_t[-1], z0)
+            p_out0 = Vec3(rb0 * cos_t[-1], rb0 * sin_t[-1], z0)
+            p_in1 = Vec3(ra1 * cos_t[-1], ra1 * sin_t[-1], z1)
+            p_out1 = Vec3(rb1 * cos_t[-1], rb1 * sin_t[-1], z1)
+            triangles.append((p_in0, p_out0, p_out1, wcol))
+            triangles.append((p_in0, p_out1, p_in1, wcol))
+
+            if band_idx > 0:
+                # Longitudinal interior deck divider lines running along both cut walls
+                edge_positions.extend((m_in0.x, m_in0.y, m_in0.z, m_in1.x, m_in1.y, m_in1.z))
+                edge_colors.extend(deck_edge_col * 2)
+                edge_positions.extend((p_in0.x, p_in0.y, p_in0.z, p_in1.x, p_in1.y, p_in1.z))
+                edge_colors.extend(deck_edge_col * 2)
+
+        # Radial bulkhead rib edges at bay z0 across both cut faces
+        for idx in (0, -1):
+            c_in = Vec3(inner_radius * cos_t[idx], inner_radius * sin_t[idx], z0)
+            c_out = Vec3(r0 * cos_t[idx], r0 * sin_t[idx], z0)
+            e_rib = seam_edge_col if i == 0 else deck_edge_col
+            edge_positions.extend((c_in.x, c_in.y, c_in.z, c_out.x, c_out.y, c_out.z))
+            edge_colors.extend(e_rib * 2)
+
+    # Front (z = 0, normal +Z) and Rear (z = -length, normal -Z) solid pie-wedge (or annular) end-caps
+    front_hub = Vec3(0.0, 0.0, 0.0)
+    rear_hub = Vec3(0.0, 0.0, -length)
+    for s in range(arc_segments):
+        s_next = s + 1
+        cap_col = (0.22, 0.27, 0.36, 1.0) if (s % 2 == 0) else (0.28, 0.34, 0.44, 1.0)
+        fo0 = Vec3(radius * cos_t[s], radius * sin_t[s], 0.0)
+        fo1 = Vec3(radius * cos_t[s_next], radius * sin_t[s_next], 0.0)
+        ro0 = Vec3(radius * cos_t[s], radius * sin_t[s], -length)
+        ro1 = Vec3(radius * cos_t[s_next], radius * sin_t[s_next], -length)
+        if is_solid:
+            triangles.append((front_hub, fo0, fo1, cap_col))
+            triangles.append((rear_hub, ro1, ro0, cap_col))
+        else:
+            fi0 = Vec3(inner_radius * cos_t[s], inner_radius * sin_t[s], 0.0)
+            fi1 = Vec3(inner_radius * cos_t[s_next], inner_radius * sin_t[s_next], 0.0)
+            ri0 = Vec3(inner_radius * cos_t[s], inner_radius * sin_t[s], -length)
+            ri1 = Vec3(inner_radius * cos_t[s_next], inner_radius * sin_t[s_next], -length)
+            triangles.append((fi0, fo0, fo1, cap_col))
+            triangles.append((fi0, fo1, fi1, cap_col))
+            triangles.append((ri0, ro1, ro0, cap_col))
+            triangles.append((ri0, ri1, ro1, cap_col))
+            edge_positions.extend((ri0.x, ri0.y, ri0.z, ri1.x, ri1.y, ri1.z))
+            edge_colors.extend(inner_edge_col * 2)
+        edge_positions.extend((ro0.x, ro0.y, ro0.z, ro1.x, ro1.y, ro1.z))
+        edge_colors.extend(rib_edge_col * 2)
+
+    # Rear cap radial seam edges
+    for idx in (0, -1):
+        ri = Vec3(inner_radius * cos_t[idx], inner_radius * sin_t[idx], -length)
+        ro = Vec3(radius * cos_t[idx], radius * sin_t[idx], -length)
+        edge_positions.extend((ri.x, ri.y, ri.z, ro.x, ro.y, ro.z))
+        edge_colors.extend(seam_edge_col * 2)
+
+    packed = _pack_flat_triangles(triangles, edge_color=edge_col)
+    return FlatMeshData(
+        positions=packed.positions,
+        normals=packed.normals,
+        colors=packed.colors,
+        edge_positions=tuple(edge_positions),
+        edge_colors=tuple(edge_colors),
+    )
+
+
 def build_station_hatch_bay_mesh(
     radius: float = 19.044,
     arc_span: float = math.radians(34.0),

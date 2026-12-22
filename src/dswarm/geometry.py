@@ -152,6 +152,195 @@ def ray_cylinder_intersect(
     return RayHit(point=hit_point, normal=unit_n, distance=t, is_obstacle=True)
 
 
+def closest_point_on_annular_sector_2d(
+    px: float,
+    py: float,
+    r_in: float,
+    r_out: float,
+    half_arc: float,
+) -> tuple[float, float, float, float, float]:
+    """Return (signed_dist, qx, qy, nx, ny) from 2D point (px, py) to an annular sector.
+
+    The sector spans radius [r_in, r_out] and angle [-half_arc, +half_arc] centered on +X.
+    signed_dist <= 0 when inside the solid wall; (nx, ny) is the unit outward normal.
+    """
+    y_sign = 1.0 if py >= 0.0 else -1.0
+    y_abs = abs(py)
+    r = math.hypot(px, y_abs)
+    phi = math.atan2(y_abs, px)
+    ex = math.cos(half_arc)
+    ey = math.sin(half_arc)
+    wnx = -ey
+    wny = ex
+
+    if phi <= half_arc:
+        if r_in <= r <= r_out:
+            d_out = r_out - r
+            d_in = r - r_in
+            d_edge = px * ey - y_abs * ex
+            if d_out <= d_edge and (r_in <= EPSILON or d_out <= d_in):
+                ux, uy = (px / r, y_abs / r) if r > EPSILON else (1.0, 0.0)
+                return (-d_out, r_out * ux, r_out * uy * y_sign, ux, uy * y_sign)
+            if r_in > EPSILON and d_in <= d_edge:
+                ux, uy = (px / r, y_abs / r) if r > EPSILON else (1.0, 0.0)
+                return (-d_in, r_in * ux, r_in * uy * y_sign, -ux, -uy * y_sign)
+            proj = max(r_in, min(r_out, px * ex + y_abs * ey))
+            return (-d_edge, proj * ex, proj * ey * y_sign, wnx, wny * y_sign)
+        if r > r_out:
+            ux, uy = px / r, y_abs / r
+            return (r - r_out, r_out * ux, r_out * uy * y_sign, ux, uy * y_sign)
+        if r > EPSILON:
+            ux, uy = px / r, y_abs / r
+            return (r_in - r, r_in * ux, r_in * uy * y_sign, -ux, -uy * y_sign)
+        return (r_in, r_in, 0.0, -1.0, 0.0)
+
+    proj = max(r_in, min(r_out, px * ex + y_abs * ey))
+    qx = proj * ex
+    qy = proj * ey
+    dx = px - qx
+    dy = y_abs - qy
+    dist = math.hypot(dx, dy)
+    nx, ny = (dx / dist, dy / dist) if dist > EPSILON else (wnx, wny)
+    return (dist, qx, qy * y_sign, nx, ny * y_sign)
+
+
+def ray_annular_sector_prism_intersect(
+    origin: Vec3,
+    direction: Vec3,
+    axis_origin: Vec3,
+    axis_dir: Vec3,
+    right: Vec3,
+    up: Vec3,
+    angle: float,
+    r_in: float,
+    r_out: float,
+    half_arc: float,
+    length: float,
+) -> RayHit | None:
+    """Intersect a ray with a finite longitudinal annular-sector prism along axis_dir in [0, length]."""
+    cos_a = math.cos(angle)
+    sin_a = math.sin(angle)
+    loc_x = right * cos_a + up * sin_a
+    loc_y = right * (-sin_a) + up * cos_a
+
+    oc = origin - axis_origin
+    ox = oc.dot(loc_x)
+    oy = oc.dot(loc_y)
+    os_ = oc.dot(axis_dir)
+    dx = direction.dot(loc_x)
+    dy = direction.dot(loc_y)
+    ds = direction.dot(axis_dir)
+
+    t_min = -1e9
+    t_max = 1e9
+    enter_n: tuple[float, float, float] = (0.0, 0.0, -1.0)
+
+    # 1. Axial slab: 0 <= s <= length
+    if abs(ds) < EPSILON:
+        if os_ < 0.0 or os_ > length:
+            return None
+    else:
+        inv_ds = 1.0 / ds
+        t0 = (0.0 - os_) * inv_ds
+        t1 = (length - os_) * inv_ds
+        n0 = (0.0, 0.0, -1.0)
+        if t0 > t1:
+            t0, t1 = t1, t0
+            n0 = (0.0, 0.0, 1.0)
+        if t0 > t_min:
+            t_min = t0
+            enter_n = n0
+        t_max = min(t_max, t1)
+        if t_min > t_max:
+            return None
+
+    # 2. Two radial wedge half-planes: (-sin_h) * x +/- cos_h * y <= 0
+    sin_h = math.sin(half_arc)
+    cos_h = math.cos(half_arc)
+    for pnx, pny in ((-sin_h, cos_h), (-sin_h, -cos_h)):
+        val = pnx * ox + pny * oy
+        slope = pnx * dx + pny * dy
+        if abs(slope) < EPSILON:
+            if val > 0.0:
+                return None
+            continue
+        t_plane = -val / slope
+        if slope < 0.0:
+            if t_plane > t_min:
+                t_min = t_plane
+                enter_n = (pnx, pny, 0.0)
+        else:
+            t_max = min(t_max, t_plane)
+        if t_min > t_max:
+            return None
+
+    # 3. Outer cylinder: x^2 + y^2 <= r_out^2
+    a = dx * dx + dy * dy
+    b = ox * dx + oy * dy
+    c_out = ox * ox + oy * oy - r_out * r_out
+    if a < EPSILON:
+        if c_out > 0.0:
+            return None
+    else:
+        disc_out = b * b - a * c_out
+        if disc_out < 0.0:
+            return None
+        sq_out = math.sqrt(disc_out)
+        t0 = (-b - sq_out) / a
+        t1 = (-b + sq_out) / a
+        if t0 > t_min:
+            t_min = t0
+            hx = ox + dx * t0
+            hy = oy + dy * t0
+            hr = math.hypot(hx, hy)
+            enter_n = (hx / hr, hy / hr, 0.0) if hr > EPSILON else (1.0, 0.0, 0.0)
+        t_max = min(t_max, t1)
+        if t_min > t_max or t_max <= EPSILON:
+            return None
+
+    # 4. Subtract inner hollow cylinder: x^2 + y^2 < r_in^2
+    hit_t: float | None = None
+    hit_n = enter_n
+    if r_in > EPSILON:
+        c_in = ox * ox + oy * oy - r_in * r_in
+        if a < EPSILON:
+            if c_in < 0.0:
+                return None
+            if t_min > EPSILON:
+                hit_t = t_min
+        else:
+            disc_in = b * b - a * c_in
+            if disc_in > 0.0:
+                sq_in = math.sqrt(disc_in)
+                ti0 = (-b - sq_in) / a
+                ti1 = (-b + sq_in) / a
+                first_hi = min(t_max, ti0)
+                if t_min > EPSILON and t_min <= first_hi:
+                    hit_t = t_min
+                else:
+                    t2 = max(t_min, ti1)
+                    if t2 > EPSILON and t2 <= t_max:
+                        hit_t = t2
+                        if ti1 > t_min:
+                            hx = ox + dx * ti1
+                            hy = oy + dy * ti1
+                            hr = math.hypot(hx, hy)
+                            hit_n = (-hx / hr, -hy / hr, 0.0) if hr > EPSILON else (-1.0, 0.0, 0.0)
+            elif t_min > EPSILON:
+                hit_t = t_min
+    elif t_min > EPSILON:
+        hit_t = t_min
+
+    if hit_t is None:
+        return None
+
+    hit_point = origin + direction * hit_t
+    world_n = loc_x * hit_n[0] + loc_y * hit_n[1] + axis_dir * hit_n[2]
+    n_len = world_n.length()
+    unit_n = world_n * (1.0 / n_len) if n_len > EPSILON else direction * -1.0
+    return RayHit(point=hit_point, normal=unit_n, distance=hit_t, is_obstacle=True)
+
+
 def ray_aabb_intersect(
     origin: Vec3,
     direction: Vec3,
