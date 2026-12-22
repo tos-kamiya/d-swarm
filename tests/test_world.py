@@ -891,13 +891,18 @@ def test_ring_projection_segment_omits_inner_radius() -> None:
 def test_station_stage_rotates_cylinder_and_occludes_backside_turrets() -> None:
     world = GameWorld(stage="station")
     assert world.stage == "station"
-    assert len(world.station_cylinders) == 3
-    assert [c.lane for c in world.station_cylinders] == ["bottom", "upper_left", "upper_right"]
+    assert len(world.station_cylinders) == 9
+    assert [c.wave_index for c in world.station_cylinders] == [1, 1, 1, 2, 2, 2, 3, 3, 3]
+    assert [c.lane for c in world.station_cylinders[:3]] == ["bottom", "upper_left", "upper_right"]
+    for wave_idx in (1, 2, 3):
+        wave_cyls = [c for c in world.station_cylinders if c.wave_index == wave_idx]
+        assert len(wave_cyls) == 3
+        assert {c.lane for c in wave_cyls} == {"bottom", "upper_left", "upper_right"}
     assert math.isclose(STATION_RADIUS, 18.0)
     assert all(math.isclose(c.radius, STATION_RADIUS) for c in world.station_cylinders)
-    assert len(world.turrets) >= 40
+    assert len(world.turrets) >= 150
 
-    # All 3 cylinder axes are strictly parallel to flight direction, clear of the player's
+    # All 9 cylinder axes are strictly parallel to flight direction, clear of the player's
     # flight corridor (0, 0), and strictly <= 1 cylinder is ever visible at once
     min_hull_dist = STATION_RADIUS + PLAYER_RADIUS + STATION_HULL_CLEARANCE
     for cyl in world.station_cylinders:
@@ -915,12 +920,18 @@ def test_station_stage_rotates_cylinder_and_occludes_backside_turrets() -> None:
         assert math.isclose(probe.player.u, 0.0, abs_tol=1e-5)
         assert math.isclose(probe.player.v, 0.0, abs_tol=1e-5)
 
-    # Hull drop shadow projects cleanly onto the bottom cylinder below the player at start
+    # At stage start (Wave 0), no station cylinder pops in immediately — Cylinder 1 approaches from afar
+    assert world.visible_station_cylinders() == []
+    assert world.player.section_name == "WAVE 0: APPROACH"
+
+    # Hull drop shadow projects cleanly onto the bottom cylinder once flying over Cylinder 1
+    cyl1 = world.station_cylinders[0]
+    world.player.s = 0.5 * (cyl1.s_start + cyl1.s_end)
+    world.update(0.05, InputState())
     assert world.player.shadow_hit is not None
     assert world.player.shadow_hit.distance < world.ring_radius
 
     # Place one turret on the top face (facing player) and one on the hidden bottom face of cylinder 1
-    cyl1 = world.station_cylinders[0]
     cyl1_turrets = [t for t in world.turrets if t.cylinder_id == cyl1.cylinder_id]
     top_t = cyl1_turrets[0]
     bot_t = cyl1_turrets[1]
@@ -965,6 +976,131 @@ def test_station_stage_rotates_cylinder_and_occludes_backside_turrets() -> None:
             break
     assert target.alive is False
     assert world.player.turrets_destroyed >= 1
+
+
+def test_station_stage_has_three_waves_with_enemy_free_quiet_pauses() -> None:
+    world = GameWorld(stage="station")
+    cyls = world.station_cylinders
+    # Inter-wave quiet gaps: Wave 1 (cyl 2) -> Wave 2 (cyl 3) and Wave 2 (cyl 5) -> Wave 3 (cyl 6)
+    pause_windows = (
+        (cyls[2].s_end, cyls[3].s_start),
+        (cyls[5].s_end, cyls[6].s_start),
+    )
+
+    for pause_start, pause_end in pause_windows:
+        # Inter-wave gap is strictly wider than intra-wave gaps
+        assert pause_end - pause_start >= 320.0
+        # No enemy formation triggers during either inter-wave quiet pause
+        assert all(not (pause_start <= e.trigger_s <= pause_end) for e in world.enemies)
+        # Mid-pause section label reflects QUIET DRIFT
+        mid_s = 0.5 * (pause_start + pause_end)
+        assert world.rail.sample(mid_s).section_name == "QUIET DRIFT"
+
+    # Simulate straight flight across Wave 0 -> Wave 1 -> Pause #1 -> Wave 2 -> Pause #2 -> Wave 3
+    pause_samples = [0, 0]
+    for _ in range(3200):
+        prev_enemy_shots = sum(1 for p in world.projectiles if not p.friendly)
+        world.update(0.05, InputState())
+        s = world.player.s
+        for idx, (pause_start, pause_end) in enumerate(pause_windows):
+            # Core silent zone: previous cylinder has left camera (+25m) and next has not entered fog (-170m)
+            if pause_start + 25.0 <= s <= pause_end - 170.0:
+                pause_samples[idx] += 1
+                assert world.visible_station_cylinders() == []
+                assert all(not (e.alive and e.active) for e in world.enemies)
+                cur_enemy_shots = sum(1 for p in world.projectiles if not p.friendly)
+                assert cur_enemy_shots <= prev_enemy_shots
+        if world.player.s > cyls[8].s_end:
+            break
+
+    # Both inter-wave pauses sustain >= 5 seconds (>= 100 steps at 0.05s) of completely empty, enemy-free space
+    assert pause_samples[0] >= 100
+    assert pause_samples[1] >= 100
+
+
+def test_station_stage_wave0_spiral_wave1_helix_chains_and_ramming_crabs() -> None:
+    world = GameWorld(stage="station")
+    cyl1, cyl2, cyl3 = world.station_cylinders[:3]
+
+    # Wave 0 opens with a solo spiral carrier before Cylinder 1 becomes visible
+    spirals = [e for e in world.enemies if e.kind == "spiral"]
+    assert len(spirals) == 1
+    assert spirals[0].trigger_s < cyl1.s_start - 200.0
+
+    # Wave 1 Cylinder 2 hosts helical chains wrapping at a wide clearance outside its hull
+    helix_chains = [e for e in world.enemies if e.kind == "chain" and e.chain_pattern == "station_helix"]
+    assert len(helix_chains) == 24
+    assert all(e.host_cylinder_id == cyl2.cylinder_id for e in helix_chains)
+    stream1 = helix_chains[:12]
+
+    # Wave 1 Cylinder 3 hosts rotating hull crabs that lunge to ram the player alongside regular Stage 1 fighters
+    station_crabs = [e for e in world.enemies if e.kind == "crab" and e.host_cylinder_id == cyl3.cylinder_id]
+    assert len(station_crabs) == 12
+    cyl3_fighters = [
+        e
+        for e in world.enemies
+        if e.kind in ("flank", "swoop") and cyl3.s_start - 25.0 <= e.trigger_s <= cyl3.s_end - 30.0
+    ]
+    assert len(cyl3_fighters) >= 6
+
+    spiral_active = False
+    helix_min_rad = float("inf")
+    helix_max_rad = 0.0
+    helix_saw_occluded = False
+    helix_saw_visible = False
+    helix_pair_spacings: list[float] = []
+    leaped_crab_ids: set[int] = set()
+    crab_ram_hits = 0
+    cyl3_fighter_active = False
+
+    for _ in range(1300):
+        world.update(0.05, InputState())
+        if spirals[0].alive and spirals[0].active:
+            spiral_active = True
+
+        for ch in helix_chains:
+            if not (ch.alive and ch.active):
+                continue
+            rad = math.hypot(ch.u - cyl2.center_u, ch.v - cyl2.center_v)
+            helix_min_rad = min(helix_min_rad, rad)
+            helix_max_rad = max(helix_max_rad, rad)
+            if world._is_enemy_occluded_by_station(ch):  # noqa: SLF001
+                helix_saw_occluded = True
+            else:
+                helix_saw_visible = True
+        if stream1[0].alive and stream1[0].active and stream1[1].alive and stream1[1].active:
+            helix_pair_spacings.append((stream1[0].position - stream1[1].position).length())
+
+        if any(e.alive and e.active for e in cyl3_fighters):
+            cyl3_fighter_active = True
+
+        for crab in station_crabs:
+            if crab.crab_state == "leaping" and crab.enemy_id not in leaped_crab_ids:
+                leaped_crab_ids.add(crab.enemy_id)
+                # Velocity launches outward off the hull toward the player's intercept path
+                assert crab.crab_velocity.dot(crab.surface_normal) > 1.0
+                rel_vel = crab.crab_velocity - world.player.forward * world.player.speed
+                to_player = (world.player.world_pos - crab.position).normalize()
+                if rel_vel.normalize().dot(to_player) > 0.85:
+                    crab_ram_hits += 1
+
+        if world.player.s > cyl3.s_end + 30.0:
+            break
+
+    assert spiral_active is True
+    # Helical chain maintains wider radial clearance outside Cylinder 2 (R=18 + 7.2 = 25.2m)
+    assert math.isclose(helix_min_rad, STATION_RADIUS + 7.2, abs_tol=0.15)
+    assert math.isclose(helix_max_rad, STATION_RADIUS + 7.2, abs_tol=0.15)
+    # Consecutive drones along the helix remain tightly spaced (~4.3m apart)
+    assert helix_pair_spacings
+    assert all(3.0 <= d <= 5.5 for d in helix_pair_spacings)
+    # Chain emerges from behind the cylinder (occluded) and wraps around to the visible front face
+    assert helix_saw_occluded is True
+    assert helix_saw_visible is True
+    # Multiple hull crabs rotate into view and lunge straight at the player to ram alongside regular fighters
+    assert len(leaped_crab_ids) >= 6
+    assert crab_ram_hits >= 6
+    assert cyl3_fighter_active is True
 
 
 def test_moon_stage_crater_cover_and_telegraphed_tower_laser() -> None:

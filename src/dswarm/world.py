@@ -162,11 +162,18 @@ WINGMAN_MAX_PLANAR_OFFSET = 2.8  # Max autonomous shift from each wingman's base
 METEOR_DODGE_SLIP_MAX = 5.5  # Subtle forward/back longitudinal dodge assist when steering away from giant meteors
 WINGMAN_ENGAGE_DIST = 105.0
 
-# Cylindrical space station parameters (3 disjoint lanes: bottom, upper-left, upper-right)
+# Cylindrical space station parameters (Wave 0 approach + 3 waves x 3 disjoint lanes with pauses between waves)
 STATION_RADIUS = 18.0
 STATION_SEGMENT_LENGTH = 155.0
-STATION_VIS_RANGE = 145.0  # Fog-out / draw range (< 155m gap) so strictly at most 1 cylinder is ever on screen
-STATION_SPIN_RATE = 0.24  # Slow axial rotation (rad/s) so hull turrets continuously crest the horizon
+STATION_FIRST_CYLINDER_S = 460.0  # Starts well ahead so Cylinder 1 looms from afar after Wave 0 solo spiral
+STATION_VIS_RANGE = 185.0  # Long fog-in / draw range (< 195m intra gap) so drums loom smoothly from far away
+STATION_INTRA_WAVE_GAP = 195.0  # Gap between cylinders inside a wave (> STATION_VIS_RANGE)
+STATION_INTER_WAVE_GAP = 330.0  # Longer enemy-free quiet pause ('間') between waves (~6s empty space)
+STATION_WAVE_COUNT = 3
+STATION_CYLINDERS_PER_WAVE = 3
+STATION_SPIN_RATE = 0.24  # Base axial rotation (rad/s) so hull turrets & crabs continuously crest the horizon
+STATION_CHAIN_CLEARANCE = 7.2  # Wide radial clearance off station hull for helical chain streams wrapping drums
+STATION_CRAB_LEAP_AHEAD = 62.0  # Forward distance window at which hull crabs launch to ram the player
 STATION_TURRET_HEIGHT = 0.55
 STATION_HULL_CLEARANCE = 1.55
 STATION_BOTTOM_CENTER_V = -(STATION_RADIUS + 7.6)
@@ -294,6 +301,7 @@ class StationCylinder:
     right: Vec3
     up: Vec3
     angle: float = 0.0
+    wave_index: int = 1
 
     @property
     def length(self) -> float:
@@ -626,6 +634,8 @@ class Enemy:
     chain_index: int = 0
     host_meteor_id: int = 0
     host_face_index: int = 0
+    host_cylinder_id: int = 0
+    host_base_angle: float = 0.0
     crab_state: CrabState = "perched"
     surface_normal: Vec3 = field(default_factory=lambda: Vec3(0.0, 1.0, 0.0))
     crab_velocity: Vec3 = field(default_factory=lambda: Vec3(0.0, 0.0, 0.0))
@@ -1271,49 +1281,71 @@ def _build_asteroid_enemies(rail: RailPath, meteors: list[CrossingMeteor]) -> li
 
 
 def _build_station_cylinders(rail: RailPath) -> list[StationCylinder]:
-    """Build 3 disjoint rotating cylindrical station modules: bottom, upper-left, and upper-right.
+    """Build 3 waves of 3 disjoint rotating cylindrical station modules with quiet pauses between waves.
 
-    Gap between consecutive modules (155m) exceeds STATION_VIS_RANGE (145m), guaranteeing
-    at most one cylinder is ever visible on screen at a time with smooth fog fade-in.
+    Intra-wave gap (155m) exceeds STATION_VIS_RANGE (145m) so at most one cylinder is ever visible at once.
+    Inter-wave gap (290m) creates a ~6s cylinder-free and enemy-free quiet pause ('間') between waves.
     """
-    specs: tuple[tuple[StationLane, float, float, float, float, float], ...] = (
-        ("bottom", 35.0, 35.0 + STATION_SEGMENT_LENGTH, 0.0, STATION_BOTTOM_CENTER_V, -STATION_SPIN_RATE),
+    lane_centers: dict[StationLane, tuple[float, float]] = {
+        "bottom": (0.0, STATION_BOTTOM_CENTER_V),
+        "upper_left": (-STATION_UPPER_CENTER_U, STATION_UPPER_CENTER_V),
+        "upper_right": (STATION_UPPER_CENTER_U, STATION_UPPER_CENTER_V),
+    }
+    wave_configs: tuple[
+        tuple[tuple[StationLane, float], tuple[StationLane, float], tuple[StationLane, float]],
+        ...,
+    ] = (
+        # Wave 1: bottom -> upper-left -> upper-right
         (
-            "upper_left",
-            345.0,
-            345.0 + STATION_SEGMENT_LENGTH,
-            -STATION_UPPER_CENTER_U,
-            STATION_UPPER_CENTER_V,
-            STATION_SPIN_RATE,
+            ("bottom", -STATION_SPIN_RATE),
+            ("upper_left", STATION_SPIN_RATE),
+            ("upper_right", -STATION_SPIN_RATE),
         ),
+        # Wave 2: upper-left -> bottom -> upper-right (slightly brisker rotation)
         (
-            "upper_right",
-            655.0,
-            655.0 + STATION_SEGMENT_LENGTH,
-            STATION_UPPER_CENTER_U,
-            STATION_UPPER_CENTER_V,
-            -STATION_SPIN_RATE,
+            ("upper_left", STATION_SPIN_RATE * 1.15),
+            ("bottom", -STATION_SPIN_RATE * 1.15),
+            ("upper_right", STATION_SPIN_RATE * 1.15),
+        ),
+        # Wave 3: upper-right -> upper-left -> bottom (fastest rotation)
+        (
+            ("upper_right", -STATION_SPIN_RATE * 1.30),
+            ("upper_left", STATION_SPIN_RATE * 1.30),
+            ("bottom", -STATION_SPIN_RATE * 1.30),
         ),
     )
+
     cylinders: list[StationCylinder] = []
-    for cid, (lane, s_start, s_end, cu, cv, spin_rate) in enumerate(specs, start=1):
-        frame = rail.sample(s_start)
-        cylinders.append(
-            StationCylinder(
-                cylinder_id=cid,
-                lane=lane,
-                s_start=s_start,
-                s_end=s_end,
-                center_u=cu,
-                center_v=cv,
-                radius=STATION_RADIUS,
-                spin_rate=spin_rate,
-                axis_origin=frame.to_world(cu, cv),
-                axis_dir=frame.forward,
-                right=frame.right,
-                up=frame.up,
+    cid = 1
+    s_cursor = STATION_FIRST_CYLINDER_S
+    for wave_idx, wave_lanes in enumerate(wave_configs, start=1):
+        for slot_idx, (lane, spin_rate) in enumerate(wave_lanes):
+            s_start = s_cursor
+            s_end = s_start + STATION_SEGMENT_LENGTH
+            cu, cv = lane_centers[lane]
+            frame = rail.sample(s_start)
+            cylinders.append(
+                StationCylinder(
+                    cylinder_id=cid,
+                    lane=lane,
+                    s_start=s_start,
+                    s_end=s_end,
+                    center_u=cu,
+                    center_v=cv,
+                    radius=STATION_RADIUS,
+                    spin_rate=spin_rate,
+                    axis_origin=frame.to_world(cu, cv),
+                    axis_dir=frame.forward,
+                    right=frame.right,
+                    up=frame.up,
+                    wave_index=wave_idx,
+                )
             )
-        )
+            cid += 1
+            if slot_idx < len(wave_lanes) - 1:
+                s_cursor = s_end + STATION_INTRA_WAVE_GAP
+            else:
+                s_cursor = s_end + STATION_INTER_WAVE_GAP
     return cylinders
 
 
@@ -1321,9 +1353,9 @@ def _build_station_turrets(cylinders: list[StationCylinder]) -> list[StationTurr
     """Place helical and clustered surface turrets around each rotating station cylinder."""
     turrets: list[StationTurret] = []
     next_id = 1
-    batteries_per_cylinder = 6
 
     for cyl in cylinders:
+        batteries_per_cylinder = 4 + cyl.wave_index  # Escalate 5 -> 6 -> 7 batteries across Waves 1-3
         # Direction from cylinder axis toward the player's flight corridor (0, 0)
         face_angle = math.atan2(-cyl.center_v, -cyl.center_u)
         spin_sign = 1.0 if cyl.spin_rate >= 0.0 else -1.0
@@ -1401,25 +1433,90 @@ def _build_planet_turrets(obstacles: list[Obstacle]) -> list[StationTurret]:
     return turrets
 
 
-def _build_station_enemies(rail: RailPath) -> list[Enemy]:
-    """Build occasional escort fighter formations in the open gaps between station drums."""
-    formation_specs: list[tuple[str, str, float, float, float, float, float, float, float]] = [
-        ("tri_wing", "flank", 0.22, 66.0, -3.1, 0.25, -0.16, 0.14, 7.5),
-        ("echelon_right", "flank", 0.54, 68.0, 3.1, -0.15, 0.16, -0.06, 8.0),
-        ("tri_wing", "swoop", 0.85, 68.0, 0.0, 2.9, 0.00, 0.16, 8.0),
-    ]
+def _build_station_enemies(rail: RailPath, cylinders: list[StationCylinder]) -> list[Enemy]:
+    """Build Stage 3 enemies: Wave 0 solo spiral, Wave 1 helical chain & hull crabs, plus wave escorts.
+
+    - Wave 0: Solo spiral donut approaching down the formation ring while Cylinder 1 looms from afar.
+    - Wave 1 Cyl 1 (bottom): Rotating turret drum only (approaching smoothly from afar).
+    - Wave 1 Cyl 2 (upper-left): Previous-stage escorts + 2 helical chain streams wrapping from behind the drum.
+    - Wave 1 Cyl 3 (upper-right): Rotating drum with 6-legged crabs that emerge and leap perpendicularly into
+      the player's and wingmen's flight paths.
+    - Inter-wave pauses ('QUIET DRIFT') between Wave 1->2 and Wave 2->3 remain completely enemy-free.
+    """
+    total = rail.total_length
+    ring_axis_v = -SPACE_RING_RADIUS
+    formation_v_bias = ring_axis_v * 0.40
     enemies: list[Enemy] = []
-    for fid, (pattern, kind, trig_frac, ahead, su_m, sv_m, tu_r, tv_r, close_spd) in enumerate(
+
+    # Wave 0: Solo spiral carrier donut opening (same motif as Stage 1 & Stage 2)
+    spiral_trig_s = START_S + 15.0
+    spiral_ahead = 88.0
+    spiral_base_s = min(total - 18.0, spiral_trig_s + spiral_ahead)
+    spiral_frame = rail.sample(spiral_base_s)
+    spiral_phase = -0.25
+    init_scale = 0.35
+    spiral_su = math.cos(spiral_phase) * SPIRAL_RADIUS_U * init_scale
+    spiral_sv = ring_axis_v + math.sin(spiral_phase) * SPIRAL_RADIUS_V * init_scale
+    enemies.append(
+        Enemy(
+            enemy_id=1,
+            kind="spiral",
+            trigger_s=spiral_trig_s,
+            base_s=spiral_base_s,
+            s=spiral_base_s,
+            u=spiral_su,
+            v=spiral_sv,
+            spawn_u=spiral_su,
+            spawn_v=spiral_sv,
+            target_u=0.0,
+            target_v=ring_axis_v,
+            close_speed=SPIRAL_CLOSE_SPEED,
+            position=spiral_frame.to_world(spiral_su, spiral_sv),
+            facing=spiral_frame.forward * -1.0,
+            radius=1.90,
+            hp=3,
+            max_hp=3,
+            fire_timer=999.0,
+            phase=spiral_phase,
+            formation_id=0,
+            spiral_radius_u=SPIRAL_RADIUS_U,
+            spiral_radius_v=SPIRAL_RADIUS_V,
+            spiral_speed=SPIRAL_ANGULAR_SPEED,
+        )
+    )
+
+    # Escort squadrons placed inside intra-wave gaps, Wave 1 Cyl 2, and Wave 1 Cyl 3 (none in inter-wave pauses!)
+    # (cyl_index, offset_from_s_end, pattern, kind, su_m, sv_m, tu_r, tv_r, close_spd)
+    formation_specs: tuple[tuple[int, float, str, str, float, float, float, float, float], ...] = (
+        # Wave 1: Gap 1A, Cyl 2 lower-right escort, Gap 1B, and Cyl 3 left/lower-left escorts alongside crabs
+        (0, 35.0, "tri_wing", "flank", 3.1, -0.15, 0.20, -0.10, 7.5),
+        (1, -170.0, "echelon_right", "flank", 3.2, -0.20, 0.24, -0.12, 8.0),
+        (1, 35.0, "tri_wing", "flank", -3.1, -0.15, -0.20, -0.10, 8.0),
+        (2, -167.0, "echelon_left", "flank", -3.2, -0.15, -0.24, -0.10, 8.0),
+        (2, -103.0, "diamond", "swoop", -0.45, -2.8, -0.22, -0.14, 8.0),
+        # --- Quiet Drift #1 ("間"): no enemies between Wave 1 (cyl 2) and Wave 2 (cyl 3) ---
+        # Wave 2: intra-wave gap escorts
+        (3, 35.0, "diamond", "swoop", -0.35, 2.9, -0.14, 0.16, 8.0),
+        (4, 35.0, "v_wedge", "flank", -3.2, 0.20, -0.16, 0.12, 8.5),
+        # --- Quiet Drift #2 ("間"): no enemies between Wave 2 (cyl 5) and Wave 3 (cyl 6) ---
+        # Wave 3: intra-wave gap escorts
+        (6, 35.0, "v_wedge", "flank", 3.2, -0.15, 0.16, -0.10, 8.5),
+        (7, 35.0, "wall_box", "swoop", 0.25, 2.9, 0.12, 0.18, 8.5),
+    )
+    for fid, (cyl_idx, s_offset, pattern, kind, su_m, sv_m, tu_r, tv_r, close_spd) in enumerate(
         formation_specs, start=1
     ):
+        if cyl_idx >= len(cylinders):
+            continue
+        trig_s = cylinders[cyl_idx].s_end + s_offset
         _append_enemy_formation(
             enemies,
             rail,
             formation_id=fid,
             pattern=pattern,
             kind=kind,
-            trig_frac=trig_frac,
-            ahead=ahead,
+            trig_frac=min(0.95, trig_s / total),
+            ahead=66.0,
             su_m=su_m,
             sv_m=sv_m,
             tu_r=tu_r,
@@ -1427,7 +1524,119 @@ def _build_station_enemies(rail: RailPath) -> list[Enemy]:
             close_spd=close_spd,
             base_fire_delay=1.6,
             fire_stagger=0.60,
+            v_bias=formation_v_bias,
         )
+
+    # Wave 1 Cylinder 2 (upper-left): 2 helical chain streams coiling out from behind the drum at R + 7.2m
+    if len(cylinders) >= 2:  # noqa: PLR2004
+        cyl2 = cylinders[1]
+        face_angle = math.atan2(-cyl2.center_v, -cyl2.center_u)
+        back_angle = face_angle + math.pi
+        orbit_r = cyl2.radius + STATION_CHAIN_CLEARANCE
+        # (trigger_offset_from_s_start, base_s_offset, drone_count, angular_speed)
+        helix_streams: tuple[tuple[float, float, int, float], ...] = (
+            (-20.0, 114.0, 12, 1.55),
+            (25.0, 152.0, 12, -1.55),
+        )
+        for s_idx, (trig_off, base_off, count, ang_spd) in enumerate(helix_streams):
+            trig_s = cyl2.s_start + trig_off
+            base_s = cyl2.s_start + base_off
+            axis_pt = cyl2.axis_origin + cyl2.axis_dir * (base_s - cyl2.s_start)
+            radial = cyl2.right * math.cos(back_angle) + cyl2.up * math.sin(back_angle)
+            init_pos = axis_pt + radial * orbit_r
+            init_u = cyl2.center_u + math.cos(back_angle) * orbit_r
+            init_v = cyl2.center_v + math.sin(back_angle) * orbit_r
+            for m_idx in range(count):
+                enemies.append(
+                    Enemy(
+                        enemy_id=len(enemies) + 1,
+                        kind="chain",
+                        trigger_s=trig_s,
+                        base_s=base_s,
+                        s=base_s,
+                        u=init_u,
+                        v=init_v,
+                        spawn_u=init_u,
+                        spawn_v=init_v,
+                        target_u=init_u,
+                        target_v=init_v,
+                        close_speed=4.0,
+                        position=init_pos,
+                        facing=cyl2.axis_dir * -1.0,
+                        radius=1.35,
+                        hp=1,
+                        max_hp=1,
+                        fire_timer=2.5 + (m_idx % 3) * 0.8 if m_idx % 3 == 0 else 999.0,
+                        phase=float(s_idx * 4 + m_idx * 0.3),
+                        formation_id=0,
+                        spiral_radius_u=orbit_r,
+                        spiral_speed=ang_spd,
+                        chain_pattern="station_helix",
+                        chain_delay=m_idx * 0.11,
+                        chain_duration=5.5,
+                        chain_index=m_idx,
+                        host_cylinder_id=cyl2.cylinder_id,
+                        host_base_angle=back_angle,
+                    )
+                )
+
+    # Wave 1 Cylinder 3 (upper-right): 6-legged crabs rotating over the hull horizon and lunging to ram the player
+    if len(cylinders) >= 3:  # noqa: PLR2004
+        cyl3 = cylinders[2]
+        player_face = math.atan2(-cyl3.center_v, -cyl3.center_u)
+        # Spread around the player-facing hemisphere so each crab rolls over the horizon and lunges to ram
+        arrival_angles: tuple[float, ...] = (
+            player_face + 0.04,
+            player_face - 0.16,
+            player_face + 0.18,
+            player_face - 0.06,
+            player_face + 0.24,
+            player_face - 0.20,
+            player_face + 0.08,
+            player_face - 0.12,
+            player_face + 0.22,
+            player_face - 0.04,
+            player_face + 0.14,
+            player_face - 0.18,
+        )
+        leap_ref_ahead = 46.0
+        for c_idx, arrival_ang in enumerate(arrival_angles):
+            host_s = cyl3.s_start + 16.0 + c_idx * 11.2
+            est_t = max(0.0, (host_s - leap_ref_ahead - START_S) / BASE_SPEED)
+            base_ang = arrival_ang - cyl3.spin_rate * est_t
+            axis_pt = cyl3.axis_origin + cyl3.axis_dir * (host_s - cyl3.s_start)
+            normal = (cyl3.right * math.cos(base_ang) + cyl3.up * math.sin(base_ang)).normalize()
+            pos = axis_pt + normal * cyl3.radius
+            u0 = cyl3.center_u + math.cos(base_ang) * cyl3.radius
+            v0 = cyl3.center_v + math.sin(base_ang) * cyl3.radius
+            enemies.append(
+                Enemy(
+                    enemy_id=len(enemies) + 1,
+                    kind="crab",
+                    trigger_s=cyl3.s_start - STATION_VIS_RANGE,
+                    base_s=host_s,
+                    s=host_s,
+                    u=u0,
+                    v=v0,
+                    spawn_u=u0,
+                    spawn_v=v0,
+                    target_u=u0,
+                    target_v=v0,
+                    close_speed=0.0,
+                    position=pos,
+                    facing=cyl3.axis_dir * -1.0,
+                    radius=CRAB_RADIUS,
+                    hp=1,
+                    max_hp=1,
+                    fire_timer=999.0,
+                    phase=float(c_idx * 0.9),
+                    formation_id=0,
+                    host_cylinder_id=cyl3.cylinder_id,
+                    host_base_angle=base_ang,
+                    crab_state="perched",
+                    surface_normal=normal,
+                )
+            )
     return enemies
 
 
@@ -2162,7 +2371,7 @@ class GameWorld:
         elif stage == "asteroid":
             self.enemies = _build_asteroid_enemies(self.rail, self.meteors)
         elif stage == "station":
-            self.enemies = _build_station_enemies(self.rail)
+            self.enemies = _build_station_enemies(self.rail, self.station_cylinders)
         elif stage == "moon":
             self.enemies = _build_moon_enemies(self.rail)
         elif stage == "stronghold":
@@ -2307,7 +2516,7 @@ class GameWorld:
         elif self.stage == "asteroid":
             self.enemies = _build_asteroid_enemies(self.rail, self.meteors)
         elif self.stage == "station":
-            self.enemies = _build_station_enemies(self.rail)
+            self.enemies = _build_station_enemies(self.rail, self.station_cylinders)
         elif self.stage == "moon":
             self.enemies = _build_moon_enemies(self.rail)
         elif self.stage == "stronghold":
@@ -2602,7 +2811,7 @@ class GameWorld:
             target_ou = cos_a * radial_drift - sin_a * tangent_drift
             target_ov = sin_a * radial_drift + cos_a * tangent_drift
 
-            # Slight planar evasion away from nearby enemy projectiles in the same (u, v) plane
+            # Slight planar evasion away from nearby enemy projectiles and leaping crabs in the same (u, v) plane
             for proj in self.projectiles:
                 if proj.friendly:
                     continue
@@ -2613,6 +2822,19 @@ class GameWorld:
                     d = math.hypot(du, dv)
                     if 1e-3 < d < 6.0:  # noqa: PLR2004
                         evade = (6.0 - d) * 0.45
+                        target_ou -= (du / d) * evade
+                        target_ov -= (dv / d) * evade
+
+            for enemy in self.enemies:
+                if not enemy.alive or not enemy.active or enemy.kind != "crab" or enemy.crab_state != "leaping":
+                    continue
+                rel = enemy.position - wm.position
+                if -4.0 < rel.dot(frame.forward) < 22.0:  # noqa: PLR2004
+                    du = rel.dot(frame.right)
+                    dv = rel.dot(frame.up)
+                    d = math.hypot(du, dv)
+                    if 1e-3 < d < 7.5:  # noqa: PLR2004
+                        evade = (7.5 - d) * 0.55
                         target_ou -= (du / d) * evade
                         target_ov -= (dv / d) * evade
 
@@ -3005,6 +3227,28 @@ class GameWorld:
         self.lasers.append(LaserBeam(start=origin, end=target_pos, hit_target=True))
         return True
 
+    def _is_enemy_occluded_by_station(self, enemy: Enemy) -> bool:
+        """Return True if a station cylinder hull lies directly between the player and enemy."""
+        if not self.station_cylinders:
+            return False
+        to_enemy = enemy.position - self.player.world_pos
+        dist = to_enemy.length()
+        if dist < 1e-4:  # noqa: PLR2004
+            return False
+        ray_dir = to_enemy * (1.0 / dist)
+        for cyl in self.station_cylinders:
+            hit = ray_cylinder_intersect(
+                self.player.world_pos,
+                ray_dir,
+                cyl.axis_origin,
+                cyl.axis_dir,
+                cyl.radius,
+                cyl.length,
+            )
+            if hit is not None and hit.distance < dist - 0.6:
+                return True
+        return False
+
     def _is_enemy_occluded_by_meteor(self, enemy: Enemy) -> bool:
         """Return True if an active asteroid core lies directly between the player and enemy."""
         to_enemy = enemy.position - self.player.world_pos
@@ -3037,7 +3281,11 @@ class GameWorld:
                 to_p = p.world_pos - enemy.position
                 if to_p.length() > 1e-4 and enemy.surface_normal.dot(to_p.normalize()) <= -0.05:  # noqa: PLR2004
                     continue
+                if enemy.host_cylinder_id > 0 and self._is_enemy_occluded_by_station(enemy):
+                    continue
             if enemy.kind == "chain" and enemy.host_meteor_id > 0 and self._is_enemy_occluded_by_meteor(enemy):
+                continue
+            if enemy.kind == "chain" and enemy.host_cylinder_id > 0 and self._is_enemy_occluded_by_station(enemy):
                 continue
             depth = is_inside_lockon_prism(
                 p.world_pos,
@@ -4547,7 +4795,9 @@ class GameWorld:
     def _respawn_stage_entities(self) -> None:
         if self.moon_blade_laser is not None:
             self.moon_blade_laser.trail_uv.clear()
-        self.enemies = [e for e in self.enemies if not (e.kind == "crab" and e.host_meteor_id == 0)]
+        self.enemies = [
+            e for e in self.enemies if not (e.kind == "crab" and e.host_meteor_id == 0 and e.host_cylinder_id == 0)
+        ]
         for enemy in self.enemies:
             enemy.alive = True
             enemy.active = False
@@ -4574,6 +4824,16 @@ class GameWorld:
                     enemy.position = pos
                     enemy.surface_normal = normal
                     enemy.facing = tangent
+                    continue
+                host_cyl = self._station_cyl_by_id.get(enemy.host_cylinder_id)
+                if host_cyl is not None:
+                    axis_pt = host_cyl.axis_origin + host_cyl.axis_dir * (enemy.base_s - host_cyl.s_start)
+                    normal = (
+                        host_cyl.right * math.cos(enemy.host_base_angle) + host_cyl.up * math.sin(enemy.host_base_angle)
+                    ).normalize()
+                    enemy.position = axis_pt + normal * host_cyl.radius
+                    enemy.surface_normal = normal
+                    enemy.facing = host_cyl.axis_dir * -1.0
                     continue
             frame = self.rail.sample(enemy.s)
             enemy.position = frame.to_world(enemy.u, enemy.v)
@@ -4807,6 +5067,40 @@ class GameWorld:
         if tau < 0.0:
             return
 
+        if enemy.chain_pattern == "station_helix":
+            cyl = self._station_cyl_by_id.get(enemy.host_cylinder_id)
+            if cyl is None:
+                enemy.alive = False
+                enemy.active = False
+                return
+            drone_s = enemy.base_s - enemy.close_speed * tau
+            ahead = drone_s - self.player.s
+            if ahead < -ENEMY_DESPAWN_BEHIND:
+                enemy.alive = False
+                enemy.active = False
+                return
+            enemy.active = True
+            orbit_r = enemy.spiral_radius_u if enemy.spiral_radius_u > 0.0 else cyl.radius + STATION_CHAIN_CLEARANCE
+            theta = enemy.host_base_angle + enemy.spiral_speed * tau
+            axis_pt = cyl.axis_origin + cyl.axis_dir * (drone_s - cyl.s_start)
+            radial = cyl.right * math.cos(theta) + cyl.up * math.sin(theta)
+            pos = axis_pt + radial * orbit_r
+
+            tangent_circ = cyl.right * (-math.sin(theta)) + cyl.up * math.cos(theta)
+            vel_helix = tangent_circ * (orbit_r * enemy.spiral_speed) - cyl.axis_dir * enemy.close_speed
+            enemy.s = max(0.0, min(self.rail.total_length - 4.0, drone_s))
+            enemy.u = cyl.center_u + math.cos(theta) * orbit_r
+            enemy.v = cyl.center_v + math.sin(theta) * orbit_r
+            enemy.position = pos
+            enemy.facing = vel_helix.normalize() if vel_helix.length() > 1e-4 else cyl.axis_dir * -1.0  # noqa: PLR2004
+            enemy.spin_angle = 0.0
+            if ahead > 12.0 and not self._is_enemy_occluded_by_station(enemy):  # noqa: PLR2004
+                enemy.fire_timer -= dt
+                if enemy.fire_timer <= 0.0:
+                    self._spawn_enemy_shot(enemy)
+                    enemy.fire_timer = 3.6
+            return
+
         if enemy.chain_pattern == "meteor_trail":
             host = self._meteor_by_id.get(enemy.host_meteor_id)
             if host is None:
@@ -4912,9 +5206,65 @@ class GameWorld:
         ndc_y = rel.dot(view_up) / half_h
         return abs(ndc_x) <= max_ndc_x and abs(ndc_y) <= max_ndc_y
 
+    def _update_station_crab_perched(self, enemy: Enemy, dt: float) -> None:
+        """Ride a rotating station drum until in view, then launch straight at the player to ram."""
+        cyl = self._station_cyl_by_id.get(enemy.host_cylinder_id)
+        if cyl is None or self.player.s > enemy.base_s + ENEMY_DESPAWN_BEHIND:
+            enemy.alive = False
+            enemy.active = False
+            return
+
+        cam_s = max(0.0, self.player.s - SPACE_CAMERA_BACK_DIST)
+        if not (cyl.s_end > cam_s and cyl.s_start < cam_s + STATION_VIS_RANGE):
+            enemy.active = False
+            return
+
+        enemy.active = True
+        angle = enemy.host_base_angle + cyl.angle
+        axis_pt = cyl.axis_origin + cyl.axis_dir * (enemy.base_s - cyl.s_start)
+        normal = (cyl.right * math.cos(angle) + cyl.up * math.sin(angle)).normalize()
+        pos = axis_pt + normal * cyl.radius
+        enemy.position = pos
+        enemy.surface_normal = normal
+        enemy.s = enemy.base_s
+        enemy.u = cyl.center_u + math.cos(angle) * cyl.radius
+        enemy.v = cyl.center_v + math.sin(angle) * cyl.radius
+        enemy.spin_angle = 0.0
+
+        to_player = self.player.world_pos - pos
+        dist = to_player.length()
+        face_aim = to_player - normal * to_player.dot(normal)
+        enemy.facing = face_aim.normalize() if face_aim.length() > 1e-4 else cyl.axis_dir * -1.0  # noqa: PLR2004
+
+        ahead = enemy.base_s - self.player.s
+        facing_player = dist > 1e-4 and normal.dot(to_player * (1.0 / dist)) > 0.15  # noqa: PLR2004
+        if not (8.0 <= ahead <= STATION_CRAB_LEAP_AHEAD and facing_player):  # noqa: PLR2004
+            return
+        if self._is_enemy_occluded_by_station(enemy) or not self.is_point_on_screen(pos):
+            return
+
+        enemy.crab_visible_time += dt
+        if enemy.crab_visible_time >= 0.14:  # noqa: PLR2004
+            flight_time = max(0.50, min(1.35, dist / CRAB_LEAP_CLOSING_SPEED))
+            future_s = min(self.rail.total_length - 2.0, self.player.s + self.player.speed * flight_time)
+            intercept = self.rail.sample(future_s).to_world(self.player.u, self.player.v)
+            v_crab = (intercept - pos) * (1.0 / flight_time)
+            if v_crab.dot(normal) >= CRAB_MIN_SEPARATION_SPEED:
+                enemy.crab_state = "leaping"
+                enemy.crab_velocity = v_crab
+                enemy.crab_leap_age = 0.0
+                enemy.position = pos + normal * 0.35
+                rel_vel = v_crab - self.player.forward * self.player.speed
+                enemy.facing = (
+                    rel_vel.normalize() if rel_vel.length() > 1e-4 else (to_player * (1.0 / dist))  # noqa: PLR2004
+                )
+
     def _update_crab_enemy(self, enemy: Enemy, dt: float) -> None:
-        """Ride a spinning asteroid facet until clearly on-screen, then leap in zero-G to ram."""
+        """Ride a spinning asteroid facet or station drum until visible, then leap in zero-G."""
         if enemy.crab_state == "perched":
+            if enemy.host_cylinder_id > 0:
+                self._update_station_crab_perched(enemy, dt)
+                return
             meteor = self._meteor_by_id.get(enemy.host_meteor_id)
             if meteor is None or meteor.passed:
                 enemy.alive = False

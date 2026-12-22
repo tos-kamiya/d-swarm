@@ -301,34 +301,49 @@ def build_moon_rail() -> RailPath:
     return RailPath(nodes, closed=False, samples_per_segment=12)
 
 
+def _station_section_name(s: float) -> str:
+    """Map arc-length s along the Wave 0 + 3-wave station run to its HUD section label."""
+    sections: tuple[tuple[float, str], ...] = (
+        (440.0, "WAVE 0: APPROACH"),
+        (635.0, "WAVE 1: LOWER DRUM"),
+        (790.0, "WAVE 1: TRANSIT A"),
+        (985.0, "WAVE 1: UPPER-LEFT DRUM"),
+        (1140.0, "WAVE 1: TRANSIT B"),
+        (1335.0, "WAVE 1: UPPER-RIGHT DRUM"),
+        (1625.0, "QUIET DRIFT"),
+        (1820.0, "WAVE 2: UPPER-LEFT DRUM"),
+        (1975.0, "WAVE 2: TRANSIT A"),
+        (2170.0, "WAVE 2: LOWER DRUM"),
+        (2325.0, "WAVE 2: TRANSIT B"),
+        (2520.0, "WAVE 2: UPPER-RIGHT DRUM"),
+        (2810.0, "QUIET DRIFT"),
+        (3005.0, "WAVE 3: UPPER-RIGHT DRUM"),
+        (3160.0, "WAVE 3: TRANSIT A"),
+        (3355.0, "WAVE 3: UPPER-LEFT DRUM"),
+        (3510.0, "WAVE 3: TRANSIT B"),
+        (3705.0, "WAVE 3: LOWER DRUM"),
+    )
+    for limit_s, name in sections:
+        if s < limit_s:
+            return name
+    return "EXIT CORRIDOR"
+
+
 def build_station_rail() -> RailPath:
-    """Create a straight orbital run parallel to the 3 disjoint rotating station cylinders."""
-    # Straight rail along (0, -0.22, -0.975) spanning ~960m for 3 non-overlapping cylinder modules
+    """Create a straight orbital run parallel to Wave 0 approach and 3 waves of 3 rotating station cylinders."""
+    # Straight rail along (0, -0.22, -0.975) spanning ~3840m: Wave 0 approach + 3 waves x 3 cylinders + quiet pauses
     step_y = -17.6
     step_z = -78.0
-    sections = (
-        "LOWER DRUM",
-        "LOWER DRUM",
-        "LOWER DRUM",
-        "TRANSIT GAP A",
-        "TRANSIT GAP A",
-        "UPPER-LEFT DRUM",
-        "UPPER-LEFT DRUM",
-        "TRANSIT GAP B",
-        "TRANSIT GAP B",
-        "UPPER-RIGHT DRUM",
-        "UPPER-RIGHT DRUM",
-        "EXIT CORRIDOR",
-        "EXIT CORRIDOR",
-    )
+    step_len = math.hypot(step_y, step_z)
+    node_count = 49
     nodes = [
         RailNode(
             Vec3(0.0, 24.0 + i * step_y, 40.0 + i * step_z),
             u_half=13.5,
             v_half=8.5,
-            section_name=section,
+            section_name=_station_section_name(i * step_len),
         )
-        for i, section in enumerate(sections)
+        for i in range(node_count)
     ]
     return RailPath(nodes, closed=False, samples_per_segment=12)
 
