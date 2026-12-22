@@ -1115,11 +1115,12 @@ def test_station_stage_wave2_perched_drones_and_drum2_hatches() -> None:
     assert len(perched_drones) == 20
     assert all(e.host_cylinder_id == cyl4.cylinder_id for e in perched_drones)
 
-    # Wave 2 Cylinder 2 (bottom) hosts the 4 end-hinged launch hatches with 5 stowed mini-fighters each
+    # Wave 2 Cylinder 2 (bottom) hosts 4 end-hinged hatches: hatch #1 has 1x5=5 craft, hatches #2-#4 have 2x5=10 each
     assert len(world.station_hatches) == 4
+    assert [h.rows for h in world.station_hatches] == [1, 2, 2, 2]
     assert all(h.cylinder_id == cyl5.cylinder_id for h in world.station_hatches)
     hatch_drones = [e for e in world.enemies if e.kind == "hatch_drone" and e.host_hatch_id > 0]
-    assert len(hatch_drones) == 20
+    assert len(hatch_drones) == 35
     # Initially all hatches are closed and all stowed mini-fighters remain hidden
     assert all(h.state == "closed" and math.isclose(h.open_angle, 0.0) for h in world.station_hatches)
     assert all(not e.active and not e.hatch_launched for e in hatch_drones)
@@ -1141,9 +1142,13 @@ def test_station_stage_wave2_perched_drones_and_drum2_hatches() -> None:
         for h in world.station_hatches:
             group = [e for e in hatch_drones if e.host_hatch_id == h.hatch_id]
             if h.state in ("opening", "open") and all(e.active and not e.hatch_launched for e in group):
-                # All 5 craft sit lined up across the wide end-hinged hatch underside before launching
-                span = (group[-1].position - group[0].position).length()
+                front_row = group[:5]
+                span = (front_row[-1].position - front_row[0].position).length()
                 assert span > 6.5
+                if h.rows == 2:
+                    rear_row = group[5:]
+                    row_gap = abs((rear_row[0].position - front_row[0].position).dot(cyl5.axis_dir))
+                    assert row_gap > 2.5
                 saw_clinging_row.add(h.hatch_id)
             for e in group:
                 if e.hatch_launched and e.enemy_id not in first_launch_tick:
@@ -1155,14 +1160,66 @@ def test_station_stage_wave2_perched_drones_and_drum2_hatches() -> None:
     assert len(saw_perched_on_cyl4) >= 16
     assert len(took_off_from_cyl4) >= 16
 
-    # Wave 2 Drum 2: all 4 hatches swing open, expose their row of 5 clinging mini-fighters, and launch together
+    # Wave 2 Drum 2: hatch #1 launches 5 craft simultaneously; hatches #2-#4 launch 2x5=10 craft simultaneously
     assert len(saw_clinging_row) == 4
     for h in world.station_hatches:
         assert h.state == "launched"
         assert h.open_angle > math.radians(90.0)
         group = [e for e in hatch_drones if e.host_hatch_id == h.hatch_id]
+        assert len(group) == h.rows * 5
         assert all(e.enemy_id in first_launch_tick for e in group)
         assert len({first_launch_tick[e.enemy_id] for e in group}) == 1
+
+
+def test_station_stage_wave2_drum3_shielded_heavy_triple_shot_turrets() -> None:
+    world = GameWorld(stage="station")
+    cyl6 = world.station_cylinders[5]
+    assert cyl6.wave_index == 2
+    assert cyl6.lane == "upper_right"
+
+    heavies = [t for t in world.turrets if t.is_heavy and t.cylinder_id == cyl6.cylinder_id]
+    gens = [t for t in world.turrets if t.is_barrier_gen and t.cylinder_id == cyl6.cylinder_id]
+    assert len(heavies) == 2
+    assert len(gens) == 4
+    # One heavy turret sits near the front and the second at the very rear of Cylinder 6 (>= 100m apart)
+    cyl6_mid_s = 0.5 * (cyl6.s_start + cyl6.s_end)
+    assert heavies[0].s < cyl6_mid_s - 30.0
+    assert heavies[1].s > cyl6_mid_s + 50.0
+    assert heavies[1].s - heavies[0].s >= 100.0
+
+    # Each heavy turret has 2 low front pillars with barrier generators; destroying EITHER drops the barrier
+    h0 = heavies[0]
+    h0_gens = [g for g in gens if g.barrier_group == h0.barrier_group]
+    assert len(h0_gens) == 2
+    assert all(g.s < h0.s for g in h0_gens)
+    assert world.is_turret_barrier_active(h0.barrier_group) is True
+
+    # While both pillar generators are alive, the heavy turret deflects damage and cannot be locked on
+    hp_before = h0.hp
+    world._apply_damage_to_turret(h0, damage=3, from_wingman=False)  # noqa: SLF001
+    assert h0.hp == hp_before
+    assert h0.alive is True
+
+    # Position player far downrange (155m away!) and verify heavy turret opens fire with 3 bullets simultaneously
+    world.player.s = h0.s - 155.0
+    world._update_player_frame(world.rail.sample(world.player.s))  # noqa: SLF001
+    h0.base_angle = math.atan2(-cyl6.center_v, -cyl6.center_u) - cyl6.angle
+    h0.fire_timer = 0.01
+    world.projectiles.clear()
+    world._update_station_turrets(0.05)  # noqa: SLF001
+    enemy_shots = [p for p in world.projectiles if not p.friendly]
+    assert len(enemy_shots) >= 3
+
+    # Destroying just ONE of the two pillar generators immediately drops the barrier
+    g_left, g_right = h0_gens
+    world._apply_damage_to_turret(g_left, damage=g_left.hp, from_wingman=False)  # noqa: SLF001
+    assert g_left.alive is False
+    assert g_right.alive is True
+    assert world.is_turret_barrier_active(h0.barrier_group) is False
+
+    # Now the exposed heavy turret takes full damage and can be destroyed
+    world._apply_damage_to_turret(h0, damage=h0.hp, from_wingman=False)  # noqa: SLF001
+    assert h0.alive is False
 
 
 def test_moon_stage_crater_cover_and_telegraphed_tower_laser() -> None:

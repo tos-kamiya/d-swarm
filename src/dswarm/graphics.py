@@ -1137,8 +1137,10 @@ def build_station_cylinder_mesh(
 def build_station_hatch_bay_mesh(
     radius: float = 19.044,
     arc_span: float = math.radians(34.0),
-    axial_len: float = 3.8,
+    axial_len: float = 7.2,
     arc_segments: int = 6,
+    *,
+    rows: int = 2,
 ) -> FlatMeshData:
     """Build a curved recessed station launch bay elongated along the cylinder arc, hinged at phi=0 (x=0)."""
     triangles: list[tuple[Vec3, Vec3, Vec3, tuple[float, float, float, float]]] = []
@@ -1161,17 +1163,26 @@ def build_station_hatch_bay_mesh(
     r_skirt = radius - 1.15
     z_far = -axial_len * 0.5
     z_near = axial_len * 0.5
-    strip_z0 = -axial_len * 0.10
-    strip_z1 = axial_len * 0.10
+    if rows <= 1:
+        floor_bands: tuple[tuple[float, float, tuple[float, float, float, float]], ...] = (
+            (z_far, -axial_len * 0.10, bay_floor_col),
+            (-axial_len * 0.10, axial_len * 0.10, bay_strip_col),
+            (axial_len * 0.10, z_near, bay_floor_col),
+        )
+    else:
+        s1_a, s1_b = -axial_len * 0.28, -axial_len * 0.18
+        s2_a, s2_b = axial_len * 0.18, axial_len * 0.28
+        floor_bands = (
+            (z_far, s1_a, bay_floor_col),
+            (s1_a, s1_b, bay_strip_col),
+            (s1_b, s2_a, bay_floor_col),
+            (s2_a, s2_b, bay_strip_col),
+            (s2_b, z_near, bay_floor_col),
+        )
 
     for i in range(arc_segments):
         p0, p1 = phis[i], phis[i + 1]
-        # Dark recessed hangar floor + glowing amber launch guide strip along the center
-        for za, zb, col in (
-            (z_far, strip_z0, bay_floor_col),
-            (strip_z0, strip_z1, bay_strip_col),
-            (strip_z1, z_near, bay_floor_col),
-        ):
+        for za, zb, col in floor_bands:
             a = arc_pt(p0, r_floor, za)
             b = arc_pt(p1, r_floor, za)
             c = arc_pt(p1, r_floor, zb)
@@ -1248,9 +1259,11 @@ def build_station_hatch_bay_mesh(
 def build_station_hatch_door_mesh(
     radius: float = 19.044,
     arc_span: float = math.radians(34.0),
-    axial_len: float = 3.8,
+    axial_len: float = 7.2,
     thickness: float = 0.58,
     arc_segments: int = 6,
+    *,
+    rows: int = 2,
 ) -> FlatMeshData:
     """Build a curved armored station hatch door hinged at phi=0 (x=0, along Z) swinging open around +Z."""
     triangles: list[tuple[Vec3, Vec3, Vec3, tuple[float, float, float, float]]] = []
@@ -1272,6 +1285,8 @@ def build_station_hatch_door_mesh(
     r_out = radius + thickness
     z_far = -axial_len * 0.5
     z_near = axial_len * 0.5
+    r1_a, r1_b = -axial_len * 0.32, -axial_len * 0.14
+    r2_a, r2_b = axial_len * 0.14, axial_len * 0.32
 
     for i in range(arc_segments):
         p0, p1 = phis[i], phis[i + 1]
@@ -1284,12 +1299,23 @@ def build_station_hatch_door_mesh(
         triangles.append((a, d, c, o_col))
         triangles.append((a, c, b, o_col))
 
-        # Inner bay-facing underside (exposed when swung open around the end hinge)
-        for za, zb, col in (
-            (z_far, -axial_len * 0.18, inner_col),
-            (-axial_len * 0.18, axial_len * 0.18, clamp_col if i % 2 == 0 else inner_col),
-            (axial_len * 0.18, z_near, inner_col),
-        ):
+        # Inner bay-facing underside with 1 or 2 parallel clamp rails for waiting mini-fighters
+        row_col = clamp_col if i % 2 == 0 else inner_col
+        if rows <= 1:
+            inner_bands: tuple[tuple[float, float, tuple[float, float, float, float]], ...] = (
+                (z_far, -axial_len * 0.18, inner_col),
+                (-axial_len * 0.18, axial_len * 0.18, row_col),
+                (axial_len * 0.18, z_near, inner_col),
+            )
+        else:
+            inner_bands = (
+                (z_far, r1_a, inner_col),
+                (r1_a, r1_b, row_col),
+                (r1_b, r2_a, inner_col),
+                (r2_a, r2_b, row_col),
+                (r2_b, z_near, inner_col),
+            )
+        for za, zb, col in inner_bands:
             ia = arc_pt(p0, r_in, za)
             ib = arc_pt(p1, r_in, za)
             ic = arc_pt(p1, r_in, zb)
@@ -1413,6 +1439,119 @@ def build_turret_mesh() -> FlatMeshData:
     add_clean_frustum(0.0, 0.62, 0.78, 0.52, (0.90, 0.36, 0.16, 1.0), (1.0, 0.60, 0.22, 1.0))
     # Single central barrel extending straight along +Y
     add_clean_frustum(0.62, 1.72, 0.17, 0.11, (1.0, 0.76, 0.30, 1.0), (1.0, 0.92, 0.58, 1.0))
+
+    packed = _pack_flat_triangles(triangles, edge_color=edge_col)
+    return FlatMeshData(
+        positions=packed.positions,
+        normals=packed.normals,
+        colors=packed.colors,
+        edge_positions=tuple(edge_positions),
+        edge_colors=tuple(edge_colors),
+    )
+
+
+def build_heavy_turret_mesh() -> FlatMeshData:
+    """Build a reinforced triple-barrel heavy station turret extending along local +Y (outward normal)."""
+    triangles: list[tuple[Vec3, Vec3, Vec3, tuple[float, float, float, float]]] = []
+    edge_positions: list[float] = []
+    edge_colors: list[float] = []
+    edge_col = (1.0, 0.84, 0.36, 1.0)
+
+    def add_box_frustum(
+        cx: float,
+        cz: float,
+        y0: float,
+        y1: float,
+        rx0: float,
+        rz0: float,
+        rx1: float,
+        rz1: float,
+        side_col: tuple[float, float, float, float],
+        top_col: tuple[float, float, float, float],
+    ) -> None:
+        b = (
+            Vec3(cx - rx0, y0, cz + rz0),
+            Vec3(cx + rx0, y0, cz + rz0),
+            Vec3(cx + rx0, y0, cz - rz0),
+            Vec3(cx - rx0, y0, cz - rz0),
+        )
+        t = (
+            Vec3(cx - rx1, y1, cz + rz1),
+            Vec3(cx + rx1, y1, cz + rz1),
+            Vec3(cx + rx1, y1, cz - rz1),
+            Vec3(cx - rx1, y1, cz - rz1),
+        )
+        for k in range(4):
+            kn = (k + 1) % 4
+            triangles.append((b[k], b[kn], t[kn], side_col))
+            triangles.append((b[k], t[kn], t[k], side_col))
+            for p, q in ((b[k], b[kn]), (t[k], t[kn]), (b[k], t[k])):
+                edge_positions.extend((p.x, p.y, p.z, q.x, q.y, q.z))
+                edge_colors.extend(edge_col * 2)
+        triangles.append((t[0], t[1], t[2], top_col))
+        triangles.append((t[0], t[2], t[3], top_col))
+
+    # Wide armored bastion plinth & heavy dark-crimson turret bunker
+    add_box_frustum(0.0, 0.0, 0.0, 0.72, 1.55, 1.35, 1.25, 1.10, (0.44, 0.16, 0.22, 1.0), (0.64, 0.22, 0.28, 1.0))
+    add_box_frustum(0.0, 0.0, 0.72, 1.48, 1.18, 0.96, 0.96, 0.76, (0.86, 0.24, 0.18, 1.0), (1.0, 0.56, 0.22, 1.0))
+    # Triple cannon barrels lined up across the turret crown
+    for bx, h_top in ((-0.54, 2.72), (0.0, 3.05), (0.54, 2.72)):
+        add_box_frustum(bx, 0.0, 1.42, h_top, 0.19, 0.19, 0.13, 0.13, (0.98, 0.70, 0.26, 1.0), (1.0, 0.94, 0.62, 1.0))
+
+    packed = _pack_flat_triangles(triangles, edge_color=edge_col)
+    return FlatMeshData(
+        positions=packed.positions,
+        normals=packed.normals,
+        colors=packed.colors,
+        edge_positions=tuple(edge_positions),
+        edge_colors=tuple(edge_colors),
+    )
+
+
+def build_barrier_pillar_mesh(height: float = 3.5) -> FlatMeshData:
+    """Build a low armored barrier pylon column extending along local +Y to hold a top barrier generator."""
+    triangles: list[tuple[Vec3, Vec3, Vec3, tuple[float, float, float, float]]] = []
+    edge_positions: list[float] = []
+    edge_colors: list[float] = []
+    edge_col = (0.48, 0.92, 1.0, 1.0)
+
+    def add_frustum(
+        y0: float,
+        y1: float,
+        r0: float,
+        r1: float,
+        side_col: tuple[float, float, float, float],
+        top_col: tuple[float, float, float, float],
+    ) -> None:
+        b = (
+            Vec3(-r0, y0, r0),
+            Vec3(r0, y0, r0),
+            Vec3(r0, y0, -r0),
+            Vec3(-r0, y0, -r0),
+        )
+        t = (
+            Vec3(-r1, y1, r1),
+            Vec3(r1, y1, r1),
+            Vec3(r1, y1, -r1),
+            Vec3(-r1, y1, -r1),
+        )
+        for k in range(4):
+            kn = (k + 1) % 4
+            triangles.append((b[k], b[kn], t[kn], side_col))
+            triangles.append((b[k], t[kn], t[k], side_col))
+            for p, q in ((b[k], b[kn]), (t[k], t[kn]), (b[k], t[k])):
+                edge_positions.extend((p.x, p.y, p.z, q.x, q.y, q.z))
+                edge_colors.extend(edge_col * 2)
+        triangles.append((t[0], t[1], t[2], top_col))
+        triangles.append((t[0], t[2], t[3], top_col))
+
+    collar_y = max(1.2, height - 0.58)
+    # Flared base foot seating solidly onto the curved hull
+    add_frustum(0.0, 0.55, 0.92, 0.58, (0.28, 0.36, 0.48, 1.0), (0.38, 0.48, 0.62, 1.0))
+    # Main low pylon shaft
+    add_frustum(0.55, collar_y - 0.35, 0.48, 0.42, (0.36, 0.46, 0.60, 1.0), (0.46, 0.60, 0.76, 1.0))
+    # Emitter cradle collar right beneath the top barrier generator node
+    add_frustum(collar_y - 0.35, collar_y, 0.42, 0.64, (0.26, 0.76, 0.92, 1.0), (0.46, 0.94, 1.0, 1.0))
 
     packed = _pack_flat_triangles(triangles, edge_color=edge_col)
     return FlatMeshData(
