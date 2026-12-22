@@ -37,6 +37,7 @@ from dswarm.graphics import (
     build_crater_wall_mesh,
     build_dome_mesh,
     build_enemy_mesh,
+    build_hatch_drone_mesh,
     build_lockon_rect_mesh,
     build_mass_driver_mesh,
     build_mining_robot_mesh,
@@ -54,6 +55,8 @@ from dswarm.graphics import (
     build_spiral_carrier_mesh,
     build_starfield_mesh,
     build_station_cylinder_mesh,
+    build_station_hatch_bay_mesh,
+    build_station_hatch_door_mesh,
     build_surface_matrix,
     build_turret_mesh,
     create_lit_fog_program,
@@ -67,6 +70,9 @@ from dswarm.world import (
     MAX_LOCKONS,
     OUTWARD_FLARE_RAD,
     PLANET_HOVER_FLARE_RAD,
+    STATION_HATCH_ARC_SPAN,
+    STATION_HATCH_AXIAL_LEN,
+    STATION_HATCH_MOUNT_RADIUS,
     STATION_RADIUS,
     STATION_SEGMENT_LENGTH,
     STATION_TURRET_HEIGHT,
@@ -79,6 +85,7 @@ from dswarm.world import (
     compute_barrier_basis,
     compute_moon_beam_geometry,
     compute_outward_ship_frame,
+    compute_station_hatch_frame,
 )
 
 if TYPE_CHECKING:
@@ -326,6 +333,25 @@ class GameWindow(pyglet.window.Window):
         self._charger_gpu = _GpuMesh(build_charger_mesh(), self._lit_program, self._unlit_program)
         self._chain_gpu = _GpuMesh(build_chain_drone_mesh(), self._lit_program, self._unlit_program)
         self._crab_gpu = _GpuMesh(build_crab_mesh(), self._lit_program, self._unlit_program)
+        self._hatch_drone_gpu = _GpuMesh(build_hatch_drone_mesh(), self._lit_program, self._unlit_program)
+        self._hatch_bay_gpu = _GpuMesh(
+            build_station_hatch_bay_mesh(
+                radius=STATION_HATCH_MOUNT_RADIUS,
+                arc_span=STATION_HATCH_ARC_SPAN,
+                axial_len=STATION_HATCH_AXIAL_LEN,
+            ),
+            self._lit_program,
+            self._unlit_program,
+        )
+        self._hatch_door_gpu = _GpuMesh(
+            build_station_hatch_door_mesh(
+                radius=STATION_HATCH_MOUNT_RADIUS,
+                arc_span=STATION_HATCH_ARC_SPAN,
+                axial_len=STATION_HATCH_AXIAL_LEN,
+            ),
+            self._lit_program,
+            self._unlit_program,
+        )
         self._missile_gpu = _GpuMesh(build_missile_mesh(), self._lit_program, self._unlit_program)
         flame_orb = build_sphere_mesh(radius=1.0, rings=5, segments=10)
         self._flame_orb_vlist = self._unlit_program.vertex_list(
@@ -807,11 +833,13 @@ class GameWindow(pyglet.window.Window):
             return self._chain_gpu
         if kind == "crab":
             return self._crab_gpu
+        if kind == "hatch_drone":
+            return self._hatch_drone_gpu
         return self._enemy_gpu
 
     def _enemy_model_matrix(self, enemy: Enemy) -> Mat4:
-        if enemy.kind == "crab":
-            if enemy.crab_state == "perched":
+        if enemy.kind == "crab" or (enemy.kind == "hatch_drone" and not enemy.hatch_launched):
+            if enemy.kind == "hatch_drone" or enemy.crab_state == "perched":
                 up = enemy.surface_normal.normalize() if enemy.surface_normal.length() > 1e-4 else Vec3(0.0, 1.0, 0.0)  # noqa: PLR2004
                 fwd = enemy.facing - up * enemy.facing.dot(up)
                 if fwd.length() < 1e-4:  # noqa: PLR2004
@@ -832,7 +860,7 @@ class GameWindow(pyglet.window.Window):
         right = fwd.cross(ref_up).normalize()
         up = right.cross(fwd).normalize()
         basis = build_basis_matrix(enemy.position, right, up, fwd * -1.0)
-        if enemy.kind in ("spiral", "charger", "chain"):
+        if enemy.kind in ("spiral", "charger", "chain", "hatch_drone"):
             return basis @ Mat4.from_rotation(enemy.spin_angle, Vec3(0.0, 0.0, 1.0))
         return basis
 
@@ -1258,7 +1286,19 @@ class GameWindow(pyglet.window.Window):
         beacon_models = [self._beacon_model_matrix(b.position, b.spin) for b in alive_beacons]
         visible_cyls = self.world.visible_station_cylinders() if self._station_gpu is not None else []
         station_models = [self._station_model_matrix(c) for c in visible_cyls]
-        visible_cyl_ids = {c.cylinder_id for c in visible_cyls}
+        visible_cyl_by_id = {c.cylinder_id: c for c in visible_cyls}
+        visible_cyl_ids = set(visible_cyl_by_id)
+        hatch_bay_models: list[Mat4] = []
+        hatch_door_models: list[Mat4] = []
+        for hatch in self.world.station_hatches:
+            h_cyl = visible_cyl_by_id.get(hatch.cylinder_id)
+            if h_cyl is None:
+                continue
+            hinge_pos, x_axis, outward, forward_dir = compute_station_hatch_frame(h_cyl, hatch)
+            bay_mat = build_basis_matrix(hinge_pos, x_axis, outward, forward_dir)
+            door_mat = bay_mat @ Mat4.from_rotation(hatch.open_angle, Vec3(0.0, 0.0, 1.0))
+            hatch_bay_models.append(bay_mat)
+            hatch_door_models.append(door_mat)
         alive_turrets = [
             t for t in self.world.turrets if t.alive and (t.cylinder_id == 0 or t.cylinder_id in visible_cyl_ids)
         ]
@@ -1452,6 +1492,13 @@ class GameWindow(pyglet.window.Window):
                     self._lit_program["model"] = model
                     self._lit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
                     self._station_gpu.triangles.draw(gl.GL_TRIANGLES)
+                for bay_mat, door_mat in zip(hatch_bay_models, hatch_door_models, strict=True):
+                    self._lit_program["model"] = bay_mat
+                    self._lit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
+                    self._hatch_bay_gpu.triangles.draw(gl.GL_TRIANGLES)
+                    self._lit_program["model"] = door_mat
+                    self._lit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
+                    self._hatch_door_gpu.triangles.draw(gl.GL_TRIANGLES)
 
             if turret_models:
                 if self.world.stage == "station":
@@ -1606,6 +1653,12 @@ class GameWindow(pyglet.window.Window):
                     for model in station_models:
                         self._unlit_program["model"] = model
                         self._station_gpu.edges.draw(gl.GL_LINES)
+                    if self._hatch_bay_gpu.edges is not None and self._hatch_door_gpu.edges is not None:
+                        for bay_mat, door_mat in zip(hatch_bay_models, hatch_door_models, strict=True):
+                            self._unlit_program["model"] = bay_mat
+                            self._hatch_bay_gpu.edges.draw(gl.GL_LINES)
+                            self._unlit_program["model"] = door_mat
+                            self._hatch_door_gpu.edges.draw(gl.GL_LINES)
 
                 if self._turret_gpu.edges is not None and turret_models:
                     if self.world.stage == "station":

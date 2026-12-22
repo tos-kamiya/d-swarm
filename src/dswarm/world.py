@@ -174,6 +174,16 @@ STATION_CYLINDERS_PER_WAVE = 3
 STATION_SPIN_RATE = 0.24  # Base axial rotation (rad/s) so hull turrets & crabs continuously crest the horizon
 STATION_CHAIN_CLEARANCE = 7.2  # Wide radial clearance off station hull for helical chain streams wrapping drums
 STATION_CRAB_LEAP_AHEAD = 62.0  # Forward distance window at which hull crabs launch to ram the player
+STATION_HATCH_MOUNT_RADIUS = STATION_RADIUS * 1.058  # Slightly proud of raised station ribs (19.044m)
+STATION_HATCH_ARC_SPAN = math.radians(34.0)  # Elongated arc along cylinder circumference (~11.3m wide)
+STATION_HATCH_AXIAL_LEN = 3.8  # Narrower axial depth (~3:1 sideways aspect ratio along the arc)
+STATION_HATCH_OPEN_ANGLE = math.radians(105.0)  # Swings sideways open around the end-edge axial hinge
+STATION_HATCH_OPEN_AHEAD = 92.0  # Distance ahead of player at which a facing hatch starts swinging open
+STATION_HATCH_OPEN_DURATION = 0.85  # Smooth mechanical hinge opening duration (seconds)
+STATION_HATCH_HOLD_BEFORE_LAUNCH = 0.30  # Brief beat while open so clinging mini-fighters are clearly visible
+STATION_HATCH_DRONES_PER_HATCH = 5
+STATION_HATCH_DRONE_RADIUS = 0.88
+HatchState = Literal["closed", "opening", "open", "launched"]
 STATION_TURRET_HEIGHT = 0.55
 STATION_HULL_CLEARANCE = 1.55
 STATION_BOTTOM_CENTER_V = -(STATION_RADIUS + 7.6)
@@ -306,6 +316,65 @@ class StationCylinder:
     @property
     def length(self) -> float:
         return self.s_end - self.s_start
+
+
+@dataclass(slots=True)
+class StationHatch:
+    """Curved launch hatch elongated along the cylinder arc and hinged along one end edge."""
+
+    hatch_id: int
+    cylinder_id: int
+    s_center: float
+    base_angle: float  # Circumferential angle of the axial hinge line at t=0
+    hinge_side: int = 1  # +1: door extends clockwise from hinge; -1: door extends counter-clockwise
+    arc_span: float = STATION_HATCH_ARC_SPAN
+    axial_len: float = STATION_HATCH_AXIAL_LEN
+    mount_radius: float = STATION_HATCH_MOUNT_RADIUS
+    state: HatchState = "closed"
+    open_angle: float = 0.0
+    open_timer: float = 0.0
+
+
+def compute_station_hatch_frame(cyl: StationCylinder, hatch: StationHatch) -> tuple[Vec3, Vec3, Vec3, Vec3]:
+    """Return right-handed (hinge_pos, x_axis, outward, forward_dir) at the axial end-edge hinge."""
+    angle = hatch.base_angle + cyl.angle
+    axis_pt = cyl.axis_origin + cyl.axis_dir * (hatch.s_center - cyl.s_start)
+    outward = (cyl.right * math.cos(angle) + cyl.up * math.sin(angle)).normalize()
+    sign = 1.0 if hatch.hinge_side >= 0 else -1.0
+    x_axis = (cyl.axis_dir.cross(outward) * sign).normalize()
+    forward_dir = cyl.axis_dir * sign
+    hinge_pos = axis_pt + outward * hatch.mount_radius
+    return (hinge_pos, x_axis, outward, forward_dir)
+
+
+def compute_hatch_drone_pose(
+    cyl: StationCylinder,
+    hatch: StationHatch,
+    slot_index: int,
+    slot_count: int = STATION_HATCH_DRONES_PER_HATCH,
+) -> tuple[Vec3, Vec3, Vec3]:
+    """Return (world_pos, world_normal, world_fwd) for a mini-fighter clinging inside an end-hinged door."""
+    hinge_pos, x_axis, outward, _forward_dir = compute_station_hatch_frame(cyl, hatch)
+    frac = 0.5 if slot_count <= 1 else slot_index / (slot_count - 1)
+    phi = hatch.arc_span * (0.14 + 0.72 * frac)
+    r_in = hatch.mount_radius
+    lx0 = r_in * math.sin(phi)
+    ly0 = r_in * math.cos(phi) - r_in - 0.14
+    nx0 = -math.sin(phi)
+    ny0 = -math.cos(phi)
+
+    # Door swings outward by +open_angle around local +Z (the axial hinge line)
+    cos_o = math.cos(hatch.open_angle)
+    sin_o = math.sin(hatch.open_angle)
+    lx = lx0 * cos_o - ly0 * sin_o
+    ly = lx0 * sin_o + ly0 * cos_o
+    nx = nx0 * cos_o - ny0 * sin_o
+    ny = nx0 * sin_o + ny0 * cos_o
+
+    world_pos = hinge_pos + x_axis * lx + outward * ly
+    world_normal = (x_axis * nx + outward * ny).normalize()
+    world_fwd = cyl.axis_dir * -1.0
+    return (world_pos, world_normal, world_fwd)
 
 
 @dataclass(slots=True)
@@ -636,6 +705,10 @@ class Enemy:
     host_face_index: int = 0
     host_cylinder_id: int = 0
     host_base_angle: float = 0.0
+    host_hatch_id: int = 0
+    hatch_slot: int = 0
+    hatch_launched: bool = False
+    hatch_launch_age: float = 0.0
     crab_state: CrabState = "perched"
     surface_normal: Vec3 = field(default_factory=lambda: Vec3(0.0, 1.0, 0.0))
     crab_velocity: Vec3 = field(default_factory=lambda: Vec3(0.0, 0.0, 0.0))
@@ -1349,13 +1422,59 @@ def _build_station_cylinders(rail: RailPath) -> list[StationCylinder]:
     return cylinders
 
 
-def _build_station_turrets(cylinders: list[StationCylinder]) -> list[StationTurret]:
+def _build_station_hatches(cylinders: list[StationCylinder]) -> list[StationHatch]:
+    """Build arc-elongated, end-hinged launch hatches on Wave 2 Cylinder 1 (upper-left)."""
+    wave2_cyls = [c for c in cylinders if c.wave_index == 2]  # noqa: PLR2004
+    if not wave2_cyls:
+        return []
+    cyl = wave2_cyls[0]
+    player_face = math.atan2(-cyl.center_v, -cyl.center_u)
+    # 4 well-spaced hatches alternating upper-end (+1) and lower-end (-1) hinges along the 155m drum
+    # (s_offset, center_arrival_angle, hinge_side)
+    hatch_specs: tuple[tuple[float, float, int], ...] = (
+        (24.0, player_face - 0.04, 1),
+        (58.0, player_face - 0.02, -1),
+        (92.0, player_face + 0.04, 1),
+        (126.0, player_face + 0.02, -1),
+    )
+    hatches: list[StationHatch] = []
+    open_ref_ahead = 74.0
+    for hid, (s_off, center_arrival_ang, hinge_side) in enumerate(hatch_specs, start=1):
+        s_center = cyl.s_start + s_off
+        est_t = max(0.0, (s_center - open_ref_ahead - START_S) / BASE_SPEED)
+        hinge_arrival_ang = center_arrival_ang + hinge_side * (STATION_HATCH_ARC_SPAN * 0.5)
+        base_ang = hinge_arrival_ang - cyl.spin_rate * est_t
+        hatches.append(
+            StationHatch(
+                hatch_id=hid,
+                cylinder_id=cyl.cylinder_id,
+                s_center=s_center,
+                base_angle=base_ang,
+                hinge_side=hinge_side,
+            )
+        )
+    return hatches
+
+
+def _angle_diff_abs(a: float, b: float) -> float:
+    """Return shortest unsigned angular distance in [0, pi]."""
+    return abs((a - b + math.pi) % (2.0 * math.pi) - math.pi)
+
+
+def _build_station_turrets(
+    cylinders: list[StationCylinder],
+    hatches: list[StationHatch] | None = None,
+) -> list[StationTurret]:
     """Place helical and clustered surface turrets around each rotating station cylinder."""
     turrets: list[StationTurret] = []
     next_id = 1
+    hatches_by_cyl: dict[int, list[StationHatch]] = {}
+    for hatch in hatches or ():
+        hatches_by_cyl.setdefault(hatch.cylinder_id, []).append(hatch)
 
     for cyl in cylinders:
         batteries_per_cylinder = 4 + cyl.wave_index  # Escalate 5 -> 6 -> 7 batteries across Waves 1-3
+        cyl_hatches = hatches_by_cyl.get(cyl.cylinder_id, ())
         # Direction from cylinder axis toward the player's flight corridor (0, 0)
         face_angle = math.atan2(-cyl.center_v, -cyl.center_u)
         spin_sign = 1.0 if cyl.spin_rate >= 0.0 else -1.0
@@ -1388,6 +1507,12 @@ def _build_station_turrets(cylinders: list[StationCylinder]) -> list[StationTurr
             for m_idx, (ds, d_ang) in enumerate(offsets):
                 s = min(cyl.s_end - 6.0, base_s + ds)
                 angle = base_lead_angle + d_ang
+                if any(
+                    abs(s - h.s_center) <= h.axial_len * 0.75 + 2.5
+                    and _angle_diff_abs(angle, h.base_angle - h.hinge_side * (h.arc_span * 0.5)) <= h.arc_span * 0.65
+                    for h in cyl_hatches
+                ):
+                    continue
                 axis_pt = cyl.axis_origin + cyl.axis_dir * (s - cyl.s_start)
                 normal = (cyl.right * math.cos(angle) + cyl.up * math.sin(angle)).normalize()
                 pos = axis_pt + normal * (cyl.radius + STATION_TURRET_HEIGHT)
@@ -1433,7 +1558,11 @@ def _build_planet_turrets(obstacles: list[Obstacle]) -> list[StationTurret]:
     return turrets
 
 
-def _build_station_enemies(rail: RailPath, cylinders: list[StationCylinder]) -> list[Enemy]:
+def _build_station_enemies(
+    rail: RailPath,
+    cylinders: list[StationCylinder],
+    hatches: list[StationHatch] | None = None,
+) -> list[Enemy]:
     """Build Stage 3 enemies: Wave 0 solo spiral, Wave 1 helical chain & hull crabs, plus wave escorts.
 
     - Wave 0: Solo spiral donut approaching down the formation ring while Cylinder 1 looms from afar.
@@ -1634,6 +1763,46 @@ def _build_station_enemies(rail: RailPath, cylinders: list[StationCylinder]) -> 
                     host_cylinder_id=cyl3.cylinder_id,
                     host_base_angle=base_ang,
                     crab_state="perched",
+                    surface_normal=normal,
+                )
+            )
+
+    # Wave 2 Cylinder 1: compact mini-fighters stowed in a row clinging to the inside of each hinged hatch door
+    cyl_by_id = {c.cylinder_id: c for c in cylinders}
+    for hatch in hatches or ():
+        h_cyl = cyl_by_id.get(hatch.cylinder_id)
+        if h_cyl is None:
+            continue
+        for slot_idx in range(STATION_HATCH_DRONES_PER_HATCH):
+            pos, normal, fwd = compute_hatch_drone_pose(h_cyl, hatch, slot_idx)
+            # Launch fan targets spread horizontally across the player's corridor
+            slot_frac = (slot_idx / max(1, STATION_HATCH_DRONES_PER_HATCH - 1)) * 2.0 - 1.0
+            enemies.append(
+                Enemy(
+                    enemy_id=len(enemies) + 1,
+                    kind="hatch_drone",
+                    trigger_s=hatch.s_center,
+                    base_s=hatch.s_center,
+                    s=hatch.s_center,
+                    u=h_cyl.center_u,
+                    v=h_cyl.center_v,
+                    spawn_u=h_cyl.center_u,
+                    spawn_v=h_cyl.center_v,
+                    target_u=slot_frac * 9.5,
+                    target_v=ring_axis_v * 0.28 + (abs(slot_frac) - 0.5) * 2.2,
+                    close_speed=15.0,
+                    position=pos,
+                    facing=fwd,
+                    radius=STATION_HATCH_DRONE_RADIUS,
+                    hp=1,
+                    max_hp=1,
+                    fire_timer=1.35 + (slot_idx % 3) * 0.45,
+                    phase=float(hatch.hatch_id * 3 + slot_idx * 0.65),
+                    formation_id=0,
+                    host_cylinder_id=h_cyl.cylinder_id,
+                    host_hatch_id=hatch.hatch_id,
+                    hatch_slot=slot_idx,
+                    hatch_launched=False,
                     surface_normal=normal,
                 )
             )
@@ -2319,6 +2488,10 @@ class GameWorld:
             _build_station_cylinders(self.rail) if stage == "station" else []
         )
         self._station_cyl_by_id: dict[int, StationCylinder] = {c.cylinder_id: c for c in self.station_cylinders}
+        self.station_hatches: list[StationHatch] = (
+            _build_station_hatches(self.station_cylinders) if stage == "station" else []
+        )
+        self._station_hatch_by_id: dict[int, StationHatch] = {h.hatch_id: h for h in self.station_hatches}
 
         # Lunar crater rim walls & distant enemy laser tower
         self.crater_ridges: list[CraterRidge] = build_moon_crater_ridges(self.rail) if stage == "moon" else []
@@ -2361,7 +2534,7 @@ class GameWorld:
         self.meteors: list[CrossingMeteor] = _build_asteroid_meteors(self.rail) if stage == "asteroid" else []
         self._meteor_by_id: dict[int, CrossingMeteor] = {m.meteor_id: m for m in self.meteors}
         if stage == "station":
-            self.turrets: list[StationTurret] = _build_station_turrets(self.station_cylinders)
+            self.turrets: list[StationTurret] = _build_station_turrets(self.station_cylinders, self.station_hatches)
         elif stage == "planet":
             self.turrets = _build_planet_turrets(self.obstacles)
         else:
@@ -2371,7 +2544,7 @@ class GameWorld:
         elif stage == "asteroid":
             self.enemies = _build_asteroid_enemies(self.rail, self.meteors)
         elif stage == "station":
-            self.enemies = _build_station_enemies(self.rail, self.station_cylinders)
+            self.enemies = _build_station_enemies(self.rail, self.station_cylinders, self.station_hatches)
         elif stage == "moon":
             self.enemies = _build_moon_enemies(self.rail)
         elif stage == "stronghold":
@@ -2504,8 +2677,10 @@ class GameWorld:
         self._meteor_by_id = {m.meteor_id: m for m in self.meteors}
         self.station_cylinders = _build_station_cylinders(self.rail) if self.stage == "station" else []
         self._station_cyl_by_id = {c.cylinder_id: c for c in self.station_cylinders}
+        self.station_hatches = _build_station_hatches(self.station_cylinders) if self.stage == "station" else []
+        self._station_hatch_by_id = {h.hatch_id: h for h in self.station_hatches}
         if self.stage == "station":
-            self.turrets = _build_station_turrets(self.station_cylinders)
+            self.turrets = _build_station_turrets(self.station_cylinders, self.station_hatches)
         elif self.stage == "planet":
             self.turrets = _build_planet_turrets(self.obstacles)
         else:
@@ -2516,7 +2691,7 @@ class GameWorld:
         elif self.stage == "asteroid":
             self.enemies = _build_asteroid_enemies(self.rail, self.meteors)
         elif self.stage == "station":
-            self.enemies = _build_station_enemies(self.rail, self.station_cylinders)
+            self.enemies = _build_station_enemies(self.rail, self.station_cylinders, self.station_hatches)
         elif self.stage == "moon":
             self.enemies = _build_moon_enemies(self.rail)
         elif self.stage == "stronghold":
@@ -3283,6 +3458,8 @@ class GameWorld:
                     continue
                 if enemy.host_cylinder_id > 0 and self._is_enemy_occluded_by_station(enemy):
                     continue
+            if enemy.kind == "hatch_drone" and not enemy.hatch_launched and self._is_enemy_occluded_by_station(enemy):
+                continue
             if enemy.kind == "chain" and enemy.host_meteor_id > 0 and self._is_enemy_occluded_by_meteor(enemy):
                 continue
             if enemy.kind == "chain" and enemy.host_cylinder_id > 0 and self._is_enemy_occluded_by_station(enemy):
@@ -3603,6 +3780,68 @@ class GameWorld:
                         )
                     )
                 turret.fire_timer = 2.15
+
+        self._update_station_hatches(dt)
+
+    def _update_station_hatches(self, dt: float) -> None:
+        """Swing hinged station hatches open on approach and launch all clinging mini-fighters together."""
+        if not self.station_hatches:
+            return
+        for hatch in self.station_hatches:
+            cyl = self._station_cyl_by_id.get(hatch.cylinder_id)
+            if cyl is None:
+                continue
+            ahead = hatch.s_center - self.player.s
+            if hatch.state == "closed":
+                if not (18.0 <= ahead <= STATION_HATCH_OPEN_AHEAD):  # noqa: PLR2004
+                    continue
+                mid_angle = hatch.base_angle + cyl.angle - hatch.hinge_side * (hatch.arc_span * 0.5)
+                axis_pt = cyl.axis_origin + cyl.axis_dir * (hatch.s_center - cyl.s_start)
+                outward_mid = (cyl.right * math.cos(mid_angle) + cyl.up * math.sin(mid_angle)).normalize()
+                mid_pos = axis_pt + outward_mid * hatch.mount_radius
+                to_player = self.player.world_pos - mid_pos
+                to_player_plane = to_player - cyl.axis_dir * to_player.dot(cyl.axis_dir)
+                plane_dist = to_player_plane.length()
+                if plane_dist > 1e-4 and outward_mid.dot(to_player_plane * (1.0 / plane_dist)) > 0.35:  # noqa: PLR2004
+                    hatch.state = "opening"
+                    hatch.open_timer = 0.0
+            elif hatch.state == "opening":
+                hatch.open_timer += dt
+                frac = min(1.0, hatch.open_timer / STATION_HATCH_OPEN_DURATION)
+                # Smooth mechanical ease-out swing from 0 -> STATION_HATCH_OPEN_ANGLE
+                ease = 1.0 - (1.0 - frac) ** 3
+                hatch.open_angle = STATION_HATCH_OPEN_ANGLE * ease
+                if frac >= 1.0:
+                    hatch.state = "open"
+                    hatch.open_timer = 0.0
+            elif hatch.state == "open":
+                hatch.open_angle = STATION_HATCH_OPEN_ANGLE
+                hatch.open_timer += dt
+                if hatch.open_timer >= STATION_HATCH_HOLD_BEFORE_LAUNCH:
+                    hatch.state = "launched"
+                    self._launch_hatch_drones(cyl, hatch)
+
+    def _launch_hatch_drones(self, cyl: StationCylinder, hatch: StationHatch) -> None:
+        """Launch all surviving mini-fighters clinging inside a hatch door simultaneously."""
+        frame = self.rail.sample(self.player.s)
+        for enemy in self.enemies:
+            if not enemy.alive or enemy.kind != "hatch_drone" or enemy.host_hatch_id != hatch.hatch_id:
+                continue
+            if enemy.hatch_launched:
+                continue
+            pos, normal, _fwd = compute_hatch_drone_pose(cyl, hatch, enemy.hatch_slot)
+            rel = pos - frame.position
+            enemy.position = pos
+            enemy.s = max(0.0, min(self.rail.total_length - 4.0, self.player.s + rel.dot(frame.forward)))
+            enemy.spawn_u = rel.dot(frame.right)
+            enemy.spawn_v = rel.dot(frame.up)
+            enemy.u = enemy.spawn_u
+            enemy.v = enemy.spawn_v
+            enemy.hatch_launched = True
+            enemy.hatch_launch_age = 0.0
+            enemy.active = True
+            enemy.facing = normal
+            self.bursts.append(BurstEffect(position=pos, duration=0.26, color=(1.0, 0.72, 0.24, 1.0)))
 
     def _is_point_sheltered_from_tower(self, point: Vec3) -> bool:
         """Return True if any crater ridge blocks the line of sight between point and moon_tower_emitter."""
@@ -4798,6 +5037,10 @@ class GameWorld:
         self.enemies = [
             e for e in self.enemies if not (e.kind == "crab" and e.host_meteor_id == 0 and e.host_cylinder_id == 0)
         ]
+        for hatch in self.station_hatches:
+            hatch.state = "closed"
+            hatch.open_angle = 0.0
+            hatch.open_timer = 0.0
         for enemy in self.enemies:
             enemy.alive = True
             enemy.active = False
@@ -4811,6 +5054,8 @@ class GameWorld:
             enemy.charger_state = "rush"
             enemy.spin_angle = 0.0
             enemy.chain_started = False
+            enemy.hatch_launched = False
+            enemy.hatch_launch_age = 0.0
             enemy.crab_state = "perched"
             enemy.crab_velocity = Vec3(0.0, 0.0, 0.0)
             enemy.crab_leap_age = 0.0
@@ -4895,6 +5140,9 @@ class GameWorld:
                 continue
             if enemy.kind == "crab":
                 self._update_crab_enemy(enemy, dt)
+                continue
+            if enemy.kind == "hatch_drone":
+                self._update_hatch_drone_enemy(enemy, dt)
                 continue
 
             if not enemy.active:
@@ -5205,6 +5453,58 @@ class GameWorld:
         ndc_x = rel.dot(view_right) / half_w
         ndc_y = rel.dot(view_up) / half_h
         return abs(ndc_x) <= max_ndc_x and abs(ndc_y) <= max_ndc_y
+
+    def _update_hatch_drone_enemy(self, enemy: Enemy, dt: float) -> None:
+        """Keep mini-fighters clung to their swinging hatch door until simultaneous launch, then swarm."""
+        if not enemy.hatch_launched:
+            cyl = self._station_cyl_by_id.get(enemy.host_cylinder_id)
+            hatch = self._station_hatch_by_id.get(enemy.host_hatch_id)
+            if cyl is None or hatch is None or self.player.s > hatch.s_center + ENEMY_DESPAWN_BEHIND:
+                enemy.alive = False
+                enemy.active = False
+                return
+            if hatch.open_angle < math.radians(22.0):
+                enemy.active = False
+                return
+            pos, normal, fwd = compute_hatch_drone_pose(cyl, hatch, enemy.hatch_slot)
+            enemy.active = True
+            enemy.position = pos
+            enemy.surface_normal = normal
+            enemy.facing = fwd
+            enemy.s = hatch.s_center
+            enemy.spin_angle = 0.0
+            return
+
+        # Post-launch simultaneous sortie: burst off the open hatch and sweep smoothly into the player's corridor
+        prev_pos = enemy.position
+        enemy.hatch_launch_age += dt
+        enemy.s = max(0.0, enemy.s - enemy.close_speed * dt)
+        ahead_dist = enemy.s - self.player.s
+        if ahead_dist < -ENEMY_DESPAWN_BEHIND:
+            enemy.alive = False
+            enemy.active = False
+            return
+
+        ease = 1.0 - (1.0 - min(1.0, enemy.hatch_launch_age / 1.15)) ** 3
+        weave_u = math.sin(enemy.hatch_launch_age * 2.6 + enemy.phase) * 0.9 * ease
+        weave_v = math.cos(enemy.hatch_launch_age * 2.1 + enemy.phase) * 0.55 * ease
+        enemy.u = enemy.spawn_u + (enemy.target_u - enemy.spawn_u) * ease + weave_u
+        enemy.v = enemy.spawn_v + (enemy.target_v - enemy.spawn_v) * ease + weave_v
+        frame = self.rail.sample(enemy.s)
+        enemy.position = frame.to_world(enemy.u, enemy.v)
+
+        move_delta = enemy.position - prev_pos
+        if move_delta.length() > 1e-3:  # noqa: PLR2004
+            enemy.facing = move_delta.normalize()
+        else:
+            enemy.facing = frame.forward * -1.0
+        enemy.spin_angle = max(-0.55, min(0.55, -(enemy.target_u - enemy.spawn_u) * 0.04 * (1.0 - ease)))
+
+        if enemy.hatch_launch_age > 0.35 and ahead_dist > 14.0:  # noqa: PLR2004
+            enemy.fire_timer -= dt
+            if enemy.fire_timer <= 0.0:
+                self._spawn_enemy_shot(enemy)
+                enemy.fire_timer = 2.45
 
     def _update_station_crab_perched(self, enemy: Enemy, dt: float) -> None:
         """Ride a rotating station drum until in view, then launch straight at the player to ram."""

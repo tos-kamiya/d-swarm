@@ -26,6 +26,7 @@ from dswarm.graphics import (
     build_crater_wall_mesh,
     build_dome_mesh,
     build_enemy_mesh,
+    build_hatch_drone_mesh,
     build_impact_marker_mesh,
     build_lockon_rect_mesh,
     build_mass_driver_mesh,
@@ -45,6 +46,8 @@ from dswarm.graphics import (
     build_spiral_carrier_mesh,
     build_starfield_mesh,
     build_station_cylinder_mesh,
+    build_station_hatch_bay_mesh,
+    build_station_hatch_door_mesh,
     build_turret_mesh,
 )
 
@@ -71,6 +74,9 @@ def test_low_poly_meshes_have_unit_normals_and_edges() -> None:
         build_sphere_mesh(),
         build_shot_mesh(),
         build_station_cylinder_mesh(segments=12, bays=6),
+        build_station_hatch_bay_mesh(),
+        build_station_hatch_door_mesh(),
+        build_hatch_drone_mesh(),
         build_turret_mesh(),
         build_moon_floor_mesh(cols=6, rows=8),
         build_crater_wall_mesh(),

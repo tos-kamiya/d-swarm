@@ -1103,6 +1103,48 @@ def test_station_stage_wave0_spiral_wave1_helix_chains_and_ramming_crabs() -> No
     assert cyl3_fighter_active is True
 
 
+def test_station_stage_wave2_cylinder1_hatches_open_and_launch_drones_together() -> None:
+    world = GameWorld(stage="station")
+    cyl4 = world.station_cylinders[3]
+    assert cyl4.wave_index == 2
+    assert len(world.station_hatches) == 4
+    assert all(h.cylinder_id == cyl4.cylinder_id for h in world.station_hatches)
+
+    hatch_drones = [e for e in world.enemies if e.kind == "hatch_drone"]
+    assert len(hatch_drones) == 20
+    # Initially all hatches are closed and all stowed mini-fighters remain hidden
+    assert all(h.state == "closed" and math.isclose(h.open_angle, 0.0) for h in world.station_hatches)
+    assert all(not e.active and not e.hatch_launched for e in hatch_drones)
+
+    # Track per-hatch clinging visibility before launch and each drone's first launch tick
+    saw_clinging_row: set[int] = set()
+    first_launch_tick: dict[int, int] = {}
+
+    for step in range(2100):
+        world.update(0.05, InputState())
+        for h in world.station_hatches:
+            group = [e for e in hatch_drones if e.host_hatch_id == h.hatch_id]
+            if h.state in ("opening", "open") and all(e.active and not e.hatch_launched for e in group):
+                # All 5 craft sit lined up across the wide end-hinged hatch underside before launching
+                span = (group[-1].position - group[0].position).length()
+                assert span > 6.5
+                saw_clinging_row.add(h.hatch_id)
+            for e in group:
+                if e.hatch_launched and e.enemy_id not in first_launch_tick:
+                    first_launch_tick[e.enemy_id] = step
+        if world.player.s > cyl4.s_end + 30.0:
+            break
+
+    # All 4 hatches swing open, expose their row of 5 clinging mini-fighters, and launch them simultaneously
+    assert len(saw_clinging_row) == 4
+    for h in world.station_hatches:
+        assert h.state == "launched"
+        assert h.open_angle > math.radians(90.0)
+        group = [e for e in hatch_drones if e.host_hatch_id == h.hatch_id]
+        assert all(e.enemy_id in first_launch_tick for e in group)
+        assert len({first_launch_tick[e.enemy_id] for e in group}) == 1
+
+
 def test_moon_stage_crater_cover_and_telegraphed_tower_laser() -> None:
     world = GameWorld(stage="moon")
     assert world.stage == "moon"

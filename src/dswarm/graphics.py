@@ -1134,6 +1134,243 @@ def build_station_cylinder_mesh(
     )
 
 
+def build_station_hatch_bay_mesh(
+    radius: float = 19.044,
+    arc_span: float = math.radians(34.0),
+    axial_len: float = 3.8,
+    arc_segments: int = 6,
+) -> FlatMeshData:
+    """Build a curved recessed station launch bay elongated along the cylinder arc, hinged at phi=0 (x=0)."""
+    triangles: list[tuple[Vec3, Vec3, Vec3, tuple[float, float, float, float]]] = []
+    edge_positions: list[float] = []
+    edge_colors: list[float] = []
+
+    bay_floor_col = (0.08, 0.11, 0.17, 1.0)
+    bay_strip_col = (0.98, 0.62, 0.18, 1.0)
+    frame_col = (0.34, 0.42, 0.52, 1.0)
+    hinge_col = (0.72, 0.80, 0.90, 1.0)
+    edge_col = (0.58, 0.84, 1.0, 1.0)
+    amber_edge = (1.0, 0.74, 0.28, 1.0)
+
+    def arc_pt(phi: float, r: float, z: float) -> Vec3:
+        return Vec3(r * math.sin(phi), r * math.cos(phi) - radius, z)
+
+    phis = [(arc_span * i) / arc_segments for i in range(arc_segments + 1)]
+    r_floor = radius - 0.14
+    r_rim = radius + 0.18
+    r_skirt = radius - 1.15
+    z_far = -axial_len * 0.5
+    z_near = axial_len * 0.5
+    strip_z0 = -axial_len * 0.10
+    strip_z1 = axial_len * 0.10
+
+    for i in range(arc_segments):
+        p0, p1 = phis[i], phis[i + 1]
+        # Dark recessed hangar floor + glowing amber launch guide strip along the center
+        for za, zb, col in (
+            (z_far, strip_z0, bay_floor_col),
+            (strip_z0, strip_z1, bay_strip_col),
+            (strip_z1, z_near, bay_floor_col),
+        ):
+            a = arc_pt(p0, r_floor, za)
+            b = arc_pt(p1, r_floor, za)
+            c = arc_pt(p1, r_floor, zb)
+            d = arc_pt(p0, r_floor, zb)
+            triangles.append((a, d, c, col))
+            triangles.append((a, c, b, col))
+
+        # Near (+Z) and far (-Z) curved armored rim walls seating solidly into the hull
+        n_in0, n_in1 = arc_pt(p0, r_skirt, z_near), arc_pt(p1, r_skirt, z_near)
+        n_out0, n_out1 = arc_pt(p0, r_rim, z_near), arc_pt(p1, r_rim, z_near)
+        triangles.append((n_in0, n_in1, n_out1, frame_col))
+        triangles.append((n_in0, n_out1, n_out0, frame_col))
+
+        f_in0, f_in1 = arc_pt(p0, r_skirt, z_far), arc_pt(p1, r_skirt, z_far)
+        f_out0, f_out1 = arc_pt(p0, r_rim, z_far), arc_pt(p1, r_rim, z_far)
+        triangles.append((f_in0, f_out1, f_in1, frame_col))
+        triangles.append((f_in0, f_out0, f_out1, frame_col))
+
+        for pa, pb in ((n_out0, n_out1), (f_out0, f_out1)):
+            edge_positions.extend((pa.x, pa.y, pa.z, pb.x, pb.y, pb.z))
+            edge_colors.extend(amber_edge * 2)
+
+    # Free-end armored rim cap at phi = arc_span
+    in_far = arc_pt(arc_span, r_skirt, z_far)
+    in_near = arc_pt(arc_span, r_skirt, z_near)
+    out_far = arc_pt(arc_span, r_rim, z_far)
+    out_near = arc_pt(arc_span, r_rim, z_near)
+    triangles.append((in_far, out_far, out_near, frame_col))
+    triangles.append((in_far, out_near, in_near, frame_col))
+    edge_positions.extend((out_far.x, out_far.y, out_far.z, out_near.x, out_near.y, out_near.z))
+    edge_colors.extend(amber_edge * 2)
+
+    # Prominent axial metallic hinge spine along phi = 0 (running parallel to Z / cylinder axis)
+    h_x0, h_x1 = -0.58, 0.22
+    h_y0, h_y1 = -0.35, 0.48
+    hz0, hz1 = z_far - 0.15, z_near + 0.15
+    c000 = Vec3(h_x0, h_y0, hz0)
+    c100 = Vec3(h_x1, h_y0, hz0)
+    c110 = Vec3(h_x1, h_y1, hz0)
+    c010 = Vec3(h_x0, h_y1, hz0)
+    c001 = Vec3(h_x0, h_y0, hz1)
+    c101 = Vec3(h_x1, h_y0, hz1)
+    c111 = Vec3(h_x1, h_y1, hz1)
+    c011 = Vec3(h_x0, h_y1, hz1)
+    triangles.extend(
+        (
+            # Top (+Y)
+            (c010, c011, c111, hinge_col),
+            (c010, c111, c110, hinge_col),
+            # Outer side (-X)
+            (c000, c001, c011, frame_col),
+            (c000, c011, c010, frame_col),
+            # Near (+Z) & Far (-Z) caps
+            (c001, c101, c111, hinge_col),
+            (c001, c111, c011, hinge_col),
+            (c000, c110, c100, hinge_col),
+            (c000, c010, c110, hinge_col),
+        )
+    )
+    for pa, pb in ((c010, c011), (c110, c111), (c011, c111)):
+        edge_positions.extend((pa.x, pa.y, pa.z, pb.x, pb.y, pb.z))
+        edge_colors.extend(edge_col * 2)
+
+    packed = _pack_flat_triangles(triangles, edge_color=edge_col)
+    return FlatMeshData(
+        positions=packed.positions,
+        normals=packed.normals,
+        colors=packed.colors,
+        edge_positions=tuple(edge_positions),
+        edge_colors=tuple(edge_colors),
+    )
+
+
+def build_station_hatch_door_mesh(
+    radius: float = 19.044,
+    arc_span: float = math.radians(34.0),
+    axial_len: float = 3.8,
+    thickness: float = 0.58,
+    arc_segments: int = 6,
+) -> FlatMeshData:
+    """Build a curved armored station hatch door hinged at phi=0 (x=0, along Z) swinging open around +Z."""
+    triangles: list[tuple[Vec3, Vec3, Vec3, tuple[float, float, float, float]]] = []
+    edge_positions: list[float] = []
+    edge_colors: list[float] = []
+
+    outer_col = (0.48, 0.58, 0.70, 1.0)
+    caution_col = (0.96, 0.68, 0.16, 1.0)
+    inner_col = (0.24, 0.32, 0.42, 1.0)
+    clamp_col = (0.86, 0.42, 0.16, 1.0)
+    side_col = (0.34, 0.42, 0.54, 1.0)
+    edge_col = (0.98, 0.78, 0.34, 1.0)
+
+    def arc_pt(phi: float, r: float, z: float) -> Vec3:
+        return Vec3(r * math.sin(phi), r * math.cos(phi) - radius, z)
+
+    phis = [(arc_span * i) / arc_segments for i in range(arc_segments + 1)]
+    r_in = radius
+    r_out = radius + thickness
+    z_far = -axial_len * 0.5
+    z_near = axial_len * 0.5
+
+    for i in range(arc_segments):
+        p0, p1 = phis[i], phis[i + 1]
+        # Outer armored skin (amber warning stripe on the free swinging tip segment)
+        o_col = caution_col if i == arc_segments - 1 else outer_col
+        a = arc_pt(p0, r_out, z_far)
+        b = arc_pt(p1, r_out, z_far)
+        c = arc_pt(p1, r_out, z_near)
+        d = arc_pt(p0, r_out, z_near)
+        triangles.append((a, d, c, o_col))
+        triangles.append((a, c, b, o_col))
+
+        # Inner bay-facing underside (exposed when swung open around the end hinge)
+        for za, zb, col in (
+            (z_far, -axial_len * 0.18, inner_col),
+            (-axial_len * 0.18, axial_len * 0.18, clamp_col if i % 2 == 0 else inner_col),
+            (axial_len * 0.18, z_near, inner_col),
+        ):
+            ia = arc_pt(p0, r_in, za)
+            ib = arc_pt(p1, r_in, za)
+            ic = arc_pt(p1, r_in, zb)
+            id_ = arc_pt(p0, r_in, zb)
+            triangles.append((ia, ic, id_, col))
+            triangles.append((ia, ib, ic, col))
+
+        # Near (+Z) and far (-Z) thickness edges
+        n_in0, n_in1 = arc_pt(p0, r_in, z_near), arc_pt(p1, r_in, z_near)
+        n_out0, n_out1 = arc_pt(p0, r_out, z_near), arc_pt(p1, r_out, z_near)
+        triangles.append((n_in0, n_in1, n_out1, side_col))
+        triangles.append((n_in0, n_out1, n_out0, side_col))
+
+        f_in0, f_in1 = arc_pt(p0, r_in, z_far), arc_pt(p1, r_in, z_far)
+        f_out0, f_out1 = arc_pt(p0, r_out, z_far), arc_pt(p1, r_out, z_far)
+        triangles.append((f_in0, f_out1, f_in1, side_col))
+        triangles.append((f_in0, f_out0, f_out1, side_col))
+
+        for pa, pb in ((n_out0, n_out1), (n_in0, n_in1), (f_out0, f_out1)):
+            edge_positions.extend((pa.x, pa.y, pa.z, pb.x, pb.y, pb.z))
+            edge_colors.extend(edge_col * 2)
+
+    # Hinge-end (phi=0) & free-tip (phi=arc_span) end caps
+    for side_phi, sign in ((0.0, -1.0), (arc_span, 1.0)):
+        in_far = arc_pt(side_phi, r_in, z_far)
+        in_near = arc_pt(side_phi, r_in, z_near)
+        out_far = arc_pt(side_phi, r_out, z_far)
+        out_near = arc_pt(side_phi, r_out, z_near)
+        if sign > 0.0:
+            triangles.append((in_far, out_far, out_near, caution_col))
+            triangles.append((in_far, out_near, in_near, caution_col))
+        else:
+            triangles.append((in_far, out_near, out_far, side_col))
+            triangles.append((in_far, in_near, out_near, side_col))
+        for pa, pb in ((out_far, out_near), (in_far, in_near)):
+            edge_positions.extend((pa.x, pa.y, pa.z, pb.x, pb.y, pb.z))
+            edge_colors.extend(edge_col * 2)
+
+    packed = _pack_flat_triangles(triangles, edge_color=edge_col)
+    return FlatMeshData(
+        positions=packed.positions,
+        normals=packed.normals,
+        colors=packed.colors,
+        edge_positions=tuple(edge_positions),
+        edge_colors=tuple(edge_colors),
+    )
+
+
+def build_hatch_drone_mesh() -> FlatMeshData:
+    """Build a compact delta mini-fighter (nose +Z, belly y=0, dorsal +Y) stowed on station hatch doors."""
+    nose = Vec3(0.0, 0.14, 1.24)
+    dorsal = Vec3(0.0, 0.44, -0.16)
+    belly_f = Vec3(0.0, 0.0, 0.50)
+    belly_r = Vec3(0.0, 0.0, -0.76)
+    wing_l = Vec3(-0.82, 0.10, -0.62)
+    wing_r = Vec3(0.82, 0.10, -0.62)
+    tail_top = Vec3(0.0, 0.34, -0.80)
+
+    hull_hi = (1.0, 0.42, 0.16, 1.0)
+    hull_wing = (0.94, 0.88, 0.78, 1.0)
+    hull_dk = (0.48, 0.20, 0.24, 1.0)
+    thruster = (0.42, 0.94, 1.0, 1.0)
+
+    triangles: list[tuple[Vec3, Vec3, Vec3, tuple[float, float, float, float]]] = [
+        # Upper fuselage & crisp swept delta wings
+        (nose, dorsal, wing_l, hull_wing),
+        (nose, wing_r, dorsal, hull_wing),
+        (dorsal, tail_top, wing_l, hull_hi),
+        (dorsal, wing_r, tail_top, hull_hi),
+        # Flat underside sitting cleanly against the hatch door
+        (nose, wing_l, belly_f, hull_dk),
+        (nose, belly_f, wing_r, hull_dk),
+        (belly_f, wing_l, belly_r, hull_dk),
+        (belly_f, belly_r, wing_r, hull_dk),
+        # Glowing rear thruster transom
+        (tail_top, belly_r, wing_l, thruster),
+        (tail_top, wing_r, belly_r, thruster),
+    ]
+    return _pack_flat_triangles(triangles, edge_color=(1.0, 0.90, 0.52, 1.0))
+
+
 def build_turret_mesh() -> FlatMeshData:
     """Build a simple single-barrel low-poly turret extending along local +Y (outward normal)."""
     triangles: list[tuple[Vec3, Vec3, Vec3, tuple[float, float, float, float]]] = []
