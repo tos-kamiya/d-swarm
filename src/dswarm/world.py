@@ -183,6 +183,7 @@ STATION_HATCH_OPEN_DURATION = 0.85  # Smooth mechanical hinge opening duration (
 STATION_HATCH_HOLD_BEFORE_LAUNCH = 0.30  # Brief beat while open so clinging mini-fighters are clearly visible
 STATION_HATCH_DRONES_PER_HATCH = 5
 STATION_HATCH_DRONE_RADIUS = 0.88
+STATION_PERCHED_DRONE_TAKEOFF_AHEAD = 76.0  # Distance at which hull-perched Wave 2 Drum 1 mini-fighters take off
 HatchState = Literal["closed", "opening", "open", "launched"]
 STATION_TURRET_HEIGHT = 0.55
 STATION_HULL_CLEARANCE = 1.55
@@ -1422,20 +1423,30 @@ def _build_station_cylinders(rail: RailPath) -> list[StationCylinder]:
     return cylinders
 
 
+def _station_hull_radius_at(s_local: float, length: float = STATION_SEGMENT_LENGTH, bays: int = 12) -> float:
+    """Return the exact polygonal outer radius of a ribbed station drum at local axial offset s_local."""
+    u = max(0.0, min(float(bays), (s_local / max(1.0, length)) * bays))
+    i0 = min(bays - 1, int(u))
+    frac = u - i0
+    r0 = STATION_RADIUS * (1.055 if (0 < i0 < bays and i0 % 4 in (1, 2)) else 1.0)
+    r1 = STATION_RADIUS * (1.055 if (0 < i0 + 1 < bays and (i0 + 1) % 4 in (1, 2)) else 1.0)
+    return r0 + (r1 - r0) * frac
+
+
 def _build_station_hatches(cylinders: list[StationCylinder]) -> list[StationHatch]:
-    """Build arc-elongated, end-hinged launch hatches on Wave 2 Cylinder 1 (upper-left)."""
+    """Build arc-elongated, end-hinged launch hatches on Wave 2 Cylinder 2 (bottom)."""
     wave2_cyls = [c for c in cylinders if c.wave_index == 2]  # noqa: PLR2004
-    if not wave2_cyls:
+    if len(wave2_cyls) < 2:  # noqa: PLR2004
         return []
-    cyl = wave2_cyls[0]
+    cyl = wave2_cyls[1]
     player_face = math.atan2(-cyl.center_v, -cyl.center_u)
-    # 4 well-spaced hatches alternating upper-end (+1) and lower-end (-1) hinges along the 155m drum
+    # 4 well-spaced hatches alternating left-end (+1) and right-end (-1) hinges across the bottom drum
     # (s_offset, center_arrival_angle, hinge_side)
     hatch_specs: tuple[tuple[float, float, int], ...] = (
         (24.0, player_face - 0.04, 1),
-        (58.0, player_face - 0.02, -1),
-        (92.0, player_face + 0.04, 1),
-        (126.0, player_face + 0.02, -1),
+        (58.0, player_face + 0.04, -1),
+        (92.0, player_face - 0.03, 1),
+        (126.0, player_face + 0.03, -1),
     )
     hatches: list[StationHatch] = []
     open_ref_ahead = 74.0
@@ -1767,7 +1778,65 @@ def _build_station_enemies(
                 )
             )
 
-    # Wave 2 Cylinder 1: compact mini-fighters stowed in a row clinging to the inside of each hinged hatch door
+    # Wave 2 Cylinder 1 (upper-left): compact mini-fighters perched directly on the rotating drum hull,
+    # taking off to swarm the player upon approach (foreshadowing the enclosed hatch rows on Drum 2)
+    wave2_cyls = [c for c in cylinders if c.wave_index == 2]  # noqa: PLR2004
+    if wave2_cyls:
+        cyl4 = wave2_cyls[0]
+        cyl4_face = math.atan2(-cyl4.center_v, -cyl4.center_u)
+        perched_rows: tuple[tuple[float, float], ...] = (
+            (22.0, cyl4_face - 0.08),
+            (56.0, cyl4_face + 0.10),
+            (90.0, cyl4_face - 0.06),
+            (124.0, cyl4_face + 0.08),
+        )
+        takeoff_ref_ahead = 66.0
+        row_arc_span = math.radians(30.0)
+        for r_idx, (s_off, center_arrival) in enumerate(perched_rows):
+            host_s = cyl4.s_start + s_off
+            est_t = max(0.0, (host_s - takeoff_ref_ahead - START_S) / BASE_SPEED)
+            hull_r = _station_hull_radius_at(s_off, cyl4.length) + 0.08
+            axis_pt = cyl4.axis_origin + cyl4.axis_dir * s_off
+            for slot_idx in range(STATION_HATCH_DRONES_PER_HATCH):
+                slot_frac = (slot_idx / max(1, STATION_HATCH_DRONES_PER_HATCH - 1)) * 2.0 - 1.0
+                arrival_ang = center_arrival + slot_frac * (row_arc_span * 0.5)
+                base_ang = arrival_ang - cyl4.spin_rate * est_t
+                normal = (cyl4.right * math.cos(base_ang) + cyl4.up * math.sin(base_ang)).normalize()
+                pos = axis_pt + normal * hull_r
+                u0 = cyl4.center_u + math.cos(base_ang) * hull_r
+                v0 = cyl4.center_v + math.sin(base_ang) * hull_r
+                enemies.append(
+                    Enemy(
+                        enemy_id=len(enemies) + 1,
+                        kind="hatch_drone",
+                        trigger_s=host_s,
+                        base_s=host_s,
+                        s=host_s,
+                        u=u0,
+                        v=v0,
+                        spawn_u=u0,
+                        spawn_v=v0,
+                        target_u=slot_frac * 9.0,
+                        target_v=ring_axis_v * 0.28 + (abs(slot_frac) - 0.5) * 2.4,
+                        close_speed=15.0,
+                        position=pos,
+                        facing=cyl4.axis_dir * -1.0,
+                        radius=STATION_HATCH_DRONE_RADIUS,
+                        hp=1,
+                        max_hp=1,
+                        fire_timer=1.35 + (slot_idx % 3) * 0.45,
+                        phase=float(r_idx * 3 + slot_idx * 0.65),
+                        formation_id=0,
+                        host_cylinder_id=cyl4.cylinder_id,
+                        host_base_angle=base_ang,
+                        host_hatch_id=0,
+                        hatch_slot=slot_idx,
+                        hatch_launched=False,
+                        surface_normal=normal,
+                    )
+                )
+
+    # Wave 2 Cylinder 2 (bottom): compact mini-fighters stowed in a row clinging inside each hinged hatch door
     cyl_by_id = {c.cylinder_id: c for c in cylinders}
     for hatch in hatches or ():
         h_cyl = cyl_by_id.get(hatch.cylinder_id)
@@ -5455,11 +5524,67 @@ class GameWorld:
         return abs(ndc_x) <= max_ndc_x and abs(ndc_y) <= max_ndc_y
 
     def _update_hatch_drone_enemy(self, enemy: Enemy, dt: float) -> None:
-        """Keep mini-fighters clung to their swinging hatch door until simultaneous launch, then swarm."""
+        """Keep mini-fighters clung to their station hull or swinging hatch door until launch, then swarm."""
         if not enemy.hatch_launched:
             cyl = self._station_cyl_by_id.get(enemy.host_cylinder_id)
+            if cyl is None:
+                enemy.alive = False
+                enemy.active = False
+                return
+
+            if enemy.host_hatch_id == 0:
+                # Wave 2 Cylinder 1: perched directly on the rotating cylinder exterior, taking off on approach
+                if self.player.s > enemy.base_s + ENEMY_DESPAWN_BEHIND:
+                    enemy.alive = False
+                    enemy.active = False
+                    return
+                cam_s = max(0.0, self.player.s - SPACE_CAMERA_BACK_DIST)
+                if not (cyl.s_end > cam_s and cyl.s_start < cam_s + STATION_VIS_RANGE):
+                    enemy.active = False
+                    return
+
+                s_local = enemy.base_s - cyl.s_start
+                hull_r = _station_hull_radius_at(s_local, cyl.length) + 0.08
+                angle = enemy.host_base_angle + cyl.angle
+                axis_pt = cyl.axis_origin + cyl.axis_dir * s_local
+                normal = (cyl.right * math.cos(angle) + cyl.up * math.sin(angle)).normalize()
+                pos = axis_pt + normal * hull_r
+                enemy.active = True
+                enemy.position = pos
+                enemy.surface_normal = normal
+                enemy.facing = cyl.axis_dir * -1.0
+                enemy.s = enemy.base_s
+                enemy.u = cyl.center_u + math.cos(angle) * hull_r
+                enemy.v = cyl.center_v + math.sin(angle) * hull_r
+                enemy.spin_angle = 0.0
+
+                ahead = enemy.base_s - self.player.s
+                if not (16.0 <= ahead <= STATION_PERCHED_DRONE_TAKEOFF_AHEAD):  # noqa: PLR2004
+                    return
+                to_player = self.player.world_pos - pos
+                to_player_plane = to_player - cyl.axis_dir * to_player.dot(cyl.axis_dir)
+                plane_dist = to_player_plane.length()
+                facing_corridor = plane_dist > 1e-4 and normal.dot(to_player_plane * (1.0 / plane_dist)) > 0.30  # noqa: PLR2004
+                if not facing_corridor or self._is_enemy_occluded_by_station(enemy):
+                    return
+
+                enemy.crab_visible_time += dt
+                takeoff_delay = 0.12 + (enemy.hatch_slot % 3) * 0.06
+                if enemy.crab_visible_time >= takeoff_delay:
+                    frame = self.rail.sample(self.player.s)
+                    rel = pos - frame.position
+                    enemy.s = max(0.0, min(self.rail.total_length - 4.0, self.player.s + rel.dot(frame.forward)))
+                    enemy.spawn_u = rel.dot(frame.right)
+                    enemy.spawn_v = rel.dot(frame.up)
+                    enemy.u = enemy.spawn_u
+                    enemy.v = enemy.spawn_v
+                    enemy.hatch_launched = True
+                    enemy.hatch_launch_age = 0.0
+                    self.bursts.append(BurstEffect(position=pos, duration=0.24, color=(0.45, 0.94, 1.0, 1.0)))
+                return
+
             hatch = self._station_hatch_by_id.get(enemy.host_hatch_id)
-            if cyl is None or hatch is None or self.player.s > hatch.s_center + ENEMY_DESPAWN_BEHIND:
+            if hatch is None or self.player.s > hatch.s_center + ENEMY_DESPAWN_BEHIND:
                 enemy.alive = False
                 enemy.active = False
                 return

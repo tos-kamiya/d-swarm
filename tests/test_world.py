@@ -1103,25 +1103,41 @@ def test_station_stage_wave0_spiral_wave1_helix_chains_and_ramming_crabs() -> No
     assert cyl3_fighter_active is True
 
 
-def test_station_stage_wave2_cylinder1_hatches_open_and_launch_drones_together() -> None:
+def test_station_stage_wave2_perched_drones_and_drum2_hatches() -> None:
     world = GameWorld(stage="station")
     cyl4 = world.station_cylinders[3]
+    cyl5 = world.station_cylinders[4]
     assert cyl4.wave_index == 2
-    assert len(world.station_hatches) == 4
-    assert all(h.cylinder_id == cyl4.cylinder_id for h in world.station_hatches)
+    assert cyl5.wave_index == 2
 
-    hatch_drones = [e for e in world.enemies if e.kind == "hatch_drone"]
+    # Wave 2 Cylinder 1 (upper-left) has hull-perched mini-fighters (no hatches)
+    perched_drones = [e for e in world.enemies if e.kind == "hatch_drone" and e.host_hatch_id == 0]
+    assert len(perched_drones) == 20
+    assert all(e.host_cylinder_id == cyl4.cylinder_id for e in perched_drones)
+
+    # Wave 2 Cylinder 2 (bottom) hosts the 4 end-hinged launch hatches with 5 stowed mini-fighters each
+    assert len(world.station_hatches) == 4
+    assert all(h.cylinder_id == cyl5.cylinder_id for h in world.station_hatches)
+    hatch_drones = [e for e in world.enemies if e.kind == "hatch_drone" and e.host_hatch_id > 0]
     assert len(hatch_drones) == 20
     # Initially all hatches are closed and all stowed mini-fighters remain hidden
     assert all(h.state == "closed" and math.isclose(h.open_angle, 0.0) for h in world.station_hatches)
     assert all(not e.active and not e.hatch_launched for e in hatch_drones)
 
-    # Track per-hatch clinging visibility before launch and each drone's first launch tick
+    # Track Drum 1 perched takeoff and Drum 2 per-hatch clinging visibility + simultaneous launch ticks
+    saw_perched_on_cyl4: set[int] = set()
+    took_off_from_cyl4: set[int] = set()
     saw_clinging_row: set[int] = set()
     first_launch_tick: dict[int, int] = {}
 
-    for step in range(2100):
+    for step in range(2500):
         world.update(0.05, InputState())
+        for e in perched_drones:
+            if e.active and not e.hatch_launched:
+                saw_perched_on_cyl4.add(e.enemy_id)
+            if e.hatch_launched:
+                took_off_from_cyl4.add(e.enemy_id)
+
         for h in world.station_hatches:
             group = [e for e in hatch_drones if e.host_hatch_id == h.hatch_id]
             if h.state in ("opening", "open") and all(e.active and not e.hatch_launched for e in group):
@@ -1132,10 +1148,14 @@ def test_station_stage_wave2_cylinder1_hatches_open_and_launch_drones_together()
             for e in group:
                 if e.hatch_launched and e.enemy_id not in first_launch_tick:
                     first_launch_tick[e.enemy_id] = step
-        if world.player.s > cyl4.s_end + 30.0:
+        if world.player.s > cyl5.s_end + 30.0:
             break
 
-    # All 4 hatches swing open, expose their row of 5 clinging mini-fighters, and launch them simultaneously
+    # Wave 2 Drum 1: mini-fighters sit visibly perched on the hull and take off on approach
+    assert len(saw_perched_on_cyl4) >= 16
+    assert len(took_off_from_cyl4) >= 16
+
+    # Wave 2 Drum 2: all 4 hatches swing open, expose their row of 5 clinging mini-fighters, and launch together
     assert len(saw_clinging_row) == 4
     for h in world.station_hatches:
         assert h.state == "launched"
