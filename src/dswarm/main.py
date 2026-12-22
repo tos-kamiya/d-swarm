@@ -512,17 +512,28 @@ class GameWindow(pyglet.window.Window):
             batch=self._hud_batch,
         )
         self._far_reticle_lines = [
-            pyglet.shapes.Line(0, 0, 0, 0, thickness=2, color=(95, 235, 255, 230), batch=self._hud_batch)
+            pyglet.shapes.Line(0, 0, 0, 0, thickness=2, color=(85, 255, 130, 235), batch=self._hud_batch)
             for _ in range(4)
         ]
+        self._far_reticle_circle = pyglet.shapes.Arc(
+            0,
+            0,
+            radius=11.5,
+            segments=24,
+            angle=360.0,
+            thickness=2,
+            color=(255, 240, 120, 255),
+            batch=self._hud_batch,
+        )
+        self._far_reticle_circle.visible = False
         self._near_reticle_lines = [
-            pyglet.shapes.Line(0, 0, 0, 0, thickness=1, color=(150, 245, 255, 130), batch=self._hud_batch)
+            pyglet.shapes.Line(0, 0, 0, 0, thickness=1, color=(135, 255, 165, 140), batch=self._hud_batch)
             for _ in range(4)
         ]
         # 2D HUD lock-on diamond marks over enemies/beacons inside the tilted lock-on prism
         self._lockon_mark_lines: list[list[pyglet.shapes.Line]] = [
             [
-                pyglet.shapes.Line(0, 0, 0, 0, thickness=2, color=(115, 255, 165, 235), batch=self._hud_batch)
+                pyglet.shapes.Line(0, 0, 0, 0, thickness=2, color=(255, 255, 255, 135), batch=self._hud_batch)
                 for _ in range(4)
             ]
             for _ in range(MAX_LOCKONS)
@@ -1233,12 +1244,13 @@ class GameWindow(pyglet.window.Window):
         near_pt = _project_to_screen(near_world, projection, view, self.width, self.height)
 
         sight_locked = self.world.laser_sight_locked
-        far_color = (255, 240, 120, 255) if sight_locked else (95, 235, 255, 230)
-        near_color = (255, 230, 130, 200) if sight_locked else (150, 245, 255, 130)
+        far_color = (255, 240, 120, 255) if sight_locked else (85, 255, 130, 235)
+        near_color = (255, 230, 130, 200) if sight_locked else (135, 255, 165, 140)
 
         if far_pt is None:
             for line in self._far_reticle_lines:
                 line.visible = False
+            self._far_reticle_circle.visible = False
         else:
             cx, cy = far_pt
             gap = 7.0
@@ -1253,6 +1265,11 @@ class GameWindow(pyglet.window.Window):
                 line.visible = True
                 line.color = far_color
                 line.x, line.y, line.x2, line.y2 = x1, y1, x2, y2
+            self._far_reticle_circle.visible = sight_locked
+            if sight_locked:
+                self._far_reticle_circle.color = far_color
+                self._far_reticle_circle.x = cx
+                self._far_reticle_circle.y = cy
 
         if near_pt is None:
             for line in self._near_reticle_lines:
@@ -1808,8 +1825,8 @@ class GameWindow(pyglet.window.Window):
             self._configure_fog_uniforms(self._unlit_program, fog_on=False)
             self._unlit_program["model"] = self._lockon_rect_model_matrix()
             has_lock = len(self.world.locked_targets) > 0
-            self._unlit_program["tint_color"] = (1.15, 1.30, 0.90, 1.0) if has_lock else (1.0, 1.0, 1.0, 0.85)
-            gl.glLineWidth(2.0 if has_lock else 1.5)
+            self._unlit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0) if has_lock else (1.0, 1.0, 1.0, 0.72)
+            gl.glLineWidth(2.0 * self.scale)
             self._lockon_rect_vlist.draw(gl.GL_LINES)
             gl.glLineWidth(1.2)
 
@@ -2109,13 +2126,13 @@ class GameWindow(pyglet.window.Window):
                         "position",
                         (beam.start.x, beam.start.y, beam.start.z, beam.end.x, beam.end.y, beam.end.z),
                     )
-                    # Outer cyan glow
+                    # Outer green glow
                     gl.glLineWidth(4.0)
-                    self._unlit_program["tint_color"] = (0.35, 0.95, 1.0, 0.55 * fade)
+                    self._unlit_program["tint_color"] = (0.22, 1.0, 0.38, 0.62 * fade)
                     self._laser_line_vlist.draw(gl.GL_LINES)
-                    # Bright core
+                    # Bright green-white core
                     gl.glLineWidth(1.6)
-                    self._unlit_program["tint_color"] = (1.0, 1.0, 1.0, fade)
+                    self._unlit_program["tint_color"] = (0.88, 1.0, 0.90, fade)
                     self._laser_line_vlist.draw(gl.GL_LINES)
                 gl.glLineWidth(1.2)
             gl.glDisable(gl.GL_BLEND)
@@ -2172,7 +2189,7 @@ class GameWindow(pyglet.window.Window):
                     elif proj.from_wingman:
                         tint = (0.45, 0.95, 0.72, 1.0)
                     else:
-                        tint = (0.35, 0.95, 1.0, 1.0)
+                        tint = (0.28, 1.0, 0.42, 1.0)
                     self._unlit_program["tint_color"] = tint
                     self._shot_vlist.draw(gl.GL_TRIANGLES)
 

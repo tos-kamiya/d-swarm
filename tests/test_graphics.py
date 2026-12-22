@@ -127,6 +127,10 @@ def test_planet_shadow_and_starfield_meshes() -> None:
 
     lock_rect = build_lockon_rect_mesh()
     assert lock_rect.vertex_count == 16
+    for i in range(0, len(lock_rect.colors), 4):
+        r, g, b, a = lock_rect.colors[i : i + 4]
+        assert (r, g, b) == (1.0, 1.0, 1.0)
+        assert a <= 0.65
 
     impact_marker = build_impact_marker_mesh(segments=16)
     assert impact_marker.vertex_count == 40
