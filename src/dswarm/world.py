@@ -51,8 +51,8 @@ TargetKind = Literal["enemy", "beacon", "turret", "boss", "boss_pod", "boss_rock
 StrongholdPhase = Literal["orbit", "descent", "cleared"]
 ChargerState = Literal["rush", "hold", "lunge"]
 CrabState = Literal["perched", "leaping"]
-BossKind = Literal["dome", "beacon_carrier", "asteroid_mining"]
-PodKind = Literal["pod", "barrier_gen", "mining_robot", "mass_driver"]
+BossKind = Literal["dome", "beacon_carrier", "asteroid_mining", "moon_tower"]
+PodKind = Literal["pod", "barrier_gen", "mining_robot", "mass_driver", "tower_panel", "tower_pillar"]
 
 START_S = 50.0
 END_MARGIN_S = 26.0
@@ -232,6 +232,14 @@ StationLane = Literal["bottom", "upper_left", "upper_right"]
 # Moon crater-cover & distant laser tower parameters
 MOON_TOWER_EMITTER_HEIGHT = 44.0
 MOON_WAVE2_TRIGGER_S = 755.0
+MOON_BOSS_TRIGGER_S = 1585.0
+MOON_BOSS_STANDOFF_S = 1644.0
+MOON_BOSS_CORE_HP = 24
+MOON_BOSS_PANEL_HP = 12
+MOON_BOSS_GEN_HP = 3
+MOON_BOSS_SWAY_AMP = 6.5
+MOON_BOSS_SWAY_SPEED = 0.34
+MOON_BOSS_STRIKE_INTERVAL = 3.2
 TOWER_STRIKE_CHARGE_TIME = 1.55
 TOWER_STRIKE_FIRE_TIME = 0.55
 TOWER_STRIKE_RADIUS = 3.2
@@ -645,21 +653,30 @@ class DomeBoss:
         """Return True while a barrier-protected boss still has any live barrier generator."""
         if self.kind == "beacon_carrier":
             return any(pod.alive for pod in self.pods)
-        if self.kind == "asteroid_mining":
+        if self.kind in ("asteroid_mining", "moon_tower"):
             return any(pod.alive and pod.pod_kind == "barrier_gen" for pod in self.pods)
         return False
 
     def is_pod_shielded(self, pod: BossPod) -> bool:
-        """Return True when a Stage 2 boss unit is still enclosed by its own pyramid barrier."""
-        if self.kind != "asteroid_mining" or pod.pod_kind not in ("mining_robot", "mass_driver"):
-            return False
-        return any(
-            other.alive and other.pod_kind == "barrier_gen" and other.barrier_group == pod.barrier_group
-            for other in self.pods
-        )
+        """Return True when a boss sub-unit is still protected by an active barrier or armor panel."""
+        if self.kind == "asteroid_mining" and pod.pod_kind in ("mining_robot", "mass_driver"):
+            return any(
+                other.alive and other.pod_kind == "barrier_gen" and other.barrier_group == pod.barrier_group
+                for other in self.pods
+            )
+        if self.kind == "moon_tower" and pod.pod_kind == "tower_pillar":
+            if pod.barrier_group == 0:
+                return any(
+                    other.alive and other.pod_kind == "barrier_gen" and other.barrier_group == 0 for other in self.pods
+                )
+            return any(
+                other.alive and other.pod_kind == "tower_panel" and other.barrier_group == pod.barrier_group
+                for other in self.pods
+            )
+        return False
 
     def barrier_group_alive_count(self, group: int) -> int:
-        """Return the number of live pyramid barrier generators in the given barrier_group."""
+        """Return the number of live barrier generators in the given barrier_group."""
         return sum(1 for pod in self.pods if pod.alive and pod.pod_kind == "barrier_gen" and pod.barrier_group == group)
 
     @property
@@ -669,6 +686,8 @@ class DomeBoss:
             return self.approach_ahead > SPACE_BOSS_AHEAD + 12.0
         if self.kind == "asteroid_mining":
             return self.approach_age < ASTEROID_BOSS_APPROACH_TIME * 0.90
+        if self.kind == "moon_tower":
+            return self.approach_ahead > 0.0
         return False
 
 
@@ -2629,6 +2648,108 @@ def _build_space_beacon_carrier(anchor_pos: Vec3, frame: RailFrame) -> DomeBoss:
     )
 
 
+def _build_moon_tower_boss(tower_base: Vec3) -> DomeBoss:
+    """Create the Stage 3 Laser Tower boss with a barrier-shielded lower exposed pillar and 6 armor panels."""
+    pods: list[BossPod] = []
+    pod_id = 1
+
+    # Route A: 4 corner barrier generators shielding the unfinished lower bay (y = 2..14m)
+    gen_offsets: tuple[Vec3, ...] = (
+        Vec3(-6.8, 3.0, 7.6),  # 0: bottom-left
+        Vec3(6.8, 3.0, 7.6),  # 1: bottom-right
+        Vec3(6.8, 13.0, 7.6),  # 2: top-right
+        Vec3(-6.8, 13.0, 7.6),  # 3: top-left
+    )
+    for v_idx, offset in enumerate(gen_offsets):
+        pods.append(
+            BossPod(
+                pod_id=pod_id,
+                angle_offset=0.0,
+                orbit_radius=0.0,
+                position=tower_base + offset,
+                radius=1.65,
+                hp=MOON_BOSS_GEN_HP,
+                max_hp=MOON_BOSS_GEN_HP,
+                pod_kind="barrier_gen",
+                local_offset=offset,
+                barrier_group=0,
+                vertex_index=v_idx,
+            )
+        )
+        pod_id += 1
+
+    # Exposed lower core pillar behind the barrier (shared structural HP = boss.hp)
+    lower_pillar_off = Vec3(0.0, 7.8, 2.8)
+    pods.append(
+        BossPod(
+            pod_id=pod_id,
+            angle_offset=0.0,
+            orbit_radius=0.0,
+            position=tower_base + lower_pillar_off,
+            radius=3.4,
+            hp=MOON_BOSS_CORE_HP,
+            max_hp=MOON_BOSS_CORE_HP,
+            pod_kind="tower_pillar",
+            local_offset=lower_pillar_off,
+            barrier_group=0,
+        )
+    )
+    pod_id += 1
+
+    # Route B: 6 segmented outer armor panels (2 cols x 3 rows) each concealing an internal pillar segment
+    panel_group = 1
+    for py in (18.2, 26.2, 34.2):
+        for px in (-4.2, 4.2):
+            panel_off = Vec3(px, py, 7.7)
+            pods.append(
+                BossPod(
+                    pod_id=pod_id,
+                    angle_offset=0.0,
+                    orbit_radius=0.0,
+                    position=tower_base + panel_off,
+                    radius=3.8,
+                    hp=MOON_BOSS_PANEL_HP,
+                    max_hp=MOON_BOSS_PANEL_HP,
+                    pod_kind="tower_panel",
+                    local_offset=panel_off,
+                    barrier_group=panel_group,
+                )
+            )
+            pod_id += 1
+
+            pillar_off = Vec3(px * 0.48, py, 3.6)
+            pods.append(
+                BossPod(
+                    pod_id=pod_id,
+                    angle_offset=0.0,
+                    orbit_radius=0.0,
+                    position=tower_base + pillar_off,
+                    radius=2.8,
+                    hp=MOON_BOSS_CORE_HP,
+                    max_hp=MOON_BOSS_CORE_HP,
+                    pod_kind="tower_pillar",
+                    local_offset=pillar_off,
+                    barrier_group=panel_group,
+                )
+            )
+            pod_id += 1
+            panel_group += 1
+
+    return DomeBoss(
+        boss_id=300,
+        layer_index=0,
+        name="LASER TOWER",
+        position=tower_base + Vec3(0.0, 22.0, 2.6),
+        radius=6.0,
+        hp=MOON_BOSS_CORE_HP,
+        max_hp=MOON_BOSS_CORE_HP,
+        pods=pods,
+        kind="moon_tower",
+        laser_timer=2.4,
+        approach_ahead=1.0,
+    )
+
+
 def _build_asteroid_mining_boss(frame: RailFrame) -> DomeBoss:
     """Create the Stage 2 Boss: colossal asteroid with Mining Robot & Mass Driver, each inside a 5-vertex pyramid barrier."""
     asteroid_pos = frame.position + frame.forward * ASTEROID_BOSS_CENTER_AHEAD + frame.right * ASTEROID_BOSS_ENTRY_U
@@ -3071,6 +3192,9 @@ class GameWorld:
         self.moon_tower_emitter: Vec3 = Vec3(self.moon_tower_base.x, MOON_TOWER_EMITTER_HEIGHT, self.moon_tower_base.z)
         self.tower_strikes: list[TowerLaserStrike] = []
         self.moon_tower_active: bool = False
+        self.moon_boss_engaged: bool = False
+        self.moon_boss_age: float = 0.0
+        self.moon_cleared: bool = False
         self.moon_blade_laser: TowerBladeLaser | None = None
         self.player_in_crater_cover: bool = False
         self._triggered_ridge_ids: set[int] = set()
@@ -3094,7 +3218,7 @@ class GameWorld:
         self._descent_start_y: float = self.stronghold_y
         self._descent_start_radius: float = self.stronghold_radius
         self.stronghold_cleared: bool = False
-        self.active_boss: DomeBoss | None = None
+        self.active_boss: DomeBoss | None = _build_moon_tower_boss(self.moon_tower_base) if stage == "moon" else None
         self.descent_enemies: list[Enemy] = []
         self._descent_angle_start: float = 0.0
 
@@ -3240,7 +3364,10 @@ class GameWorld:
         self._asteroid_evade_start_v = 0.0
         self._next_beacon_id = 100
         self._next_boss_rock_id = 1
-        self.active_boss = None
+        self.moon_boss_engaged = False
+        self.moon_boss_age = 0.0
+        self.moon_cleared = False
+        self.active_boss = _build_moon_tower_boss(self.moon_tower_base) if self.stage == "moon" else None
         self.descent_enemies.clear()
         if self.stage == "stronghold":
             self.obstacles = []
@@ -3396,6 +3523,34 @@ class GameWorld:
 
         if self.stage == "stronghold":
             frame = self._advance_stronghold_path(dt)
+        elif self.stage == "moon" and (self.moon_boss_engaged or self.player.s >= MOON_BOSS_TRIGGER_S):
+            self.moon_boss_engaged = True
+            self.moon_boss_age += dt
+            if self.active_boss is not None and self.active_boss.kind == "moon_tower":
+                self.active_boss.approach_ahead = 0.0
+            remaining_s = max(0.0, MOON_BOSS_STANDOFF_S - self.player.s)
+            if remaining_s > 0.05:  # noqa: PLR2004
+                step_s = min(remaining_s, max(6.0, remaining_s * 1.4) * dt)
+                self.player.s += step_s
+            else:
+                self.player.s = MOON_BOSS_STANDOFF_S
+            base_frame = self.rail.sample(self.player.s)
+            engage_t = min(1.0, self.moon_boss_age / 2.2)
+            sway_u = math.sin(self.moon_boss_age * MOON_BOSS_SWAY_SPEED) * MOON_BOSS_SWAY_AMP * engage_t
+            frame = RailFrame(
+                s=base_frame.s,
+                position=Vec3(
+                    base_frame.position.x + sway_u,
+                    base_frame.position.y + 5.4 * engage_t,
+                    base_frame.position.z,
+                ),
+                forward=base_frame.forward,
+                right=base_frame.right,
+                up=base_frame.up,
+                u_half=base_frame.u_half + 3.0 * engage_t,
+                v_half=base_frame.v_half + 4.1 * engage_t,
+                section_name="STAGE 3 CLEARED" if self.moon_cleared else "BOSS: LASER TOWER",
+            )
         else:
             next_s = self.player.s + self.player.speed * dt
             end_s = max(self._start_s + 10.0, self.rail.total_length - END_MARGIN_S)
@@ -4055,9 +4210,9 @@ class GameWorld:
             if tank.alive:
                 check_candidate("moon_tank", tank.tank_id, tank.position + tank.normal * 0.55, tank.radius)
 
-        if self.active_boss is not None and self.active_boss.alive:
+        if self.active_boss is not None and self.active_boss.alive and not self.active_boss.is_approaching:
             boss = self.active_boss
-            if boss.kind != "asteroid_mining" and not boss.has_active_barrier:
+            if boss.kind not in ("asteroid_mining", "moon_tower") and not boss.has_active_barrier:
                 check_candidate("boss", boss.boss_id, boss.position, boss.radius)
             for pod in boss.pods:
                 if pod.alive and not boss.is_pod_shielded(pod):
@@ -4271,9 +4426,9 @@ class GameWorld:
                         continue
                 candidates.append(LockedTarget("moon_tank", tank.tank_id, tank_center, t_depth))
 
-        if self.active_boss is not None and self.active_boss.alive:
+        if self.active_boss is not None and self.active_boss.alive and not self.active_boss.is_approaching:
             boss = self.active_boss
-            if boss.kind != "asteroid_mining" and not boss.has_active_barrier:
+            if boss.kind not in ("asteroid_mining", "moon_tower") and not boss.has_active_barrier:
                 b_depth = is_inside_lockon_prism(
                     p.world_pos,
                     p.lock_right,
@@ -4378,9 +4533,10 @@ class GameWorld:
                 return (self.active_boss.position, self.active_boss.radius, self.player.speed)
             return None
         if self.active_boss is not None and self.active_boss.alive:
+            pod_boost = 0.0 if self.active_boss.kind == "moon_tower" else self.player.speed
             for pod in self.active_boss.pods:
                 if pod.pod_id == target_id and pod.alive:
-                    return (pod.position, pod.radius, self.player.speed)
+                    return (pod.position, pod.radius, pod_boost)
         return None
 
     def _update_missiles(self, dt: float) -> None:
@@ -5059,12 +5215,17 @@ class GameWorld:
         )
 
     def _update_moon_stage(self, dt: float) -> None:
-        """Evaluate Wave 1 (silent tower) -> quiet pause -> Wave 2 (active laser tower)."""
+        """Evaluate Wave 1 (silent tower) -> quiet pause -> Wave 2 (active laser tower) -> Tower Boss."""
         if self.stage != "moon":
             return
 
         self._update_moon_cover()
         self._update_moon_tanks(dt)
+
+        if self.moon_cleared:
+            self.moon_blade_laser = None
+            self.tower_strikes.clear()
+            return
 
         if not self.moon_tower_active:
             if self.player.s >= MOON_WAVE2_TRIGGER_S:
@@ -5078,30 +5239,44 @@ class GameWorld:
 
         self._update_moon_blade_laser(dt)
 
-        # Trigger one intermittent telegraphed strike over each Wave 2 crater rim ridge as the player approaches
-        for ridge in self.crater_ridges:
-            if ridge.s < MOON_WAVE2_TRIGGER_S or ridge.ridge_id in self._triggered_ridge_ids:
-                continue
-            ahead = ridge.s - self.player.s
-            if 16.0 <= ahead <= 76.0:  # noqa: PLR2004
-                self._triggered_ridge_ids.add(ridge.ridge_id)
-                local_crest = moon_floor_height(self.player.u, ridge.position.z) + moon_ridge_crest_height(
-                    self.player.u, ridge
+        if self.moon_boss_engaged and self.active_boss is not None and self.active_boss.alive:
+            # Boss standoff phase: steady telegraphed laser strikes aimed at the player's hover altitude
+            self.active_boss.spin += dt * 1.6
+            self.active_boss.laser_timer -= dt
+            if self.active_boss.laser_timer <= 0.0:
+                self.active_boss.laser_timer = MOON_BOSS_STRIKE_INTERVAL
+                self._spawn_tower_strike(
+                    0,
+                    self.player.s,
+                    self.player.u,
+                    max(5.5, self.player.world_pos.y),
+                    delay=0.0,
                 )
-                crest_y = max(ridge.height, local_crest) + 2.2
-                self._spawn_tower_strike(ridge.ridge_id, ridge.s, self.player.u, crest_y, delay=0.0)
+        else:
+            # Trigger one intermittent telegraphed strike over each Wave 2 crater rim ridge as the player approaches
+            for ridge in self.crater_ridges:
+                if ridge.s < MOON_WAVE2_TRIGGER_S or ridge.ridge_id in self._triggered_ridge_ids:
+                    continue
+                ahead = ridge.s - self.player.s
+                if 16.0 <= ahead <= 76.0:  # noqa: PLR2004
+                    self._triggered_ridge_ids.add(ridge.ridge_id)
+                    local_crest = moon_floor_height(self.player.u, ridge.position.z) + moon_ridge_crest_height(
+                        self.player.u, ridge
+                    )
+                    crest_y = max(ridge.height, local_crest) + 2.2
+                    self._spawn_tower_strike(ridge.ridge_id, ridge.s, self.player.u, crest_y, delay=0.0)
 
-        # Punish staying exposed high above the craters between walls with a telegraphed intercept strike
-        self._exposed_strike_cooldown = max(0.0, self._exposed_strike_cooldown - dt)
-        if (
-            not self.player_in_crater_cover
-            and self._exposed_strike_cooldown <= 0.0
-            and not self.tower_strikes
-            and self.player.s < self.rail.total_length - 65.0
-        ):
-            ahead_s = min(self.rail.total_length - 20.0, self.player.s + 42.0)
-            self._spawn_tower_strike(0, ahead_s, self.player.u, max(10.5, self.player.world_pos.y), delay=0.0)
-            self._exposed_strike_cooldown = 3.2
+            # Punish staying exposed high above the craters between walls with a telegraphed intercept strike
+            self._exposed_strike_cooldown = max(0.0, self._exposed_strike_cooldown - dt)
+            if (
+                not self.player_in_crater_cover
+                and self._exposed_strike_cooldown <= 0.0
+                and not self.tower_strikes
+                and self.player.s < self.rail.total_length - 65.0
+            ):
+                ahead_s = min(self.rail.total_length - 20.0, self.player.s + 42.0)
+                self._spawn_tower_strike(0, ahead_s, self.player.u, max(10.5, self.player.world_pos.y), delay=0.0)
+                self._exposed_strike_cooldown = 3.2
 
         # Advance active telegraphed tower strikes
         remaining: list[TowerLaserStrike] = []
@@ -5305,6 +5480,60 @@ class GameWorld:
         if boss is not None and boss.alive and boss.is_pod_shielded(pod):
             self.bursts.append(BurstEffect(position=pod.position, duration=0.22, color=(0.42, 0.92, 1.0, 1.0)))
             return
+        if boss is not None and boss.alive and boss.kind == "moon_tower":
+            if pod.pod_kind == "tower_pillar":
+                boss.hp = max(0, boss.hp - damage)
+                for other in boss.pods:
+                    if other.pod_kind == "tower_pillar":
+                        other.hp = boss.hp
+                if boss.hp <= 0:
+                    boss.alive = False
+                    self.moon_cleared = True
+                    self.moon_blade_laser = None
+                    self.tower_strikes.clear()
+                    self.player.kills += 1
+                    self.player.score += 2000 if not from_wingman else 1000
+                    for rem in boss.pods:
+                        if rem.alive:
+                            rem.alive = False
+                            self.bursts.append(
+                                BurstEffect(position=rem.position, duration=0.55, color=(1.0, 0.56, 0.22, 1.0))
+                            )
+                    for burst_y in (8.0, 18.0, 28.0, 40.0):
+                        self.bursts.append(
+                            BurstEffect(
+                                position=self.moon_tower_base + Vec3(0.0, burst_y, 2.0),
+                                duration=0.72,
+                                color=(1.0, 0.34, 0.18, 1.0),
+                            )
+                        )
+                else:
+                    self.bursts.append(BurstEffect(position=pod.position, duration=0.22, color=(1.0, 0.62, 0.22, 1.0)))
+                return
+
+            pod.hp -= damage
+            if pod.hp <= 0:
+                pod.alive = False
+                self.player.kills += 1
+                if pod.pod_kind == "barrier_gen":
+                    self.player.score += 180 if not from_wingman else 90
+                    self.bursts.append(BurstEffect(position=pod.position, duration=0.42, color=(0.45, 0.96, 1.0, 1.0)))
+                    if boss.barrier_group_alive_count(0) == 0:
+                        boss.barrier_broken = True
+                        self.bursts.append(
+                            BurstEffect(
+                                position=self.moon_tower_base + Vec3(0.0, 7.8, 5.5),
+                                duration=0.70,
+                                color=(0.55, 0.98, 1.0, 1.0),
+                            )
+                        )
+                elif pod.pod_kind == "tower_panel":
+                    self.player.score += 320 if not from_wingman else 160
+                    self.bursts.append(BurstEffect(position=pod.position, duration=0.58, color=(1.0, 0.68, 0.28, 1.0)))
+            else:
+                self.bursts.append(BurstEffect(position=pod.position, duration=0.18, color=(0.72, 0.88, 1.0, 1.0)))
+            return
+
         pod.hp -= damage
         if pod.hp <= 0:
             pod.alive = False
@@ -5991,7 +6220,10 @@ class GameWorld:
             and e.s > self.player.s + 10.0
         ]
         if self.active_boss is not None and self.active_boss.alive and not self.active_boss.is_approaching:
-            if self.active_boss.kind != "asteroid_mining" and not self.active_boss.has_active_barrier:
+            if (
+                self.active_boss.kind not in ("asteroid_mining", "moon_tower")
+                and not self.active_boss.has_active_barrier
+            ):
                 targets.append(self.active_boss.position)
             targets.extend(
                 p.position for p in self.active_boss.pods if p.alive and not self.active_boss.is_pod_shielded(p)
@@ -6963,7 +7195,7 @@ class GameWorld:
                 self._apply_damage_to_boss_pod(pod, damage=1, from_wingman=proj.from_wingman)
                 return True
         if (
-            self.active_boss.kind != "asteroid_mining"
+            self.active_boss.kind not in ("asteroid_mining", "moon_tower")
             and (proj.position - self.active_boss.position).length() <= self.active_boss.radius + proj.radius
         ):
             self._apply_damage_to_boss(self.active_boss, damage=1, from_wingman=proj.from_wingman)
@@ -7088,9 +7320,26 @@ class GameWorld:
             self.camera.up = cam_frame.up
             return
 
-        # Planet descent: follow the leading player smoothly to frame the V-formation and planet below
+        # Planet descent & Moon stage: follow the leading player smoothly
         self.camera.smooth_u += (self.player.u - self.camera.smooth_u) * cam_blend
         self.camera.smooth_v += (self.player.v - self.camera.smooth_v) * cam_blend
+
+        if self.stage == "moon" and self.moon_boss_engaged:
+            engage_t = min(1.0, self.moon_boss_age / 2.2)
+            sway_u = math.sin(self.moon_boss_age * MOON_BOSS_SWAY_SPEED) * MOON_BOSS_SWAY_AMP * engage_t
+            base_cam = self.rail.sample(max(0.0, self.player.s - CAMERA_BACK_DIST))
+            self.camera.position = Vec3(
+                base_cam.position.x + sway_u + self.camera.smooth_u * 0.42,
+                base_cam.position.y + 5.4 * engage_t + self.camera.smooth_v * 0.36 + CAMERA_ABOVE_OFFSET,
+                base_cam.position.z,
+            )
+            self.camera.target = Vec3(
+                self.moon_tower_base.x + self.camera.smooth_u * 0.16,
+                19.5 + self.camera.smooth_v * 0.14,
+                self.moon_tower_base.z,
+            )
+            self.camera.up = base_cam.up
+            return
 
         cam_frame = self.rail.sample(max(0.0, self.player.s - CAMERA_BACK_DIST))
         look_frame = self.rail.sample(min(self.rail.total_length, self.player.s + CAMERA_LOOK_AHEAD))

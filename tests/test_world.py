@@ -19,6 +19,8 @@ from dswarm.world import (
     LOCKON_HALF_H,
     LOCKON_HALF_W,
     LOCKON_MAX_DIST,
+    MOON_BOSS_STANDOFF_S,
+    MOON_BOSS_TRIGGER_S,
     MOON_WAVE2_TRIGGER_S,
     PLANET_WINGMAN_COUNT,
     PLAYER_MAX_PLANAR_OFFSET,
@@ -1799,6 +1801,101 @@ def test_lockon_preserves_acquisition_order_over_distance() -> None:
         ("beacon", far_beacon.beacon_id),
         ("beacon", near_beacon.beacon_id),
     ]
+
+
+def test_moon_tower_boss_barrier_pillar_and_armor_panel_routes() -> None:
+    # --- Route A: Destroy 4 lower barrier generators -> expose lower pillar -> destroy boss ---
+    w_a = GameWorld(stage="moon")
+    assert w_a.active_boss is not None
+    assert w_a.active_boss.kind == "moon_tower"
+    assert w_a.moon_boss_engaged is False
+
+    # Approaching the tower engages the standoff hover with gentle lateral sway
+    w_a.player.s = MOON_BOSS_TRIGGER_S + 2.0
+    sway_xs: list[float] = []
+    for _ in range(90):  # 4.5s
+        w_a.update(0.05, InputState())
+        sway_xs.append(w_a.player.world_pos.x)
+    assert w_a.moon_boss_engaged is True
+    assert math.isclose(w_a.player.s, MOON_BOSS_STANDOFF_S, abs_tol=1.5)
+    assert max(sway_xs) - min(sway_xs) > 2.0
+
+    boss_a = w_a.active_boss
+    assert boss_a is not None
+    gens_a = [p for p in boss_a.pods if p.pod_kind == "barrier_gen"]
+    panels_a = [p for p in boss_a.pods if p.pod_kind == "tower_panel"]
+    lower_pillar = next(p for p in boss_a.pods if p.pod_kind == "tower_pillar" and p.barrier_group == 0)
+    assert len(gens_a) == 4
+    assert len(panels_a) == 6
+    assert boss_a.has_active_barrier is True
+    assert boss_a.is_pod_shielded(lower_pillar) is True
+
+    # Lower pillar resists damage while barrier is active
+    hp0 = boss_a.hp
+    w_a._apply_damage_to_boss_pod(lower_pillar, damage=5, from_wingman=False)  # noqa: SLF001
+    assert boss_a.hp == hp0
+
+    # Destroy all 4 barrier generators -> barrier drops and lower pillar becomes vulnerable
+    for gen in gens_a:
+        w_a._apply_damage_to_boss_pod(gen, damage=gen.hp, from_wingman=False)  # noqa: SLF001
+    assert boss_a.has_active_barrier is False
+    assert boss_a.is_pod_shielded(lower_pillar) is False
+
+    # Attacking the exposed lower pillar destroys the tower boss and clears the stage
+    w_a._apply_damage_to_boss_pod(lower_pillar, damage=boss_a.hp, from_wingman=False)  # noqa: SLF001
+    assert boss_a.alive is False
+    assert w_a.moon_cleared is True
+    assert w_a.moon_blade_laser is None
+    assert len(w_a.tower_strikes) == 0
+
+    # --- Route B: Strip an upper armor panel with laser + homing missiles -> expose internal pillar -> destroy boss ---
+    w_b = GameWorld(stage="moon")
+    w_b.player.s = MOON_BOSS_STANDOFF_S
+    w_b.update(0.05, InputState())
+    boss_b = w_b.active_boss
+    assert boss_b is not None
+    panel = next(p for p in boss_b.pods if p.pod_kind == "tower_panel")
+    hidden_pillar = next(
+        p for p in boss_b.pods if p.pod_kind == "tower_pillar" and p.barrier_group == panel.barrier_group
+    )
+    assert boss_b.is_pod_shielded(hidden_pillar) is True
+
+    # Panel takes normal laser damage (1) AND heavy homing missile damage (3 per missile)
+    panel_hp0 = panel.hp
+    w_b.player.aim_dir = (panel.position - w_b.player.world_pos).normalize()
+    assert w_b._fire_instant_laser() is True  # noqa: SLF001
+    assert panel.hp == panel_hp0 - 1
+
+    # Lock onto the panel and pelt it with multiple homing missile salvos until it blows off
+    aim_to_panel = (panel.position - w_b.player.world_pos).normalize()
+    w_b.player.aim_dir = aim_to_panel
+    w_b.player.lock_right, w_b.player.lock_up, w_b.player.lock_forward = compute_lockon_frame(
+        aim_to_panel, w_b.player.up, bank_angle=0.0
+    )
+    w_b._update_lockon_targets()  # noqa: SLF001
+    assert any(t.target_kind == "boss_pod" and t.target_id == panel.pod_id for t in w_b.locked_targets)
+    # Hidden pillar is NOT lockable until its covering armor panel is destroyed
+    assert all(t.target_id != hidden_pillar.pod_id for t in w_b.locked_targets)
+
+    for _ in range(5):
+        if not panel.alive:
+            break
+        w_b.locked_targets = [t for t in w_b.locked_targets if t.target_id == panel.pod_id]
+        if not w_b.locked_targets:
+            w_b._update_lockon_targets()  # noqa: SLF001
+        w_b._fire_missile_salvo()  # noqa: SLF001
+        for _ in range(90):
+            w_b._update_missiles(0.04)  # noqa: SLF001
+            if not w_b.missiles or not panel.alive:
+                break
+
+    assert panel.alive is False
+    assert boss_b.is_pod_shielded(hidden_pillar) is False
+    # Lower barrier is still intact, yet the newly exposed upper pillar behind the stripped panel can kill the boss!
+    assert boss_b.has_active_barrier is True
+    w_b._apply_damage_to_boss_pod(hidden_pillar, damage=boss_b.hp, from_wingman=False)  # noqa: SLF001
+    assert boss_b.alive is False
+    assert w_b.moon_cleared is True
 
 
 def test_stronghold_multi_layer_dome_boss_rush_and_descent() -> None:

@@ -2102,43 +2102,311 @@ def build_crater_wall_mesh(
 
 
 def build_moon_tower_mesh() -> FlatMeshData:
-    """Build a simple tall rectangular prism monolith in the same grey palette as the lunar ground."""
-    hw = 6.2
-    hd = 6.2
-    height = 45.0
-
-    # Match the lunar ground's stark grey-silver faces and slate-blue edges
-    side_col = (0.30, 0.31, 0.34, 1.0)
-    top_col = (0.36, 0.37, 0.40, 1.0)
-    edge_col = (0.48, 0.52, 0.60, 1.0)
-
-    b = (
-        Vec3(-hw, 0.0, hd),
-        Vec3(hw, 0.0, hd),
-        Vec3(hw, 0.0, -hd),
-        Vec3(-hw, 0.0, -hd),
-    )
-    t = (
-        Vec3(-hw, height, hd),
-        Vec3(hw, height, hd),
-        Vec3(hw, height, -hd),
-        Vec3(-hw, height, -hd),
-    )
-
+    """Build the colossal lunar laser tower with an unfinished lower bay, internal pillar, and emitter crown."""
     triangles: list[tuple[Vec3, Vec3, Vec3, tuple[float, float, float, float]]] = []
     edge_positions: list[float] = []
     edge_colors: list[float] = []
 
-    for k in range(4):
-        kn = (k + 1) % 4
-        triangles.append((b[k], b[kn], t[kn], side_col))
-        triangles.append((b[k], t[kn], t[k], side_col))
-        for p, q in ((b[k], b[kn]), (t[k], t[kn]), (b[k], t[k])):
-            edge_positions.extend((p.x, p.y, p.z, q.x, q.y, q.z))
-            edge_colors.extend(edge_col * 2)
+    base_side = (0.28, 0.30, 0.34, 1.0)
+    base_top = (0.36, 0.38, 0.42, 1.0)
+    wall_side = (0.34, 0.36, 0.41, 1.0)
+    wall_top = (0.44, 0.46, 0.52, 1.0)
+    frame_c = (0.46, 0.48, 0.52, 1.0)
+    scaffold_c = (0.76, 0.56, 0.24, 1.0)
+    pillar_c = (0.62, 0.30, 0.22, 1.0)
+    pillar_core = (0.98, 0.48, 0.22, 1.0)
+    crown_c = (0.30, 0.32, 0.38, 1.0)
+    emitter_c = (1.0, 0.28, 0.22, 1.0)
+    edge_col = (0.54, 0.60, 0.70, 1.0)
+    pillar_edge = (1.0, 0.68, 0.38, 1.0)
 
-    triangles.append((t[0], t[1], t[2], top_col))
-    triangles.append((t[0], t[2], t[3], top_col))
+    # 1. Heavy foundation plinth embedded into the lunar regolith
+    _append_axis_box(
+        triangles,
+        edge_positions,
+        edge_colors,
+        cx=0.0,
+        cy=-0.2,
+        cz=0.0,
+        hx=10.6,
+        hy=1.8,
+        hz=9.6,
+        top_col=base_top,
+        side_col=base_side,
+        edge_col=edge_col,
+    )
+
+    # 2. Rear armored bulkhead and left/right outer structural walls (open on +Z front for panels & lower bay)
+    _append_axis_box(
+        triangles,
+        edge_positions,
+        edge_colors,
+        cx=0.0,
+        cy=20.0,
+        cz=-6.8,
+        hx=9.0,
+        hy=18.4,
+        hz=1.4,
+        top_col=wall_top,
+        side_col=wall_side,
+        edge_col=edge_col,
+    )
+    for sign in (-1.0, 1.0):
+        # Upper full side walls (y = 14.0..38.4)
+        _append_axis_box(
+            triangles,
+            edge_positions,
+            edge_colors,
+            cx=sign * 8.1,
+            cy=26.2,
+            cz=0.2,
+            hx=1.0,
+            hy=12.2,
+            hz=7.6,
+            top_col=wall_top,
+            side_col=wall_side,
+            edge_col=edge_col,
+        )
+        # Lower unfinished corner columns (y = 1.6..14.0) framing the exposed pillar bay
+        _append_axis_box(
+            triangles,
+            edge_positions,
+            edge_colors,
+            cx=sign * 8.1,
+            cy=7.8,
+            cz=6.6,
+            hx=1.1,
+            hy=6.2,
+            hz=1.2,
+            top_col=frame_c,
+            side_col=wall_side,
+            edge_col=edge_col,
+        )
+        _append_axis_box(
+            triangles,
+            edge_positions,
+            edge_colors,
+            cx=sign * 8.1,
+            cy=7.8,
+            cz=-1.6,
+            hx=1.0,
+            hy=6.2,
+            hz=4.2,
+            top_col=wall_top,
+            side_col=wall_side,
+            edge_col=edge_col,
+        )
+        # Unfinished lower girder stubs (amber construction ribs protruding partially across the bay)
+        _append_axis_box(
+            triangles,
+            edge_positions,
+            edge_colors,
+            cx=sign * 6.0,
+            cy=13.4,
+            cz=6.9,
+            hx=1.8,
+            hy=0.45,
+            hz=0.55,
+            top_col=scaffold_c,
+            side_col=scaffold_c,
+            edge_col=edge_col,
+        )
+        _append_axis_box(
+            triangles,
+            edge_positions,
+            edge_colors,
+            cx=sign * 6.3,
+            cy=5.2,
+            cz=6.9,
+            hx=1.4,
+            hy=0.38,
+            hz=0.45,
+            top_col=scaffold_c,
+            side_col=scaffold_c,
+            edge_col=edge_col,
+        )
+
+    # 3. Internal horizontal deck ribs separating the panel bays (visible behind destroyed armor panels)
+    for deck_y in (14.2, 22.2, 30.2, 38.2):
+        _append_axis_box(
+            triangles,
+            edge_positions,
+            edge_colors,
+            cx=0.0,
+            cy=deck_y,
+            cz=2.0,
+            hx=7.8,
+            hy=0.45,
+            hz=5.2,
+            top_col=frame_c,
+            side_col=base_side,
+            edge_col=edge_col,
+        )
+
+    # 4. Internal central structural core pillar spanning from the lower exposed bay up through all panel decks
+    _append_hex_cylinder(
+        triangles,
+        edge_positions,
+        edge_colors,
+        cx=0.0,
+        cz=2.6,
+        y0=1.6,
+        y1=38.4,
+        radius=3.1,
+        side_col=pillar_c,
+        top_col=pillar_core,
+        edge_col=pillar_edge,
+        sides=8,
+    )
+    # Glowing energy rings along the internal pillar (exposed at the bottom and revealed when panels blow off)
+    for band_y in (5.0, 9.6, 17.8, 26.0, 34.2):
+        _append_hex_cylinder(
+            triangles,
+            edge_positions,
+            edge_colors,
+            cx=0.0,
+            cz=2.6,
+            y0=band_y - 0.85,
+            y1=band_y + 0.85,
+            radius=3.45,
+            side_col=pillar_core,
+            top_col=pillar_core,
+            edge_col=pillar_edge,
+            sides=8,
+        )
+
+    # 5. Upper laser emitter crown (y = 38.4..46.0)
+    _append_axis_box(
+        triangles,
+        edge_positions,
+        edge_colors,
+        cx=0.0,
+        cy=41.8,
+        cz=0.0,
+        hx=9.4,
+        hy=3.4,
+        hz=8.4,
+        top_col=wall_top,
+        side_col=crown_c,
+        edge_col=edge_col,
+    )
+    _append_hex_cylinder(
+        triangles,
+        edge_positions,
+        edge_colors,
+        cx=0.0,
+        cz=0.0,
+        y0=43.2,
+        y1=45.6,
+        radius=3.6,
+        side_col=emitter_c,
+        top_col=emitter_c,
+        edge_col=(1.0, 0.72, 0.56, 1.0),
+        sides=8,
+    )
+
+    packed = _pack_flat_triangles(triangles, edge_color=edge_col)
+    return FlatMeshData(
+        positions=packed.positions,
+        normals=packed.normals,
+        colors=packed.colors,
+        edge_positions=tuple(edge_positions),
+        edge_colors=tuple(edge_colors),
+    )
+
+
+def build_moon_tower_panel_mesh() -> FlatMeshData:
+    """Build one removable outer armor panel covering a section of the lunar tower's front facade."""
+    triangles: list[tuple[Vec3, Vec3, Vec3, tuple[float, float, float, float]]] = []
+    edge_positions: list[float] = []
+    edge_colors: list[float] = []
+
+    plate_side = (0.36, 0.40, 0.47, 1.0)
+    plate_top = (0.48, 0.53, 0.62, 1.0)
+    trim_c = (0.56, 0.62, 0.72, 1.0)
+    edge_col = (0.72, 0.82, 0.96, 1.0)
+
+    # Main heavy armor slab (8.1m wide x 7.2m tall x 1.0m thick)
+    _append_axis_box(
+        triangles,
+        edge_positions,
+        edge_colors,
+        cx=0.0,
+        cy=0.0,
+        cz=0.0,
+        hx=4.05,
+        hy=3.60,
+        hz=0.50,
+        top_col=plate_top,
+        side_col=plate_side,
+        edge_col=edge_col,
+    )
+    # Raised outer bevel plate for clear segmented armor readability
+    _append_axis_box(
+        triangles,
+        edge_positions,
+        edge_colors,
+        cx=0.0,
+        cy=0.0,
+        cz=0.55,
+        hx=3.25,
+        hy=2.75,
+        hz=0.22,
+        top_col=trim_c,
+        side_col=plate_top,
+        edge_col=edge_col,
+    )
+
+    packed = _pack_flat_triangles(triangles, edge_color=edge_col)
+    return FlatMeshData(
+        positions=packed.positions,
+        normals=packed.normals,
+        colors=packed.colors,
+        edge_positions=tuple(edge_positions),
+        edge_colors=tuple(edge_colors),
+    )
+
+
+def build_moon_tower_pillar_mesh() -> FlatMeshData:
+    """Build a glowing exposed internal pillar target segment inside the lunar tower."""
+    triangles: list[tuple[Vec3, Vec3, Vec3, tuple[float, float, float, float]]] = []
+    edge_positions: list[float] = []
+    edge_colors: list[float] = []
+
+    core_hot = (1.0, 0.50, 0.18, 1.0)
+    core_bright = (1.0, 0.82, 0.34, 1.0)
+    rib_c = (0.54, 0.28, 0.24, 1.0)
+    edge_col = (1.0, 0.88, 0.56, 1.0)
+
+    _append_hex_cylinder(
+        triangles,
+        edge_positions,
+        edge_colors,
+        cx=0.0,
+        cz=0.0,
+        y0=-2.6,
+        y1=2.6,
+        radius=1.75,
+        side_col=core_hot,
+        top_col=core_bright,
+        edge_col=edge_col,
+        sides=8,
+    )
+    for ry in (-1.5, 1.5):
+        _append_hex_cylinder(
+            triangles,
+            edge_positions,
+            edge_colors,
+            cx=0.0,
+            cz=0.0,
+            y0=ry - 0.38,
+            y1=ry + 0.38,
+            radius=2.10,
+            side_col=rib_c,
+            top_col=core_bright,
+            edge_col=edge_col,
+            sides=8,
+        )
 
     packed = _pack_flat_triangles(triangles, edge_color=edge_col)
     return FlatMeshData(

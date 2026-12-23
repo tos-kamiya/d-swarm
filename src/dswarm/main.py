@@ -49,6 +49,8 @@ from dswarm.graphics import (
     build_moon_refinery_mesh,
     build_moon_tank_mesh,
     build_moon_tower_mesh,
+    build_moon_tower_panel_mesh,
+    build_moon_tower_pillar_mesh,
     build_planet_mesh,
     build_player_ship_mesh,
     build_ring_guide_mesh,
@@ -338,6 +340,8 @@ class GameWindow(pyglet.window.Window):
             self._unlit_program,
         )
         self._moon_tower_gpu = _GpuMesh(build_moon_tower_mesh(), self._lit_program, self._unlit_program)
+        self._moon_tower_panel_gpu = _GpuMesh(build_moon_tower_panel_mesh(), self._lit_program, self._unlit_program)
+        self._moon_tower_pillar_gpu = _GpuMesh(build_moon_tower_pillar_mesh(), self._lit_program, self._unlit_program)
         self._moon_refinery_gpu = _GpuMesh(build_moon_refinery_mesh(), self._lit_program, self._unlit_program)
         self._moon_collector_gpu = _GpuMesh(build_moon_collector_mesh(), self._lit_program, self._unlit_program)
         self._moon_tank_gpu = _GpuMesh(build_moon_tank_mesh(), self._lit_program, self._unlit_program)
@@ -711,7 +715,14 @@ class GameWindow(pyglet.window.Window):
             hull_text = f"{hull_dist:4.1f}m" if hull_dist is not None else "OPEN"
             stage_info = f"Turrets: {player.turrets_destroyed}/{total_turrets} | Hull: {hull_text}"
         elif self.world.stage == "moon":
-            if self.world.moon_tower_active:
+            if self.world.moon_cleared:
+                stage_info = "STAGE 3 CLEARED! LASER TOWER DESTROYED (Press R to Replay)"
+            elif self.world.moon_boss_engaged and self.world.active_boss is not None and self.world.active_boss.alive:
+                boss = self.world.active_boss
+                gens = boss.barrier_group_alive_count(0)
+                panels = sum(1 for p in boss.pods if p.alive and p.pod_kind == "tower_panel")
+                stage_info = f"BOSS: {boss.name} HP {boss.hp}/{boss.max_hp} [BARRIER {gens}/4 | PANELS {panels}/6]"
+            elif self.world.moon_tower_active:
                 cover_text = "SAFE (IN CRATER)" if self.world.player_in_crater_cover else "EXPOSED!"
                 stage_info = f"ALT: {self.world.altitude:4.1f}m | Tower Cover: {cover_text}"
             else:
@@ -1461,7 +1472,12 @@ class GameWindow(pyglet.window.Window):
             if len(pair) == 2:  # noqa: PLR2004
                 (bl, tl), (br, tr) = pair
                 station_barrier_quads.append((bl, br, tr, tl))
-        moon_tower_model = Mat4.from_translation(self.world.moon_tower_base) if self.world.stage == "moon" else None
+        moon_tower_model = (
+            Mat4.from_translation(self.world.moon_tower_base)
+            if self.world.stage == "moon" and not self.world.moon_cleared
+            else None
+        )
+        moon_tower_pod_draws: list[tuple[Mat4, _GpuMesh, tuple[float, float, float, float]]] = []
         moon_plant_draws = [
             (
                 Mat4.from_translation(p.position)
@@ -1492,12 +1508,14 @@ class GameWindow(pyglet.window.Window):
         boss_pod_draws: list[tuple[Mat4, _GpuMesh, tuple[float, float, float, float]]] = []
         boss_is_carrier = False
         boss_is_mining = False
+        boss_is_moon_tower = False
         if self.world.active_boss is not None and (
             self.world.active_boss.alive or self.world.active_boss.kind == "asteroid_mining"
         ):
             boss = self.world.active_boss
             boss_is_carrier = boss.kind == "beacon_carrier"
             boss_is_mining = boss.kind == "asteroid_mining"
+            boss_is_moon_tower = boss.kind == "moon_tower"
             p_cur = self.world.player
             if boss_is_mining:
                 boss_asteroid_model = build_basis_matrix(
@@ -1516,7 +1534,7 @@ class GameWindow(pyglet.window.Window):
                         p_cur.forward,
                         Vec3(b_scale, b_scale, b_scale),
                     ) @ Mat4.from_rotation(math.sin(boss.spin * 0.5) * 0.22, Vec3(0.0, 0.0, 1.0))
-                elif not boss_is_mining:
+                elif not boss_is_mining and not boss_is_moon_tower:
                     b_scale = boss.radius * 0.72
                     boss_core_model = (
                         Mat4.from_translation(boss.position)
@@ -1527,7 +1545,34 @@ class GameWindow(pyglet.window.Window):
                 for pod in boss.pods:
                     if not pod.alive:
                         continue
-                    if boss_is_mining:
+                    if boss_is_moon_tower:
+                        if pod.pod_kind == "tower_panel":
+                            dmg_frac = 1.0 - max(0.0, pod.hp / max(1, pod.max_hp))
+                            p_tint = (1.0 + 0.35 * dmg_frac, 1.0 - 0.18 * dmg_frac, 1.0 - 0.24 * dmg_frac, 1.0)
+                            moon_tower_pod_draws.append(
+                                (Mat4.from_translation(pod.position), self._moon_tower_panel_gpu, p_tint)
+                            )
+                        elif pod.pod_kind == "barrier_gen":
+                            p_scale = pod.radius * 0.78
+                            p_mat = (
+                                Mat4.from_translation(pod.position)
+                                @ Mat4.from_rotation(-self.world.elapsed * 1.8, Vec3(0.0, 1.0, 0.0))
+                                @ Mat4.from_scale(Vec3(p_scale, p_scale, p_scale))
+                            )
+                            moon_tower_pod_draws.append((p_mat, self._barrier_gen_gpu, (1.0, 1.0, 1.0, 1.0)))
+                        elif pod.pod_kind == "tower_pillar" and (
+                            pod.barrier_group == 0 or not boss.is_pod_shielded(pod)
+                        ):
+                            pulse = 0.92 + 0.16 * math.sin(self.world.elapsed * 7.5 + pod.barrier_group)
+                            p_tint = (
+                                (min(1.25, pulse + 0.12), pulse, 0.84, 1.0)
+                                if not boss.is_pod_shielded(pod)
+                                else (0.72, 0.62, 0.56, 1.0)
+                            )
+                            moon_tower_pod_draws.append(
+                                (Mat4.from_translation(pod.position), self._moon_tower_pillar_gpu, p_tint)
+                            )
+                    elif boss_is_mining:
                         if pod.pod_kind == "mining_robot":
                             pod_gpu = self._mining_robot_gpu
                             p_tint = (1.0, 1.0, 1.0, 1.0)
@@ -1608,6 +1653,10 @@ class GameWindow(pyglet.window.Window):
                     self._lit_program["model"] = moon_tower_model
                     self._lit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
                     self._moon_tower_gpu.triangles.draw(gl.GL_TRIANGLES)
+                    for tp_model, tp_gpu, tp_tint in moon_tower_pod_draws:
+                        self._lit_program["model"] = tp_model
+                        self._lit_program["tint_color"] = tp_tint
+                        tp_gpu.triangles.draw(gl.GL_TRIANGLES)
 
             if dome_models:
                 self._configure_fog_uniforms(self._lit_program, fog_on=self.fog_enabled, fog_max=0.78, fog_far=320.0)
@@ -1814,6 +1863,10 @@ class GameWindow(pyglet.window.Window):
                         )
                         self._unlit_program["model"] = moon_tower_model
                         self._moon_tower_gpu.edges.draw(gl.GL_LINES)
+                        for tp_model, tp_gpu, _tp_tint in moon_tower_pod_draws:
+                            if tp_gpu.edges is not None:
+                                self._unlit_program["model"] = tp_model
+                                tp_gpu.edges.draw(gl.GL_LINES)
 
                 if dome_models:
                     self._configure_fog_uniforms(
@@ -2085,7 +2138,40 @@ class GameWindow(pyglet.window.Window):
                 self._configure_fog_uniforms(self._unlit_program, fog_on=self.fog_enabled, fog_max=OBJECT_FOG_MAX)
                 self._unlit_program["model"] = Mat4()
 
-                if boss.kind == "asteroid_mining":
+                if boss.kind == "moon_tower":
+                    # Lower unfinished-bay energy barrier spanned across the 4 corner barrier generators
+                    self._configure_fog_uniforms(
+                        self._unlit_program, fog_on=self.fog_enabled, fog_max=0.54, fog_far=1800.0
+                    )
+                    gens_by_idx = {
+                        g.vertex_index: g for g in boss.pods if g.pod_kind == "barrier_gen" and g.barrier_group == 0
+                    }
+                    if len(gens_by_idx) == 4:  # noqa: PLR2004
+                        b_verts = [gens_by_idx[i].position for i in range(4)]
+                        alive_cnt = sum(1 for g in gens_by_idx.values() if g.alive)
+                        face_alpha = (0.14 + 0.06 * alive_cnt) * (1.0 if alive_cnt == 4 else flicker)  # noqa: PLR2004
+                        gl.glDisable(gl.GL_CULL_FACE)
+                        for i0, i1, i2 in ((0, 1, 2), (0, 2, 3)):
+                            v0, v1, v2 = b_verts[i0], b_verts[i1], b_verts[i2]
+                            self._barrier_face_vlist.set_attribute_data(
+                                "position",
+                                (v0.x, v0.y, v0.z, v1.x, v1.y, v1.z, v2.x, v2.y, v2.z),
+                            )
+                            self._unlit_program["tint_color"] = (0.28, 0.90, 1.0, face_alpha)
+                            self._barrier_face_vlist.draw(gl.GL_TRIANGLES)
+                        for a_idx, b_idx in ((0, 1), (1, 2), (2, 3), (3, 0), (0, 2), (1, 3)):
+                            a_alive = gens_by_idx[a_idx].alive
+                            b_alive = gens_by_idx[b_idx].alive
+                            if not a_alive and not b_alive:
+                                continue
+                            va, vb = b_verts[a_idx], b_verts[b_idx]
+                            self._laser_line_vlist.set_attribute_data("position", (va.x, va.y, va.z, vb.x, vb.y, vb.z))
+                            gl.glLineWidth(2.6 if (a_alive and b_alive) else 1.2)
+                            edge_a = 0.95 if (a_alive and b_alive) else 0.28 * flicker
+                            self._unlit_program["tint_color"] = (0.58, 0.98, 1.0, edge_a)
+                            self._laser_line_vlist.draw(gl.GL_LINES)
+                        gl.glEnable(gl.GL_CULL_FACE)
+                elif boss.kind == "asteroid_mining":
                     # 2 independent 5-vertex square-pyramid barriers shielding the Mining Robot & Mass Driver
                     for unit in boss.pods:
                         if unit.pod_kind not in ("mining_robot", "mass_driver") or not unit.alive:
