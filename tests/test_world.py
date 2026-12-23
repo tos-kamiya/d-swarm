@@ -1887,17 +1887,20 @@ def test_moon_tower_boss_barrier_pillar_and_armor_panel_routes() -> None:
     assert all((wm.position - w_a.player.world_pos).length() > 35.0 for wm in w_a.wingmen)
 
     # Dozens of tiny 4-legged tanks spawn in an outer 360-degree ring around the boss, player, and wingmen,
-    # continuously firing weak (damage=0) rounds that jolt the player's ship and disrupt aim
+    # scaled to 3/4 density (21 tanks) to make room for the 4 NSEW ground laser cannons
     boss_ring_tanks = [t for t in w_a.moon_tanks if t.is_boss_escort]
-    assert len(boss_ring_tanks) >= 24
+    assert len(boss_ring_tanks) == 21
     ring_quadrants = {(t.position.x >= tower.x, t.position.z >= tower.z) for t in boss_ring_tanks}
     assert len(ring_quadrants) == 4
     assert any(t.aim_player for t in boss_ring_tanks)
     assert any(not t.aim_player for t in boss_ring_tanks)
-    # Pause tower beams briefly to verify boss-ring tanks continuously pepper & jolt the player harmlessly
+    # Pause tower & ground laser cannons briefly to verify boss-ring tanks pepper & jolt harmlessly
     w_a.moon_blade_laser = None
     w_a.tower_strikes.clear()
     boss_a.laser_timer = 999.0
+    for cannon in boss_a.pods:
+        if cannon.pod_kind == "laser_cannon":
+            cannon.fire_timer = 999.0
     hp_before_pepper = w_a.player.hp
     saw_weak_volley = False
     saw_jolt_disruption = False
@@ -1977,6 +1980,82 @@ def test_moon_tower_boss_barrier_pillar_and_armor_panel_routes() -> None:
     w_b._apply_damage_to_boss_pod(hidden_pillar, damage=boss_b.hp, from_wingman=False)  # noqa: SLF001
     assert boss_b.alive is False
     assert w_b.moon_cleared is True
+
+
+def test_moon_boss_destructible_top_and_nsew_ground_laser_cannons() -> None:
+    world = GameWorld(stage="moon")
+    world.player.s = MOON_BOSS_STANDOFF_S
+    world.update(0.05, InputState())
+    boss = world.active_boss
+    assert boss is not None
+    assert world.moon_boss_engaged is True
+
+    cannons = [p for p in boss.pods if p.pod_kind == "laser_cannon"]
+    assert len(cannons) == 5
+    top_cannon = next(c for c in cannons if c.vertex_index == 0)
+    ground_cannons = [c for c in cannons if c.vertex_index > 0]
+    assert len(ground_cannons) == 4
+
+    # Verify NSEW placement around moon_tower_base and terrain grounding
+    tb = world.moon_tower_base
+    cardinal_signs = {
+        (
+            round((c.position.x - tb.x) / 28.0),
+            round((c.position.z - tb.z) / 28.0),
+        )
+        for c in ground_cannons
+    }
+    assert cardinal_signs == {(0, 1), (1, 0), (0, -1), (-1, 0)}
+    for gc in ground_cannons:
+        ground_y = moon_terrain_height(gc.position.x, gc.position.z, world.crater_ridges)
+        assert math.isclose(gc.position.y - ground_y, 2.4, abs_tol=0.05)
+
+    # All 4 NSEW ground cannons fire intermittent telegraphed laser strikes concentrated on the player
+    world.tower_strikes.clear()
+    boss.laser_timer = 999.0
+    fired_pod_ids: set[int] = set()
+    for _ in range(90):  # 4.5s covers all 4 staggered ground cannons firing
+        world.update(0.05, InputState())
+        for strike in world.tower_strikes:
+            if strike.source_pod_id in {gc.pod_id for gc in ground_cannons}:
+                fired_pod_ids.add(strike.source_pod_id)
+                geom = compute_moon_beam_geometry(
+                    strike.origin,
+                    strike.target_pos,
+                    world.player.world_pos,
+                    world.player.forward,
+                    world.crater_ridges,
+                )
+                assert geom is not None
+                assert geom.reaches_player_plane is True
+    assert fired_pod_ids == {gc.pod_id for gc in ground_cannons}
+
+    # Destroying a ground cannon with forward laser + homing missiles silences it immediately
+    south_cannon = next(c for c in ground_cannons if c.vertex_index == 1)
+    assert south_cannon.alive is True
+    world.player.aim_dir = (south_cannon.position - world.player.world_pos).normalize()
+    world.player.lock_right, world.player.lock_up, world.player.lock_forward = compute_lockon_frame(
+        world.player.aim_dir, world.player.up, bank_angle=0.0
+    )
+    world._update_lockon_targets()  # noqa: SLF001
+    assert any(t.target_kind == "boss_pod" and t.target_id == south_cannon.pod_id for t in world.locked_targets)
+    world._apply_damage_to_boss_pod(south_cannon, damage=south_cannon.hp, from_wingman=False)  # noqa: SLF001
+    assert south_cannon.alive is False
+    assert all(s.source_pod_id != south_cannon.pod_id for s in world.tower_strikes)
+
+    # Destroying the top laser cannon immediately shuts down the 360-degree rotating searchlight beam
+    assert world.moon_blade_laser is not None
+    assert top_cannon.alive is True
+    world._apply_damage_to_boss_pod(top_cannon, damage=top_cannon.hp, from_wingman=False)  # noqa: SLF001
+    assert top_cannon.alive is False
+    assert world.moon_blade_laser is None
+    for _ in range(30):
+        world.update(0.05, InputState())
+    assert world.moon_blade_laser is None
+    assert all(s.source_pod_id != top_cannon.pod_id for s in world.tower_strikes)
+    assert all(s.source_pod_id != south_cannon.pod_id for s in world.tower_strikes)
+    # Boss itself remains alive until its core pillar is destroyed
+    assert boss.alive is True
 
 
 def test_stronghold_multi_layer_dome_boss_rush_and_descent() -> None:

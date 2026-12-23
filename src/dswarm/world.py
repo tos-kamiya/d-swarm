@@ -44,6 +44,8 @@ from dswarm.rail import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
     from dswarm.input import InputState
 
 StageId = Literal["planet", "space", "asteroid", "moon", "station", "stronghold"]
@@ -52,7 +54,7 @@ StrongholdPhase = Literal["orbit", "descent", "cleared"]
 ChargerState = Literal["rush", "hold", "lunge"]
 CrabState = Literal["perched", "leaping"]
 BossKind = Literal["dome", "beacon_carrier", "asteroid_mining", "moon_tower"]
-PodKind = Literal["pod", "barrier_gen", "mining_robot", "mass_driver", "tower_panel", "tower_pillar"]
+PodKind = Literal["pod", "barrier_gen", "mining_robot", "mass_driver", "tower_panel", "tower_pillar", "laser_cannon"]
 
 START_S = 50.0
 END_MARGIN_S = 26.0
@@ -230,13 +232,18 @@ STATION_SMALL_TURRET_RADIUS = 1.05  # Compact hitbox radius for cut-face small t
 StationLane = Literal["bottom", "upper_left", "upper_right"]
 
 # Moon crater-cover & distant laser tower parameters
-MOON_TOWER_EMITTER_HEIGHT = 44.0
+MOON_TOWER_EMITTER_HEIGHT = 45.6
 MOON_WAVE2_TRIGGER_S = 755.0
 MOON_BOSS_TRIGGER_S = 1585.0
 MOON_BOSS_STANDOFF_S = 1644.0
 MOON_BOSS_CORE_HP = 24
 MOON_BOSS_PANEL_HP = 12
 MOON_BOSS_GEN_HP = 3
+MOON_BOSS_CANNON_HP = 8
+MOON_BOSS_GROUND_CANNON_DIST = 28.0
+MOON_BOSS_GROUND_CANNON_CENTER_Y = 2.4
+MOON_BOSS_GROUND_CANNON_MUZZLE_Y = 1.5
+MOON_BOSS_GROUND_CANNON_INTERVAL = 3.6
 MOON_BOSS_SWAY_AMP = 6.5
 MOON_BOSS_SWAY_SPEED = 0.34
 MOON_BOSS_STRIKE_INTERVAL = 3.2
@@ -749,6 +756,7 @@ class TowerLaserStrike:
     fire_duration: float = TOWER_STRIKE_FIRE_TIME
     hit_player: bool = False
     burst_spawned: bool = False
+    source_pod_id: int = 0
 
     @property
     def is_firing(self) -> bool:
@@ -2477,36 +2485,34 @@ def _build_moon_tanks(
     tanks: list[MoonTank] = []
     tank_id = 1
     for idx, plant in enumerate(plants):
-        # 1 tank near every plant, with a 2nd escort tank around every third plant
-        count = 2 if idx % 3 == 0 else 1
-        for slot in range(count):
-            orbit_r = 4.6 + ((idx * 3 + slot * 5) % 4) * 0.75
-            angle0 = plant.yaw + slot * math.pi + 0.65
-            direction_sign = 1.0 if (idx + slot) % 2 == 0 else -1.0
-            orbit_speed = direction_sign * (MOON_TANK_PATROL_SPEED / orbit_r)
-            wx = plant.position.x + math.cos(angle0) * orbit_r
-            wz = plant.position.z + math.sin(angle0) * orbit_r
-            wy = moon_terrain_height(wx, wz, ridges)
-            wn = moon_terrain_normal(wx, wz, ridges)
-            tx = -math.sin(angle0) * direction_sign
-            tz = math.cos(angle0) * direction_sign
-            tanks.append(
-                MoonTank(
-                    tank_id=tank_id,
-                    plant_id=plant.plant_id,
-                    anchor_x=plant.position.x,
-                    anchor_z=plant.position.z,
-                    orbit_radius=orbit_r,
-                    orbit_angle=angle0,
-                    orbit_speed=orbit_speed,
-                    position=Vec3(wx, wy, wz),
-                    normal=wn,
-                    facing=Vec3(tx, 0.0, tz).normalize(),
-                    fire_timer=0.45 + (tank_id % 5) * 0.22,
-                    walk_phase=tank_id * 1.1,
-                )
+        # 1 patrol tank per valley plant (~3/4 of the prior double-escort density)
+        orbit_r = 4.6 + ((idx * 3) % 4) * 0.75
+        angle0 = plant.yaw + 0.65
+        direction_sign = 1.0 if idx % 2 == 0 else -1.0
+        orbit_speed = direction_sign * (MOON_TANK_PATROL_SPEED / orbit_r)
+        wx = plant.position.x + math.cos(angle0) * orbit_r
+        wz = plant.position.z + math.sin(angle0) * orbit_r
+        wy = moon_terrain_height(wx, wz, ridges)
+        wn = moon_terrain_normal(wx, wz, ridges)
+        tx = -math.sin(angle0) * direction_sign
+        tz = math.cos(angle0) * direction_sign
+        tanks.append(
+            MoonTank(
+                tank_id=tank_id,
+                plant_id=plant.plant_id,
+                anchor_x=plant.position.x,
+                anchor_z=plant.position.z,
+                orbit_radius=orbit_r,
+                orbit_angle=angle0,
+                orbit_speed=orbit_speed,
+                position=Vec3(wx, wy, wz),
+                normal=wn,
+                facing=Vec3(tx, 0.0, tz).normalize(),
+                fire_timer=0.45 + (tank_id % 5) * 0.22,
+                walk_phase=tank_id * 1.1,
             )
-            tank_id += 1
+        )
+        tank_id += 1
 
     # Place a single solitary patrol tank in the middle of the quiet mare pause between Wave 1 and Wave 2
     sorted_ridges = sorted(ridges, key=lambda r: r.s)
@@ -2695,8 +2701,8 @@ def _build_space_beacon_carrier(anchor_pos: Vec3, frame: RailFrame) -> DomeBoss:
     )
 
 
-def _build_moon_tower_boss(tower_base: Vec3) -> DomeBoss:
-    """Create the Stage 3 Laser Tower boss with a barrier-shielded lower exposed pillar and 6 armor panels."""
+def _build_moon_tower_boss(tower_base: Vec3, ridges: Sequence[CraterRidge] = ()) -> DomeBoss:
+    """Create the Stage 3 Laser Tower boss with barrier, 6 panels, and 5 destructible laser cannons."""
     pods: list[BossPod] = []
     pod_id = 1
 
@@ -2782,6 +2788,53 @@ def _build_moon_tower_boss(tower_base: Vec3) -> DomeBoss:
             )
             pod_id += 1
             panel_group += 1
+
+    # Destructible laser cannons: 1 mounted atop the tower (vertex_index=0) + 4 NSEW ground emplacements (1..4)
+    top_cannon_off = Vec3(0.0, MOON_TOWER_EMITTER_HEIGHT, 0.0)
+    pods.append(
+        BossPod(
+            pod_id=pod_id,
+            angle_offset=0.0,
+            orbit_radius=0.0,
+            position=tower_base + top_cannon_off,
+            radius=3.5,
+            hp=MOON_BOSS_CANNON_HP,
+            max_hp=MOON_BOSS_CANNON_HP,
+            fire_timer=2.4,
+            pod_kind="laser_cannon",
+            local_offset=top_cannon_off,
+            vertex_index=0,
+        )
+    )
+    pod_id += 1
+
+    ground_cannon_specs: tuple[tuple[int, float, float, float], ...] = (
+        (1, 0.0, MOON_BOSS_GROUND_CANNON_DIST, 0.90),  # South (+Z, front of tower outside pyramid apex)
+        (2, MOON_BOSS_GROUND_CANNON_DIST, 0.0, 1.55),  # East (+X, right of tower)
+        (3, 0.0, -MOON_BOSS_GROUND_CANNON_DIST, 2.85),  # North (-Z, behind tower)
+        (4, -MOON_BOSS_GROUND_CANNON_DIST, 0.0, 2.20),  # West (-X, left of tower)
+    )
+    for c_idx, dx, dz, init_fire in ground_cannon_specs:
+        wx = tower_base.x + dx
+        wz = tower_base.z + dz
+        wy = moon_terrain_height(wx, wz, ridges) + MOON_BOSS_GROUND_CANNON_CENTER_Y
+        cannon_pos = Vec3(wx, wy, wz)
+        pods.append(
+            BossPod(
+                pod_id=pod_id,
+                angle_offset=0.0,
+                orbit_radius=0.0,
+                position=cannon_pos,
+                radius=2.8,
+                hp=MOON_BOSS_CANNON_HP,
+                max_hp=MOON_BOSS_CANNON_HP,
+                fire_timer=init_fire,
+                pod_kind="laser_cannon",
+                local_offset=cannon_pos - tower_base,
+                vertex_index=c_idx,
+            )
+        )
+        pod_id += 1
 
     return DomeBoss(
         boss_id=300,
@@ -3267,7 +3320,9 @@ class GameWorld:
         self._descent_start_y: float = self.stronghold_y
         self._descent_start_radius: float = self.stronghold_radius
         self.stronghold_cleared: bool = False
-        self.active_boss: DomeBoss | None = _build_moon_tower_boss(self.moon_tower_base) if stage == "moon" else None
+        self.active_boss: DomeBoss | None = (
+            _build_moon_tower_boss(self.moon_tower_base, self.crater_ridges) if stage == "moon" else None
+        )
         self.descent_enemies: list[Enemy] = []
         self._descent_angle_start: float = 0.0
 
@@ -3420,7 +3475,14 @@ class GameWorld:
         self.moon_boss_tanks_spawned = False
         self.moon_boss_age = 0.0
         self.moon_cleared = False
-        self.active_boss = _build_moon_tower_boss(self.moon_tower_base) if self.stage == "moon" else None
+        self.crater_ridges = build_moon_crater_ridges(self.rail) if self.stage == "moon" else []
+        self.moon_plants = build_moon_plants(self.rail, self.crater_ridges) if self.stage == "moon" else []
+        self.moon_tanks = (
+            _build_moon_tanks(self.rail, self.moon_plants, self.crater_ridges) if self.stage == "moon" else []
+        )
+        self.active_boss = (
+            _build_moon_tower_boss(self.moon_tower_base, self.crater_ridges) if self.stage == "moon" else None
+        )
         self.descent_enemies.clear()
         if self.stage == "stronghold":
             self.obstacles = []
@@ -3443,11 +3505,6 @@ class GameWorld:
             self.turrets = _build_planet_turrets(self.obstacles)
         else:
             self.turrets = []
-        self.crater_ridges = build_moon_crater_ridges(self.rail) if self.stage == "moon" else []
-        self.moon_plants = build_moon_plants(self.rail, self.crater_ridges) if self.stage == "moon" else []
-        self.moon_tanks = (
-            _build_moon_tanks(self.rail, self.moon_plants, self.crater_ridges) if self.stage == "moon" else []
-        )
         if self.stage == "space":
             self.enemies = _build_space_enemies(self.rail)
         elif self.stage == "asteroid":
@@ -5110,7 +5167,15 @@ class GameWorld:
         self.player_in_crater_cover = self._is_point_sheltered_from_tower(self.player.world_pos)
 
     def _spawn_tower_strike(
-        self, ridge_id: int, target_s: float, target_u: float, target_y: float, delay: float = 0.0
+        self,
+        ridge_id: int,
+        target_s: float,
+        target_u: float,
+        target_y: float,
+        delay: float = 0.0,
+        *,
+        origin: Vec3 | None = None,
+        source_pod_id: int = 0,
     ) -> None:
         frame = self.rail.sample(min(self.rail.total_length - 4.0, target_s))
         clamped_u = max(-frame.u_half * 0.78, min(frame.u_half * 0.78, target_u))
@@ -5120,12 +5185,13 @@ class GameWorld:
             TowerLaserStrike(
                 strike_id=self._next_strike_id,
                 ridge_id=ridge_id,
-                origin=self.moon_tower_emitter,
+                origin=self.moon_tower_emitter if origin is None else origin,
                 target_pos=target_pos,
                 s=target_s,
                 u=clamped_u,
                 v=target_v,
                 age=-delay,
+                source_pod_id=source_pod_id,
             )
         )
         self._next_strike_id += 1
@@ -5290,10 +5356,10 @@ class GameWorld:
         """Spawn dozens of tiny 4-legged patrol tanks encircling the tower, player, and wingmen."""
         tower = self.moon_tower_base
         next_id = max((t.tank_id for t in self.moon_tanks), default=0) + 1
-        # Two concentric outer rings (12 inner + 16 outer = 28 tanks) surrounding the tower & 6-ship arena
+        # Two concentric outer rings (9 inner + 12 outer = 21 tanks, 3/4 of the original 28-tank surround)
         ring_specs: tuple[tuple[int, float, float, float], ...] = (
-            (12, 58.0, 4.5, 0.12),
-            (16, 92.0, 5.5, 0.31),
+            (9, 58.0, 4.5, 0.12),
+            (12, 92.0, 5.5, 0.31),
         )
         spawn_idx = 0
         for count, base_r, jitter_r, phase_off in ring_specs:
@@ -5484,18 +5550,42 @@ class GameWorld:
         self._update_moon_blade_laser(dt)
 
         if self.moon_boss_engaged and self.active_boss is not None and self.active_boss.alive:
-            # Boss standoff phase: steady telegraphed laser strikes aimed at the player's hover altitude
-            self.active_boss.spin += dt * 1.6
-            self.active_boss.laser_timer -= dt
-            if self.active_boss.laser_timer <= 0.0:
-                self.active_boss.laser_timer = MOON_BOSS_STRIKE_INTERVAL
-                self._spawn_tower_strike(
-                    0,
-                    self.player.s,
-                    self.player.u,
-                    max(5.5, self.player.world_pos.y),
-                    delay=0.0,
-                )
+            # Boss standoff phase: top cannon + 4 NSEW ground cannons concentrate intermittent fire on the player
+            boss = self.active_boss
+            boss.spin += dt * 1.6
+            top_cannon = next((p for p in boss.pods if p.pod_kind == "laser_cannon" and p.vertex_index == 0), None)
+            if top_cannon is not None and not top_cannon.alive:
+                self.moon_blade_laser = None
+            else:
+                boss.laser_timer -= dt
+                if boss.laser_timer <= 0.0:
+                    boss.laser_timer = MOON_BOSS_STRIKE_INTERVAL
+                    self._spawn_tower_strike(
+                        0,
+                        self.player.s,
+                        self.player.u,
+                        max(5.5, self.player.world_pos.y),
+                        delay=0.0,
+                        origin=self.moon_tower_emitter,
+                        source_pod_id=top_cannon.pod_id if top_cannon is not None else 0,
+                    )
+
+            for cannon in boss.pods:
+                if cannon.pod_kind != "laser_cannon" or cannon.vertex_index <= 0 or not cannon.alive:
+                    continue
+                cannon.fire_timer -= dt
+                if cannon.fire_timer <= 0.0:
+                    cannon.fire_timer = MOON_BOSS_GROUND_CANNON_INTERVAL + (cannon.vertex_index - 1) * 0.25
+                    muzzle_origin = cannon.position + Vec3(0.0, MOON_BOSS_GROUND_CANNON_MUZZLE_Y, 0.0)
+                    self._spawn_tower_strike(
+                        0,
+                        self.player.s,
+                        self.player.u,
+                        max(5.5, self.player.world_pos.y),
+                        delay=0.0,
+                        origin=muzzle_origin,
+                        source_pod_id=cannon.pod_id,
+                    )
         else:
             # Trigger one intermittent telegraphed strike over each Wave 2 crater rim ridge as the player approaches
             for ridge in self.crater_ridges:
@@ -5774,6 +5864,12 @@ class GameWorld:
                 elif pod.pod_kind == "tower_panel":
                     self.player.score += 320 if not from_wingman else 160
                     self.bursts.append(BurstEffect(position=pod.position, duration=0.58, color=(1.0, 0.68, 0.28, 1.0)))
+                elif pod.pod_kind == "laser_cannon":
+                    self.player.score += 400 if not from_wingman else 200
+                    self.bursts.append(BurstEffect(position=pod.position, duration=0.64, color=(1.0, 0.30, 0.18, 1.0)))
+                    self.tower_strikes = [s for s in self.tower_strikes if s.source_pod_id != pod.pod_id]
+                    if pod.vertex_index == 0:
+                        self.moon_blade_laser = None
             else:
                 self.bursts.append(BurstEffect(position=pod.position, duration=0.18, color=(0.72, 0.88, 1.0, 1.0)))
             return

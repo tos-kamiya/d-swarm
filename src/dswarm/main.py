@@ -46,6 +46,7 @@ from dswarm.graphics import (
     build_missile_mesh,
     build_moon_collector_mesh,
     build_moon_floor_mesh,
+    build_moon_laser_cannon_mesh,
     build_moon_refinery_mesh,
     build_moon_tank_mesh,
     build_moon_tower_mesh,
@@ -340,6 +341,7 @@ class GameWindow(pyglet.window.Window):
             self._unlit_program,
         )
         self._moon_tower_gpu = _GpuMesh(build_moon_tower_mesh(), self._lit_program, self._unlit_program)
+        self._moon_laser_cannon_gpu = _GpuMesh(build_moon_laser_cannon_mesh(), self._lit_program, self._unlit_program)
         self._moon_tower_panel_gpu = _GpuMesh(build_moon_tower_panel_mesh(), self._lit_program, self._unlit_program)
         self._moon_tower_pillar_gpu = _GpuMesh(build_moon_tower_pillar_mesh(), self._lit_program, self._unlit_program)
         self._moon_refinery_gpu = _GpuMesh(build_moon_refinery_mesh(), self._lit_program, self._unlit_program)
@@ -721,7 +723,11 @@ class GameWindow(pyglet.window.Window):
                 boss = self.world.active_boss
                 gens = boss.barrier_group_alive_count(0)
                 panels = sum(1 for p in boss.pods if p.alive and p.pod_kind == "tower_panel")
-                stage_info = f"BOSS: {boss.name} HP {boss.hp}/{boss.max_hp} [BARRIER {gens}/5 | PANELS {panels}/6]"
+                cannons = sum(1 for p in boss.pods if p.alive and p.pod_kind == "laser_cannon")
+                stage_info = (
+                    f"BOSS: {boss.name} HP {boss.hp}/{boss.max_hp} "
+                    f"[BARRIER {gens}/5 | PANELS {panels}/6 | CANNONS {cannons}/5]"
+                )
             elif self.world.moon_tower_active:
                 cover_text = "SAFE (IN CRATER)" if self.world.player_in_crater_cover else "EXPOSED!"
                 stage_info = f"ALT: {self.world.altitude:4.1f}m | Tower Cover: {cover_text}"
@@ -1583,6 +1589,21 @@ class GameWindow(pyglet.window.Window):
                             moon_tower_pod_draws.append(
                                 (Mat4.from_translation(pod.position), self._moon_tower_pillar_gpu, p_tint)
                             )
+                        elif pod.pod_kind == "laser_cannon":
+                            dmg_frac = 1.0 - max(0.0, pod.hp / max(1, pod.max_hp))
+                            c_pulse = 0.96 + 0.08 * math.sin(self.world.elapsed * 6.5 + pod.vertex_index * 1.4)
+                            c_tint = (
+                                min(1.35, c_pulse + 0.30 * dmg_frac),
+                                max(0.55, c_pulse - 0.20 * dmg_frac),
+                                max(0.50, c_pulse - 0.24 * dmg_frac),
+                                1.0,
+                            )
+                            if pod.vertex_index == 0:
+                                c_pos = pod.position - Vec3(0.0, 0.8, 0.0)
+                                c_mat = Mat4.from_translation(c_pos) @ Mat4.from_scale(Vec3(1.08, 1.08, 1.08))
+                            else:
+                                c_mat = Mat4.from_translation(pod.position)
+                            moon_tower_pod_draws.append((c_mat, self._moon_laser_cannon_gpu, c_tint))
                     elif boss_is_mining:
                         if pod.pod_kind == "mining_robot":
                             pod_gpu = self._mining_robot_gpu
@@ -2285,14 +2306,27 @@ class GameWindow(pyglet.window.Window):
                 self._configure_fog_uniforms(self._unlit_program, fog_on=False)
                 p_cur = self.world.player
                 if self.world.stage == "moon":
-                    # Subtle charge flash at the top of the rectangular monolith while beams are active
-                    halo_r = 2.6 + 0.5 * math.sin(self.world.elapsed * 12.0)
-                    self._unlit_program["model"] = build_basis_matrix(
-                        self.world.moon_tower_emitter, p_cur.right, p_cur.up, p_cur.forward, Vec3(halo_r, halo_r, 1.0)
-                    )
-                    self._unlit_program["tint_color"] = (1.0, 0.28, 0.22, 0.78)
+                    # Charge/fire flash halos on every actively firing laser cannon (top emitter & NSEW ground cannons)
+                    halo_origins: list[tuple[Vec3, float]] = []
+                    if self.world.moon_blade_laser is not None:
+                        halo_r = 2.6 + 0.5 * math.sin(self.world.elapsed * 12.0)
+                        halo_origins.append((self.world.moon_blade_laser.origin, halo_r))
+                    for strike in self.world.tower_strikes:
+                        if strike.age < 0.0:
+                            continue
+                        s_r = (
+                            2.8 + 0.5 * math.sin(self.world.elapsed * 16.0)
+                            if strike.is_firing
+                            else 1.2 + 1.4 * strike.charge_progress
+                        )
+                        halo_origins.append((strike.origin, s_r))
                     gl.glLineWidth(2.0)
-                    self._unit_circle_vlist.draw(gl.GL_LINES)
+                    for h_origin, h_r in halo_origins:
+                        self._unlit_program["model"] = build_basis_matrix(
+                            h_origin, p_cur.right, p_cur.up, p_cur.forward, Vec3(h_r, h_r, 1.0)
+                        )
+                        self._unlit_program["tint_color"] = (1.0, 0.28, 0.22, 0.78)
+                        self._unit_circle_vlist.draw(gl.GL_LINES)
 
                 self._draw_tower_strikes()
                 gl.glLineWidth(1.2)

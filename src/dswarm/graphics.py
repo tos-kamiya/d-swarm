@@ -2116,7 +2116,7 @@ def build_moon_tower_mesh() -> FlatMeshData:
     pillar_c = (0.62, 0.30, 0.22, 1.0)
     pillar_core = (0.98, 0.48, 0.22, 1.0)
     crown_c = (0.30, 0.32, 0.38, 1.0)
-    emitter_c = (1.0, 0.28, 0.22, 1.0)
+    socket_c = (0.20, 0.22, 0.27, 1.0)
     edge_col = (0.54, 0.60, 0.70, 1.0)
     pillar_edge = (1.0, 0.68, 0.38, 1.0)
 
@@ -2275,7 +2275,7 @@ def build_moon_tower_mesh() -> FlatMeshData:
             sides=8,
         )
 
-    # 5. Upper laser emitter crown (y = 38.4..42.8) topped by exposed 360-deg red emitter core (y = 42.8..45.2)
+    # 5. Upper laser emitter crown (y = 38.4..42.8) with recessed socket for the destructible top cannon
     _append_axis_box(
         triangles,
         edge_positions,
@@ -2297,11 +2297,102 @@ def build_moon_tower_mesh() -> FlatMeshData:
         cx=0.0,
         cz=0.0,
         y0=42.8,
-        y1=45.2,
-        radius=3.6,
+        y1=43.25,
+        radius=3.9,
+        side_col=crown_c,
+        top_col=socket_c,
+        edge_col=edge_col,
+        sides=8,
+    )
+
+    packed = _pack_flat_triangles(triangles, edge_color=edge_col)
+    return FlatMeshData(
+        positions=packed.positions,
+        normals=packed.normals,
+        colors=packed.colors,
+        edge_positions=tuple(edge_positions),
+        edge_colors=tuple(edge_colors),
+    )
+
+
+def build_moon_laser_cannon_mesh() -> FlatMeshData:
+    """Build a destructible octagonal lunar laser cannon used atop the tower and at NSEW ground emplacements."""
+    triangles: list[tuple[Vec3, Vec3, Vec3, tuple[float, float, float, float]]] = []
+    edge_positions: list[float] = []
+    edge_colors: list[float] = []
+
+    base_side = (0.28, 0.30, 0.36, 1.0)
+    base_top = (0.38, 0.41, 0.48, 1.0)
+    collar_c = (0.46, 0.48, 0.55, 1.0)
+    emitter_c = (1.0, 0.26, 0.20, 1.0)
+    emitter_top = (1.0, 0.46, 0.30, 1.0)
+    edge_col = (0.60, 0.66, 0.78, 1.0)
+    emitter_edge = (1.0, 0.74, 0.56, 1.0)
+
+    # Heavy grounded octagonal armored pedestal (extends to y = -2.8 so ground emplacements sit flush on slopes)
+    _append_hex_cylinder(
+        triangles,
+        edge_positions,
+        edge_colors,
+        cx=0.0,
+        cz=0.0,
+        y0=-2.8,
+        y1=-0.5,
+        radius=3.5,
+        side_col=base_side,
+        top_col=base_top,
+        edge_col=edge_col,
+        sides=8,
+    )
+    # 4 cardinal stabilizer buttresses around the pedestal base
+    for bx, bz, hx, hz in (
+        (2.8, 0.0, 1.0, 0.72),
+        (-2.8, 0.0, 1.0, 0.72),
+        (0.0, 2.8, 0.72, 1.0),
+        (0.0, -2.8, 0.72, 1.0),
+    ):
+        _append_axis_box(
+            triangles,
+            edge_positions,
+            edge_colors,
+            cx=bx,
+            cy=-1.75,
+            cz=bz,
+            hx=hx,
+            hy=1.05,
+            hz=hz,
+            top_col=collar_c,
+            side_col=base_side,
+            edge_col=edge_col,
+        )
+    # Raised octagonal emitter collar
+    _append_hex_cylinder(
+        triangles,
+        edge_positions,
+        edge_colors,
+        cx=0.0,
+        cz=0.0,
+        y0=-0.5,
+        y1=0.45,
+        radius=2.95,
+        side_col=collar_c,
+        top_col=base_top,
+        edge_col=edge_col,
+        sides=8,
+    )
+    # Prominent glowing crimson laser emitter core matching the tower's weapon signature
+    _append_hex_cylinder(
+        triangles,
+        edge_positions,
+        edge_colors,
+        cx=0.0,
+        cz=0.0,
+        y0=0.45,
+        y1=2.45,
+        radius=2.45,
         side_col=emitter_c,
-        top_col=emitter_c,
-        edge_col=(1.0, 0.72, 0.56, 1.0),
+        top_col=emitter_top,
+        edge_col=emitter_edge,
         sides=8,
     )
 
