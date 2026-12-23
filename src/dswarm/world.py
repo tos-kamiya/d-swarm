@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Literal
 from pyglet.math import Vec3
 
 from dswarm.geometry import (
+    MOON_RIDGE_WALL_THRESHOLD,
     CraterRidge,
     Obstacle,
     PlanetSurface,
@@ -18,10 +19,14 @@ from dswarm.geometry import (
     build_prototype_obstacles,
     closest_point_on_annular_sector_2d,
     compute_rock_surface_pose,
+    moon_floor_height,
+    moon_ridge_crest_height,
+    moon_ridges_elevation,
+    moon_terrain_height,
+    moon_terrain_normal,
     point_hits_obstacle,
     ray_aabb_intersect,
     ray_annular_sector_prism_intersect,
-    ray_crater_ridge_intersect,
     ray_cylinder_intersect,
     ray_sphere_intersect,
     raycast_moon_terrain,
@@ -3664,34 +3669,28 @@ class GameWorld:
             self.player.shadow_hit = shadow_hit
             self.player.obstacle_ahead_hit = None
         elif self.stage == "moon":
-            # Cast downward onto crater ridges or lunar regolith floor (y = 0)
+            # Cast downward onto unified lunar terrain (crater basins and raised crater-rim walls)
             p_pos = self.player.world_pos
-            down_dir = Vec3(0.0, -1.0, 0.0)
-            best_down: RayHit | None = None
-            for ridge in self.crater_ridges:
-                r_hit = ray_aabb_intersect(p_pos, down_dir, ridge.aabb_center, ridge.half_extents)
-                if r_hit is not None and (best_down is None or r_hit.distance < best_down.distance):
-                    best_down = r_hit
-            if p_pos.y > 0.01 and (best_down is None or p_pos.y < best_down.distance):  # noqa: PLR2004
-                best_down = RayHit(
-                    point=Vec3(p_pos.x, 0.0, p_pos.z),
-                    normal=Vec3(0.0, 1.0, 0.0),
-                    distance=p_pos.y,
-                    is_obstacle=False,
+            terrain_y = moon_terrain_height(p_pos.x, p_pos.z, self.crater_ridges)
+            if p_pos.y > terrain_y + 0.01:
+                terrain_n = moon_terrain_normal(p_pos.x, p_pos.z, self.crater_ridges)
+                on_ridge = moon_ridges_elevation(p_pos.x, p_pos.z, self.crater_ridges) >= MOON_RIDGE_WALL_THRESHOLD
+                self.player.shadow_hit = RayHit(
+                    point=Vec3(p_pos.x, terrain_y, p_pos.z),
+                    normal=terrain_n,
+                    distance=p_pos.y - terrain_y,
+                    is_obstacle=on_ridge,
                 )
-            self.player.shadow_hit = best_down
+            else:
+                self.player.shadow_hit = None
 
-            # Cast ahead toward upcoming crater wall so low-flying players see exact wall distance
-            best_ahead: RayHit | None = None
-            for ridge in self.crater_ridges:
-                a_hit = ray_aabb_intersect(p_pos, frame.forward, ridge.aabb_center, ridge.half_extents)
-                if (
-                    a_hit is not None
-                    and a_hit.distance <= 80.0  # noqa: PLR2004
-                    and (best_ahead is None or a_hit.distance < best_ahead.distance)
-                ):
-                    best_ahead = a_hit
-            self.player.obstacle_ahead_hit = best_ahead
+            # Cast ahead toward upcoming lunar terrain ridge so low-flying players see exact wall distance
+            self.player.obstacle_ahead_hit = raycast_moon_terrain(
+                p_pos,
+                frame.forward,
+                self.crater_ridges,
+                max_distance=95.0,
+            )
         elif self.stage == "stronghold" and self.stronghold_layers:
             layer = self.stronghold_layers[self.stronghold_layer_idx]
             height_above = self.player.world_pos.y - layer.floor_y
@@ -4587,17 +4586,14 @@ class GameWorld:
             self.bursts.append(BurstEffect(position=pos, duration=0.26, color=(1.0, 0.72, 0.24, 1.0)))
 
     def _is_point_sheltered_from_tower(self, point: Vec3) -> bool:
-        """Return True if any crater ridge blocks the line of sight between point and moon_tower_emitter."""
+        """Return True if lunar terrain blocks the line of sight between point and moon_tower_emitter."""
         to_tower = self.moon_tower_emitter - point
         dist = to_tower.length()
         if dist < 1e-4:  # noqa: PLR2004
             return False
         direction = to_tower * (1.0 / dist)
-        for ridge in self.crater_ridges:
-            hit = ray_crater_ridge_intersect(point, direction, ridge)
-            if hit is not None and hit.distance < dist:
-                return True
-        return False
+        hit = raycast_moon_terrain(point, direction, self.crater_ridges, max_distance=dist)
+        return hit is not None and hit.distance < dist - 1.0
 
     def _update_moon_cover(self) -> None:
         if self.stage != "moon":
@@ -4741,14 +4737,17 @@ class GameWorld:
         self._update_moon_cover()
         self._update_moon_blade_laser(dt)
 
-        # Trigger one intermittent telegraphed strike over each crater wall as the player approaches
+        # Trigger one intermittent telegraphed strike over each crater rim ridge as the player approaches
         for ridge in self.crater_ridges:
             if ridge.ridge_id in self._triggered_ridge_ids:
                 continue
             ahead = ridge.s - self.player.s
-            if 12.0 <= ahead <= 66.0:  # noqa: PLR2004
+            if 16.0 <= ahead <= 76.0:  # noqa: PLR2004
                 self._triggered_ridge_ids.add(ridge.ridge_id)
-                crest_y = ridge.height + 2.2
+                local_crest = moon_floor_height(self.player.u, ridge.position.z) + moon_ridge_crest_height(
+                    self.player.u, ridge
+                )
+                crest_y = max(ridge.height, local_crest) + 2.2
                 self._spawn_tower_strike(ridge.ridge_id, ridge.s, self.player.u, crest_y, delay=0.0)
 
         # Punish staying exposed high above the craters between walls with a telegraphed intercept strike
@@ -5724,27 +5723,23 @@ class GameWorld:
                 self._damage_player(1)
 
         if self.stage == "moon":
-            # Prevent diving below the lunar floor
-            min_v = MOON_FLOOR_CLEARANCE - frame.position.y
-            if self.player.v < min_v:
-                self.player.v = min_v
+            px, py, pz = self.player.world_pos.x, self.player.world_pos.y, self.player.world_pos.z
+            terrain_y = moon_terrain_height(px, pz, self.crater_ridges)
+            ridge_lift = moon_ridges_elevation(px, pz, self.crater_ridges)
+            # Colliding into a raised crater-rim terrain wall damages and lifts the ship over the crest
+            if ridge_lift >= 2.2 and py - PLAYER_RADIUS <= terrain_y:  # noqa: PLR2004
+                self.player.v = max(self.player.v + 1.6, (terrain_y + MOON_FLOOR_CLEARANCE) - frame.position.y)
+                self.player.v = min(frame.v_half - PLAYER_RADIUS, self.player.v)
                 self.player.offset_v = self.player.v - self.player.base_v
                 self._update_player_frame(frame)
-
-            # Check collision with horizontal crater rim walls (must climb over them)
-            for ridge in self.crater_ridges:
-                half = ridge.half_extents
-                center = ridge.aabb_center
-                px, py, pz = self.player.world_pos.x, self.player.world_pos.y, self.player.world_pos.z
-                cx = max(center.x - half.x, min(px, center.x + half.x))
-                cy = max(center.y - half.y, min(py, center.y + half.y))
-                cz = max(center.z - half.z, min(pz, center.z + half.z))
-                if math.hypot(px - cx, py - cy, pz - cz) <= PLAYER_RADIUS:
-                    self.player.v = max(self.player.v + 1.6, (ridge.height + 1.8) - frame.position.y)
-                    self.player.v = min(frame.v_half - PLAYER_RADIUS, self.player.v)
+                self._damage_player(1)
+            else:
+                # Prevent diving below the lunar basin floor
+                min_v = (terrain_y + MOON_FLOOR_CLEARANCE) - frame.position.y
+                if self.player.v < min_v:
+                    self.player.v = min(frame.v_half - PLAYER_RADIUS, min_v)
                     self.player.offset_v = self.player.v - self.player.base_v
                     self._update_player_frame(frame)
-                    self._damage_player(1)
 
         for piece in self.station_split_pieces:
             if not (piece.s_start - 1.0 <= self.player.s <= piece.s_end + 1.0):
@@ -6579,14 +6574,8 @@ class GameWorld:
     def _hits_obstacle(self, point: Vec3, radius: float) -> bool:
         if any(point_hits_obstacle(point, radius, obs) for obs in self.obstacles):
             return True
-        for ridge in self.crater_ridges:
-            half = ridge.half_extents
-            center = ridge.aabb_center
-            cx = max(center.x - half.x, min(point.x, center.x + half.x))
-            cy = max(center.y - half.y, min(point.y, center.y + half.y))
-            cz = max(center.z - half.z, min(point.z, center.z + half.z))
-            if math.hypot(point.x - cx, point.y - cy, point.z - cz) <= radius:
-                return True
+        if self.stage == "moon" and point.y - radius <= moon_terrain_height(point.x, point.z, self.crater_ridges):
+            return True
         for cyl in self.station_cylinders:
             if cyl.is_splittable:
                 continue

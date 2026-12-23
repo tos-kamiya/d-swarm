@@ -17,11 +17,14 @@ from dswarm.geometry import (
     ROCK_FACES,
     ROCK_VERTICES,
     compute_face_normal,
-    moon_floor_height,
+    moon_ridges_elevation,
+    moon_terrain_height,
 )
 
 if TYPE_CHECKING:
-    from dswarm.geometry import PlanetSurface
+    from collections.abc import Sequence
+
+    from dswarm.geometry import CraterRidge, PlanetSurface
 
 # --- Shaders (OpenGL 3.3 Core, WindowBlock UBO) ---
 
@@ -1907,22 +1910,82 @@ def build_barrier_pillar_mesh(height: float = 3.5) -> FlatMeshData:
     )
 
 
-def build_moon_floor_mesh(
-    z_start: float = 60.0,
-    z_end: float = -650.0,
-    half_width: float = 135.0,
-    cols: int = 20,
-    rows: int = 44,
-) -> FlatMeshData:
-    """Build a stark low-poly grey-silver lunar surface plain with subtle basin undulations."""
-    xs = [-half_width + (2.0 * half_width * c) / cols for c in range(cols + 1)]
-    zs = [z_start + (z_end - z_start) * r / rows for r in range(rows + 1)]
+def _moon_facet_color(
+    a: Vec3,
+    b: Vec3,
+    c: Vec3,
+    ridges: Sequence[CraterRidge],
+    facet_seed: int,
+) -> tuple[float, float, float, float]:
+    """Compute natural lunar regolith facet shading from elevation, slope, and ridge lift."""
+    mx = (a.x + b.x + c.x) / 3.0
+    my = (a.y + b.y + c.y) / 3.0
+    mz = (a.z + b.z + c.z) / 3.0
+    normal = compute_face_normal(a, b, c)
+    steepness = max(0.0, 1.0 - max(0.0, normal.y))
+    ridge_lift = moon_ridges_elevation(mx, mz, ridges) if ridges else 0.0
+    height_t = max(0.0, min(1.0, (my - 0.6) / 11.5))
+    ridge_t = max(0.0, min(1.0, ridge_lift / 10.5))
 
-    grid = [[Vec3(x, moon_floor_height(x, z), z) for x in xs] for z in zs]
+    # Mare basin stays darker slate; crater slopes and crests catch silver-grey moonlight
+    base_shade = 0.22 + 0.16 * height_t + 0.14 * ridge_t + 0.08 * steepness
+    jitter = 0.94 + 0.12 * (((facet_seed * 7 + 3) % 5) / 4.0)
+    shade = max(0.18, min(0.68, base_shade * jitter))
+    cool_b = 1.08 - 0.04 * ridge_t
+    return (shade, shade * 1.02, shade * cool_b, 1.0)
+
+
+def _moon_edge_color(p: Vec3, q: Vec3, ridges: Sequence[CraterRidge]) -> tuple[float, float, float, float]:
+    """Return subtle basin edge tone blending up to bright ridge-crest highlights on terrain walls."""
+    mx = 0.5 * (p.x + q.x)
+    my = 0.5 * (p.y + q.y)
+    mz = 0.5 * (p.z + q.z)
+    ridge_lift = moon_ridges_elevation(mx, mz, ridges) if ridges else 0.0
+    t = max(0.0, min(1.0, max((my - 1.2) / 11.0, ridge_lift / 9.5)))
+    r = 0.34 + 0.36 * t
+    g = 0.38 + 0.38 * t
+    b = 0.45 + 0.40 * t
+    return (r, g, b, 1.0)
+
+
+def build_moon_floor_mesh(
+    z_start: float = 90.0,
+    z_end: float = -1080.0,
+    half_width: float = 170.0,
+    cols: int = 46,
+    rows: int = 180,
+    ridges: Sequence[CraterRidge] = (),
+) -> FlatMeshData:
+    """Build a continuous low-poly lunar terrain where crater rims naturally rise as cover walls."""
+    # Concentrate lateral vertex resolution near the flight corridor while spanning wide horizons
+    xs: list[float] = []
+    for c in range(cols + 1):
+        u = -1.0 + (2.0 * c) / cols
+        xs.append(half_width * (0.55 * u + 0.45 * (u**3)))
+    zs = [z_start + (z_end - z_start) * r / rows for r in range(rows + 1)]
+    dz_step = abs(z_end - z_start) / max(1, rows)
+
+    grid: list[list[Vec3]] = []
+    for r, z_base in enumerate(zs):
+        row_pts: list[Vec3] = []
+        for c, x_base in enumerate(xs):
+            if 0 < r < rows and 0 < c < cols:
+                # Subtle deterministic vertex jitter breaks up artificial grid lines while sampling exact height
+                cell_w = 0.5 * (xs[c + 1] - xs[c - 1])
+                jx = math.sin(r * 12.9898 + c * 78.233) * cell_w * 0.22
+                jz = math.cos(r * 39.346 + c * 11.135) * dz_step * 0.22
+                vx = x_base + jx
+                vz = z_base + jz
+            else:
+                vx = x_base
+                vz = z_base
+            vy = moon_terrain_height(vx, vz, ridges)
+            row_pts.append(Vec3(vx, vy, vz))
+        grid.append(row_pts)
+
     triangles: list[tuple[Vec3, Vec3, Vec3, tuple[float, float, float, float]]] = []
     edge_positions: list[float] = []
     edge_colors: list[float] = []
-    edge_col = (0.42, 0.46, 0.54, 1.0)
 
     for r in range(rows):
         for c in range(cols):
@@ -1930,18 +1993,36 @@ def build_moon_floor_mesh(
             p10 = grid[r][c + 1]
             p01 = grid[r + 1][c]
             p11 = grid[r + 1][c + 1]
-            shade = 0.25 + 0.07 * (((r * 3 + c * 5) % 4) / 3.0)
-            col1 = (shade, shade * 1.02, shade * 1.08, 1.0)
-            col2 = (shade * 0.92, shade * 0.95, shade * 1.02, 1.0)
-            # Upward +Y CCW winding (z decreases from r to r+1, x increases from c to c+1)
-            triangles.append((p00, p10, p11, col1))
-            triangles.append((p00, p11, p01, col2))
-            edge_positions.extend((p00.x, p00.y, p00.z, p10.x, p10.y, p10.z))
-            edge_colors.extend(edge_col * 2)
-            edge_positions.extend((p00.x, p00.y, p00.z, p01.x, p01.y, p01.z))
-            edge_colors.extend(edge_col * 2)
+            seed = r * 17 + c * 31
+            # Alternate quad diagonals for natural organic low-poly rock facets
+            if (r + c) % 2 == 0:
+                t1 = (p00, p10, p11)
+                t2 = (p00, p11, p01)
+                diag = (p00, p11)
+            else:
+                t1 = (p00, p10, p01)
+                t2 = (p10, p11, p01)
+                diag = (p10, p01)
 
-    packed = _pack_flat_triangles(triangles, edge_color=edge_col)
+            c1 = _moon_facet_color(t1[0], t1[1], t1[2], ridges, seed)
+            c2 = _moon_facet_color(t2[0], t2[1], t2[2], ridges, seed + 1)
+            triangles.append((t1[0], t1[1], t1[2], c1))
+            triangles.append((t2[0], t2[1], t2[2], c2))
+
+            for ep, eq in ((p00, p10), (p00, p01)):
+                ec = _moon_edge_color(ep, eq, ridges)
+                edge_positions.extend((ep.x, ep.y, ep.z, eq.x, eq.y, eq.z))
+                edge_colors.extend(ec * 2)
+
+            # Accentuate diagonal facet ridges on crater slopes and elevated walls
+            dm_x = 0.5 * (diag[0].x + diag[1].x)
+            dm_z = 0.5 * (diag[0].z + diag[1].z)
+            if abs(diag[0].y - diag[1].y) > 0.65 or (ridges and moon_ridges_elevation(dm_x, dm_z, ridges) > 1.0):  # noqa: PLR2004
+                ec = _moon_edge_color(diag[0], diag[1], ridges)
+                edge_positions.extend((diag[0].x, diag[0].y, diag[0].z, diag[1].x, diag[1].y, diag[1].z))
+                edge_colors.extend(ec * 2)
+
+    packed = _pack_flat_triangles(triangles, edge_color=(0.42, 0.46, 0.54, 1.0))
     return FlatMeshData(
         positions=packed.positions,
         normals=packed.normals,

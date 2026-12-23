@@ -11,6 +11,8 @@ from typing import TYPE_CHECKING
 from pyglet.math import Vec3
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
     from dswarm.rail import RailPath
 
 EPSILON = 1e-6
@@ -711,173 +713,272 @@ CRATER_WALL_PROFILE: tuple[tuple[float, float], ...] = (
 )
 CRATER_WALL_TOP_Z_RATIO = 0.18
 CRATER_WALL_BASE_Z_RATIO = 0.50
-CRATER_WALL_MAX_HEIGHT_RATIO = 1.08
+CRATER_WALL_MAX_HEIGHT_RATIO = 1.24
+MOON_RIDGE_WALL_THRESHOLD = 1.2
 
 
 def moon_floor_height(x: float, z: float) -> float:
-    """Return deterministic height of the lunar surface plain at world (x, z)."""
-    valley = max(0.0, abs(x) - 26.0) * 0.14
-    ripples = math.sin(x * 0.08 + z * 0.04) * 0.55 + math.cos(z * 0.07 - x * 0.05) * 0.45
-    return max(0.0, valley + ripples * 0.55)
+    """Return deterministic base height of the lunar mare plain and outer basin rims at (x, z)."""
+    valley = max(0.0, abs(x) - 26.0) * 0.19
+    outer_hills = max(0.0, abs(x) - 38.0) * (
+        0.12 * (0.5 + 0.5 * math.sin(z * 0.020 + x * 0.018)) + 0.07 * (0.5 + 0.5 * math.cos(z * 0.037 - x * 0.025))
+    )
+    undulation = (
+        0.95 * math.sin(x * 0.038 + z * 0.024)
+        + 0.80 * math.cos(z * 0.031 - x * 0.027)
+        + 0.50 * math.sin(x * 0.095 - z * 0.068)
+        + 0.30 * math.cos(x * 0.16 + z * 0.11)
+    )
+    return max(0.0, 0.70 + valley + outer_hills + undulation * 0.62)
 
 
-def _ray_raw_triangle_intersect(
+def moon_ridge_center_z(x: float, ridge: CraterRidge) -> float:
+    """Return the organically curved crater-rim crest Z coordinate at world X."""
+    dx = x - ridge.position.x
+    arc = ridge.curve_amount * min(2.6, (dx / 68.0) ** 2)
+    meander = 7.5 * math.sin(x * 0.026 + ridge.phase) + 4.2 * math.cos(x * 0.056 - ridge.phase * 1.35)
+    # Keep x near 0 aligned close to ridge.position.z when curve_amount == 0 (e.g. unit-test ridges)
+    meander_scale = 0.18 if abs(ridge.curve_amount) < EPSILON else 1.0
+    return ridge.position.z - arc + meander * meander_scale
+
+
+def moon_ridge_crest_height(x: float, ridge: CraterRidge) -> float:
+    """Return the natural undulating crest elevation of a lunar crater rim at world X."""
+    dx = x - ridge.position.x
+    half_w = max(1.0, ridge.width * 0.5)
+    edge_t = abs(dx) / half_w
+    if edge_t >= 1.0:
+        return 0.0
+    edge_fade = 1.0 if edge_t < 0.72 else 0.5 * (1.0 + math.cos(math.pi * (edge_t - 0.72) / 0.28))  # noqa: PLR2004
+
+    # Prominent asymmetric main peak around peak_offset_x plus secondary crags and natural saddles
+    main_peak = 0.34 * math.exp(-((dx / 30.0) ** 2))
+    side_peak = 0.22 * math.exp(-(((dx + (46.0 if ridge.peak_offset_x >= 0.0 else -46.0)) / 34.0) ** 2))
+    undul = (
+        0.15 * math.sin(x * 0.048 + ridge.phase)
+        + 0.10 * math.cos(x * 0.105 - ridge.phase * 0.85)
+        + 0.05 * math.sin(x * 0.19 + ridge.phase * 1.6)
+    )
+    corridor_floor = 0.84 if abs(x) <= 22.0 else max(0.55, 0.84 - (abs(x) - 22.0) * 0.012)  # noqa: PLR2004
+    crest_factor = max(corridor_floor, min(1.20, 0.74 + main_peak + side_peak + undul))
+    # Keep the central corridor (|x| < 12) within a navigable cover height while peaks tower to the sides
+    if abs(x) < 12.0 and abs(ridge.peak_offset_x) >= 10.0:  # noqa: PLR2004
+        center_blend = 1.0 - abs(x) / 12.0
+        max_center = 1.04 + 0.16 * (1.0 - center_blend)
+        crest_factor = min(crest_factor, max_center)
+    return ridge.height * crest_factor * edge_fade
+
+
+def moon_ridge_elevation(x: float, z: float, ridge: CraterRidge) -> float:
+    """Return the terrain elevation contribution of a single natural lunar crater rim at (x, z)."""
+    z_margin = ridge.depth * 1.15 + abs(ridge.curve_amount) * 2.7 + 16.0
+    if abs(z - ridge.position.z) > z_margin:
+        return 0.0
+
+    z_c = moon_ridge_center_z(x, ridge)
+    dz = z - z_c
+    width_var = 1.0 + 0.22 * math.sin(x * 0.042 - ridge.phase * 1.1) + 0.12 * math.cos(x * 0.095 + ridge.phase * 0.6)
+    # Broad natural crater slopes (inner basin slope + wider outer ejecta apron)
+    side_scale = 0.46 if dz >= 0.0 else 0.58
+    half_d = max(3.0, ridge.depth * side_scale * width_var)
+    u = abs(dz) / half_d
+    if u >= 1.0:
+        return 0.0
+
+    crest_h = moon_ridge_crest_height(x, ridge)
+    if crest_h <= EPSILON:
+        return 0.0
+
+    # Smooth geological bell slope that blends gently into the mare floor
+    slope = (0.5 * (1.0 + math.cos(math.pi * u))) ** 1.45
+    mid_band = 1.0 - abs(2.0 * u - 1.0)
+    rock_detail = 1.0 + 0.11 * math.sin(x * 0.14 + z * 0.11 + ridge.phase) * mid_band
+    return crest_h * slope * rock_detail
+
+
+def moon_ridges_elevation(x: float, z: float, ridges: Sequence[CraterRidge]) -> float:
+    """Return the combined terrain elevation contributed by lunar crater ridges at (x, z)."""
+    lift = 0.0
+    for ridge in ridges:
+        lift = max(lift, moon_ridge_elevation(x, z, ridge))
+    return lift
+
+
+def moon_terrain_height(x: float, z: float, ridges: Sequence[CraterRidge] = ()) -> float:
+    """Return total unified lunar terrain height (base mare plain + crater rim ridges) at (x, z)."""
+    base = moon_floor_height(x, z)
+    if not ridges:
+        return base
+    return base + moon_ridges_elevation(x, z, ridges)
+
+
+def moon_terrain_normal(x: float, z: float, ridges: Sequence[CraterRidge] = (), eps: float = 0.8) -> Vec3:
+    """Return unit outward surface normal of the unified lunar terrain at (x, z)."""
+    hx = (moon_terrain_height(x + eps, z, ridges) - moon_terrain_height(x - eps, z, ridges)) / (2.0 * eps)
+    hz = (moon_terrain_height(x, z + eps, ridges) - moon_terrain_height(x, z - eps, ridges)) / (2.0 * eps)
+    return Vec3(-hx, 1.0, -hz).normalize()
+
+
+def ray_crater_ridge_intersect(
     origin: Vec3,
     direction: Vec3,
-    a: Vec3,
-    b: Vec3,
-    c: Vec3,
+    ridge: CraterRidge,
+    *,
+    max_distance: float = 1400.0,
 ) -> RayHit | None:
-    """Möller-Trumbore ray-triangle intersection against raw vertices (a, b, c)."""
-    edge1 = b - a
-    edge2 = c - a
-    h = direction.cross(edge2)
-    det = edge1.dot(h)
-    if abs(det) < EPSILON:
-        return None
-    inv_det = 1.0 / det
-    s_vec = origin - a
-    u = inv_det * s_vec.dot(h)
-    if u < 0.0 or u > 1.0:
-        return None
-    q = s_vec.cross(edge1)
-    v = inv_det * direction.dot(q)
-    if v < 0.0 or u + v > 1.0:
-        return None
-    t = inv_det * edge2.dot(q)
-    if t <= EPSILON:
-        return None
-    hit_point = origin + direction * t
-    normal = compute_face_normal(a, b, c)
-    if normal.dot(direction) > 0.0:
-        normal = normal * -1.0
-    return RayHit(point=hit_point, normal=normal, distance=t, is_obstacle=True)
+    """Intersect a ray against the natural terrain elevation of a single crater rim ``ridge``."""
+    z_margin = ridge.depth * 0.85 + abs(ridge.curve_amount) * 2.5 + 8.0
+    max_h = ridge.height * CRATER_WALL_MAX_HEIGHT_RATIO + 2.0
+    broad_center = Vec3(ridge.position.x, ridge.position.y + max_h * 0.5, ridge.position.z - abs(ridge.curve_amount))
+    broad_half = Vec3(ridge.width * 0.5, max_h * 0.5, z_margin)
 
-
-def ray_crater_ridge_intersect(origin: Vec3, direction: Vec3, ridge: CraterRidge) -> RayHit | None:
-    """Intersect a ray against the exact sloped, arched crater wall mesh of ``ridge``."""
-    max_h = ridge.height * CRATER_WALL_MAX_HEIGHT_RATIO
-    broad_center = Vec3(ridge.position.x, ridge.position.y + max_h * 0.5, ridge.position.z)
-    broad_half = Vec3(ridge.width * 0.5, max_h * 0.5, ridge.depth * CRATER_WALL_BASE_Z_RATIO)
-    if ray_aabb_intersect(origin, direction, broad_center, broad_half) is None:
-        return None
-
-    cx, cy, cz = ridge.position.x, ridge.position.y, ridge.position.z
-    hz_base = ridge.depth * CRATER_WALL_BASE_Z_RATIO
-    hz_top = ridge.depth * CRATER_WALL_TOP_Z_RATIO
-
-    front_base = [Vec3(cx + rx * ridge.width, cy, cz + hz_base) for rx, _ in CRATER_WALL_PROFILE]
-    front_top = [Vec3(cx + rx * ridge.width, cy + rh * ridge.height, cz + hz_top) for rx, rh in CRATER_WALL_PROFILE]
-    back_top = [Vec3(cx + rx * ridge.width, cy + rh * ridge.height, cz - hz_top) for rx, rh in CRATER_WALL_PROFILE]
-    back_base = [Vec3(cx + rx * ridge.width, cy, cz - hz_base) for rx, _ in CRATER_WALL_PROFILE]
-
-    best_hit: RayHit | None = None
-    seg_count = len(CRATER_WALL_PROFILE) - 1
-    tris: list[tuple[Vec3, Vec3, Vec3]] = []
-    for i in range(seg_count):
-        tris.extend(
-            (
-                (front_base[i], front_base[i + 1], front_top[i + 1]),
-                (front_base[i], front_top[i + 1], front_top[i]),
-                (front_top[i], front_top[i + 1], back_top[i + 1]),
-                (front_top[i], back_top[i + 1], back_top[i]),
-                (back_top[i], back_top[i + 1], back_base[i + 1]),
-                (back_top[i], back_base[i + 1], back_base[i]),
-            )
-        )
-    tris.extend(
-        (
-            (back_base[0], front_base[0], front_top[0]),
-            (back_base[0], front_top[0], back_top[0]),
-            (front_base[-1], back_base[-1], back_top[-1]),
-            (front_base[-1], back_top[-1], front_top[-1]),
-        )
+    # Check if ray origin is already inside the broad AABB or enters it
+    in_box = (
+        abs(origin.x - broad_center.x) <= broad_half.x
+        and abs(origin.y - broad_center.y) <= broad_half.y
+        and abs(origin.z - broad_center.z) <= broad_half.z
     )
+    if in_box:
+        t_start = 0.0
+    else:
+        aabb_hit = ray_aabb_intersect(origin, direction, broad_center, broad_half)
+        if aabb_hit is None or aabb_hit.distance > max_distance:
+            return None
+        t_start = max(0.0, aabb_hit.distance - 1.5)
 
-    for a, b, c in tris:
-        hit = _ray_raw_triangle_intersect(origin, direction, a, b, c)
-        if hit is not None and (best_hit is None or hit.distance < best_hit.distance):
-            best_hit = hit
-    return best_hit
+    # Compute exit distance along the broad bounding box
+    t_end = max_distance
+    if abs(direction.z) > EPSILON:
+        z_lo = broad_center.z - broad_half.z
+        z_hi = broad_center.z + broad_half.z
+        tz0 = (z_lo - origin.z) / direction.z
+        tz1 = (z_hi - origin.z) / direction.z
+        t_end = min(max_distance, max(tz0, tz1) + 1.5)
+    if t_end <= t_start:
+        return None
+
+    step = 1.6
+    prev_t = t_start
+    p0 = origin + direction * prev_t
+    prev_diff = p0.y - moon_ridge_elevation(p0.x, p0.z, ridge)
+    if prev_diff <= 0.0 and prev_t > EPSILON:
+        eps = 0.6
+        hx = (moon_ridge_elevation(p0.x + eps, p0.z, ridge) - moon_ridge_elevation(p0.x - eps, p0.z, ridge)) / (
+            2.0 * eps
+        )
+        hz = (moon_ridge_elevation(p0.x, p0.z + eps, ridge) - moon_ridge_elevation(p0.x, p0.z - eps, ridge)) / (
+            2.0 * eps
+        )
+        return RayHit(point=p0, normal=Vec3(-hx, 1.0, -hz).normalize(), distance=prev_t, is_obstacle=True)
+
+    t = t_start + step
+    while t <= t_end + step:
+        cur_t = min(t, t_end)
+        pt = origin + direction * cur_t
+        elev = moon_ridge_elevation(pt.x, pt.z, ridge)
+        if elev > 0.05 and pt.y <= elev:  # noqa: PLR2004
+            lo = prev_t
+            hi = cur_t
+            for _ in range(14):
+                mid = 0.5 * (lo + hi)
+                mp = origin + direction * mid
+                if mp.y <= moon_ridge_elevation(mp.x, mp.z, ridge):
+                    hi = mid
+                else:
+                    lo = mid
+            hit_pt = origin + direction * hi
+            if moon_ridge_elevation(hit_pt.x, hit_pt.z, ridge) > 0.05:  # noqa: PLR2004
+                eps = 0.6
+                hx = (
+                    moon_ridge_elevation(hit_pt.x + eps, hit_pt.z, ridge)
+                    - moon_ridge_elevation(hit_pt.x - eps, hit_pt.z, ridge)
+                ) / (2.0 * eps)
+                hz = (
+                    moon_ridge_elevation(hit_pt.x, hit_pt.z + eps, ridge)
+                    - moon_ridge_elevation(hit_pt.x, hit_pt.z - eps, ridge)
+                ) / (2.0 * eps)
+                return RayHit(
+                    point=hit_pt,
+                    normal=Vec3(-hx, 1.0, -hz).normalize(),
+                    distance=hi,
+                    is_obstacle=True,
+                )
+        prev_t = cur_t
+        if cur_t >= t_end:
+            break
+        t += step
+    return None
 
 
 def ray_moon_floor_intersect(
     origin: Vec3,
     direction: Vec3,
     *,
-    max_distance: float = 900.0,
+    max_distance: float = 1400.0,
+    ridges: Sequence[CraterRidge] = (),
 ) -> RayHit | None:
-    """Intersect a ray with the lunar ground surface ``y = moon_floor_height(x, z)``."""
-    step = 4.0
+    """Intersect a ray with the unified lunar terrain surface ``y = moon_terrain_height(x, z, ridges)``."""
     prev_t = 0.0
-    prev_diff = origin.y - moon_floor_height(origin.x, origin.z)
+    prev_diff = origin.y - moon_terrain_height(origin.x, origin.z, ridges)
     if prev_diff <= 0.0:
         return None
 
-    t = step
-    while t <= max_distance:
-        pt = origin + direction * t
-        diff = pt.y - moon_floor_height(pt.x, pt.z)
+    t = 0.0
+    while t < max_distance:
+        pt_probe = origin + direction * t
+        # Finer raymarch step near crater rim walls so no ridge crest can be skipped
+        near_ridge = any(
+            abs(pt_probe.z - r.position.z) <= r.depth * 1.15 + abs(r.curve_amount) * 2.5 + 14.0 for r in ridges
+        )
+        step = 2.0 if near_ridge else 4.5
+        next_t = min(max_distance, t + step)
+        pt = origin + direction * next_t
+        diff = pt.y - moon_terrain_height(pt.x, pt.z, ridges)
         if diff <= 0.0:
             lo = prev_t
-            hi = t
+            hi = next_t
             for _ in range(14):
                 mid = 0.5 * (lo + hi)
                 mp = origin + direction * mid
-                if mp.y - moon_floor_height(mp.x, mp.z) <= 0.0:
+                if mp.y - moon_terrain_height(mp.x, mp.z, ridges) <= 0.0:
                     hi = mid
                 else:
                     lo = mid
             hit_pt = origin + direction * hi
-            eps = 0.5
-            hx = (moon_floor_height(hit_pt.x + eps, hit_pt.z) - moon_floor_height(hit_pt.x - eps, hit_pt.z)) / (
-                2.0 * eps
+            normal = moon_terrain_normal(hit_pt.x, hit_pt.z, ridges, eps=0.6)
+            is_ridge_wall = (
+                bool(ridges) and moon_ridges_elevation(hit_pt.x, hit_pt.z, ridges) >= MOON_RIDGE_WALL_THRESHOLD
             )
-            hz = (moon_floor_height(hit_pt.x, hit_pt.z + eps) - moon_floor_height(hit_pt.x, hit_pt.z - eps)) / (
-                2.0 * eps
-            )
-            normal = Vec3(-hx, 1.0, -hz).normalize()
-            return RayHit(point=hit_pt, normal=normal, distance=hi, is_obstacle=False)
-        prev_t = t
-        t += step
+            return RayHit(point=hit_pt, normal=normal, distance=hi, is_obstacle=is_ridge_wall)
+        prev_t = next_t
+        t = next_t
     return None
 
 
 def raycast_moon_terrain(
     origin: Vec3,
     direction: Vec3,
-    ridges: list[CraterRidge],
+    ridges: Sequence[CraterRidge],
     *,
-    max_distance: float = 900.0,
+    max_distance: float = 1400.0,
 ) -> RayHit | None:
-    """Return the nearest intersection of a ray with any lunar crater wall or the lunar ground."""
-    best_hit: RayHit | None = None
-    best_dist = max_distance
-
-    for ridge in ridges:
-        hit = ray_crater_ridge_intersect(origin, direction, ridge)
-        if hit is not None and hit.distance <= best_dist:
-            best_hit = hit
-            best_dist = hit.distance
-
-    floor_hit = ray_moon_floor_intersect(origin, direction, max_distance=best_dist)
-    if floor_hit is not None and floor_hit.distance <= best_dist:
-        best_hit = floor_hit
-
-    return best_hit
+    """Return the nearest intersection of a ray with the unified lunar terrain (rim ridges + ground)."""
+    return ray_moon_floor_intersect(origin, direction, max_distance=max_distance, ridges=ridges)
 
 
 @dataclass(frozen=True, slots=True)
 class CraterRidge:
-    """Wide horizontal lunar crater rim wall spanning left-to-right across the flight corridor."""
+    """Natural lunar crater rim wall embedded in the continuous terrain heightmap."""
 
     ridge_id: int
     s: float
-    position: Vec3  # Base center (x = peak_offset_x, y=0, z)
+    position: Vec3  # Ridge peak center (x = peak_offset_x, y=0, z)
     width: float
     depth: float
     height: float
     peak_offset_x: float = 0.0
+    phase: float = 0.0
+    curve_amount: float = 16.0
 
     @property
     def aabb_center(self) -> Vec3:
@@ -885,27 +986,29 @@ class CraterRidge:
 
     @property
     def half_extents(self) -> Vec3:
-        # Use effective upper-wall thickness (sloped walls taper toward the crest)
-        return Vec3(self.width * 0.5, self.height * 0.5, self.depth * 0.32)
+        # Broad bounding half-extents for compatibility
+        return Vec3(self.width * 0.5, self.height * 0.5, self.depth * 0.5)
 
 
 def build_moon_crater_ridges(rail: RailPath, rng: random.Random | None = None) -> list[CraterRidge]:
-    """Place 5 wide horizon-spanning crater walls with randomized left/right peak offsets."""
+    """Place 5 widely spaced natural crater rim ridges along the lunar terrain with varied peaks."""
     gen = rng if rng is not None else random.Random()  # noqa: S311
     specs: tuple[tuple[float, float, float, float], ...] = (
-        # (s_pos, width, depth, height) — 350m wide so shifted peaks still span past both screen edges
-        (112.0, 350.0, 14.0, 10.8),
-        (204.0, 350.0, 14.5, 11.2),
-        (296.0, 350.0, 15.0, 11.6),
-        (388.0, 350.0, 15.0, 11.4),
-        (478.0, 350.0, 15.5, 12.0),
+        # (s_pos, width, depth, height) — ~165m depth spacing with broad natural mountain slopes
+        (150.0, 380.0, 58.0, 10.8),
+        (315.0, 380.0, 62.0, 11.2),
+        (480.0, 380.0, 64.0, 11.6),
+        (645.0, 380.0, 64.0, 11.4),
+        (810.0, 380.0, 68.0, 12.0),
     )
     sign = 1.0 if gen.random() < 0.5 else -1.0  # noqa: PLR2004
     ridges: list[CraterRidge] = []
     for rid, (s_pos, width, depth, height) in enumerate(specs, start=1):
-        # Alternate sides with random magnitude so consecutive walls naturally shift left and right
-        peak_x = sign * gen.uniform(12.0, 38.0)
+        # Alternate sides with random magnitude so consecutive crater rims naturally shift left and right
+        peak_x = sign * gen.uniform(14.0, 42.0)
         sign = -sign
+        phase = gen.uniform(0.0, math.tau)
+        curve_amount = gen.uniform(16.0, 26.0)
         frame = rail.sample(min(rail.total_length - 20.0, s_pos))
         ridges.append(
             CraterRidge(
@@ -916,6 +1019,8 @@ def build_moon_crater_ridges(rail: RailPath, rng: random.Random | None = None) -
                 depth=depth,
                 height=height,
                 peak_offset_x=peak_x,
+                phase=phase,
+                curve_amount=curve_amount,
             )
         )
     return ridges

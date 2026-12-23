@@ -8,7 +8,7 @@ import math
 from pyglet.math import Mat4, Vec3, Vec4
 
 import dswarm
-from dswarm.geometry import PlanetSurface, rotate_euler_xy
+from dswarm.geometry import PlanetSurface, build_moon_crater_ridges, rotate_euler_xy
 from dswarm.graphics import (
     build_barrier_generator_mesh,
     build_barrier_pillar_mesh,
@@ -55,6 +55,7 @@ from dswarm.graphics import (
     build_station_split_slice_mesh,
     build_turret_mesh,
 )
+from dswarm.rail import build_moon_rail
 
 
 def test_package_version() -> None:
@@ -90,6 +91,7 @@ def test_low_poly_meshes_have_unit_normals_and_edges() -> None:
         build_heavy_turret_mesh(),
         build_barrier_pillar_mesh(),
         build_moon_floor_mesh(cols=6, rows=8),
+        build_moon_floor_mesh(cols=12, rows=24, ridges=build_moon_crater_ridges(build_moon_rail())),
         build_crater_wall_mesh(),
         build_moon_tower_mesh(),
         build_dome_mesh(segments=10, rings=4),
@@ -154,6 +156,19 @@ def test_planet_shadow_and_starfield_meshes() -> None:
 
     dust = build_spacedust_mesh((Vec3(0.0, 0.0, 0.0), Vec3(0.0, 0.0, -10.0), Vec3(0.0, 0.0, -20.0)))
     assert dust.vertex_count > 0
+
+    # Unified moon terrain mesh embeds crater rim walls directly into the ground elevation
+    flat_moon = build_moon_floor_mesh(cols=16, rows=32)
+    ridged_moon = build_moon_floor_mesh(cols=16, rows=32, ridges=build_moon_crater_ridges(build_moon_rail()))
+    flat_corridor_max_y = max(
+        flat_moon.positions[i + 1] for i in range(0, len(flat_moon.positions), 3) if abs(flat_moon.positions[i]) <= 30.0
+    )
+    ridged_corridor_max_y = max(
+        ridged_moon.positions[i + 1]
+        for i in range(0, len(ridged_moon.positions), 3)
+        if abs(ridged_moon.positions[i]) <= 30.0
+    )
+    assert ridged_corridor_max_y > flat_corridor_max_y + 7.0
 
 
 def test_build_basis_matrix_maps_neg_z_to_forward() -> None:

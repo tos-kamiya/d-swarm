@@ -277,7 +277,7 @@ def build_asteroid_rail() -> RailPath:
 
 def build_moon_rail() -> RailPath:
     """Create a low-altitude lunar approach straight toward the distant enemy base laser tower."""
-    step_z = -72.0
+    step_z = -120.0
     sections = (
         "MARE BASIN",
         "OUTER CRATER 1",

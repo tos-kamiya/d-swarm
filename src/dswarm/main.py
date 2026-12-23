@@ -35,7 +35,6 @@ from dswarm.graphics import (
     build_chain_drone_mesh,
     build_charger_mesh,
     build_crab_mesh,
-    build_crater_wall_mesh,
     build_dashed_segment_positions,
     build_dome_mesh,
     build_enemy_mesh,
@@ -335,7 +334,6 @@ class GameWindow(pyglet.window.Window):
             self._lit_program,
             self._unlit_program,
         )
-        self._crater_wall_gpu = _GpuMesh(build_crater_wall_mesh(), self._lit_program, self._unlit_program)
         self._moon_tower_gpu = _GpuMesh(build_moon_tower_mesh(), self._lit_program, self._unlit_program)
         self._dome_gpus: list[_GpuMesh] = []
         self._boss_core_gpu = _GpuMesh(build_boss_core_mesh(), self._lit_program, self._unlit_program)
@@ -555,6 +553,16 @@ class GameWindow(pyglet.window.Window):
         gl.glClearColor(FOG_COLOR[0], FOG_COLOR[1], FOG_COLOR[2], 1.0)
         pyglet.clock.schedule_interval(self.update, 1.0 / 60.0)
 
+    def _rebuild_moon_terrain_mesh(self) -> None:
+        if self.world.stage == "moon":
+            self._moon_floor_gpu = _GpuMesh(
+                build_moon_floor_mesh(ridges=self.world.crater_ridges),
+                self._lit_program,
+                self._unlit_program,
+            )
+        else:
+            self._moon_floor_gpu = None
+
     def _load_stage(self, stage: StageId) -> None:
         self.world = GameWorld(stage=stage)
         self._planet_gpu = None
@@ -568,7 +576,7 @@ class GameWindow(pyglet.window.Window):
             self._planet_gpu = _GpuMesh(build_planet_mesh(self.world.planet), self._lit_program, self._unlit_program)
             self.set_caption("dswarm - Planet Descent Stage")
         elif stage == "moon":
-            self._moon_floor_gpu = _GpuMesh(build_moon_floor_mesh(), self._lit_program, self._unlit_program)
+            self._rebuild_moon_terrain_mesh()
             self.set_caption("dswarm - Moon Stage (Crater Cover & Laser Tower)")
         elif stage == "stronghold":
             self._dome_gpus = [
@@ -639,6 +647,7 @@ class GameWindow(pyglet.window.Window):
             self.input_manager.invert_y = not self.input_manager.invert_y
         elif symbol == key.R:
             self.world.reset()
+            self._rebuild_moon_terrain_mesh()
 
     def on_close(self) -> None:
         self.input_manager.close()
@@ -1443,10 +1452,6 @@ class GameWindow(pyglet.window.Window):
             if len(pair) == 2:  # noqa: PLR2004
                 (bl, tl), (br, tr) = pair
                 station_barrier_quads.append((bl, br, tr, tl))
-        crater_models = [
-            Mat4.from_translation(r.position) @ Mat4.from_scale(Vec3(r.width, r.height, r.depth))
-            for r in self.world.crater_ridges
-        ]
         moon_tower_model = Mat4.from_translation(self.world.moon_tower_base) if self.world.stage == "moon" else None
         dome_models = [
             (gpu, Mat4.from_translation(Vec3(0.0, layer.floor_y, 0.0)), layer.dome_tint)
@@ -1551,19 +1556,14 @@ class GameWindow(pyglet.window.Window):
                 self._planet_gpu.triangles.draw(gl.GL_TRIANGLES)
 
             if self._moon_floor_gpu is not None:
-                self._configure_fog_uniforms(self._lit_program, fog_on=self.fog_enabled, fog_max=0.72, fog_far=340.0)
+                self._configure_fog_uniforms(self._lit_program, fog_on=self.fog_enabled, fog_max=0.72, fog_far=440.0)
                 self._lit_program["model"] = Mat4()
                 self._lit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
                 self._moon_floor_gpu.triangles.draw(gl.GL_TRIANGLES)
 
-                for model in crater_models:
-                    self._lit_program["model"] = model
-                    self._lit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
-                    self._crater_wall_gpu.triangles.draw(gl.GL_TRIANGLES)
-
                 if moon_tower_model is not None:
                     self._configure_fog_uniforms(
-                        self._lit_program, fog_on=self.fog_enabled, fog_max=0.42, fog_far=640.0
+                        self._lit_program, fog_on=self.fog_enabled, fog_max=0.42, fog_far=1050.0
                     )
                     self._lit_program["model"] = moon_tower_model
                     self._lit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
@@ -1755,18 +1755,14 @@ class GameWindow(pyglet.window.Window):
 
                 if self._moon_floor_gpu is not None:
                     self._configure_fog_uniforms(
-                        self._unlit_program, fog_on=self.fog_enabled, fog_max=0.72, fog_far=340.0
+                        self._unlit_program, fog_on=self.fog_enabled, fog_max=0.72, fog_far=440.0
                     )
                     if self._moon_floor_gpu.edges is not None:
                         self._unlit_program["model"] = Mat4()
                         self._moon_floor_gpu.edges.draw(gl.GL_LINES)
-                    if self._crater_wall_gpu.edges is not None:
-                        for model in crater_models:
-                            self._unlit_program["model"] = model
-                            self._crater_wall_gpu.edges.draw(gl.GL_LINES)
                     if moon_tower_model is not None and self._moon_tower_gpu.edges is not None:
                         self._configure_fog_uniforms(
-                            self._unlit_program, fog_on=self.fog_enabled, fog_max=0.40, fog_far=640.0
+                            self._unlit_program, fog_on=self.fog_enabled, fog_max=0.40, fog_far=1050.0
                         )
                         self._unlit_program["model"] = moon_tower_model
                         self._moon_tower_gpu.edges.draw(gl.GL_LINES)

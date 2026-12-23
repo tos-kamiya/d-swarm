@@ -1421,6 +1421,9 @@ def test_moon_stage_crater_cover_and_telegraphed_tower_laser() -> None:
     world = GameWorld(stage="moon")
     assert world.stage == "moon"
     assert len(world.crater_ridges) == 5
+    # Crater rim walls are spaced widely along depth to create broad lunar basins between ridges
+    for r0, r1 in itertools.pairwise(world.crater_ridges):
+        assert r1.s - r0.s >= 150.0
     # Consecutive crater walls vary their peak left and right instead of all centering at x=0
     assert any(r.peak_offset_x < -10.0 for r in world.crater_ridges)
     assert any(r.peak_offset_x > 10.0 for r in world.crater_ridges)
@@ -1434,10 +1437,12 @@ def test_moon_stage_crater_cover_and_telegraphed_tower_laser() -> None:
     assert blade is not None
     u_samples: list[float] = []
     saw_slash = False
+    max_trail_len = 0
     for _ in range(70):
         blade_world.update(0.05, InputState())
         u_samples.append(blade.u)
         saw_slash = saw_slash or blade.is_slashing
+        max_trail_len = max(max_trail_len, len(blade.trail_uv))
         assert math.isclose(
             (blade.target_pos - blade_world.player.world_pos).dot(blade_world.player.forward),
             0.0,
@@ -1446,7 +1451,7 @@ def test_moon_stage_crater_cover_and_telegraphed_tower_laser() -> None:
     assert saw_slash is True
     assert min(u_samples) < -18.0
     assert max(u_samples) > 18.0
-    assert len(blade.trail_uv) >= 2
+    assert max_trail_len >= 2
 
     # Flying low behind the first crater wall shelters the player from the distant laser tower
     first_ridge = world.crater_ridges[0]

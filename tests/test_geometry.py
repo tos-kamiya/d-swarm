@@ -3,6 +3,7 @@
 # SPDX-License-Identifier: MIT
 from __future__ import annotations
 
+import itertools
 import math
 
 from pyglet.math import Vec3
@@ -11,10 +12,13 @@ from dswarm.geometry import (
     CraterRidge,
     PlanetSurface,
     TerrainTriangle,
+    build_moon_crater_ridges,
     build_prototype_obstacles,
     closest_point_on_annular_sector_2d,
     compute_face_normal,
     moon_floor_height,
+    moon_ridge_center_z,
+    moon_terrain_height,
     point_hits_obstacle,
     ray_aabb_intersect,
     ray_annular_sector_prism_intersect,
@@ -24,7 +28,7 @@ from dswarm.geometry import (
     ray_triangle_intersect,
     raycast_moon_terrain,
 )
-from dswarm.rail import build_prototype_rail
+from dswarm.rail import build_moon_rail, build_prototype_rail
 
 
 def test_ray_triangle_intersect_hit_and_miss() -> None:
@@ -108,6 +112,21 @@ def test_moon_terrain_raycast_stops_at_crater_wall_and_floor() -> None:
     t_high = raycast_moon_terrain(origin, high_dir, [ridge])
     assert t_high is not None
     assert t_high.is_obstacle is False
+
+    # Built moon ridges are widely spaced along depth and rise organically from the continuous terrain
+    moon_rail = build_moon_rail()
+    ridges = build_moon_crater_ridges(moon_rail)
+    assert len(ridges) == 5
+    for r0, r1 in itertools.pairwise(ridges):
+        assert r1.s - r0.s >= 150.0
+    first = ridges[0]
+    crest_z = moon_ridge_center_z(first.position.x, first)
+    far_z = moon_ridge_center_z(first.position.x + 80.0, first)
+    # Natural crater rim curves along Z rather than forming a straight artificial wall
+    assert abs(far_z - crest_z) > 6.0
+    assert moon_terrain_height(first.position.x, crest_z, ridges) > moon_floor_height(first.position.x, crest_z) + 8.0
+    basin_z = 0.5 * (ridges[0].position.z + ridges[1].position.z)
+    assert math.isclose(moon_terrain_height(0.0, basin_z, ridges), moon_floor_height(0.0, basin_z), abs_tol=1e-4)
 
 
 def test_annular_sector_2d_and_prism_raycast() -> None:
