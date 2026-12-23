@@ -114,7 +114,7 @@ MAX_DT = 0.05
 KEY_TOGGLE_FOG = ord("1")
 KEY_TOGGLE_SHADOW = ord("2")
 KEY_TOGGLE_EDGES = ord("3")
-STAGE_ORDER: tuple[StageId, ...] = ("space", "asteroid", "station", "moon", "planet", "stronghold")
+STAGE_ORDER: tuple[StageId, ...] = ("space", "asteroid", "moon", "station", "planet", "stronghold")
 MAX_WARNING_TRIANGLES = 12
 MAX_DEPTH_DASHES = 120
 
@@ -2359,7 +2359,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description="dswarm 3D shooter prototype")
     parser.add_argument(
         "--stage",
-        choices=("planet", "space", "asteroid", "station", "moon", "stronghold"),
+        choices=("planet", "space", "asteroid", "moon", "station", "stronghold"),
         default="planet",
         help="Initial demo stage to launch (default: planet; press Tab in-game to cycle stages).",
     )

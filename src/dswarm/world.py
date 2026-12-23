@@ -39,7 +39,7 @@ from dswarm.rail import (
 if TYPE_CHECKING:
     from dswarm.input import InputState
 
-StageId = Literal["planet", "space", "asteroid", "station", "moon", "stronghold"]
+StageId = Literal["planet", "space", "asteroid", "moon", "station", "stronghold"]
 TargetKind = Literal["enemy", "beacon", "turret", "boss", "boss_pod", "boss_rock"]
 StrongholdPhase = Literal["orbit", "descent", "cleared"]
 ChargerState = Literal["rush", "hold", "lunge"]
@@ -1874,7 +1874,7 @@ def _build_station_enemies(
     cylinders: list[StationCylinder],
     hatches: list[StationHatch] | None = None,
 ) -> list[Enemy]:
-    """Build Stage 3 enemies: Wave 0 solo spiral, Wave 1 helical chain & hull crabs, plus wave escorts.
+    """Build Stage 4 enemies: Wave 0 solo spiral, Wave 1 helical chain & hull crabs, plus wave escorts.
 
     - Wave 0: Solo spiral donut approaching down the formation ring while Cylinder 1 looms from afar.
     - Wave 1 Cyl 1 (bottom): Rotating turret drum only (approaching smoothly from afar).
