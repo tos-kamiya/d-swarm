@@ -154,6 +154,46 @@ def ray_cylinder_intersect(
     return RayHit(point=hit_point, normal=unit_n, distance=t, is_obstacle=True)
 
 
+WARSHIP_FACETS = 12
+# Shingled armor sections along the warship hull: (end fraction of hull length, plate scales of even facets,
+# plate scales of odd facets). Each plate is (leading edge, trailing edge), so it starts with a sharp raised lip
+# facing the player and slopes down toward the next one. Section lengths are deliberately irregular.
+WARSHIP_PLATES: tuple[tuple[float, tuple[float, float], tuple[float, float]], ...] = (
+    (0.07, (1.000, 0.985), (1.000, 0.985)),
+    (0.19, (1.045, 1.005), (0.990, 0.970)),
+    (0.26, (1.000, 0.975), (1.040, 1.015)),
+    (0.41, (1.045, 0.995), (1.010, 0.970)),
+    (0.47, (0.985, 0.970), (1.045, 1.020)),
+    (0.60, (1.015, 0.975), (1.045, 1.000)),
+    (0.72, (1.045, 1.005), (0.995, 0.970)),
+    (0.78, (0.985, 0.970), (1.040, 1.015)),
+    (0.92, (1.045, 0.995), (1.010, 0.970)),
+    (1.00, (1.000, 0.985), (1.000, 0.985)),
+)
+
+# Solid core lying just under the lowest point of any plate, for sightline tests that must not hide mounted units
+WARSHIP_CORE_RATIO = 0.93
+
+
+def warship_hull_radius(s_local: float, phi: float, radius: float, length: float) -> float:
+    """Return the armor surface radius at axial offset s_local and hull-local angle phi."""
+    step = 2.0 * math.pi / WARSHIP_FACETS
+    facet_pos = (phi % (2.0 * math.pi)) / step
+    facet = int(facet_pos) % WARSHIP_FACETS
+    frac = max(0.0, min(1.0, s_local / max(1.0, length)))
+    start = 0.0
+    scale = 1.0
+    for end, even, odd in WARSHIP_PLATES:
+        if frac <= end:
+            lead, trail = even if facet % 2 == 0 else odd
+            scale = lead + (trail - lead) * (frac - start) / (end - start)
+            break
+        start = end
+    # Facets are flat chords between corners, so the surface dips toward the facet middle
+    from_mid = (facet_pos - int(facet_pos) - 0.5) * step
+    return radius * scale * math.cos(step * 0.5) / math.cos(from_mid)
+
+
 def closest_point_on_annular_sector_2d(
     px: float,
     py: float,

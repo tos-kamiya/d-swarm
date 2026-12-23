@@ -11,6 +11,7 @@ from pyglet.math import Vec3
 
 from dswarm.geometry import (
     MOON_RIDGE_WALL_THRESHOLD,
+    WARSHIP_CORE_RATIO,
     CraterRidge,
     MoonPlant,
     Obstacle,
@@ -32,6 +33,7 @@ from dswarm.geometry import (
     ray_cylinder_intersect,
     ray_sphere_intersect,
     raycast_moon_terrain,
+    warship_hull_radius,
 )
 from dswarm.rail import (
     RailFrame,
@@ -48,7 +50,7 @@ if TYPE_CHECKING:
 
     from dswarm.input import InputState
 
-StageId = Literal["planet", "space", "asteroid", "moon", "station", "stronghold"]
+StageId = Literal["planet", "space", "asteroid", "moon", "fleet", "stronghold"]
 TargetKind = Literal["enemy", "beacon", "turret", "boss", "boss_pod", "boss_rock", "moon_tank"]
 StrongholdPhase = Literal["orbit", "descent", "cleared"]
 ChargerState = Literal["rush", "hold", "lunge"]
@@ -171,7 +173,7 @@ WINGMAN_MAX_PLANAR_OFFSET = 2.8  # Max autonomous shift from each wingman's base
 METEOR_DODGE_SLIP_MAX = 5.5  # Subtle forward/back longitudinal dodge assist when steering away from giant meteors
 WINGMAN_ENGAGE_DIST = 105.0
 
-# Cylindrical space station parameters (Wave 0 approach + 3 waves x 3 disjoint lanes with pauses between waves)
+# Alien warship fleet parameters: cylindrical hulls (Wave 0 approach + 3 waves x 3 disjoint lanes with pauses between waves)
 STATION_RADIUS = 18.0
 STATION_SEGMENT_LENGTH = 155.0
 STATION_FIRST_CYLINDER_S = 460.0  # Starts well ahead so Cylinder 1 looms from afar after Wave 0 solo spiral
@@ -183,7 +185,7 @@ STATION_CYLINDERS_PER_WAVE = 3
 STATION_SPIN_RATE = 0.24  # Base axial rotation (rad/s) so hull turrets & crabs continuously crest the horizon
 STATION_CHAIN_CLEARANCE = 7.2  # Wide radial clearance off station hull for helical chain streams wrapping drums
 STATION_CRAB_LEAP_AHEAD = 62.0  # Forward distance window at which hull crabs launch to ram the player
-STATION_HATCH_MOUNT_RADIUS = STATION_RADIUS * 1.058  # Slightly proud of raised station ribs (19.044m)
+STATION_HATCH_MOUNT_RADIUS = STATION_RADIUS * 1.058  # Slightly proud of the highest armor plates (19.044m)
 STATION_HATCH_ARC_SPAN = math.radians(34.0)  # Elongated arc along cylinder circumference (~11.3m wide)
 STATION_HATCH_SINGLE_AXIAL_LEN = 3.8  # Compact 1-row depth for the first hatch
 STATION_HATCH_AXIAL_LEN = 7.2  # Extended 2-row depth for subsequent hatches holding 2x5 mini-fighters
@@ -371,7 +373,7 @@ class Wingman:
 
 @dataclass(slots=True)
 class StationCylinder:
-    """Finite coaxial rotating cylindrical station module placed along one of 3 screen lanes."""
+    """Finite rotating cylindrical alien warship hull placed along one of 3 screen lanes."""
 
     cylinder_id: int
     lane: StationLane
@@ -1560,7 +1562,7 @@ def _build_asteroid_enemies(rail: RailPath, meteors: list[CrossingMeteor]) -> li
 
 
 def _build_station_cylinders(rail: RailPath) -> list[StationCylinder]:
-    """Build 3 waves of 3 disjoint rotating cylindrical station modules with quiet pauses between waves.
+    """Build 3 waves of 3 disjoint rotating cylindrical warships with quiet pauses between waves.
 
     Intra-wave gap (155m) exceeds STATION_VIS_RANGE (145m) so at most one cylinder is ever visible at once.
     Inter-wave gap (290m) creates a ~6s cylinder-free and enemy-free quiet pause ('間') between waves.
@@ -1686,14 +1688,9 @@ def _closest_point_to_split_piece(
     return (signed_dist, qu, qv, nu, nv)
 
 
-def _station_hull_radius_at(s_local: float, length: float = STATION_SEGMENT_LENGTH, bays: int = 12) -> float:
-    """Return the exact polygonal outer radius of a ribbed station drum at local axial offset s_local."""
-    u = max(0.0, min(float(bays), (s_local / max(1.0, length)) * bays))
-    i0 = min(bays - 1, int(u))
-    frac = u - i0
-    r0 = STATION_RADIUS * (1.055 if (0 < i0 < bays and i0 % 4 in (1, 2)) else 1.0)
-    r1 = STATION_RADIUS * (1.055 if (0 < i0 + 1 < bays and (i0 + 1) % 4 in (1, 2)) else 1.0)
-    return r0 + (r1 - r0) * frac
+def _station_hull_radius_at(s_local: float, hull_angle: float, length: float = STATION_SEGMENT_LENGTH) -> float:
+    """Return the armor surface radius at axial offset s_local and hull-local (unrotated) angle."""
+    return warship_hull_radius(s_local, hull_angle, STATION_RADIUS, length)
 
 
 def _build_station_hatches(cylinders: list[StationCylinder]) -> list[StationHatch]:
@@ -1771,7 +1768,7 @@ def _build_station_turrets(
             heavy_footprints_by_cyl.setdefault(cyl6.cylinder_id, []).append((s_turret, base_ang))
 
             # Heavy triple-barrel turret bolted onto the hull behind the twin-pillar barrier
-            t_hull_r = _station_hull_radius_at(s_off, cyl6.length)
+            t_hull_r = _station_hull_radius_at(s_off, base_ang, cyl6.length)
             t_axis = cyl6.axis_origin + cyl6.axis_dir * s_off
             t_norm = (cyl6.right * math.cos(base_ang) + cyl6.up * math.sin(base_ang)).normalize()
             t_pos = t_axis + t_norm * (t_hull_r + STATION_TURRET_HEIGHT)
@@ -1797,12 +1794,11 @@ def _build_station_turrets(
             # 2 low pillars directly in front of the heavy turret (-s) with a barrier generator atop each pillar
             s_pylon_off = max(6.0, s_off - STATION_BARRIER_FRONT_OFFSET)
             s_pylon = cyl6.s_start + s_pylon_off
-            p_hull_r = _station_hull_radius_at(s_pylon_off, cyl6.length)
             p_axis = cyl6.axis_origin + cyl6.axis_dir * s_pylon_off
             for side_sign in (-1.0, 1.0):
                 p_ang = base_ang + side_sign * STATION_BARRIER_HALF_ANGLE
                 p_norm = (cyl6.right * math.cos(p_ang) + cyl6.up * math.sin(p_ang)).normalize()
-                p_base = p_axis + p_norm * p_hull_r
+                p_base = p_axis + p_norm * _station_hull_radius_at(s_pylon_off, p_ang, cyl6.length)
                 p_top = p_base + p_norm * STATION_BARRIER_PILLAR_HEIGHT
                 turrets.append(
                     StationTurret(
@@ -1940,7 +1936,8 @@ def _build_station_turrets(
                     continue
                 axis_pt = cyl.axis_origin + cyl.axis_dir * (s - cyl.s_start)
                 normal = (cyl.right * math.cos(angle) + cyl.up * math.sin(angle)).normalize()
-                pos = axis_pt + normal * (cyl.radius + STATION_TURRET_HEIGHT)
+                hull_r = _station_hull_radius_at(s - cyl.s_start, angle, cyl.length)
+                pos = axis_pt + normal * (hull_r + STATION_TURRET_HEIGHT)
                 split_piece_id = 0
                 cyl_pieces = pieces_by_cyl.get(cyl.cylinder_id)
                 if cyl_pieces:
@@ -2167,9 +2164,10 @@ def _build_station_enemies(
             base_ang = arrival_ang - cyl3.spin_rate * est_t
             axis_pt = cyl3.axis_origin + cyl3.axis_dir * (host_s - cyl3.s_start)
             normal = (cyl3.right * math.cos(base_ang) + cyl3.up * math.sin(base_ang)).normalize()
-            pos = axis_pt + normal * cyl3.radius
-            u0 = cyl3.center_u + math.cos(base_ang) * cyl3.radius
-            v0 = cyl3.center_v + math.sin(base_ang) * cyl3.radius
+            hull_r = _station_hull_radius_at(host_s - cyl3.s_start, base_ang, cyl3.length)
+            pos = axis_pt + normal * hull_r
+            u0 = cyl3.center_u + math.cos(base_ang) * hull_r
+            v0 = cyl3.center_v + math.sin(base_ang) * hull_r
             enemies.append(
                 Enemy(
                     enemy_id=len(enemies) + 1,
@@ -2216,12 +2214,12 @@ def _build_station_enemies(
         for r_idx, (s_off, center_arrival) in enumerate(perched_rows):
             host_s = cyl4.s_start + s_off
             est_t = max(0.0, (host_s - takeoff_ref_ahead - START_S) / BASE_SPEED)
-            hull_r = _station_hull_radius_at(s_off, cyl4.length) + 0.08
             axis_pt = cyl4.axis_origin + cyl4.axis_dir * s_off
             for slot_idx in range(STATION_HATCH_COLS):
                 slot_frac = (slot_idx / max(1, STATION_HATCH_COLS - 1)) * 2.0 - 1.0
                 arrival_ang = center_arrival + slot_frac * (row_arc_span * 0.5)
                 base_ang = arrival_ang - cyl4.spin_rate * est_t
+                hull_r = _station_hull_radius_at(s_off, base_ang, cyl4.length) + 0.08
                 normal = (cyl4.right * math.cos(base_ang) + cyl4.up * math.sin(base_ang)).normalize()
                 pos = axis_pt + normal * hull_r
                 u0 = cyl4.center_u + math.cos(base_ang) * hull_r
@@ -3251,7 +3249,7 @@ class GameWorld:
             self.rail = build_space_rail()
         elif stage == "asteroid":
             self.rail = build_asteroid_rail()
-        elif stage == "station":
+        elif stage == "fleet":
             self.rail = build_station_rail()
         elif stage == "moon":
             self.rail = build_moon_rail()
@@ -3260,23 +3258,21 @@ class GameWorld:
 
         self._start_s = min(START_S, self.rail.total_length * 0.12)
         start_frame = self.rail.sample(self._start_s)
-        is_open_space = stage in ("space", "asteroid", "station")
+        is_open_space = stage in ("space", "asteroid", "fleet")
         self.ring_radius = SPACE_RING_RADIUS if is_open_space else 0.0
         start_player_v = -2.4 if stage == "moon" else 0.0
         self.ring_center_u = 0.0
         self.ring_center_v = start_player_v - self.ring_radius
 
-        # Coaxial disjoint rotating cylindrical space station modules (bottom, upper-left, upper-right)
-        self.station_cylinders: list[StationCylinder] = (
-            _build_station_cylinders(self.rail) if stage == "station" else []
-        )
+        # Disjoint rotating cylindrical alien warships (bottom, upper-left, upper-right)
+        self.station_cylinders: list[StationCylinder] = _build_station_cylinders(self.rail) if stage == "fleet" else []
         self._station_cyl_by_id: dict[int, StationCylinder] = {c.cylinder_id: c for c in self.station_cylinders}
         self.station_split_pieces: list[StationSplitPiece] = (
-            _build_station_split_pieces(self.station_cylinders) if stage == "station" else []
+            _build_station_split_pieces(self.station_cylinders) if stage == "fleet" else []
         )
         self._station_split_by_id: dict[int, StationSplitPiece] = {p.piece_id: p for p in self.station_split_pieces}
         self.station_hatches: list[StationHatch] = (
-            _build_station_hatches(self.station_cylinders) if stage == "station" else []
+            _build_station_hatches(self.station_cylinders) if stage == "fleet" else []
         )
         self._station_hatch_by_id: dict[int, StationHatch] = {h.hatch_id: h for h in self.station_hatches}
 
@@ -3329,7 +3325,7 @@ class GameWorld:
         self.beacons: list[Beacon] = _build_space_beacons(self.rail) if stage == "space" else []
         self.meteors: list[CrossingMeteor] = _build_asteroid_meteors(self.rail) if stage == "asteroid" else []
         self._meteor_by_id: dict[int, CrossingMeteor] = {m.meteor_id: m for m in self.meteors}
-        if stage == "station":
+        if stage == "fleet":
             self.turrets: list[StationTurret] = _build_station_turrets(
                 self.station_cylinders, self.station_hatches, self.station_split_pieces
             )
@@ -3341,7 +3337,7 @@ class GameWorld:
             self.enemies = _build_space_enemies(self.rail)
         elif stage == "asteroid":
             self.enemies = _build_asteroid_enemies(self.rail, self.meteors)
-        elif stage == "station":
+        elif stage == "fleet":
             self.enemies = _build_station_enemies(self.rail, self.station_cylinders, self.station_hatches)
         elif stage == "moon":
             self.enemies = _build_moon_enemies(self.rail)
@@ -3487,15 +3483,13 @@ class GameWorld:
         self.beacons = _build_space_beacons(self.rail) if self.stage == "space" else []
         self.meteors = _build_asteroid_meteors(self.rail) if self.stage == "asteroid" else []
         self._meteor_by_id = {m.meteor_id: m for m in self.meteors}
-        self.station_cylinders = _build_station_cylinders(self.rail) if self.stage == "station" else []
+        self.station_cylinders = _build_station_cylinders(self.rail) if self.stage == "fleet" else []
         self._station_cyl_by_id = {c.cylinder_id: c for c in self.station_cylinders}
-        self.station_split_pieces = (
-            _build_station_split_pieces(self.station_cylinders) if self.stage == "station" else []
-        )
+        self.station_split_pieces = _build_station_split_pieces(self.station_cylinders) if self.stage == "fleet" else []
         self._station_split_by_id = {p.piece_id: p for p in self.station_split_pieces}
-        self.station_hatches = _build_station_hatches(self.station_cylinders) if self.stage == "station" else []
+        self.station_hatches = _build_station_hatches(self.station_cylinders) if self.stage == "fleet" else []
         self._station_hatch_by_id = {h.hatch_id: h for h in self.station_hatches}
-        if self.stage == "station":
+        if self.stage == "fleet":
             self.turrets = _build_station_turrets(
                 self.station_cylinders, self.station_hatches, self.station_split_pieces
             )
@@ -3507,7 +3501,7 @@ class GameWorld:
             self.enemies = _build_space_enemies(self.rail)
         elif self.stage == "asteroid":
             self.enemies = _build_asteroid_enemies(self.rail, self.meteors)
-        elif self.stage == "station":
+        elif self.stage == "fleet":
             self.enemies = _build_station_enemies(self.rail, self.station_cylinders, self.station_hatches)
         elif self.stage == "moon":
             self.enemies = _build_moon_enemies(self.rail)
@@ -3528,7 +3522,7 @@ class GameWorld:
         start_frame = self.rail.sample(self._start_s)
         self.moon_tower_active = False
         self.moon_blade_laser = None
-        is_open_space = self.stage in ("space", "asteroid", "station")
+        is_open_space = self.stage in ("space", "asteroid", "fleet")
         self.ring_radius = SPACE_RING_RADIUS if is_open_space else 0.0
         start_player_v = -2.4 if self.stage == "moon" else 0.0
         self.ring_center_u = 0.0
@@ -3728,7 +3722,7 @@ class GameWorld:
         self.player.offset_u += inp.move_x * PLAYER_STRAFE_SPEED * dt
         self.player.offset_v += inp.move_y * PLAYER_STRAFE_SPEED * dt
 
-        if self.stage in ("space", "asteroid", "station"):
+        if self.stage in ("space", "asteroid", "fleet"):
             max_offset = min(PLAYER_MAX_PLANAR_OFFSET, frame.u_half - PLAYER_RADIUS)
             off_len = math.hypot(self.player.offset_u, self.player.offset_v)
             if off_len > max_offset and off_len > 1e-6:  # noqa: PLR2004
@@ -3740,7 +3734,7 @@ class GameWorld:
         max_v = max(1.0, frame.v_half - PLAYER_RADIUS)
         self.player.u = max(-max_u, min(max_u, self.player.base_u + self.player.offset_u))
         self.player.v = max(-max_v, min(max_v, self.player.base_v + self.player.offset_v))
-        if self.stage == "station":
+        if self.stage == "fleet":
             # Keep player safely outside whichever intact rotating cylindrical drum overlaps player.s
             for cyl in self.station_cylinders:
                 if cyl.is_splittable or not (cyl.s_start - 2.0 <= self.player.s <= cyl.s_end + 2.0):
@@ -4068,7 +4062,7 @@ class GameWorld:
         self.player.right = p_frame.right
         self.player.up = p_frame.up
 
-        if self.stage in ("space", "asteroid", "station"):
+        if self.stage in ("space", "asteroid", "fleet"):
             du = self.player.u - self.ring_center_u
             dv = self.player.v - self.ring_center_v
             dist = math.hypot(du, dv)
@@ -4125,7 +4119,7 @@ class GameWorld:
                 max_distance=110.0,
             )
             self.player.obstacle_ahead_hit = ahead_hit if (ahead_hit is not None and ahead_hit.is_obstacle) else None
-        elif self.stage == "station":
+        elif self.stage == "fleet":
             # Project drop-shadow marker radially onto the currently adjacent cylinder hull or split hull slab
             shadow_hit: RayHit | None = None
             for cyl in self.station_cylinders:
@@ -4235,7 +4229,7 @@ class GameWorld:
                 direction,
                 cyl.axis_origin,
                 cyl.axis_dir,
-                cyl.radius * 0.98,
+                cyl.radius * WARSHIP_CORE_RATIO,
                 cyl.length,
             )
             if s_hit is not None and s_hit.distance < nearest:
@@ -4250,7 +4244,7 @@ class GameWorld:
                 piece.up,
                 piece.angle,
                 piece.inner_radius,
-                piece.outer_radius * 0.98,
+                piece.outer_radius * WARSHIP_CORE_RATIO,
                 piece.half_arc,
                 piece.length,
             )
@@ -4299,7 +4293,7 @@ class GameWorld:
                     piece.up,
                     piece.angle,
                     piece.inner_radius,
-                    piece.outer_radius * 0.97,
+                    piece.outer_radius * WARSHIP_CORE_RATIO,
                     piece.half_arc,
                     piece.length,
                 )
@@ -4311,7 +4305,7 @@ class GameWorld:
             ray_dir,
             cyl.axis_origin,
             cyl.axis_dir,
-            cyl.radius * 0.97,
+            cyl.radius * WARSHIP_CORE_RATIO,
             cyl.length,
         )
         return hull_hit is None or hull_hit.distance >= dist - 0.5
@@ -4452,7 +4446,7 @@ class GameWorld:
                 ray_dir,
                 cyl.axis_origin,
                 cyl.axis_dir,
-                cyl.radius,
+                cyl.radius * WARSHIP_CORE_RATIO,
                 cyl.length,
             )
             if hit is not None and hit.distance < dist - 0.6:
@@ -4467,7 +4461,7 @@ class GameWorld:
                 piece.up,
                 piece.angle,
                 piece.inner_radius,
-                piece.outer_radius,
+                piece.outer_radius * WARSHIP_CORE_RATIO,
                 piece.half_arc,
                 piece.length,
             )
@@ -4983,24 +4977,24 @@ class GameWorld:
                         axis_pt = split_piece.axis_origin + split_piece.axis_dir * s_local
                         normal = (split_piece.right * math.cos(angle) + split_piece.up * math.sin(angle)).normalize()
                         turret.normal = normal
-                        turret.position = axis_pt + normal * (split_piece.outer_radius + STATION_TURRET_HEIGHT)
+                        hull_r = _station_hull_radius_at(s_local, turret.base_angle, split_piece.length)
+                        turret.position = axis_pt + normal * (hull_r + STATION_TURRET_HEIGHT)
                     else:
                         angle = turret.base_angle + t_cyl.angle
                         s_local = turret.s - t_cyl.s_start
                         axis_pt = t_cyl.axis_origin + t_cyl.axis_dir * s_local
                         normal = (t_cyl.right * math.cos(angle) + t_cyl.up * math.sin(angle)).normalize()
                         turret.normal = normal
+                        hull_r = _station_hull_radius_at(s_local, turret.base_angle, t_cyl.length)
                         if turret.is_barrier_gen:
-                            hull_r = _station_hull_radius_at(s_local, t_cyl.length)
                             turret.pillar_base = axis_pt + normal * hull_r
                             turret.position = turret.pillar_base + normal * STATION_BARRIER_PILLAR_HEIGHT
                             continue
                         if turret.is_heavy:
-                            hull_r = _station_hull_radius_at(s_local, t_cyl.length)
                             turret.pillar_base = axis_pt + normal * hull_r
                             turret.position = turret.pillar_base + normal * STATION_TURRET_HEIGHT
                         else:
-                            turret.position = axis_pt + normal * (t_cyl.radius + STATION_TURRET_HEIGHT)
+                            turret.position = axis_pt + normal * (hull_r + STATION_TURRET_HEIGHT)
             else:
                 normal = turret.normal
 
@@ -6786,7 +6780,9 @@ class GameWorld:
                     normal = (
                         host_cyl.right * math.cos(enemy.host_base_angle) + host_cyl.up * math.sin(enemy.host_base_angle)
                     ).normalize()
-                    enemy.position = axis_pt + normal * host_cyl.radius
+                    enemy.position = axis_pt + normal * _station_hull_radius_at(
+                        enemy.base_s - host_cyl.s_start, enemy.host_base_angle, host_cyl.length
+                    )
                     enemy.surface_normal = normal
                     enemy.facing = host_cyl.axis_dir * -1.0
                     continue
@@ -7224,7 +7220,7 @@ class GameWorld:
                     return
 
                 s_local = enemy.base_s - cyl.s_start
-                hull_r = _station_hull_radius_at(s_local, cyl.length) + 0.08
+                hull_r = _station_hull_radius_at(s_local, enemy.host_base_angle, cyl.length) + 0.08
                 angle = enemy.host_base_angle + cyl.angle
                 axis_pt = cyl.axis_origin + cyl.axis_dir * s_local
                 normal = (cyl.right * math.cos(angle) + cyl.up * math.sin(angle)).normalize()
@@ -7328,12 +7324,13 @@ class GameWorld:
         angle = enemy.host_base_angle + cyl.angle
         axis_pt = cyl.axis_origin + cyl.axis_dir * (enemy.base_s - cyl.s_start)
         normal = (cyl.right * math.cos(angle) + cyl.up * math.sin(angle)).normalize()
-        pos = axis_pt + normal * cyl.radius
+        hull_r = _station_hull_radius_at(enemy.base_s - cyl.s_start, enemy.host_base_angle, cyl.length)
+        pos = axis_pt + normal * hull_r
         enemy.position = pos
         enemy.surface_normal = normal
         enemy.s = enemy.base_s
-        enemy.u = cyl.center_u + math.cos(angle) * cyl.radius
-        enemy.v = cyl.center_v + math.sin(angle) * cyl.radius
+        enemy.u = cyl.center_u + math.cos(angle) * hull_r
+        enemy.v = cyl.center_v + math.sin(angle) * hull_r
         enemy.spin_angle = 0.0
 
         to_player = self.player.world_pos - pos
@@ -7601,7 +7598,8 @@ class GameWorld:
             axial = rel.dot(cyl.axis_dir)
             if 0.0 <= axial <= cyl.length:
                 radial = rel - cyl.axis_dir * axial
-                if radial.length() <= cyl.radius + radius:
+                hull_angle = math.atan2(radial.dot(cyl.up), radial.dot(cyl.right)) - cyl.angle
+                if radial.length() <= _station_hull_radius_at(axial, hull_angle, cyl.length) + radius:
                     return True
         for piece in self.station_split_pieces:
             rel = point - piece.axis_origin
@@ -7609,6 +7607,9 @@ class GameWorld:
             if 0.0 <= axial <= piece.length:
                 radial_u = rel.dot(piece.right)
                 radial_v = rel.dot(piece.up)
+                hull_angle = math.atan2(radial_v, radial_u) - piece.angle + (piece.slice_index + 0.5) * math.pi / 3.0
+                if math.hypot(radial_u, radial_v) > _station_hull_radius_at(axial, hull_angle, piece.length) + radius:
+                    continue
                 signed_dist, _qu, _qv, _nu, _nv = _closest_point_to_split_piece(
                     piece, piece.center_u + radial_u, piece.center_v + radial_v
                 )
@@ -7621,7 +7622,7 @@ class GameWorld:
 
     def _update_camera(self, dt: float) -> None:
         cam_blend = min(1.0, dt * 5.0)
-        if self.stage in ("space", "asteroid", "station"):
+        if self.stage in ("space", "asteroid", "fleet"):
             # Center camera on the player near the 12 o'clock arc of the giant 2x fixed ring
             # so flanking wingmen appear near screen edges while the far side extends off-screen.
             self.camera.smooth_u += (self.player.u - self.camera.smooth_u) * cam_blend

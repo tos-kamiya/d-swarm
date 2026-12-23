@@ -19,7 +19,7 @@ Launch any of the current stage prototypes:
 hatch run space-demo       # Stage 1: Deep Space (fixed wide ring formation & enemy beacons)
 hatch run asteroid-demo    # Stage 2: Asteroid Belt (crossing meteors, edge warnings, plane-split translucency)
 hatch run moon-demo        # Stage 3: Moon (crater wall cover & distant laser tower impact markers)
-hatch run station-demo     # Stage 4: Space Station (3 disjoint rotating cylinders with single-barrel turrets)
+hatch run fleet-demo       # Stage 4: Alien Fleet (3 waves of 3 rotating cylindrical warships)
 hatch run planet-demo      # Stage 5: Planet Descent (V-chevron formation & crater/tower approach)
 hatch run stronghold-demo  # Stage 6: Enemy Stronghold (3-layer subterranean dome boss rush)
 hatch run start            # Default launch (same as `hatch run dswarm`)
@@ -45,7 +45,7 @@ hatch run types:check
 - **Move (Screen Plane)**: Left Stick / `W` `A` `S` `D`
 - **Diagonal Aim**: Right Stick / Arrow keys
 - **Fire**: `A` / Right Trigger / `Space` / `Z` / `Enter` (hold: auto-laser on sighted targets; press or release: homing missiles at locked targets)
-- **Switch Demo Stage**: `Tab` (`space` → `asteroid` → `moon` → `station` → `planet` → `stronghold`)
+- **Switch Demo Stage**: `Tab` (`space` → `asteroid` → `moon` → `fleet` → `planet` → `stronghold`)
 - **Visual Toggles**: `1` (Distance Fog) / `2` (Drop Shadow) / `3` (Edge Highlights) / `I` (Invert Y)
 - **Reset / Quit**: `R` / `Esc`
 

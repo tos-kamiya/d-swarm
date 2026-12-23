@@ -881,9 +881,9 @@ def test_ring_projection_segment_omits_inner_radius() -> None:
     assert math.isclose(proj_pt.y, 16.0, abs_tol=1e-5)
 
 
-def test_station_stage_rotates_cylinder_and_occludes_backside_turrets() -> None:
-    world = GameWorld(stage="station")
-    assert world.stage == "station"
+def test_fleet_stage_rotates_cylinder_and_occludes_backside_turrets() -> None:
+    world = GameWorld(stage="fleet")
+    assert world.stage == "fleet"
     assert len(world.station_cylinders) == 9
     assert [c.wave_index for c in world.station_cylinders] == [1, 1, 1, 2, 2, 2, 3, 3, 3]
     assert [c.lane for c in world.station_cylinders[:3]] == ["bottom", "upper_left", "upper_right"]
@@ -907,7 +907,7 @@ def test_station_stage_rotates_cylinder_and_occludes_backside_turrets() -> None:
 
     # Flying neutral past each station drum keeps the player centered on (0, 0) without hull pushback
     for cyl in world.station_cylinders:
-        probe = GameWorld(stage="station")
+        probe = GameWorld(stage="fleet")
         probe.player.s = 0.5 * (cyl.s_start + cyl.s_end)
         probe.update(0.05, InputState())
         assert math.isclose(probe.player.u, 0.0, abs_tol=1e-5)
@@ -971,8 +971,8 @@ def test_station_stage_rotates_cylinder_and_occludes_backside_turrets() -> None:
     assert world.player.turrets_destroyed >= 1
 
 
-def test_station_stage_has_three_waves_with_enemy_free_quiet_pauses() -> None:
-    world = GameWorld(stage="station")
+def test_fleet_stage_has_three_waves_with_enemy_free_quiet_pauses() -> None:
+    world = GameWorld(stage="fleet")
     cyls = world.station_cylinders
     # Inter-wave quiet gaps: Wave 1 (cyl 2) -> Wave 2 (cyl 3) and Wave 2 (cyl 5) -> Wave 3 (cyl 6)
     pause_windows = (
@@ -1011,8 +1011,8 @@ def test_station_stage_has_three_waves_with_enemy_free_quiet_pauses() -> None:
     assert pause_samples[1] >= 100
 
 
-def test_station_stage_wave0_spiral_wave1_helix_chains_and_ramming_crabs() -> None:
-    world = GameWorld(stage="station")
+def test_fleet_stage_wave0_spiral_wave1_helix_chains_and_ramming_crabs() -> None:
+    world = GameWorld(stage="fleet")
     cyl1, cyl2, cyl3 = world.station_cylinders[:3]
 
     # Wave 0 opens with a solo spiral carrier before Cylinder 1 becomes visible
@@ -1096,8 +1096,8 @@ def test_station_stage_wave0_spiral_wave1_helix_chains_and_ramming_crabs() -> No
     assert cyl3_fighter_active is True
 
 
-def test_station_stage_wave2_perched_drones_and_drum2_hatches() -> None:
-    world = GameWorld(stage="station")
+def test_fleet_stage_wave2_perched_drones_and_drum2_hatches() -> None:
+    world = GameWorld(stage="fleet")
     cyl4 = world.station_cylinders[3]
     cyl5 = world.station_cylinders[4]
     assert cyl4.wave_index == 2
@@ -1164,8 +1164,8 @@ def test_station_stage_wave2_perched_drones_and_drum2_hatches() -> None:
         assert len({first_launch_tick[e.enemy_id] for e in group}) == 1
 
 
-def test_station_stage_wave2_drum3_shielded_heavy_triple_shot_turrets() -> None:
-    world = GameWorld(stage="station")
+def test_fleet_stage_wave2_drum3_shielded_heavy_triple_shot_turrets() -> None:
+    world = GameWorld(stage="fleet")
     cyl6 = world.station_cylinders[5]
     assert cyl6.wave_index == 2
     assert cyl6.lane == "upper_right"
@@ -1215,8 +1215,8 @@ def test_station_stage_wave2_drum3_shielded_heavy_triple_shot_turrets() -> None:
     assert h0.alive is False
 
 
-def test_station_stage_wave3_drum1_chargers_and_drum2_six_way_axial_split() -> None:
-    world = GameWorld(stage="station")
+def test_fleet_stage_wave3_drum1_chargers_and_drum2_six_way_axial_split() -> None:
+    world = GameWorld(stage="fleet")
     cyl7 = world.station_cylinders[6]
     cyl8 = world.station_cylinders[7]
     assert cyl7.wave_index == 3
@@ -1248,7 +1248,7 @@ def test_station_stage_wave3_drum1_chargers_and_drum2_six_way_axial_split() -> N
     assert saw_lunge is True
 
     # Wave 3 Drum 2 owns 6 solid axial pie-wedges strictly parallel to cyl8.axis_dir
-    split_world = GameWorld(stage="station")
+    split_world = GameWorld(stage="fleet")
     split_cyl = split_world.station_cylinders[7]
     pieces = [p for p in split_world.station_split_pieces if p.cylinder_id == split_cyl.cylinder_id]
     assert len(pieces) == 6
@@ -1329,8 +1329,8 @@ def test_station_stage_wave3_drum1_chargers_and_drum2_six_way_axial_split() -> N
     )
 
 
-def test_station_stage_wave3_drum2_cut_face_small_turret_formations() -> None:
-    world = GameWorld(stage="station")
+def test_fleet_stage_wave3_drum2_cut_face_small_turret_formations() -> None:
+    world = GameWorld(stage="fleet")
     cyl8 = world.station_cylinders[7]
     cut_turrets = [t for t in world.turrets if t.is_cut_turret and t.cylinder_id == cyl8.cylinder_id]
     assert len(cut_turrets) == 17

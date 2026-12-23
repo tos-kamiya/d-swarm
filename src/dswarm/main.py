@@ -63,12 +63,12 @@ from dswarm.graphics import (
     build_sphere_mesh,
     build_spiral_carrier_mesh,
     build_starfield_mesh,
-    build_station_cylinder_mesh,
     build_station_hatch_bay_mesh,
     build_station_hatch_door_mesh,
-    build_station_split_slice_mesh,
     build_surface_matrix,
     build_turret_mesh,
+    build_warship_hull_mesh,
+    build_warship_split_slice_mesh,
     create_lit_fog_program,
     create_unlit_fog_program,
 )
@@ -87,8 +87,6 @@ from dswarm.world import (
     STATION_HATCH_SINGLE_AXIAL_LEN,
     STATION_RADIUS,
     STATION_SEGMENT_LENGTH,
-    STATION_SPLIT_HALF_ARC,
-    STATION_SPLIT_INNER_RADIUS,
     STATION_TURRET_HEIGHT,
     STATION_VIS_RANGE,
     STRONGHOLD_OCULUS_RADIUS,
@@ -119,7 +117,7 @@ MAX_DT = 0.05
 KEY_TOGGLE_FOG = ord("1")
 KEY_TOGGLE_SHADOW = ord("2")
 KEY_TOGGLE_EDGES = ord("3")
-STAGE_ORDER: tuple[StageId, ...] = ("space", "asteroid", "moon", "station", "planet", "stronghold")
+STAGE_ORDER: tuple[StageId, ...] = ("space", "asteroid", "moon", "fleet", "planet", "stronghold")
 MAX_WARNING_TRIANGLES = 12
 MAX_DEPTH_DASHES = 120
 
@@ -604,9 +602,9 @@ class GameWindow(pyglet.window.Window):
             ]
             self.set_caption("dswarm - Enemy Stronghold (Multi-Layer Subterranean Dome Boss Rush)")
         else:
-            if stage == "station":
+            if stage == "fleet":
                 self._station_gpu = _GpuMesh(
-                    build_station_cylinder_mesh(
+                    build_warship_hull_mesh(
                         radius=STATION_RADIUS,
                         length=STATION_SEGMENT_LENGTH,
                     ),
@@ -614,11 +612,9 @@ class GameWindow(pyglet.window.Window):
                     self._unlit_program,
                 )
                 self._station_split_slice_gpu = _GpuMesh(
-                    build_station_split_slice_mesh(
+                    build_warship_split_slice_mesh(
                         radius=STATION_RADIUS,
-                        inner_radius=STATION_SPLIT_INNER_RADIUS,
                         length=STATION_SEGMENT_LENGTH,
-                        half_arc=STATION_SPLIT_HALF_ARC,
                     ),
                     self._lit_program,
                     self._unlit_program,
@@ -632,8 +628,8 @@ class GameWindow(pyglet.window.Window):
             )
             if stage == "asteroid":
                 self.set_caption("dswarm - Asteroid Belt Stage (Meteor Crossing)")
-            elif stage == "station":
-                self.set_caption("dswarm - Space Station Stage (Rotating Cylinder)")
+            elif stage == "fleet":
+                self.set_caption("dswarm - Alien Fleet Stage")
             else:
                 self.set_caption("dswarm - Deep Space Stage (Beacon Run)")
 
@@ -711,7 +707,7 @@ class GameWindow(pyglet.window.Window):
             else:
                 active_meteors = sum(1 for m in self.world.meteors if m.active and not m.passed)
                 stage_info = f"Incoming Meteors: {active_meteors} | Ring R={self.world.ring_radius:.1f}"
-        elif self.world.stage == "station":
+        elif self.world.stage == "fleet":
             total_turrets = len(self.world.turrets)
             hull_dist = self.world.below_distance
             hull_text = f"{hull_dist:4.1f}m" if hull_dist is not None else "OPEN"
@@ -764,9 +760,7 @@ class GameWindow(pyglet.window.Window):
 
     def _player_model_matrix(self) -> Mat4:
         p = self.world.player
-        base_flare = (
-            OUTWARD_FLARE_RAD if self.world.stage in ("space", "asteroid", "station") else PLANET_HOVER_FLARE_RAD
-        )
+        base_flare = OUTWARD_FLARE_RAD if self.world.stage in ("space", "asteroid", "fleet") else PLANET_HOVER_FLARE_RAD
         ship_r, ship_u, ship_f = compute_outward_ship_frame(
             p.forward,
             p.outward_dir,
@@ -795,9 +789,7 @@ class GameWindow(pyglet.window.Window):
                 bank_angle, Vec3(0.0, 0.0, 1.0)
             )
         p = self.world.player
-        base_flare = (
-            OUTWARD_FLARE_RAD if self.world.stage in ("space", "asteroid", "station") else PLANET_HOVER_FLARE_RAD
-        )
+        base_flare = OUTWARD_FLARE_RAD if self.world.stage in ("space", "asteroid", "fleet") else PLANET_HOVER_FLARE_RAD
         evade_turn = (
             self.world.asteroid_evade_turn if (self.world.stage == "asteroid" and self.world.asteroid_cleared) else 0.0
         )
@@ -1776,7 +1768,7 @@ class GameWindow(pyglet.window.Window):
                 )
 
             if turret_models or small_cut_turret_draws or heavy_turret_models or barrier_pillar_models:
-                if self.world.stage == "station":
+                if self.world.stage == "fleet":
                     self._configure_fog_uniforms(
                         self._lit_program,
                         fog_on=self.fog_enabled,
@@ -1986,7 +1978,7 @@ class GameWindow(pyglet.window.Window):
                 if self._turret_gpu.edges is not None and (
                     turret_models or small_cut_turret_draws or heavy_turret_models or barrier_pillar_models
                 ):
-                    if self.world.stage == "station":
+                    if self.world.stage == "fleet":
                         self._configure_fog_uniforms(
                             self._unlit_program,
                             fog_on=self.fog_enabled,
@@ -2071,7 +2063,7 @@ class GameWindow(pyglet.window.Window):
             self._lockon_rect_vlist.draw(gl.GL_LINES)
             gl.glLineWidth(1.2)
 
-            if self.world.stage in ("space", "asteroid", "station"):
+            if self.world.stage in ("space", "asteroid", "fleet"):
                 self._configure_fog_uniforms(self._unlit_program, fog_on=False)
                 self._unlit_program["model"] = self._ring_guide_model_matrix()
                 self._unlit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
@@ -2331,7 +2323,7 @@ class GameWindow(pyglet.window.Window):
                 self._draw_tower_strikes()
                 gl.glLineWidth(1.2)
 
-            if self.shadow_enabled and self.world.stage in ("planet", "station", "moon", "stronghold"):
+            if self.shadow_enabled and self.world.stage in ("planet", "fleet", "moon", "stronghold"):
                 shadow_hit = self.world.player.shadow_hit
                 ahead_hit = self.world.player.obstacle_ahead_hit
                 self._configure_fog_uniforms(self._unlit_program, fog_on=self.fog_enabled, fog_max=0.45)
@@ -2343,9 +2335,9 @@ class GameWindow(pyglet.window.Window):
                     if hit is None:
                         continue
                     marker_scale = max(1.1, min(3.2, 1.2 + hit.distance * 0.014))
-                    in_split_drum = self.world.stage == "station" and bool(split_piece_models)
+                    in_split_drum = self.world.stage == "fleet" and bool(split_piece_models)
                     surface_offset = (
-                        STATION_RADIUS * 0.055 + 0.08 if (self.world.stage == "station" and not in_split_drum) else 0.12
+                        STATION_RADIUS * 0.055 + 0.08 if (self.world.stage == "fleet" and not in_split_drum) else 0.12
                     )
                     marker_pos = hit.point + hit.normal * surface_offset
                     marker_model = build_surface_matrix(marker_pos, hit.normal, scale=marker_scale)
@@ -2548,7 +2540,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description="dswarm 3D shooter prototype")
     parser.add_argument(
         "--stage",
-        choices=("planet", "space", "asteroid", "moon", "station", "stronghold"),
+        choices=("planet", "space", "asteroid", "moon", "fleet", "stronghold"),
         default="planet",
         help="Initial demo stage to launch (default: planet; press Tab in-game to cycle stages).",
     )
