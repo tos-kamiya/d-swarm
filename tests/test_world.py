@@ -1014,7 +1014,7 @@ def test_fleet_stage_has_three_waves_with_enemy_free_quiet_pauses() -> None:
     assert pause_samples[1] >= 100
 
 
-def test_fleet_stage_wave0_spiral_and_wave1_ramming_crabs() -> None:
+def test_fleet_stage_wave0_spiral_and_wave1_jumping_crabs() -> None:
     world = GameWorld(stage="fleet")
     cyl1, _cyl2, cyl3 = world.station_cylinders[:3]
 
@@ -1023,9 +1023,9 @@ def test_fleet_stage_wave0_spiral_and_wave1_ramming_crabs() -> None:
     assert len(spirals) == 1
     assert spirals[0].trigger_s < cyl1.s_start - 200.0
 
-    # Wave 1 Cylinder 3 hosts rotating hull crabs that lunge to ram the player alongside regular Stage 1 fighters
+    # Wave 1 Cylinder 3 is a mining mothership crowded with hull crabs, alongside regular Stage 1 fighters
     station_crabs = [e for e in world.enemies if e.kind == "crab" and e.host_cylinder_id == cyl3.cylinder_id]
-    assert len(station_crabs) == 12
+    assert len(station_crabs) == 36
     cyl3_fighters = [
         e
         for e in world.enemies
@@ -1035,7 +1035,7 @@ def test_fleet_stage_wave0_spiral_and_wave1_ramming_crabs() -> None:
 
     spiral_active = False
     leaped_crab_ids: set[int] = set()
-    crab_ram_hits = 0
+    crabs_near_player: set[int] = set()
     cyl3_fighter_active = False
 
     for _ in range(1300):
@@ -1049,20 +1049,19 @@ def test_fleet_stage_wave0_spiral_and_wave1_ramming_crabs() -> None:
         for crab in station_crabs:
             if crab.crab_state == "leaping" and crab.enemy_id not in leaped_crab_ids:
                 leaped_crab_ids.add(crab.enemy_id)
-                # Velocity launches outward off the hull toward the player's intercept path
-                assert crab.crab_velocity.dot(crab.surface_normal) > 1.0
-                rel_vel = crab.crab_velocity - world.player.forward * world.player.speed
-                to_player = (world.player.world_pos - crab.position).normalize()
-                if rel_vel.normalize().dot(to_player) > 0.85:
-                    crab_ram_hits += 1
+                # Crabs jump up off the hull: outward motion dominates and is only slightly bent toward the player
+                assert crab.crab_velocity.normalize().dot(crab.surface_normal) > 0.8
+            is_leaping = crab.alive and crab.crab_state == "leaping"
+            if is_leaping and (crab.position - world.player.world_pos).length() < 8.0:
+                crabs_near_player.add(crab.enemy_id)
 
         if world.player.s > cyl3.s_end + 30.0:
             break
 
     assert spiral_active is True
-    # Multiple hull crabs rotate into view and lunge straight at the player to ram alongside regular fighters
-    assert len(leaped_crab_ids) >= 6
-    assert crab_ram_hits >= 6
+    # Most crabs rotate into view and jump, and plenty of them still cross the player's lane
+    assert len(leaped_crab_ids) >= 24
+    assert len(crabs_near_player) >= 6
     assert cyl3_fighter_active is True
 
 

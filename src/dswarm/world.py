@@ -185,7 +185,12 @@ STATION_WAVE_COUNT = 3
 STATION_CYLINDERS_PER_WAVE = 3
 STATION_SPIN_RATE = 0.24  # Base axial rotation (rad/s) so hull turrets & crabs continuously crest the horizon
 STATION_CHAIN_CLEARANCE = 7.2  # Wide radial clearance off station hull for helical chain streams wrapping drums
-STATION_CRAB_LEAP_AHEAD = 62.0  # Forward distance window at which hull crabs launch to ram the player
+STATION_CRAB_LEAP_AHEAD = 62.0  # Forward distance window at which hull crabs jump off the mining mothership
+STATION_CRAB_ROWS = 12
+STATION_CRABS_PER_ROW = 3
+STATION_CRAB_JUMP_SPEED = 6.0  # Slowest jump straight away from the hull; crabs differ by up to +4.5
+STATION_CRAB_DRIFT_SPEED = 3.0  # Slow drift toward the approaching squadron along the hull
+STATION_CRAB_HOMING = 0.15  # Small sideways share of a true intercept course, so jumps only lean toward the player
 STATION_HATCH_MOUNT_RADIUS = STATION_RADIUS * 1.058  # Slightly proud of the highest armor plates (19.044m)
 STATION_HATCH_ARC_SPAN = math.radians(34.0)  # Elongated arc along cylinder circumference (~11.3m wide)
 STATION_HATCH_SINGLE_AXIAL_LEN = 3.8  # Compact 1-row depth for the first hatch
@@ -2105,8 +2110,8 @@ def _build_station_enemies(
     - Wave 0: Solo spiral donut approaching down the formation ring while Cylinder 1 looms from afar.
     - Wave 1 Cyl 1 (bottom): Rotating turret drum only (approaching smoothly from afar).
     - Wave 1 Cyl 2 (upper-left): Unarmed repair ship whose pillars sweep the lanes, with harmless repair robots.
-    - Wave 1 Cyl 3 (upper-right): Rotating drum with 6-legged crabs that emerge and leap perpendicularly into
-      the player's and wingmen's flight paths.
+    - Wave 1 Cyl 3 (upper-right): Asteroid mining mothership with many 6-legged crabs that jump up off its hull
+      into the player's and wingmen's flight paths.
     - Wave 3 Cyl 3 (bottom): 2 helical chain streams wrapping from behind the hull.
     - Inter-wave pauses ('QUIET DRIFT') between Wave 1->2 and Wave 2->3 remain completely enemy-free.
     """
@@ -2286,28 +2291,16 @@ def _build_station_enemies(
                     )
                 )
 
-    # Wave 1 Cylinder 3 (upper-right): 6-legged crabs rotating over the hull horizon and lunging to ram the player
+    # Wave 1 Cylinder 3 (upper-right): asteroid mining mothership whose hull crabs jump up as the squadron passes
     if len(cylinders) >= 3:  # noqa: PLR2004
         cyl3 = cylinders[2]
         player_face = math.atan2(-cyl3.center_v, -cyl3.center_u)
-        # Spread around the player-facing hemisphere so each crab rolls over the horizon and lunges to ram
-        arrival_angles: tuple[float, ...] = (
-            player_face + 0.04,
-            player_face - 0.16,
-            player_face + 0.18,
-            player_face - 0.06,
-            player_face + 0.24,
-            player_face - 0.20,
-            player_face + 0.08,
-            player_face - 0.12,
-            player_face + 0.22,
-            player_face - 0.04,
-            player_face + 0.14,
-            player_face - 0.18,
-        )
         leap_ref_ahead = 46.0
-        for c_idx, arrival_ang in enumerate(arrival_angles):
-            host_s = cyl3.s_start + 16.0 + c_idx * 11.2
+        for c_idx in range(STATION_CRAB_ROWS * STATION_CRABS_PER_ROW):
+            row, col = divmod(c_idx, STATION_CRABS_PER_ROW)
+            # Loose clusters over the player-facing side of the hull, shifted from row to row
+            arrival_ang = player_face + (col - 1) * 0.42 + math.sin(row * 2.4) * 0.20
+            host_s = cyl3.s_start + 14.0 + row * 11.4 + col * 3.4
             est_t = max(0.0, (host_s - leap_ref_ahead - START_S) / BASE_SPEED)
             base_ang = arrival_ang - cyl3.spin_rate * est_t
             axis_pt = cyl3.axis_origin + cyl3.axis_dir * (host_s - cyl3.s_start)
@@ -7620,7 +7613,7 @@ class GameWorld:
         enemy.v = cyl.center_v + math.sin(angle) * height
 
     def _update_station_crab_perched(self, enemy: Enemy, dt: float) -> None:
-        """Ride a rotating station drum until in view, then launch straight at the player to ram."""
+        """Ride the rotating mothership hull until in view, then jump up off its surface into the flight lanes."""
         cyl = self._station_cyl_by_id.get(enemy.host_cylinder_id)
         if cyl is None or self.player.s > enemy.base_s + ENEMY_DESPAWN_BEHIND:
             enemy.alive = False
@@ -7658,20 +7651,21 @@ class GameWorld:
             return
 
         enemy.crab_visible_time += dt
-        if enemy.crab_visible_time >= 0.14:  # noqa: PLR2004
-            flight_time = max(0.50, min(1.35, dist / CRAB_LEAP_CLOSING_SPEED))
-            future_s = min(self.rail.total_length - 2.0, self.player.s + self.player.speed * flight_time)
-            intercept = self.rail.sample(future_s).to_world(self.player.u, self.player.v)
-            v_crab = (intercept - pos) * (1.0 / flight_time)
-            if v_crab.dot(normal) >= CRAB_MIN_SEPARATION_SPEED:
-                enemy.crab_state = "leaping"
-                enemy.crab_velocity = v_crab
-                enemy.crab_leap_age = 0.0
-                enemy.position = pos + normal * 0.35
-                rel_vel = v_crab - self.player.forward * self.player.speed
-                enemy.facing = (
-                    rel_vel.normalize() if rel_vel.length() > 1e-4 else (to_player * (1.0 / dist))  # noqa: PLR2004
-                )
+        # Crabs of a cluster jump one after another rather than all at once
+        if enemy.crab_visible_time < 0.14 + (enemy.enemy_id % 4) * 0.16:
+            return
+        flight_time = max(0.50, min(1.35, dist / CRAB_LEAP_CLOSING_SPEED))
+        sideways = to_player - cyl.axis_dir * to_player.dot(cyl.axis_dir)
+        jump_speed = STATION_CRAB_JUMP_SPEED + (enemy.enemy_id * 7 % 10) * 0.5
+        enemy.crab_state = "leaping"
+        enemy.crab_velocity = (
+            normal * jump_speed
+            + sideways * (STATION_CRAB_HOMING / flight_time)
+            - cyl.axis_dir * STATION_CRAB_DRIFT_SPEED
+        )
+        enemy.crab_leap_age = 0.0
+        enemy.position = pos + normal * 0.35
+        enemy.facing = enemy.crab_velocity.normalize()
 
     def _update_crab_enemy(self, enemy: Enemy, dt: float) -> None:
         """Ride a spinning asteroid facet or station drum until visible, then leap in zero-G."""
