@@ -824,7 +824,7 @@ def ray_crater_ridge_intersect(
     direction: Vec3,
     ridge: CraterRidge,
     *,
-    max_distance: float = 1400.0,
+    max_distance: float = 2000.0,
 ) -> RayHit | None:
     """Intersect a ray against the natural terrain elevation of a single crater rim ``ridge``."""
     z_margin = ridge.depth * 0.85 + abs(ridge.curve_amount) * 2.5 + 8.0
@@ -914,7 +914,7 @@ def ray_moon_floor_intersect(
     origin: Vec3,
     direction: Vec3,
     *,
-    max_distance: float = 1400.0,
+    max_distance: float = 2000.0,
     ridges: Sequence[CraterRidge] = (),
 ) -> RayHit | None:
     """Intersect a ray with the unified lunar terrain surface ``y = moon_terrain_height(x, z, ridges)``."""
@@ -960,7 +960,7 @@ def raycast_moon_terrain(
     direction: Vec3,
     ridges: Sequence[CraterRidge],
     *,
-    max_distance: float = 1400.0,
+    max_distance: float = 2000.0,
 ) -> RayHit | None:
     """Return the nearest intersection of a ray with the unified lunar terrain (rim ridges + ground)."""
     return ray_moon_floor_intersect(origin, direction, max_distance=max_distance, ridges=ridges)
@@ -991,15 +991,20 @@ class CraterRidge:
 
 
 def build_moon_crater_ridges(rail: RailPath, rng: random.Random | None = None) -> list[CraterRidge]:
-    """Place 5 widely spaced natural crater rim ridges along the lunar terrain with varied peaks."""
+    """Place Wave 1 (3 ridges) + quiet mare pause + Wave 2 (5 ridges) along the lunar terrain."""
     gen = rng if rng is not None else random.Random()  # noqa: S311
     specs: tuple[tuple[float, float, float, float], ...] = (
-        # (s_pos, width, depth, height) — ~165m depth spacing with broad natural mountain slopes
-        (150.0, 380.0, 58.0, 10.8),
-        (315.0, 380.0, 62.0, 11.2),
-        (480.0, 380.0, 64.0, 11.6),
-        (645.0, 380.0, 64.0, 11.4),
-        (810.0, 380.0, 68.0, 12.0),
+        # (s_pos, width, depth, height) — ~165m intra-wave spacing, 335m quiet pause before Wave 2
+        # Wave 1 (tower silent)
+        (155.0, 380.0, 58.0, 10.6),
+        (320.0, 380.0, 60.0, 11.0),
+        (485.0, 380.0, 62.0, 11.2),
+        # Wave 2 (laser tower active)
+        (820.0, 380.0, 58.0, 10.8),
+        (985.0, 380.0, 62.0, 11.2),
+        (1150.0, 380.0, 64.0, 11.6),
+        (1315.0, 380.0, 64.0, 11.4),
+        (1480.0, 380.0, 68.0, 12.0),
     )
     sign = 1.0 if gen.random() < 0.5 else -1.0  # noqa: PLR2004
     ridges: list[CraterRidge] = []
@@ -1060,6 +1065,9 @@ def build_moon_plants(
     for i in range(len(sorted_ridges) - 1):
         r0 = sorted_ridges[i]
         r1 = sorted_ridges[i + 1]
+        # Skip the wide quiet inter-wave mare pause so it stays clean and atmospheric
+        if r1.s - r0.s > 240.0:  # noqa: PLR2004
+            continue
         lo = r0.s + r0.depth * 0.65 + 14.0
         hi = r1.s - r1.depth * 0.65 - 14.0
         if hi > lo + 10.0:

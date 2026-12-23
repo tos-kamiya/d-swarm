@@ -115,12 +115,14 @@ def test_moon_terrain_raycast_stops_at_crater_wall_and_floor() -> None:
     assert t_high is not None
     assert t_high.is_obstacle is False
 
-    # Built moon ridges are widely spaced along depth and rise organically from the continuous terrain
+    # Built moon ridges form Wave 1 (3 ridges) + quiet mare pause + Wave 2 (5 ridges)
     moon_rail = build_moon_rail()
     ridges = build_moon_crater_ridges(moon_rail)
-    assert len(ridges) == 5
+    assert len(ridges) == 8
     for r0, r1 in itertools.pairwise(ridges):
         assert r1.s - r0.s >= 150.0
+    # Wide inter-wave pause between Wave 1 (ridges[2]) and Wave 2 (ridges[3])
+    assert ridges[3].s - ridges[2].s >= 300.0
     first = ridges[0]
     crest_z = moon_ridge_center_z(first.position.x, first)
     far_z = moon_ridge_center_z(first.position.x + 80.0, first)
@@ -130,10 +132,11 @@ def test_moon_terrain_raycast_stops_at_crater_wall_and_floor() -> None:
     basin_z = 0.5 * (ridges[0].position.z + ridges[1].position.z)
     assert math.isclose(moon_terrain_height(0.0, basin_z, ridges), moon_floor_height(0.0, basin_z), abs_tol=1e-4)
 
-    # Small unarmed mechanical plants rest squarely on the valley floors between crater ridges
+    # Small unarmed mechanical plants rest squarely on the valley floors between crater ridges (excluding quiet pause)
     plants = build_moon_plants(moon_rail, ridges)
-    assert len(plants) >= 12
+    assert len(plants) >= 16
     assert {p.kind for p in plants} == {"refinery", "collector"}
+    assert not any(ridges[2].s < p.s < ridges[3].s for p in plants)
     for plant in plants:
         expected_y = moon_terrain_height(plant.position.x, plant.position.z, ridges)
         assert math.isclose(plant.position.y, expected_y, abs_tol=1e-4)

@@ -711,8 +711,11 @@ class GameWindow(pyglet.window.Window):
             hull_text = f"{hull_dist:4.1f}m" if hull_dist is not None else "OPEN"
             stage_info = f"Turrets: {player.turrets_destroyed}/{total_turrets} | Hull: {hull_text}"
         elif self.world.stage == "moon":
-            cover_text = "SAFE (IN CRATER)" if self.world.player_in_crater_cover else "EXPOSED!"
-            stage_info = f"ALT: {self.world.altitude:4.1f}m | Tower Cover: {cover_text}"
+            if self.world.moon_tower_active:
+                cover_text = "SAFE (IN CRATER)" if self.world.player_in_crater_cover else "EXPOSED!"
+                stage_info = f"ALT: {self.world.altitude:4.1f}m | Tower Cover: {cover_text}"
+            else:
+                stage_info = f"ALT: {self.world.altitude:4.1f}m | Tower: SILENT"
         elif self.world.stage == "stronghold":
             if self.world.stronghold_cleared:
                 stage_info = "ALL 3 LAYERS CLEARED! (Press R to Replay)"
@@ -1357,7 +1360,7 @@ class GameWindow(pyglet.window.Window):
         self.clear()
 
         aspect = self.width / max(self.height, 1)
-        projection = Mat4.perspective_projection(aspect, z_near=0.2, z_far=1400.0, fov=62.0)
+        projection = Mat4.perspective_projection(aspect, z_near=0.2, z_far=2200.0, fov=62.0)
         cam = self.world.camera
         view = Mat4.look_at(cam.position, cam.target, cam.up)
         self.projection = projection
@@ -1600,7 +1603,7 @@ class GameWindow(pyglet.window.Window):
 
                 if moon_tower_model is not None:
                     self._configure_fog_uniforms(
-                        self._lit_program, fog_on=self.fog_enabled, fog_max=0.42, fog_far=1050.0
+                        self._lit_program, fog_on=self.fog_enabled, fog_max=0.56, fog_far=1800.0
                     )
                     self._lit_program["model"] = moon_tower_model
                     self._lit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
@@ -1807,7 +1810,7 @@ class GameWindow(pyglet.window.Window):
                             self._moon_tank_gpu.edges.draw(gl.GL_LINES)
                     if moon_tower_model is not None and self._moon_tower_gpu.edges is not None:
                         self._configure_fog_uniforms(
-                            self._unlit_program, fog_on=self.fog_enabled, fog_max=0.40, fog_far=1050.0
+                            self._unlit_program, fog_on=self.fog_enabled, fog_max=0.54, fog_far=1800.0
                         )
                         self._unlit_program["model"] = moon_tower_model
                         self._moon_tower_gpu.edges.draw(gl.GL_LINES)

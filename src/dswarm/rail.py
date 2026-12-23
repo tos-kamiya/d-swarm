@@ -276,15 +276,21 @@ def build_asteroid_rail() -> RailPath:
 
 
 def build_moon_rail() -> RailPath:
-    """Create a low-altitude lunar approach straight toward the distant enemy base laser tower."""
+    """Create a two-wave low-altitude lunar approach with an inter-wave pause toward the laser tower."""
     step_z = -120.0
     sections = (
-        "MARE BASIN",
-        "OUTER CRATER 1",
-        "CRATER BASIN 2",
-        "CRATER RIM 3",
-        "DEEP BASIN 4",
-        "INNER RIDGE 5",
+        "WAVE 1: MARE BASIN",
+        "WAVE 1: CRATER 1",
+        "WAVE 1: CRATER 2",
+        "WAVE 1: CRATER 3",
+        "WAVE 1: CRATER 3",
+        "QUIET MARE",
+        "QUIET MARE",
+        "WAVE 2: OUTER RIM 1",
+        "WAVE 2: CRATER 2",
+        "WAVE 2: CRATER 3",
+        "WAVE 2: DEEP BASIN 4",
+        "WAVE 2: INNER RIDGE 5",
         "BASE PERIMETER",
         "LASER TOWER",
         "LASER TOWER",

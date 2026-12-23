@@ -19,6 +19,7 @@ from dswarm.world import (
     LOCKON_HALF_H,
     LOCKON_HALF_W,
     LOCKON_MAX_DIST,
+    MOON_WAVE2_TRIGGER_S,
     PLANET_WINGMAN_COUNT,
     PLAYER_MAX_PLANAR_OFFSET,
     PLAYER_RADIUS,
@@ -1420,19 +1421,49 @@ def test_station_stage_wave3_drum2_cut_face_small_turret_formations() -> None:
 def test_moon_stage_crater_cover_and_telegraphed_tower_laser() -> None:
     world = GameWorld(stage="moon")
     assert world.stage == "moon"
-    assert len(world.crater_ridges) == 5
-    # Crater rim walls are spaced widely along depth to create broad lunar basins between ridges
+    assert len(world.crater_ridges) == 8
+    # Crater rim walls are spaced widely along depth with a broad quiet pause before Wave 2
     for r0, r1 in itertools.pairwise(world.crater_ridges):
         assert r1.s - r0.s >= 150.0
+    wave1_ridges = [r for r in world.crater_ridges if r.s < MOON_WAVE2_TRIGGER_S]
+    wave2_ridges = [r for r in world.crater_ridges if r.s >= MOON_WAVE2_TRIGGER_S]
+    assert len(wave1_ridges) == 3
+    assert len(wave2_ridges) == 5
+    assert wave2_ridges[0].s - wave1_ridges[-1].s >= 300.0
     # Consecutive crater walls vary their peak left and right instead of all centering at x=0
     assert any(r.peak_offset_x < -10.0 for r in world.crater_ridges)
     assert any(r.peak_offset_x > 10.0 for r in world.crater_ridges)
     assert world.ring_radius == 0.0
     assert len(world.wingmen) == PLANET_WINGMAN_COUNT
-    assert world.moon_blade_laser is not None
 
-    # Continuous sweeping laser blade stays on the player's perpendicular plane and slices across u
+    # Wave 1 starts with the distant tower silent and NO aerial enemies until partway through Wave 1
+    assert world.moon_tower_active is False
+    assert world.moon_blade_laser is None
+    assert len(world.tower_strikes) == 0
+    for _ in range(95):  # 4.75s (s ~ 50 -> 164): past Ridge 1, still no tower beams and no aerial enemies
+        world.update(0.05, InputState())
+    assert world.moon_tower_active is False
+    assert world.moon_blade_laser is None
+    assert len(world.tower_strikes) == 0
+    assert all(not e.active for e in world.enemies)
+
+    # Continuing into mid-Wave 1 activates the first aerial enemy formation while the tower stays silent
+    for _ in range(85):  # +4.25s (s ~ 164 -> 266)
+        world.update(0.05, InputState())
+    assert world.moon_tower_active is False
+    assert world.moon_blade_laser is None
+    assert len(world.tower_strikes) == 0
+    assert any(e.active for e in world.enemies)
+
+    # No aerial formations trigger during the quiet inter-wave mare pause between Wave 1 and Wave 2
+    wave1_end_s = wave1_ridges[-1].s
+    assert not any(wave1_end_s <= e.trigger_s <= MOON_WAVE2_TRIGGER_S for e in world.enemies)
+
+    # Entering Wave 2 activates the distant tower's continuous sweeping laser blade
     blade_world = GameWorld(stage="moon")
+    blade_world.player.s = MOON_WAVE2_TRIGGER_S
+    blade_world.update(0.05, InputState())
+    assert blade_world.moon_tower_active is True
     blade = blade_world.moon_blade_laser
     assert blade is not None
     u_samples: list[float] = []
@@ -1453,19 +1484,20 @@ def test_moon_stage_crater_cover_and_telegraphed_tower_laser() -> None:
     assert max(u_samples) > 18.0
     assert max_trail_len >= 2
 
-    # Flying low behind the first crater wall shelters the player from the distant laser tower
-    first_ridge = world.crater_ridges[0]
-    world.player.s = first_ridge.s - 28.0
+    # Flying low behind the first Wave 2 crater wall shelters the player from the active laser tower
+    first_w2_ridge = wave2_ridges[0]
+    world.player.s = first_w2_ridge.s - 28.0
     world.player.offset_v = -2.5  # Low altitude inside crater basin (~5.7m < ridge height 10.8m)
     world.update(0.05, InputState())
+    assert world.moon_tower_active is True
     assert world.player_in_crater_cover is True
 
-    # Approaching the crater wall spawns a telegraphed impact prediction marker over the ridge crest
+    # Approaching the Wave 2 crater wall spawns a telegraphed impact prediction marker over the ridge crest
     assert len(world.tower_strikes) >= 1
     strike = world.tower_strikes[0]
-    assert strike.ridge_id == first_ridge.ridge_id
+    assert strike.ridge_id == first_w2_ridge.ridge_id
     assert strike.is_firing is False
-    assert strike.target_pos.y > first_ridge.height
+    assert strike.target_pos.y > first_w2_ridge.height
 
     # Beam geometry projects the strike onto the plane perpendicular to travel containing the player
     # and extends the beam past that plane toward the near (camera) side
@@ -1495,7 +1527,7 @@ def test_moon_stage_crater_cover_and_telegraphed_tower_laser() -> None:
 
     # Staying inside the projected red circle on the player's plane when exposed takes laser damage
     hit_world = GameWorld(stage="moon")
-    hit_ridge = hit_world.crater_ridges[0]
+    hit_ridge = next(r for r in hit_world.crater_ridges if r.s >= MOON_WAVE2_TRIGGER_S)
     hit_world.player.s = hit_ridge.s - 34.0
     hit_world.player.offset_v = 5.0
     hit_world.update(0.05, InputState())
@@ -1519,10 +1551,11 @@ def test_moon_stage_crater_cover_and_telegraphed_tower_laser() -> None:
             break
     assert hit_world.player.hp < hp_before
 
-    # Laser aimed into a crater wall stops at the wall before reaching the player plane;
+    # Laser aimed into a Wave 2 crater wall stops at the wall before reaching the player plane;
     # laser clearing the wall stops cleanly at the lunar floor or a rear crater wall behind the player
     clip_world = GameWorld(stage="moon")
-    ridge1 = clip_world.crater_ridges[0]
+    w2_ridges = [r for r in clip_world.crater_ridges if r.s >= MOON_WAVE2_TRIGGER_S]
+    ridge1 = w2_ridges[0]
     clip_world.player.s = ridge1.s - 30.0
     clip_world.update(0.05, InputState())
     p_pos = clip_world.player.world_pos
@@ -1541,7 +1574,7 @@ def test_moon_stage_crater_cover_and_telegraphed_tower_laser() -> None:
     assert blocked_geom.terrain_hit is not None
     assert blocked_geom.beam_end.z <= ridge1.position.z
 
-    ridge2 = clip_world.crater_ridges[1]
+    ridge2 = w2_ridges[1]
     clip_world.player.s = ridge2.s - 30.0
     clip_world.update(0.05, InputState())
     p2_pos = clip_world.player.world_pos
@@ -1613,10 +1646,13 @@ def test_moon_stage_enemies_fly_high_above_walls_on_overlook_trajectory() -> Non
 
 def test_moon_stage_valley_plants_are_grounded_and_unarmed() -> None:
     world = GameWorld(stage="moon")
-    assert len(world.moon_plants) >= 12
-    # At least one plant sits in every inter-ridge valley between consecutive crater walls
+    assert len(world.moon_plants) >= 16
+    # At least one plant sits in every intra-wave valley, while the wide inter-wave pause stays clear
     for r0, r1 in itertools.pairwise(world.crater_ridges):
-        assert any(r0.s < p.s < r1.s for p in world.moon_plants)
+        if r1.s - r0.s > 240.0:
+            assert not any(r0.s < p.s < r1.s for p in world.moon_plants)
+        else:
+            assert any(r0.s < p.s < r1.s for p in world.moon_plants)
     for plant in world.moon_plants:
         ground_y = moon_terrain_height(plant.position.x, plant.position.z, world.crater_ridges)
         assert math.isclose(plant.position.y, ground_y, abs_tol=1e-4)
@@ -1640,11 +1676,17 @@ def test_moon_stage_mini_tanks_patrol_near_plants_and_jolt_ship_harmlessly() -> 
     assert len(world.moon_tanks) >= len(world.moon_plants)
     plants_by_id = {p.plant_id: p for p in world.moon_plants}
 
-    # Every tiny tank spawns near its assigned lunar plant and moves slowly along the ground
+    # Plant-escort tanks spawn near their assigned plant, plus exactly 1 lone scout in the quiet mare pause
+    lone_tanks = [t for t in world.moon_tanks if t.plant_id == 0]
+    assert len(lone_tanks) == 1
+    wave1_end_z = world.crater_ridges[2].position.z
+    wave2_start_z = world.crater_ridges[3].position.z
+    assert wave2_start_z < lone_tanks[0].position.z < wave1_end_z
     for tank in world.moon_tanks:
-        plant = plants_by_id[tank.plant_id]
-        horiz_dist = math.hypot(tank.position.x - plant.position.x, tank.position.z - plant.position.z)
-        assert 3.5 <= horiz_dist <= 8.0
+        if tank.plant_id > 0:
+            plant = plants_by_id[tank.plant_id]
+            horiz_dist = math.hypot(tank.position.x - plant.position.x, tank.position.z - plant.position.z)
+            assert 3.5 <= horiz_dist <= 8.0
         ground_y = moon_terrain_height(tank.position.x, tank.position.z, world.crater_ridges)
         assert math.isclose(tank.position.y, ground_y, abs_tol=0.12)
 

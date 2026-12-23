@@ -1950,10 +1950,10 @@ def _moon_edge_color(p: Vec3, q: Vec3, ridges: Sequence[CraterRidge]) -> tuple[f
 
 def build_moon_floor_mesh(
     z_start: float = 90.0,
-    z_end: float = -1080.0,
+    z_end: float = -1800.0,
     half_width: float = 170.0,
     cols: int = 46,
-    rows: int = 180,
+    rows: int = 280,
     ridges: Sequence[CraterRidge] = (),
 ) -> FlatMeshData:
     """Build a continuous low-poly lunar terrain where crater rims naturally rise as cover walls."""

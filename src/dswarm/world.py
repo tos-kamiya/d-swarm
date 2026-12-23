@@ -231,6 +231,7 @@ StationLane = Literal["bottom", "upper_left", "upper_right"]
 
 # Moon crater-cover & distant laser tower parameters
 MOON_TOWER_EMITTER_HEIGHT = 44.0
+MOON_WAVE2_TRIGGER_S = 755.0
 TOWER_STRIKE_CHARGE_TIME = 1.55
 TOWER_STRIKE_FIRE_TIME = 0.55
 TOWER_STRIKE_RADIUS = 3.2
@@ -2402,10 +2403,11 @@ def _build_dome_boss(layer: StrongholdLayer, anchor_pos: Vec3, right: Vec3, up: 
 
 
 def _build_moon_tanks(
+    rail: RailPath,
     plants: list[MoonPlant],
     ridges: list[CraterRidge],
 ) -> list[MoonTank]:
-    """Place tiny slow-moving 4-legged patrol tanks orbiting near each lunar valley plant."""
+    """Place tiny 4-legged patrol tanks near valley plants plus one lone scout in the inter-wave mare."""
     tanks: list[MoonTank] = []
     tank_id = 1
     for idx, plant in enumerate(plants):
@@ -2439,16 +2441,58 @@ def _build_moon_tanks(
                 )
             )
             tank_id += 1
+
+    # Place a single solitary patrol tank in the middle of the quiet mare pause between Wave 1 and Wave 2
+    sorted_ridges = sorted(ridges, key=lambda r: r.s)
+    for i in range(len(sorted_ridges) - 1):
+        r0 = sorted_ridges[i]
+        r1 = sorted_ridges[i + 1]
+        if r1.s - r0.s > 240.0:  # noqa: PLR2004
+            mid_s = 0.5 * (r0.s + r1.s)
+            frame = rail.sample(mid_s)
+            anchor_x = frame.position.x + 3.5
+            anchor_z = frame.position.z
+            orbit_r = 5.2
+            angle0 = 1.2
+            orbit_speed = MOON_TANK_PATROL_SPEED / orbit_r
+            wx = anchor_x + math.cos(angle0) * orbit_r
+            wz = anchor_z + math.sin(angle0) * orbit_r
+            wy = moon_terrain_height(wx, wz, ridges)
+            wn = moon_terrain_normal(wx, wz, ridges)
+            tanks.append(
+                MoonTank(
+                    tank_id=tank_id,
+                    plant_id=0,
+                    anchor_x=anchor_x,
+                    anchor_z=anchor_z,
+                    orbit_radius=orbit_r,
+                    orbit_angle=angle0,
+                    orbit_speed=orbit_speed,
+                    position=Vec3(wx, wy, wz),
+                    normal=wn,
+                    facing=Vec3(-math.sin(angle0), 0.0, math.cos(angle0)).normalize(),
+                    fire_timer=0.45,
+                    walk_phase=0.8,
+                )
+            )
+            tank_id += 1
+            break
     return tanks
 
 
 def _build_moon_enemies(rail: RailPath) -> list[Enemy]:
-    """Build high-altitude enemy formations sweeping down from above to overlook the player."""
+    """Build high-altitude enemy formations starting mid-Wave 1, pausing in the quiet mare, and resuming in Wave 2."""
+    total = max(1.0, rail.total_length)
     formation_specs: list[tuple[str, str, float, float, float, float, float, float, float]] = [
-        ("tri_wing", "flank", 0.14, 90.0, -2.5, 3.0, 0.30, 1.40, 7.5),
-        ("echelon_right", "flank", 0.35, 92.0, 2.5, 3.1, -0.28, 1.45, 8.0),
-        ("tri_wing", "swoop", 0.56, 94.0, 0.15, 3.4, -0.15, 1.38, 8.0),
-        ("echelon_left", "flank", 0.77, 92.0, -2.4, 2.9, 0.26, 1.48, 8.5),
+        # Wave 1: aerial enemies begin partway through (after the opening valley & Ridge 1)
+        ("tri_wing", "flank", 225.0 / total, 90.0, -2.5, 3.0, 0.30, 1.40, 7.5),
+        ("echelon_right", "flank", 395.0 / total, 92.0, 2.5, 3.1, -0.28, 1.45, 8.0),
+        # Quiet inter-wave mare pause (s = 485..755): no aerial formations
+        # Wave 2: tower active + aerial overlook formations across all Wave 2 basins
+        ("tri_wing", "flank", 860.0 / total, 90.0, -2.5, 3.0, 0.30, 1.40, 7.5),
+        ("echelon_right", "flank", 1045.0 / total, 92.0, 2.5, 3.1, -0.28, 1.45, 8.0),
+        ("tri_wing", "swoop", 1235.0 / total, 94.0, 0.15, 3.4, -0.15, 1.38, 8.0),
+        ("echelon_left", "flank", 1425.0 / total, 92.0, -2.4, 2.9, 0.26, 1.48, 8.5),
     ]
     enemies: list[Enemy] = []
     for fid, (pattern, kind, trig_frac, ahead, su_m, sv_m, tu_r, tv_r, close_spd) in enumerate(
@@ -3020,15 +3064,14 @@ class GameWorld:
         self.crater_ridges: list[CraterRidge] = build_moon_crater_ridges(self.rail) if stage == "moon" else []
         self.moon_plants: list[MoonPlant] = build_moon_plants(self.rail, self.crater_ridges) if stage == "moon" else []
         self.moon_tanks: list[MoonTank] = (
-            _build_moon_tanks(self.moon_plants, self.crater_ridges) if stage == "moon" else []
+            _build_moon_tanks(self.rail, self.moon_plants, self.crater_ridges) if stage == "moon" else []
         )
         end_frame = self.rail.sample(self.rail.total_length)
         self.moon_tower_base: Vec3 = Vec3(end_frame.position.x, 0.0, end_frame.position.z - 42.0)
         self.moon_tower_emitter: Vec3 = Vec3(self.moon_tower_base.x, MOON_TOWER_EMITTER_HEIGHT, self.moon_tower_base.z)
         self.tower_strikes: list[TowerLaserStrike] = []
-        self.moon_blade_laser: TowerBladeLaser | None = (
-            self._create_moon_blade_laser(start_frame) if stage == "moon" else None
-        )
+        self.moon_tower_active: bool = False
+        self.moon_blade_laser: TowerBladeLaser | None = None
         self.player_in_crater_cover: bool = False
         self._triggered_ridge_ids: set[int] = set()
         self._next_strike_id: int = 1
@@ -3222,7 +3265,9 @@ class GameWorld:
             self.turrets = []
         self.crater_ridges = build_moon_crater_ridges(self.rail) if self.stage == "moon" else []
         self.moon_plants = build_moon_plants(self.rail, self.crater_ridges) if self.stage == "moon" else []
-        self.moon_tanks = _build_moon_tanks(self.moon_plants, self.crater_ridges) if self.stage == "moon" else []
+        self.moon_tanks = (
+            _build_moon_tanks(self.rail, self.moon_plants, self.crater_ridges) if self.stage == "moon" else []
+        )
         if self.stage == "space":
             self.enemies = _build_space_enemies(self.rail)
         elif self.stage == "asteroid":
@@ -3243,7 +3288,8 @@ class GameWorld:
         self._prev_fire = False
         self.laser_sight_locked = False
         start_frame = self.rail.sample(self._start_s)
-        self.moon_blade_laser = self._create_moon_blade_laser(start_frame) if self.stage == "moon" else None
+        self.moon_tower_active = False
+        self.moon_blade_laser = None
         is_open_space = self.stage in ("space", "asteroid", "station")
         self.ring_radius = SPACE_RING_RADIUS if is_open_space else 0.0
         start_player_v = -2.4 if self.stage == "moon" else 0.0
@@ -5013,17 +5059,28 @@ class GameWorld:
         )
 
     def _update_moon_stage(self, dt: float) -> None:
-        """Evaluate crater-wall cover, tiny tank patrols, continuous blade laser, and tower strikes."""
+        """Evaluate Wave 1 (silent tower) -> quiet pause -> Wave 2 (active laser tower)."""
         if self.stage != "moon":
             return
 
         self._update_moon_cover()
         self._update_moon_tanks(dt)
+
+        if not self.moon_tower_active:
+            if self.player.s >= MOON_WAVE2_TRIGGER_S:
+                self.moon_tower_active = True
+                self.moon_blade_laser = self._create_moon_blade_laser(self.rail.sample(self.player.s))
+                self._exposed_strike_cooldown = 1.6
+            else:
+                self.moon_blade_laser = None
+                self.tower_strikes.clear()
+                return
+
         self._update_moon_blade_laser(dt)
 
-        # Trigger one intermittent telegraphed strike over each crater rim ridge as the player approaches
+        # Trigger one intermittent telegraphed strike over each Wave 2 crater rim ridge as the player approaches
         for ridge in self.crater_ridges:
-            if ridge.ridge_id in self._triggered_ridge_ids:
+            if ridge.s < MOON_WAVE2_TRIGGER_S or ridge.ridge_id in self._triggered_ridge_ids:
                 continue
             ahead = ridge.s - self.player.s
             if 16.0 <= ahead <= 76.0:  # noqa: PLR2004
@@ -6095,7 +6152,10 @@ class GameWorld:
             self.player.score = max(0, self.player.score - 200)
 
     def _respawn_stage_entities(self) -> None:
-        if self.moon_blade_laser is not None:
+        if self.stage == "moon":
+            self.moon_tower_active = False
+            self.moon_blade_laser = None
+        elif self.moon_blade_laser is not None:
             self.moon_blade_laser.trail_uv.clear()
         self.enemies = [
             e for e in self.enemies if not (e.kind == "crab" and e.host_meteor_id == 0 and e.host_cylinder_id == 0)
