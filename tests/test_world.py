@@ -16,6 +16,7 @@ from dswarm.world import (
     BASE_SPEED,
     CHAIN_SPACING_T,
     CHARGER_HOLD_DIST,
+    FLEET_GUN_BEAM_RADIUS,
     LOCKON_HALF_H,
     LOCKON_HALF_W,
     LOCKON_MAX_DIST,
@@ -1164,6 +1165,72 @@ def test_fleet_stage_wave2_perched_drones_and_drum2_hatches() -> None:
         assert len(group) == h.rows * 5
         assert all(e.enemy_id in first_launch_tick for e in group)
         assert len({first_launch_tick[e.enemy_id] for e in group}) == 1
+
+
+def test_fleet_stage_main_guns_graze_squadron_before_ship_is_visible() -> None:
+    world = GameWorld(stage="fleet")
+    assert [c.has_main_guns for c in world.station_cylinders] == [True] + [False] * 8
+    first = world.station_cylinders[0]
+    initial_hp = world.player.hp
+
+    salvo_seen = False
+    closest = [math.inf] * (1 + len(world.wingmen))
+    while world.player.s < first.s_start - 150.0:
+        world.update(1.0 / 60.0, InputState())
+        if not world.fleet_gun_beams:
+            continue
+        salvo_seen = True
+        # The lead ship and its 8 neighbors fire 4 guns each, all at the same moment
+        assert len(world.fleet_gun_beams) == 9 * 4
+        assert len({b.age for b in world.fleet_gun_beams}) == 1
+        assert world.visible_fleet_formation() == []
+        # The whole salvo, including its trailing end, is gone before the ship emerges from the fog
+        assert world.visible_station_cylinders() == []
+        for i, pos in enumerate((world.player.world_pos, *(wm.position for wm in world.wingmen))):
+            for beam in world.fleet_gun_beams:
+                along = (pos - beam.origin).dot(beam.direction)
+                if (beam.tail - beam.origin).length() <= along <= (beam.head - beam.origin).length():
+                    closest[i] = min(closest[i], (pos - beam.origin - beam.direction * along).length())
+
+    assert salvo_seen
+    assert world.fleet_gun_beams == []
+    # Player and exactly three wingmen get a near miss; nobody is actually struck
+    assert closest[0] < 6.0
+    assert sum(d < 6.0 for d in closest) == 4
+    # Both wingmen flanking the player on screen are among them
+    assert closest[1] < 6.0
+    assert closest[-1] < 6.0
+    assert min(closest) > FLEET_GUN_BEAM_RADIUS + 0.5
+    assert world.player.hp == initial_hp
+
+    # The salvo is fired once per run and rearmed by a reset
+    world.reset()
+    while world.player.s < first.s_start - 200.0:
+        world.update(0.05, InputState())
+    assert len(world.fleet_gun_beams) == 9 * 4
+
+
+def test_fleet_stage_first_ship_leads_five_by_five_formation() -> None:
+    world = GameWorld(stage="fleet")
+    lead = world.station_cylinders[0]
+    ships = [lead, *world.fleet_formation]
+    assert len(ships) == 25
+    assert len({round(c.center_u, 3) for c in ships}) == 5
+    assert len({round(c.center_v, 3) for c in ships}) == 5
+    assert all(math.isclose(c.s_start, lead.s_start) and math.isclose(c.s_end, lead.s_end) for c in ships)
+    # Hulls never touch, and no sister ship reaches into the player's flight corridor
+    for a, b in itertools.combinations(ships, 2):
+        assert math.hypot(a.center_u - b.center_u, a.center_v - b.center_v) > 2.0 * STATION_RADIUS + 10.0
+    assert all(math.hypot(c.center_u, c.center_v) > STATION_RADIUS + 12.0 for c in world.fleet_formation)
+
+    # Sister ships are solid: they stop shots and block sightlines
+    world.player.s = lead.s_start + 40.0
+    world.update(0.05, InputState())
+    above = min(world.fleet_formation, key=lambda c: math.hypot(c.center_u, c.center_v))
+    center = above.axis_origin + above.axis_dir * 40.0
+    assert world._hits_obstacle(center, 0.1) is True  # noqa: SLF001
+    origin = world.player.world_pos
+    assert world._raycast_blocker_distance(origin, (center - origin).normalize(), 100.0) < 20.0  # noqa: SLF001
 
 
 def test_fleet_stage_open_hatch_doors_do_not_overlap_on_screen() -> None:

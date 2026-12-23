@@ -21,6 +21,7 @@ from dswarm.graphics import (
     PYRAMID_BARRIER_FACES,
     PYRAMID_BARRIER_VERTICES,
     FlatMeshData,
+    WarshipGunPorts,
     build_barrier_generator_mesh,
     build_barrier_pillar_mesh,
     build_basis_matrix,
@@ -75,6 +76,11 @@ from dswarm.graphics import (
 from dswarm.input import InputManager
 from dswarm.world import (
     AIM_AHEAD_DIST,
+    FLEET_GUN_BEAM_RADIUS,
+    FLEET_GUN_COUNT,
+    FLEET_GUN_MOUNT_RADIUS,
+    FLEET_GUN_PORT_DEPTH,
+    FLEET_GUN_PORT_RADIUS,
     LOCKON_HALF_H,
     LOCKON_HALF_W,
     MAX_LOCKONS,
@@ -490,6 +496,7 @@ class GameWindow(pyglet.window.Window):
         self._planet_gpu: _GpuMesh | None = None
         self._station_gpu: _GpuMesh | None = None
         self._station_split_slice_gpu: _GpuMesh | None = None
+        self._gun_ship_gpu: _GpuMesh | None = None
         self._moon_floor_gpu: _GpuMesh | None = None
         self._dust_vlist: pyglet.graphics.vertexdomain.VertexList | None = None
         self.world = GameWorld(stage=stage)
@@ -578,6 +585,7 @@ class GameWindow(pyglet.window.Window):
         self._planet_gpu = None
         self._station_gpu = None
         self._station_split_slice_gpu = None
+        self._gun_ship_gpu = None
         self._moon_floor_gpu = None
         self._dome_gpus = []
         self._dust_vlist = None
@@ -607,6 +615,20 @@ class GameWindow(pyglet.window.Window):
                     build_warship_hull_mesh(
                         radius=STATION_RADIUS,
                         length=STATION_SEGMENT_LENGTH,
+                    ),
+                    self._lit_program,
+                    self._unlit_program,
+                )
+                self._gun_ship_gpu = _GpuMesh(
+                    build_warship_hull_mesh(
+                        radius=STATION_RADIUS,
+                        length=STATION_SEGMENT_LENGTH,
+                        gun_ports=WarshipGunPorts(
+                            count=FLEET_GUN_COUNT,
+                            mount_radius=FLEET_GUN_MOUNT_RADIUS,
+                            port_radius=FLEET_GUN_PORT_RADIUS,
+                            depth=FLEET_GUN_PORT_DEPTH,
+                        ),
                     ),
                     self._lit_program,
                     self._unlit_program,
@@ -1316,6 +1338,21 @@ class GameWindow(pyglet.window.Window):
                     radius=1.8,
                 )
 
+        # Beam 3: Warship anti-ship salvo racing past the squadron (translucent on the camera side)
+        for gun_beam in self.world.fleet_gun_beams:
+            for clip_mode in (1.0, -1.0):
+                draw_beam_pass(
+                    origin=gun_beam.tail,
+                    beam_end=gun_beam.head,
+                    is_firing=True,
+                    charge_progress=1.0,
+                    beam_basis=build_beam_basis(gun_beam.tail, gun_beam.head),
+                    clip_mode=clip_mode,
+                    near_alpha=near_beam_alpha,
+                    outer_r=FLEET_GUN_BEAM_RADIUS,
+                    core_r=FLEET_GUN_BEAM_RADIUS * 0.42,
+                )
+
         gl.glDepthMask(gl.GL_TRUE)
         self._configure_fog_uniforms(self._unlit_program, fog_on=False)
 
@@ -1416,7 +1453,14 @@ class GameWindow(pyglet.window.Window):
         alive_beacons = [b for b in self.world.beacons if b.alive]
         beacon_models = [self._beacon_model_matrix(b.position, b.spin) for b in alive_beacons]
         visible_cyls = self.world.visible_station_cylinders() if self._station_gpu is not None else []
-        station_models = [self._station_model_matrix(c) for c in visible_cyls if not c.is_splittable]
+        station_models = [
+            self._station_model_matrix(c) for c in visible_cyls if not c.is_splittable and not c.has_main_guns
+        ]
+        gun_ship_models = [
+            self._station_model_matrix(c)
+            for c in (*visible_cyls, *self.world.visible_fleet_formation())
+            if c.has_main_guns
+        ]
         visible_split_pieces = (
             self.world.visible_station_split_pieces() if self._station_split_slice_gpu is not None else []
         )
@@ -1727,7 +1771,7 @@ class GameWindow(pyglet.window.Window):
                     self._lit_program["tint_color"] = (1.18, 0.72, 0.36, 1.0) if rock.fast else (0.64, 0.50, 0.38, 1.0)
                     self._rock_gpu.triangles.draw(gl.GL_TRIANGLES)
 
-            if self._station_gpu is not None and station_models:
+            if self._station_gpu is not None and (station_models or gun_ship_models):
                 self._configure_fog_uniforms(
                     self._lit_program,
                     fog_on=self.fog_enabled,
@@ -1738,6 +1782,11 @@ class GameWindow(pyglet.window.Window):
                     self._lit_program["model"] = model
                     self._lit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
                     self._station_gpu.triangles.draw(gl.GL_TRIANGLES)
+                if self._gun_ship_gpu is not None:
+                    for model in gun_ship_models:
+                        self._lit_program["model"] = model
+                        self._lit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
+                        self._gun_ship_gpu.triangles.draw(gl.GL_TRIANGLES)
                 for bay_mat, door_mat, bay_gpu, door_gpu in hatch_draws:
                     self._lit_program["model"] = bay_mat
                     self._lit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
@@ -1934,7 +1983,11 @@ class GameWindow(pyglet.window.Window):
                         self._unlit_program["model"] = r_model
                         self._rock_gpu.edges.draw(gl.GL_LINES)
 
-                if self._station_gpu is not None and self._station_gpu.edges is not None and station_models:
+                if (
+                    self._station_gpu is not None
+                    and self._station_gpu.edges is not None
+                    and (station_models or gun_ship_models)
+                ):
                     self._configure_fog_uniforms(
                         self._unlit_program,
                         fog_on=self.fog_enabled,
@@ -1944,6 +1997,10 @@ class GameWindow(pyglet.window.Window):
                     for model in station_models:
                         self._unlit_program["model"] = model
                         self._station_gpu.edges.draw(gl.GL_LINES)
+                    if self._gun_ship_gpu is not None and self._gun_ship_gpu.edges is not None:
+                        for model in gun_ship_models:
+                            self._unlit_program["model"] = model
+                            self._gun_ship_gpu.edges.draw(gl.GL_LINES)
                     for bay_mat, door_mat, bay_gpu, door_gpu in hatch_draws:
                         if bay_gpu.edges is not None:
                             self._unlit_program["model"] = bay_mat
@@ -2294,7 +2351,7 @@ class GameWindow(pyglet.window.Window):
                 gl.glDepthMask(gl.GL_TRUE)
 
             # Moon & Stronghold Final Boss: plane-projected laser circles and translucent near beams
-            if self.world.tower_strikes or self.world.moon_blade_laser is not None:
+            if self.world.tower_strikes or self.world.moon_blade_laser is not None or self.world.fleet_gun_beams:
                 self._configure_fog_uniforms(self._unlit_program, fog_on=False)
                 p_cur = self.world.player
                 if self.world.stage == "moon":

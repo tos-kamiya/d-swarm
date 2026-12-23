@@ -10,6 +10,7 @@ from pyglet.math import Mat4, Vec3, Vec4
 import dswarm
 from dswarm.geometry import PlanetSurface, build_moon_crater_ridges, rotate_euler_xy
 from dswarm.graphics import (
+    WarshipGunPorts,
     build_barrier_generator_mesh,
     build_barrier_pillar_mesh,
     build_basis_matrix,
@@ -86,6 +87,7 @@ def test_low_poly_meshes_have_unit_normals_and_edges() -> None:
         build_sphere_mesh(),
         build_shot_mesh(),
         build_warship_hull_mesh(),
+        build_warship_hull_mesh(gun_ports=WarshipGunPorts()),
         build_warship_split_slice_mesh(),
         build_station_hatch_bay_mesh(rows=1),
         build_station_hatch_bay_mesh(rows=2),
@@ -213,3 +215,24 @@ def test_crab_mesh_is_compact_and_rotate_euler_xy_matches_mat4() -> None:
     assert math.isclose(rv.x, mv.x, abs_tol=1e-5)
     assert math.isclose(rv.y, mv.y, abs_tol=1e-5)
     assert math.isclose(rv.z, mv.z, abs_tol=1e-5)
+
+
+def test_warship_gun_ports_are_recessed_into_a_gapless_cap() -> None:
+    ports = WarshipGunPorts()
+    radius = 18.0
+    pos = build_warship_hull_mesh(radius=radius, gun_ports=ports).positions
+    verts = [pos[i : i + 3] for i in range(0, len(pos), 3)]
+    # Nothing protrudes ahead of the end cap
+    assert max(v[2] for v in verts) <= 1e-6
+
+    # Cap plate plus the hole outlines (as cut by the recess walls) covers the whole 12-sided end face
+    def area(tri: list[tuple[float, ...]]) -> float:
+        (ax, ay, _), (bx, by, _), (cx, cy, _) = tri
+        return 0.5 * ((bx - ax) * (cy - ay) - (by - ay) * (cx - ax))
+
+    front = [
+        t for t in (verts[i : i + 3] for i in range(0, len(verts), 3)) if min(v[2] for v in t) > -ports.depth - 1e-6
+    ]
+    end_face = 0.5 * 12 * radius**2 * math.sin(math.tau / 12)
+    assert all(area(t) > -1e-6 for t in front)
+    assert math.isclose(sum(area(t) for t in front), end_face, rel_tol=1e-4)

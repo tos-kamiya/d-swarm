@@ -3,8 +3,9 @@
 # SPDX-License-Identifier: MIT
 from __future__ import annotations
 
+import itertools
 import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Literal
 
 from pyglet.math import Vec3
@@ -229,6 +230,21 @@ STATION_SPLIT_CENTER_TIME = (
 STATION_SPLIT_CANYON_OFFSET = 3.9  # Lateral offset off (0, 0) so the player steers into the wide parallel gap
 STATION_SMALL_TURRET_HEIGHT = 0.42  # Hit-sphere center offset above the flat cut face for small pillbox turrets
 STATION_SMALL_TURRET_RADIUS = 1.05  # Compact hitbox radius for cut-face small turrets
+# Anti-ship main guns sunk into the near end caps of the first warship and its battle formation. Their single salvo passes the squadron while the
+# ship itself is still hidden in the fog, and deals no damage: the guns are meant for ships, not small fighters.
+FLEET_GUN_COUNT = 4
+FLEET_GUN_MOUNT_RADIUS = 11.0  # Distance of each gun port from the hull axis
+FLEET_GUN_PORT_RADIUS = 3.0
+FLEET_GUN_PORT_DEPTH = 1.6  # Shallow recess into the end cap
+FLEET_GUN_FIRE_AHEAD = 218.0  # Distance to the end cap at which the salvo fires (> STATION_VIS_RANGE)
+FLEET_GUN_BEAM_RADIUS = 2.2
+FLEET_GUN_BEAM_SPEED = 420.0
+FLEET_GUN_BEAM_DURATION = 0.9  # Emission time, so each beam is speed * duration long
+FLEET_GUN_BEAM_RANGE = 360.0
+FLEET_GUN_GRAZE_DIST = 4.4  # Beam axis to fighter center: a near miss, with room for wingmen weaving ~1 m
+FLEET_GUN_SQUADRON_RANGE = 70.0  # Ships whose axis passes this close to any fighter join the salvo
+FLEET_FORMATION_SIZE = 5  # The first warship waits at the center of a 5x5 grid of identical hulls
+FLEET_FORMATION_PITCH = 56.0  # Axis spacing: ~20 m between hulls, leaving the flight corridor and camera clear
 StationLane = Literal["bottom", "upper_left", "upper_right"]
 
 # Moon crater-cover & distant laser tower parameters
@@ -397,6 +413,7 @@ class StationCylinder:
     split_seam_index: int = 0
     split_entry_du: float = 0.0
     split_entry_dv: float = 0.0
+    has_main_guns: bool = False
 
     @property
     def length(self) -> float:
@@ -793,6 +810,27 @@ class TowerBladeLaser:
     sweep_angle: float = 0.0
     sweep_y: float = 15.0
     trail_uv: list[tuple[float, float]] = field(default_factory=list)
+
+
+@dataclass(slots=True)
+class FleetGunBeam:
+    """Thick anti-ship beam of finite length racing away from a warship main gun."""
+
+    origin: Vec3
+    direction: Vec3
+    age: float = 0.0
+
+    @property
+    def head(self) -> Vec3:
+        return self.origin + self.direction * min(FLEET_GUN_BEAM_RANGE, self.age * FLEET_GUN_BEAM_SPEED)
+
+    @property
+    def tail(self) -> Vec3:
+        return self.origin + self.direction * max(0.0, (self.age - FLEET_GUN_BEAM_DURATION) * FLEET_GUN_BEAM_SPEED)
+
+    @property
+    def is_done(self) -> bool:
+        return (self.age - FLEET_GUN_BEAM_DURATION) * FLEET_GUN_BEAM_SPEED >= FLEET_GUN_BEAM_RANGE
 
 
 @dataclass(slots=True)
@@ -1620,6 +1658,7 @@ def _build_station_cylinders(rail: RailPath) -> list[StationCylinder]:
                     right=frame.right,
                     up=frame.up,
                     wave_index=wave_idx,
+                    has_main_guns=cid == 1,
                     is_splittable=(wave_idx == 3 and slot_idx == 1),  # noqa: PLR2004
                 )
             )
@@ -1629,6 +1668,31 @@ def _build_station_cylinders(rail: RailPath) -> list[StationCylinder]:
             else:
                 s_cursor = s_end + STATION_INTER_WAVE_GAP
     return cylinders
+
+
+def _build_fleet_formation(rail: RailPath, cylinders: list[StationCylinder]) -> list[StationCylinder]:
+    """Build the 24 sister ships (bare hulls without surface turrets) surrounding the first warship in a square grid."""
+    lead = cylinders[0]
+    frame = rail.sample(lead.s_start)
+    half = FLEET_FORMATION_SIZE // 2
+    hulls: list[StationCylinder] = []
+    for row in range(-half, half + 1):
+        for col in range(-half, half + 1):
+            if row == 0 and col == 0:
+                continue
+            cu = lead.center_u + col * FLEET_FORMATION_PITCH
+            cv = lead.center_v + row * FLEET_FORMATION_PITCH
+            hulls.append(
+                replace(
+                    lead,
+                    cylinder_id=100 + len(hulls),
+                    center_u=cu,
+                    center_v=cv,
+                    axis_origin=frame.to_world(cu, cv),
+                    spin_rate=lead.spin_rate if (row + col) % 2 == 0 else -lead.spin_rate,
+                )
+            )
+    return hulls
 
 
 def _build_station_split_pieces(cylinders: list[StationCylinder]) -> list[StationSplitPiece]:
@@ -3267,6 +3331,9 @@ class GameWorld:
 
         # Disjoint rotating cylindrical alien warships (bottom, upper-left, upper-right)
         self.station_cylinders: list[StationCylinder] = _build_station_cylinders(self.rail) if stage == "fleet" else []
+        self.fleet_formation: list[StationCylinder] = (
+            _build_fleet_formation(self.rail, self.station_cylinders) if stage == "fleet" else []
+        )
         self._station_cyl_by_id: dict[int, StationCylinder] = {c.cylinder_id: c for c in self.station_cylinders}
         self.station_split_pieces: list[StationSplitPiece] = (
             _build_station_split_pieces(self.station_cylinders) if stage == "fleet" else []
@@ -3287,6 +3354,8 @@ class GameWorld:
         self.moon_tower_base: Vec3 = Vec3(end_frame.position.x, 0.0, end_frame.position.z - 42.0)
         self.moon_tower_emitter: Vec3 = Vec3(self.moon_tower_base.x, MOON_TOWER_EMITTER_HEIGHT, self.moon_tower_base.z)
         self.tower_strikes: list[TowerLaserStrike] = []
+        self.fleet_gun_beams: list[FleetGunBeam] = []
+        self._fleet_guns_fired = False
         self.moon_tower_active: bool = False
         self.moon_boss_engaged: bool = False
         self.moon_boss_tanks_spawned: bool = False
@@ -3441,6 +3510,8 @@ class GameWorld:
         self.bursts.clear()
         self.boss_rocks.clear()
         self.tower_strikes.clear()
+        self.fleet_gun_beams.clear()
+        self._fleet_guns_fired = False
         self._triggered_ridge_ids.clear()
         self._next_strike_id = 1
         self._exposed_strike_cooldown = 1.6
@@ -3485,6 +3556,9 @@ class GameWorld:
         self.meteors = _build_asteroid_meteors(self.rail) if self.stage == "asteroid" else []
         self._meteor_by_id = {m.meteor_id: m for m in self.meteors}
         self.station_cylinders = _build_station_cylinders(self.rail) if self.stage == "fleet" else []
+        self.fleet_formation = (
+            _build_fleet_formation(self.rail, self.station_cylinders) if self.stage == "fleet" else []
+        )
         self._station_cyl_by_id = {c.cylinder_id: c for c in self.station_cylinders}
         self.station_split_pieces = _build_station_split_pieces(self.station_cylinders) if self.stage == "fleet" else []
         self._station_split_by_id = {p.piece_id: p for p in self.station_split_pieces}
@@ -3598,6 +3672,11 @@ class GameWorld:
             return []
         cam_s = max(0.0, self.player.s - SPACE_CAMERA_BACK_DIST) if camera_s is None else camera_s
         return [c for c in self.station_cylinders if c.s_end > cam_s and c.s_start < cam_s + STATION_VIS_RANGE]
+
+    def visible_fleet_formation(self) -> list[StationCylinder]:
+        """Return the sister ships of the first warship while its formation is within visibility range."""
+        cam_s = max(0.0, self.player.s - SPACE_CAMERA_BACK_DIST)
+        return [c for c in self.fleet_formation if c.s_end > cam_s and c.s_start < cam_s + STATION_VIS_RANGE]
 
     def visible_station_split_pieces(self, camera_s: float | None = None) -> list[StationSplitPiece]:
         """Return longitudinal split hull slabs currently within the camera's forward visibility window."""
@@ -3785,6 +3864,7 @@ class GameWorld:
         self._update_formation(frame, dt)
         self._update_player_frame(frame)
         self._update_station_turrets(dt)
+        self._update_fleet_guns(dt)
         self._update_moon_stage(dt)
         self._update_stronghold_stage(dt, frame)
         self._update_space_boss(dt, frame)
@@ -4222,7 +4302,7 @@ class GameWorld:
             hit = ray_sphere_intersect(origin, direction, meteor.position, meteor.radius * METEOR_SOLID_CORE_RATIO)
             if hit is not None and hit.distance < nearest:
                 nearest = hit.distance
-        for cyl in self.station_cylinders:
+        for cyl in (*self.station_cylinders, *self.visible_fleet_formation()):
             if cyl.is_splittable:
                 continue
             s_hit = ray_cylinder_intersect(
@@ -4940,6 +5020,8 @@ class GameWorld:
         for cyl in self.station_cylinders:
             if not cyl.split_triggered:
                 cyl.angle = self.elapsed * cyl.spin_rate
+        for cyl in self.fleet_formation:
+            cyl.angle = self.elapsed * cyl.spin_rate
         self._update_station_split_pieces(dt)
 
         sector_step = (2.0 * math.pi) / STATION_SPLIT_SLICE_COUNT
@@ -5078,6 +5160,57 @@ class GameWorld:
                     turret.fire_timer = 2.15
 
         self._update_station_hatches(dt)
+
+    def _update_fleet_guns(self, dt: float) -> None:
+        """Fire the first warship's anti-ship salvo from inside the fog and advance the passing beams."""
+        for beam in self.fleet_gun_beams:
+            beam.age += dt
+        self.fleet_gun_beams = [b for b in self.fleet_gun_beams if not b.is_done]
+        if self._fleet_guns_fired:
+            return
+        for cyl in self.station_cylinders:
+            if cyl.has_main_guns and STATION_VIS_RANGE < cyl.s_start - self.player.s <= FLEET_GUN_FIRE_AHEAD:
+                self._fleet_guns_fired = True
+                self._fire_fleet_guns(cyl)
+
+    def _fire_fleet_guns(self, cyl: StationCylinder) -> None:
+        """Fire a massed salvo: the lead ship narrowly misses four fighters, nearby sister ships fire straight ahead."""
+
+        def gun_muzzles(ship: StationCylinder) -> list[Vec3]:
+            base = ship.axis_origin + ship.axis_dir * FLEET_GUN_PORT_DEPTH
+            angles = [ship.angle + (k + 0.5) * math.tau / FLEET_GUN_COUNT for k in range(FLEET_GUN_COUNT)]
+            return [base + (ship.right * math.cos(a) + ship.up * math.sin(a)) * FLEET_GUN_MOUNT_RADIUS for a in angles]
+
+        muzzles = gun_muzzles(cyl)
+
+        # Aim at the plane the squadron will have reached when the beam heads arrive
+        gap = cyl.s_start - self.player.s
+        frame = self.rail.sample(self.player.s + self.player.speed * gap / (FLEET_GUN_BEAM_SPEED + self.player.speed))
+
+        def near_miss(u: float, v: float, turn: float) -> Vec3:
+            # Pass on the inner side of the ring, turned sideways for the player to stay out of the camera's way
+            ang = math.atan2(self.ring_center_v - v, self.ring_center_u - u) + turn
+            return frame.to_world(u + math.cos(ang) * FLEET_GUN_GRAZE_DIST, v + math.sin(ang) * FLEET_GUN_GRAZE_DIST)
+
+        player_aim = near_miss(self.player.u, self.player.v, math.radians(40.0))
+        # Prefer the upper wingmen: those low on the ring fly below the screen, where a near miss goes unseen
+        upper_wingmen = sorted(self.wingmen, key=lambda wm: wm.v, reverse=True)[: FLEET_GUN_COUNT - 1]
+        aims = [player_aim, *(near_miss(wm.u, wm.v, 0.0) for wm in upper_wingmen)]
+        # Give every gun its own fighter with the least total deflection, so the beams do not cross
+        best = min(
+            itertools.permutations(aims),
+            key=lambda order: sum((aim - muzzle).length() for aim, muzzle in zip(order, muzzles, strict=True)),
+        )
+        self.fleet_gun_beams = [
+            FleetGunBeam(origin=muzzle, direction=(aim - muzzle).normalize())
+            for aim, muzzle in zip(best, muzzles, strict=True)
+        ]
+        fighters = [(self.player.u, self.player.v), *((wm.u, wm.v) for wm in self.wingmen)]
+        for ship in self.fleet_formation:
+            if min(math.hypot(ship.center_u - u, ship.center_v - v) for u, v in fighters) <= FLEET_GUN_SQUADRON_RANGE:
+                self.fleet_gun_beams.extend(
+                    FleetGunBeam(origin=muzzle, direction=ship.axis_dir * -1.0) for muzzle in gun_muzzles(ship)
+                )
 
     def _update_station_hatches(self, dt: float) -> None:
         """Swing hinged station hatches open on approach and launch all clinging mini-fighters together."""
@@ -6718,6 +6851,8 @@ class GameWorld:
             self.moon_blade_laser = None
         elif self.moon_blade_laser is not None:
             self.moon_blade_laser.trail_uv.clear()
+        self.fleet_gun_beams.clear()
+        self._fleet_guns_fired = False
         self.enemies = [
             e for e in self.enemies if not (e.kind == "crab" and e.host_meteor_id == 0 and e.host_cylinder_id == 0)
         ]
@@ -7592,7 +7727,7 @@ class GameWorld:
             return True
         if self.stage == "moon" and point.y - radius <= moon_terrain_height(point.x, point.z, self.crater_ridges):
             return True
-        for cyl in self.station_cylinders:
+        for cyl in (*self.station_cylinders, *self.visible_fleet_formation()):
             if cyl.is_splittable:
                 continue
             rel = point - cyl.axis_origin

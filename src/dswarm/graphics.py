@@ -3,6 +3,7 @@
 # SPDX-License-Identifier: MIT
 from __future__ import annotations
 
+import itertools
 import math
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
@@ -1131,12 +1132,76 @@ def build_beacon_mesh() -> FlatMeshData:
     return _pack_flat_triangles(triangles, edge_color=(1.0, 0.86, 0.45, 1.0))
 
 
+@dataclass(frozen=True, slots=True)
+class WarshipGunPorts:
+    """Layout of shallow round main gun ports sunk into a warship's front end cap."""
+
+    count: int = 4
+    mount_radius: float = 11.0
+    port_radius: float = 3.0
+    depth: float = 1.6
+
+
+def _build_gun_port_cap(
+    corners: list[Vec3],
+    ports: WarshipGunPorts,
+) -> tuple[list[tuple[Vec3, Vec3, Vec3, tuple[float, float, float, float]]], list[tuple[Vec3, Vec3]]]:
+    """Return triangles and rim edges of a front cap (z = 0, facing +Z) with a recess cut out per gun port."""
+    cap_col = (0.20, 0.23, 0.29, 1.0)
+    wall_col = (0.46, 0.27, 0.14, 1.0)
+    floor_col = (0.62, 0.12, 0.10, 1.0)
+    triangles: list[tuple[Vec3, Vec3, Vec3, tuple[float, float, float, float]]] = []
+    rims: list[tuple[Vec3, Vec3]] = []
+    per_port = len(corners) // ports.count
+    rim_sides = 12
+
+    for k in range(ports.count):
+        # Each port owns one convex pie sector of the cap; stitch the sector outline to the round hole
+        outline = [Vec3(0.0, 0.0, 0.0)]
+        outline.extend(corners[(k * per_port + i) % len(corners)] for i in range(per_port + 1))
+        mount = (k + 0.5) * math.tau / ports.count
+        center = Vec3(ports.mount_radius * math.cos(mount), ports.mount_radius * math.sin(mount), 0.0)
+        angles = sorted(
+            {round(math.atan2(v.y - center.y, v.x - center.x) % math.tau, 6) for v in outline}
+            | {round(math.tau * i / rim_sides, 6) for i in range(rim_sides)}
+        )
+        outer: list[Vec3] = []
+        rim: list[Vec3] = []
+        floor: list[Vec3] = []
+        for ang in angles:
+            d = Vec3(math.cos(ang), math.sin(ang), 0.0)
+            reach = math.inf
+            for v0, v1 in itertools.pairwise([*outline, outline[0]]):
+                side = v1 - v0
+                facing = d.x * side.y - d.y * side.x
+                if facing > 1e-9:  # noqa: PLR2004
+                    reach = min(reach, ((v0.x - center.x) * side.y - (v0.y - center.y) * side.x) / facing)
+            outer.append(center + d * reach)
+            rim.append(center + d * ports.port_radius)
+            floor.append(center + d * (ports.port_radius * 0.8) + Vec3(0.0, 0.0, -ports.depth))
+        floor_center = center + Vec3(0.0, 0.0, -ports.depth)
+        for i in range(len(angles)):
+            j = (i + 1) % len(angles)
+            triangles.extend(
+                (
+                    (rim[i], outer[i], outer[j], cap_col),
+                    (rim[i], outer[j], rim[j], cap_col),
+                    (rim[i], rim[j], floor[j], wall_col),
+                    (rim[i], floor[j], floor[i], wall_col),
+                    (floor_center, floor[i], floor[j], floor_col),
+                )
+            )
+            rims.extend(((rim[i], rim[j]), (floor[i], floor[j])))
+    return triangles, rims
+
+
 def _build_warship_sector_mesh(
     radius: float,
     length: float,
     first_facet: int,
     facet_count: int,
     angle_offset: float,
+    gun_ports: WarshipGunPorts | None = None,
 ) -> FlatMeshData:
     """Build shingled armor facets, end caps, and (for partial sectors) the two flat cut faces along local -Z."""
     triangles: list[tuple[Vec3, Vec3, Vec3, tuple[float, float, float, float]]] = []
@@ -1204,7 +1269,8 @@ def _build_warship_sector_mesh(
                     continue
                 hub = Vec3(0.0, 0.0, z)
                 a, b = pt(f, scale, z), pt(f + 1, scale, z)
-                triangles.append((hub, a, b, cap_cols[parity]) if cap_sign > 0 else (hub, b, a, cap_cols[parity]))
+                if gun_ports is None or cap_sign < 0:
+                    triangles.append((hub, a, b, cap_cols[parity]) if cap_sign > 0 else (hub, b, a, cap_cols[parity]))
                 edge(a, b, lip_edge_col)
 
         if is_closed:
@@ -1233,6 +1299,12 @@ def _build_warship_sector_mesh(
             if i == last:
                 edge(Vec3(0.0, 0.0, z1), pt(corner, trail, z1), seam_edge_col)
 
+    if gun_ports is not None:
+        port_triangles, rims = _build_gun_port_cap([pt(f, 1.0, 0.0) for f in range(WARSHIP_FACETS)], gun_ports)
+        triangles.extend(port_triangles)
+        for a, b in rims:
+            edge(a, b, lip_edge_col)
+
     packed = _pack_flat_triangles(
         [t for t in triangles if (t[1] - t[0]).cross(t[2] - t[0]).length() > 1e-6],  # noqa: PLR2004
         edge_color=edge_col,
@@ -1246,9 +1318,13 @@ def _build_warship_sector_mesh(
     )
 
 
-def build_warship_hull_mesh(radius: float = 18.0, length: float = 155.0) -> FlatMeshData:
+def build_warship_hull_mesh(
+    radius: float = 18.0,
+    length: float = 155.0,
+    gun_ports: WarshipGunPorts | None = None,
+) -> FlatMeshData:
     """Build a closed cylindrical alien warship hull clad in sharp shingled armor along local -Z."""
-    return _build_warship_sector_mesh(radius, length, 0, WARSHIP_FACETS, 0.0)
+    return _build_warship_sector_mesh(radius, length, 0, WARSHIP_FACETS, 0.0, gun_ports)
 
 
 def build_warship_split_slice_mesh(radius: float = 18.0, length: float = 155.0) -> FlatMeshData:
