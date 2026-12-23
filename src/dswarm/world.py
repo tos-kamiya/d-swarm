@@ -1700,14 +1700,15 @@ def _build_station_hatches(cylinders: list[StationCylinder]) -> list[StationHatc
         return []
     cyl = wave2_cyls[1]
     player_face = math.atan2(-cyl.center_v, -cyl.center_u)
-    # 4 well-spaced hatches alternating left-end (+1) and right-end (-1) hinges across the bottom drum:
+    # 4 well-spaced hatches, all hinged on the right end (-1). The spin carries open doors to the right, so a
+    # left-hinged door would drift right behind the next right-hinged one; varied angles scatter them instead.
     # Hatch #1 opens with 1 row (5 craft), then Hatches #2-#4 escalate to 2 rows (2x5 = 10 craft)
     # (s_offset, center_arrival_angle, hinge_side, rows)
     hatch_specs: tuple[tuple[float, float, int, int], ...] = (
-        (24.0, player_face - 0.04, 1, 1),
-        (58.0, player_face + 0.04, -1, 2),
-        (92.0, player_face - 0.03, 1, 2),
-        (126.0, player_face + 0.03, -1, 2),
+        (24.0, player_face - 0.06, -1, 1),
+        (58.0, player_face + 0.10, -1, 2),
+        (92.0, player_face - 0.12, -1, 2),
+        (126.0, player_face + 0.06, -1, 2),
     )
     hatches: list[StationHatch] = []
     open_ref_ahead = 74.0

@@ -31,6 +31,7 @@ from dswarm.world import (
     SPACE_BOSS_TRIGGER_FRAC,
     SPACE_RING_RADIUS,
     SPACE_WINGMAN_COUNT,
+    START_S,
     STATION_HULL_CLEARANCE,
     STATION_RADIUS,
     STATION_TURRET_HEIGHT,
@@ -40,6 +41,7 @@ from dswarm.world import (
     Missile,
     Projectile,
     compute_beacon_carrier_horn_positions,
+    compute_hatch_drone_pose,
     compute_lockon_frame,
     compute_moon_beam_geometry,
     compute_outward_ship_frame,
@@ -1162,6 +1164,35 @@ def test_fleet_stage_wave2_perched_drones_and_drum2_hatches() -> None:
         assert len(group) == h.rows * 5
         assert all(e.enemy_id in first_launch_tick for e in group)
         assert len({first_launch_tick[e.enemy_id] for e in group}) == 1
+
+
+def test_fleet_stage_open_hatch_doors_do_not_overlap_on_screen() -> None:
+    world = GameWorld(stage="fleet")
+    cyl5 = world.station_cylinders[4]
+    world.player.s = cyl5.s_start - 70.0
+    world.elapsed = (world.player.s - START_S) / BASE_SPEED
+
+    pairs_seen: set[tuple[int, int]] = set()
+    while world.player.s < cyl5.s_end:
+        world.update(0.05, InputState())
+        cam = world.camera
+        fwd = (cam.target - cam.position).normalize()
+        right = fwd.cross(cam.up).normalize()
+        up = right.cross(fwd)
+        boxes: dict[int, tuple[float, float, float, float]] = {}
+        for h in world.station_hatches:
+            if h.open_angle < 1.0:
+                continue
+            rel = [compute_hatch_drone_pose(cyl5, h, k)[0] - cam.position for k in range(h.rows * 5)]
+            if min(r.dot(fwd) for r in rel) < 8.0:
+                continue
+            xs = [r.dot(right) / r.dot(fwd) for r in rel]
+            ys = [r.dot(up) / r.dot(fwd) for r in rel]
+            boxes[h.hatch_id] = (min(xs), max(xs), min(ys), max(ys))
+        for (id_a, a), (id_b, b) in itertools.combinations(boxes.items(), 2):
+            pairs_seen.add((id_a, id_b))
+            assert a[1] < b[0] or b[1] < a[0] or a[3] < b[2] or b[3] < a[2]
+    assert {(1, 2), (2, 3), (3, 4)} <= pairs_seen
 
 
 def test_fleet_stage_wave2_drum3_shielded_heavy_triple_shot_turrets() -> None:
