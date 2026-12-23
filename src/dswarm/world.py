@@ -181,7 +181,8 @@ STATION_FIRST_CYLINDER_S = 460.0  # Starts well ahead so Cylinder 1 looms from a
 STATION_VIS_RANGE = 185.0  # Long fog-in / draw range (< 195m intra gap) so drums loom smoothly from far away
 STATION_INTRA_WAVE_GAP = 195.0  # Gap between cylinders inside a wave (> STATION_VIS_RANGE)
 STATION_INTER_WAVE_GAP = 330.0  # Longer enemy-free quiet pause ('間') between waves (~6s empty space)
-STATION_ABREAST_SLOT = (2, 2)  # (wave, slot) of the ship that flies abreast of the previous one
+STATION_ABREAST_SLOT = (2, 2)  # (wave, slot) of the ship that flies almost abreast of the previous one
+STATION_ABREAST_STAGGER = 25.0  # How much farther downrange it sits, so it appears about a second later
 STATION_WAVE_COUNT = 3
 STATION_CYLINDERS_PER_WAVE = 3
 STATION_SPIN_RATE = 0.24  # Base axial rotation (rad/s) so hull turrets & crabs continuously crest the horizon
@@ -1628,7 +1629,7 @@ def _build_station_cylinders(rail: RailPath) -> list[StationCylinder]:
     """Build 3 waves of 3 disjoint rotating cylindrical warships with quiet pauses between waves.
 
     Intra-wave gap exceeds STATION_VIS_RANGE so cylinders appear one at a time, except that the last two ships of
-    Wave 2 fly abreast. The longer inter-wave gap creates a cylinder-free and enemy-free quiet pause ('間').
+    Wave 2 fly almost abreast, slightly staggered in depth. The longer inter-wave gap creates a cylinder-free and enemy-free quiet pause ('間').
     """
     lane_centers: dict[StationLane, tuple[float, float]] = {
         "bottom": (0.0, STATION_BOTTOM_CENTER_V),
@@ -1645,7 +1646,7 @@ def _build_station_cylinders(rail: RailPath) -> list[StationCylinder]:
             ("upper_left", STATION_SPIN_RATE),
             ("upper_right", -STATION_SPIN_RATE),
         ),
-        # Wave 2: upper-left -> bottom and upper-right side by side (slightly brisker rotation)
+        # Wave 2: upper-left -> bottom and upper-right side by side, staggered (slightly brisker rotation)
         (
             ("upper_left", STATION_SPIN_RATE * 1.15),
             ("bottom", STATION_SPIN_RATE * 1.15),
@@ -1665,7 +1666,7 @@ def _build_station_cylinders(rail: RailPath) -> list[StationCylinder]:
     for wave_idx, wave_lanes in enumerate(wave_configs, start=1):
         for slot_idx, (lane, spin_rate) in enumerate(wave_lanes):
             if (wave_idx, slot_idx) == STATION_ABREAST_SLOT:
-                s_cursor = cylinders[-1].s_start
+                s_cursor = cylinders[-1].s_start + STATION_ABREAST_STAGGER
             s_start = s_cursor
             s_end = s_start + STATION_SEGMENT_LENGTH
             cu, cv = lane_centers[lane]
@@ -2137,7 +2138,7 @@ def _build_station_enemies(
         (2, -167.0, "echelon_left", "flank", -3.2, -0.15, -0.24, -0.10, 8.0),
         (2, -103.0, "diamond", "swoop", -0.45, -2.8, -0.22, -0.14, 8.0),
         # --- Quiet Drift #1 ("間"): no enemies between Wave 1 (cyl 2) and Wave 2 (cyl 3) ---
-        # Wave 2: escorts in the only gap, before Cyl 2 and Cyl 3 arrive together
+        # Wave 2: escorts in the only gap, before Cyl 2 and Cyl 3 arrive as a pair
         (3, 35.0, "diamond", "swoop", -0.35, 2.9, -0.14, 0.16, 8.0),
         # --- Quiet Drift #2 ("間"): no enemies between Wave 2 (cyl 5) and Wave 3 (cyl 6) ---
         # Wave 3: intra-wave gap escorts

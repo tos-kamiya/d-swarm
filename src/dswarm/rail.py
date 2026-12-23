@@ -319,13 +319,13 @@ def _station_section_name(s: float) -> str:
         (1625.0, "QUIET DRIFT"),
         (1820.0, "WAVE 2: UPPER-LEFT WARSHIP"),
         (1975.0, "WAVE 2: TRANSIT A"),
-        (2170.0, "WAVE 2: TWIN WARSHIPS"),
-        (2460.0, "QUIET DRIFT"),
-        (2655.0, "WAVE 3: UPPER-RIGHT WARSHIP"),
-        (2810.0, "WAVE 3: TRANSIT A"),
-        (3005.0, "WAVE 3: UPPER-LEFT WARSHIP"),
-        (3160.0, "WAVE 3: TRANSIT B"),
-        (3355.0, "WAVE 3: LOWER WARSHIP"),
+        (2195.0, "WAVE 2: TWIN WARSHIPS"),
+        (2485.0, "QUIET DRIFT"),
+        (2680.0, "WAVE 3: UPPER-RIGHT WARSHIP"),
+        (2835.0, "WAVE 3: TRANSIT A"),
+        (3030.0, "WAVE 3: UPPER-LEFT WARSHIP"),
+        (3185.0, "WAVE 3: TRANSIT B"),
+        (3380.0, "WAVE 3: LOWER WARSHIP"),
     )
     for limit_s, name in sections:
         if s < limit_s:

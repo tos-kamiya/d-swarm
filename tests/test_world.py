@@ -1363,14 +1363,14 @@ def test_fleet_stage_open_hatch_doors_do_not_overlap_on_screen() -> None:
     assert {(1, 2), (2, 3), (3, 4)} <= pairs_seen
 
 
-def test_fleet_stage_wave2_drum3_arrives_with_drum2_and_exposed_heavy_turrets() -> None:
+def test_fleet_stage_wave2_drum3_arrives_just_after_drum2_with_exposed_heavy_turrets() -> None:
     world = GameWorld(stage="fleet")
     cyl6 = world.station_cylinders[5]
     assert cyl6.wave_index == 2
     assert cyl6.lane == "upper_right"
-    # It flies abreast of the hatch carrier, without their hulls touching
+    # It flies beside the hatch carrier but slightly deeper, without their hulls touching
     cyl5 = world.station_cylinders[4]
-    assert math.isclose(cyl5.s_start, cyl6.s_start)
+    assert 15.0 <= cyl6.s_start - cyl5.s_start <= 40.0
     assert math.hypot(cyl5.center_u - cyl6.center_u, cyl5.center_v - cyl6.center_v) > 2.0 * STATION_RADIUS + 8.0
 
     heavies = [t for t in world.turrets if t.is_heavy and t.cylinder_id == cyl6.cylinder_id]
