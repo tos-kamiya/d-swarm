@@ -13,6 +13,7 @@ from pyglet import gl
 from pyglet.math import Mat4, Vec3, Vec4
 from pyglet.window import key
 
+from dswarm.geometry import WARSHIP_FACETS
 from dswarm.graphics import (
     OCTAHEDRON_EDGES,
     OCTAHEDRON_FACES,
@@ -93,6 +94,8 @@ from dswarm.world import (
     STATION_HATCH_SINGLE_AXIAL_LEN,
     STATION_RADIUS,
     STATION_SEGMENT_LENGTH,
+    STATION_SPLIT_FIRST_FACET,
+    STATION_SPLIT_SLICE_COUNT,
     STATION_TURRET_HEIGHT,
     STATION_VIS_RANGE,
     STRONGHOLD_OCULUS_RADIUS,
@@ -491,7 +494,7 @@ class GameWindow(pyglet.window.Window):
         # Stage-dependent world & GPU buffers
         self._planet_gpu: _GpuMesh | None = None
         self._station_gpu: _GpuMesh | None = None
-        self._station_split_slice_gpu: _GpuMesh | None = None
+        self._station_split_slice_gpus: tuple[_GpuMesh, ...] = ()
         self._gun_ship_gpu: _GpuMesh | None = None
         self._repair_pillars_gpu: _GpuMesh | None = None
         self._moon_floor_gpu: _GpuMesh | None = None
@@ -581,7 +584,7 @@ class GameWindow(pyglet.window.Window):
         self.world = GameWorld(stage=stage)
         self._planet_gpu = None
         self._station_gpu = None
-        self._station_split_slice_gpu = None
+        self._station_split_slice_gpus = ()
         self._gun_ship_gpu = None
         self._repair_pillars_gpu = None
         self._moon_floor_gpu = None
@@ -638,13 +641,19 @@ class GameWindow(pyglet.window.Window):
                     self._lit_program,
                     self._unlit_program,
                 )
-                self._station_split_slice_gpu = _GpuMesh(
-                    build_warship_split_slice_mesh(
-                        radius=STATION_RADIUS,
-                        length=STATION_SEGMENT_LENGTH,
-                    ),
-                    self._lit_program,
-                    self._unlit_program,
+                facets_per_slice = WARSHIP_FACETS // STATION_SPLIT_SLICE_COUNT
+                self._station_split_slice_gpus = tuple(
+                    _GpuMesh(
+                        build_warship_split_slice_mesh(
+                            radius=STATION_RADIUS,
+                            length=STATION_SEGMENT_LENGTH,
+                            first_facet=STATION_SPLIT_FIRST_FACET + slice_idx * facets_per_slice,
+                            facet_count=facets_per_slice,
+                        ),
+                        self._lit_program,
+                        self._unlit_program,
+                    )
+                    for slice_idx in range(STATION_SPLIT_SLICE_COUNT)
                 )
             dust = build_spacedust_mesh(tuple(f.position for f in self.world.rail.sample_frames))
             self._dust_vlist = self._unlit_program.vertex_list(
@@ -1469,10 +1478,11 @@ class GameWindow(pyglet.window.Window):
             for c in (*visible_cyls, *self.world.visible_fleet_formation())
             if c.has_main_guns
         ]
-        visible_split_pieces = (
-            self.world.visible_station_split_pieces() if self._station_split_slice_gpu is not None else []
-        )
-        split_piece_models = [self._station_split_piece_model_matrix(p) for p in visible_split_pieces]
+        visible_split_pieces = self.world.visible_station_split_pieces() if self._station_split_slice_gpus else []
+        split_piece_draws = [
+            (self._station_split_piece_model_matrix(p), self._station_split_slice_gpus[p.slice_index])
+            for p in visible_split_pieces
+        ]
         visible_cyl_by_id = {c.cylinder_id: c for c in visible_cyls}
         visible_cyl_ids = set(visible_cyl_by_id)
         hatch_draws: list[tuple[Mat4, Mat4, _GpuMesh, _GpuMesh]] = []
@@ -1793,8 +1803,8 @@ class GameWindow(pyglet.window.Window):
                     self._lit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
                     door_gpu.triangles.draw(gl.GL_TRIANGLES)
 
-            # 6-way axially split station slabs (far half opaque + cross-section seam highlight at player plane)
-            if self._station_split_slice_gpu is not None and split_piece_models:
+            # 4-way axially split station slabs (far half opaque + cross-section seam highlight at player plane)
+            if split_piece_draws:
                 self._configure_fog_uniforms(
                     self._lit_program,
                     fog_on=self.fog_enabled,
@@ -1802,10 +1812,10 @@ class GameWindow(pyglet.window.Window):
                     fog_far=STATION_VIS_RANGE,
                     clip_mode=1.0,
                 )
-                for model in split_piece_models:
+                for model, slice_gpu in split_piece_draws:
                     self._lit_program["model"] = model
                     self._lit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
-                    self._station_split_slice_gpu.triangles.draw(gl.GL_TRIANGLES)
+                    slice_gpu.triangles.draw(gl.GL_TRIANGLES)
                 self._configure_fog_uniforms(
                     self._lit_program,
                     fog_on=self.fog_enabled,
@@ -2003,11 +2013,7 @@ class GameWindow(pyglet.window.Window):
                             self._unlit_program["model"] = door_mat
                             door_gpu.edges.draw(gl.GL_LINES)
 
-                if (
-                    self._station_split_slice_gpu is not None
-                    and self._station_split_slice_gpu.edges is not None
-                    and split_piece_models
-                ):
+                if split_piece_draws:
                     self._configure_fog_uniforms(
                         self._unlit_program,
                         fog_on=self.fog_enabled,
@@ -2015,9 +2021,10 @@ class GameWindow(pyglet.window.Window):
                         fog_far=STATION_VIS_RANGE,
                         clip_mode=1.0,
                     )
-                    for model in split_piece_models:
+                    for model, slice_gpu in split_piece_draws:
                         self._unlit_program["model"] = model
-                        self._station_split_slice_gpu.edges.draw(gl.GL_LINES)
+                        if slice_gpu.edges is not None:
+                            slice_gpu.edges.draw(gl.GL_LINES)
                     self._configure_fog_uniforms(
                         self._unlit_program,
                         fog_on=self.fog_enabled,
@@ -2349,7 +2356,7 @@ class GameWindow(pyglet.window.Window):
                     if hit is None:
                         continue
                     marker_scale = max(1.1, min(3.2, 1.2 + hit.distance * 0.014))
-                    in_split_drum = self.world.stage == "fleet" and bool(split_piece_models)
+                    in_split_drum = self.world.stage == "fleet" and bool(split_piece_draws)
                     surface_offset = (
                         STATION_RADIUS * 0.055 + 0.08 if (self.world.stage == "fleet" and not in_split_drum) else 0.12
                     )
@@ -2380,8 +2387,8 @@ class GameWindow(pyglet.window.Window):
         gl.glDisable(gl.GL_BLEND)
         gl.glEnable(gl.GL_CULL_FACE)
 
-        # Pass 4b: Translucent near-half of meteors & 6-way split station slabs (camera side of player plane)
-        if active_meteors or (self._station_split_slice_gpu is not None and split_piece_models):
+        # Pass 4b: Translucent near-half of meteors & 4-way split station slabs (camera side of player plane)
+        if active_meteors or split_piece_draws:
             gl.glEnable(gl.GL_BLEND)
             gl.glBlendFunc(gl.GL_SRC_ALPHA, gl.GL_ONE_MINUS_SRC_ALPHA)
             gl.glDepthMask(gl.GL_FALSE)
@@ -2402,7 +2409,7 @@ class GameWindow(pyglet.window.Window):
                         self._lit_program["model"] = model
                         self._lit_program["tint_color"] = meteor.color
                         self._rock_gpu.triangles.draw(gl.GL_TRIANGLES)
-                if self._station_split_slice_gpu is not None and split_piece_models:
+                if split_piece_draws:
                     self._configure_fog_uniforms(
                         self._lit_program,
                         fog_on=self.fog_enabled,
@@ -2411,10 +2418,10 @@ class GameWindow(pyglet.window.Window):
                         clip_mode=-1.0,
                         near_alpha=0.26,
                     )
-                    for model in split_piece_models:
+                    for model, slice_gpu in split_piece_draws:
                         self._lit_program["model"] = model
                         self._lit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
-                        self._station_split_slice_gpu.triangles.draw(gl.GL_TRIANGLES)
+                        slice_gpu.triangles.draw(gl.GL_TRIANGLES)
 
             gl.glDisable(gl.GL_POLYGON_OFFSET_FILL)
 
@@ -2432,11 +2439,7 @@ class GameWindow(pyglet.window.Window):
                         for model in meteor_models:
                             self._unlit_program["model"] = model
                             self._rock_gpu.edges.draw(gl.GL_LINES)
-                    if (
-                        self._station_split_slice_gpu is not None
-                        and self._station_split_slice_gpu.edges is not None
-                        and split_piece_models
-                    ):
+                    if split_piece_draws:
                         self._configure_fog_uniforms(
                             self._unlit_program,
                             fog_on=self.fog_enabled,
@@ -2445,9 +2448,10 @@ class GameWindow(pyglet.window.Window):
                             clip_mode=-1.0,
                             near_alpha=0.38,
                         )
-                        for model in split_piece_models:
+                        for model, slice_gpu in split_piece_draws:
                             self._unlit_program["model"] = model
-                            self._station_split_slice_gpu.edges.draw(gl.GL_LINES)
+                            if slice_gpu.edges is not None:
+                                slice_gpu.edges.draw(gl.GL_LINES)
 
             gl.glDepthMask(gl.GL_TRUE)
             gl.glDisable(gl.GL_BLEND)

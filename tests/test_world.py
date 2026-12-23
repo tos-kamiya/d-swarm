@@ -1404,7 +1404,7 @@ def test_fleet_stage_wave2_drum3_arrives_just_after_drum2_with_exposed_heavy_tur
     assert h0.alive is False
 
 
-def test_fleet_stage_wave3_drum1_chargers_and_drum2_six_way_axial_split() -> None:
+def test_fleet_stage_wave3_drum1_chargers_and_drum2_four_way_axial_split() -> None:
     world = GameWorld(stage="fleet")
     cyl7 = world.station_cylinders[6]
     cyl8 = world.station_cylinders[7]
@@ -1436,17 +1436,17 @@ def test_fleet_stage_wave3_drum1_chargers_and_drum2_six_way_axial_split() -> Non
     assert saw_hold is True
     assert saw_lunge is True
 
-    # Wave 3 Drum 2 owns 6 solid axial pie-wedges strictly parallel to cyl8.axis_dir
+    # Wave 3 Drum 2 owns 4 solid axial pie-wedges strictly parallel to cyl8.axis_dir
     split_world = GameWorld(stage="fleet")
     split_cyl = split_world.station_cylinders[7]
     pieces = [p for p in split_world.station_split_pieces if p.cylinder_id == split_cyl.cylinder_id]
-    assert len(pieces) == 6
-    assert [p.slice_index for p in pieces] == [0, 1, 2, 3, 4, 5]
+    assert len(pieces) == 4
+    assert [p.slice_index for p in pieces] == [0, 1, 2, 3]
     assert all(math.isclose(p.inner_radius, 0.0) for p in pieces)
     assert all(math.isclose(p.axis_dir.dot(split_cyl.axis_dir), 1.0, abs_tol=1e-5) for p in pieces)
     assert all(math.isclose(p.s_start, split_cyl.s_start) and math.isclose(p.s_end, split_cyl.s_end) for p in pieces)
 
-    # Before trigger, all 6 pieces remain assembled on the cylinder axis
+    # Before trigger, all 4 pieces remain assembled on the cylinder axis
     split_world.player.s = split_cyl.s_start - 140.0
     split_world.update(0.05, InputState())
     assert split_cyl.split_triggered is False
@@ -1455,14 +1455,14 @@ def test_fleet_stage_wave3_drum1_chargers_and_drum2_six_way_axial_split() -> Non
     )
 
     # Approach Wave 3 Drum 2 without dodging: drum cracks gradually like firewood, obstructs (0, 0),
-    # opens a parallel-walled trench on entry, then settles around the corridor so the player exits through the 6-way center
+    # opens a parallel-walled trench on entry, then settles around the corridor so the player exits through the 4-way center
     split_world.player.s = split_cyl.s_start - 120.0
     split_world.player.invuln_timer = 0.0
     initial_hp = split_world.player.hp
     ever_pushed = False
     ever_damaged = False
     saw_parallel_canyon = False
-    saw_six_way_center = False
+    saw_four_way_center = False
     for _ in range(250):
         prev_hp = split_world.player.hp
         split_world.update(0.05, InputState())
@@ -1492,22 +1492,22 @@ def test_fleet_stage_wave3_drum1_chargers_and_drum2_six_way_axial_split() -> Non
                 saw_parallel_canyon = True
             all_dists = [d for d, _nu, _nv in wall_checks]
             if min(all_dists) > 10.0 and (max(all_dists) - min(all_dists)) < 0.75:
-                saw_six_way_center = True
+                saw_four_way_center = True
         if split_world.player.s > split_cyl.s_end + 4.0:
             break
 
     assert split_cyl.split_triggered is True
     assert saw_parallel_canyon is True
-    assert saw_six_way_center is True
+    assert saw_four_way_center is True
     assert all(math.isclose(p.roll_rate, 0.0) for p in pieces)
-    # All 6 pieces separated distinctly from the original cylinder axis and from each other
+    # All 4 pieces separated distinctly from the original cylinder axis and from each other
     assert all(math.hypot(p.center_u - split_cyl.center_u, p.center_v - split_cyl.center_v) > 3.0 for p in pieces)
     distinct_centers = {(round(p.center_u, 1), round(p.center_v, 1)) for p in pieces}
-    assert len(distinct_centers) == 6
+    assert len(distinct_centers) == 4
     assert ever_pushed is True
     assert ever_damaged is True
 
-    # Respawning resets the split drum and all 6 pieces cleanly back to their assembled state
+    # Respawning resets the split drum and all 4 pieces cleanly back to their assembled state
     split_world._respawn_stage_entities()  # noqa: SLF001
     assert split_cyl.split_triggered is False
     assert all(
@@ -1571,7 +1571,7 @@ def test_fleet_stage_wave3_drum2_cut_face_small_turret_formations() -> None:
     assert cyl8.split_triggered is False
     assert all(world._is_turret_visible_to_player(t) is False for t in cut_turrets)  # noqa: SLF001
 
-    # After splitting, steer down the canyon into the 6-way center: every group becomes visible & laser-hittable
+    # After splitting, steer down the canyon into the 4-way center: every group becomes visible & laser-hittable
     from dswarm.world import STATION_SPLIT_CANYON_OFFSET  # noqa: PLC0415
 
     world.player.s = cyl8.s_start - 120.0
@@ -1580,7 +1580,7 @@ def test_fleet_stage_wave3_drum2_cut_face_small_turret_formations() -> None:
     for _ in range(250):
         world.update(0.05, InputState())
         if cyl8.split_triggered:
-            # Position player smoothly on the canyon/6-way center to inspect unobstructed visibility & laser sight
+            # Position player smoothly on the canyon/4-way center to inspect unobstructed visibility & laser sight
             pux = -math.sin(cyl8.split_seam_angle)
             puy = math.cos(cyl8.split_seam_angle)
             world.player.u = pux * STATION_SPLIT_CANYON_OFFSET

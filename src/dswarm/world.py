@@ -13,6 +13,7 @@ from pyglet.math import Vec3
 from dswarm.geometry import (
     MOON_RIDGE_WALL_THRESHOLD,
     WARSHIP_CORE_RATIO,
+    WARSHIP_FACETS,
     CraterRidge,
     MoonPlant,
     Obstacle,
@@ -218,21 +219,23 @@ STATION_HULL_CLEARANCE = 1.55
 STATION_BOTTOM_CENTER_V = -(STATION_RADIUS + 7.6)
 STATION_UPPER_CENTER_U = 22.5
 STATION_UPPER_CENTER_V = 14.4
-STATION_SPLIT_SLICE_COUNT = 6
+STATION_SPLIT_SLICE_COUNT = 4
+STATION_SPLIT_FIRST_FACET = 1  # Hull armor facet where slice 0 starts, so that a seam faces the player on arrival
+STATION_SPLIT_PHASE = STATION_SPLIT_FIRST_FACET * 2.0 * math.pi / WARSHIP_FACETS
 STATION_SPLIT_HALF_ARC = math.pi / STATION_SPLIT_SLICE_COUNT
-STATION_SPLIT_INNER_RADIUS = 0.0  # Solid 60-degree axial pie-wedges (firewood-style 6-way split)
-STATION_SPLIT_TRIGGER_AHEAD = 115.0  # Distance ahead of Drum 2 front cap where the 6-way axial split cracks open
+STATION_SPLIT_INNER_RADIUS = 0.0  # Solid 90-degree axial pie-wedges (firewood-style 4-way split)
+STATION_SPLIT_TRIGGER_AHEAD = 115.0  # Distance ahead of Drum 2 front cap where the 4-way axial split cracks open
 STATION_SPLIT_RADIAL_BURST = (
-    6.4  # Smooth opening amplitude so the canyon and 6-way gaps are wide enough for firing lines
+    6.4  # Smooth opening amplitude so the canyon and 4-way gaps are wide enough for firing lines
 )
 STATION_SPLIT_RADIAL_TAU = 2.6  # Ease-out time constant for initial opening (seconds)
 STATION_SPLIT_RADIAL_SPEED = 0.80  # Continued gentle steady separation speed (u/s) as pieces drift apart bit by bit
 STATION_SPLIT_ENTRY_TIME = STATION_SPLIT_TRIGGER_AHEAD / BASE_SPEED  # Expected arrival time at s_start (~4.79s)
 STATION_SPLIT_PERP_TAU = 1.8  # Lateral alignment time constant so parallel walls frame the gap on entry
 STATION_SPLIT_CENTER_TIME = (
-    10.2  # Time for cluster center to settle on the corridor (player passes through the 6-way center)
+    10.2  # Time for cluster center to settle on the corridor (player passes through the 4-way center)
 )
-STATION_SPLIT_CANYON_OFFSET = 3.9  # Lateral offset off (0, 0) so the player steers into the wide parallel gap
+STATION_SPLIT_CANYON_OFFSET = 6.2  # Lateral offset off (0, 0) so the player steers into the wide parallel gap
 STATION_SMALL_TURRET_HEIGHT = 0.42  # Hit-sphere center offset above the flat cut face for small pillbox turrets
 STATION_SMALL_TURRET_RADIUS = 1.05  # Compact hitbox radius for cut-face small turrets
 # Anti-ship main guns sunk into the near end caps of the first warship and its battle formation. Their single salvo passes the squadron while the
@@ -450,7 +453,7 @@ class RepairPillar:
 
 @dataclass(slots=True)
 class StationSplitPiece:
-    """One of 6 longitudinal 60-degree hull slabs split axially from Wave 3 Drum 2."""
+    """One of 4 longitudinal 90-degree hull slabs split axially from Wave 3 Drum 2."""
 
     piece_id: int
     cylinder_id: int
@@ -562,7 +565,7 @@ class StationTurret:
     split_piece_id: int = 0
     is_cut_turret: bool = False
     cut_group: int = 0  # 1: longitudinal line, 2: transverse row, 3: diagonal line, 4: 4-corner square
-    cut_rel_slice: int = 0  # Slice offset relative to cyl.split_seam_index (0..5)
+    cut_rel_slice: int = 0  # Slice offset relative to cyl.split_seam_index (0..3)
     cut_side: int = 0  # -1 (-half_arc wall) or +1 (+half_arc wall)
     cut_radial: float = 0.0  # Distance from wedge central spine along the flat cut face (m)
 
@@ -1742,7 +1745,7 @@ def build_repair_pillars(cyl: StationCylinder) -> list[RepairPillar]:
 
 
 def _build_station_split_pieces(cylinders: list[StationCylinder]) -> list[StationSplitPiece]:
-    """Build 6 longitudinal 60-degree axial hull slabs for each splittable station drum (Wave 3 Drum 2)."""
+    """Build 4 longitudinal 90-degree axial hull slabs for each splittable station drum (Wave 3 Drum 2)."""
     pieces: list[StationSplitPiece] = []
     next_id = 1
     sector_step = (2.0 * math.pi) / STATION_SPLIT_SLICE_COUNT
@@ -1750,7 +1753,7 @@ def _build_station_split_pieces(cylinders: list[StationCylinder]) -> list[Statio
         if not cyl.is_splittable:
             continue
         for slice_idx in range(STATION_SPLIT_SLICE_COUNT):
-            mid_angle = (slice_idx + 0.5) * sector_step
+            mid_angle = STATION_SPLIT_PHASE + (slice_idx + 0.5) * sector_step
             pieces.append(
                 StationSplitPiece(
                     piece_id=next_id,
@@ -1919,7 +1922,7 @@ def _build_station_turrets(
         # Group 2: 4-turret transverse row across the opposite lower-left cut wall at shared depth s
         (
             2,
-            5,
+            3,
             1,
             1,
             1.55,
@@ -1937,7 +1940,7 @@ def _build_station_turrets(
         # Group 4 (hardest): 4 tougher turrets at the 4 vertices of a square on a 4th cut face
         (
             4,
-            4,
+            2,
             1,
             2,
             1.20,
@@ -2025,7 +2028,7 @@ def _build_station_turrets(
                 split_piece_id = 0
                 cyl_pieces = pieces_by_cyl.get(cyl.cylinder_id)
                 if cyl_pieces:
-                    wrapped = angle % (2.0 * math.pi)
+                    wrapped = (angle - STATION_SPLIT_PHASE) % (2.0 * math.pi)
                     sector_idx = int((wrapped / (2.0 * math.pi)) * len(cyl_pieces)) % len(cyl_pieces)
                     split_piece_id = cyl_pieces[sector_idx].piece_id
                 turrets.append(
@@ -4977,7 +4980,7 @@ class GameWorld:
             self.bursts.append(BurstEffect(position=turret.position, duration=0.18, color=(0.55, 0.95, 1.0, 1.0)))
 
     def _update_station_split_pieces(self, dt: float) -> None:
-        """Crack Wave 3 Drum 2 gradually like firewood: enter the parallel trench, then pass through the 6-way center."""
+        """Crack Wave 3 Drum 2 gradually like firewood: enter the parallel trench, then pass through the 4-way center."""
         if not self.station_split_pieces:
             return
         sector_step = (2.0 * math.pi) / STATION_SPLIT_SLICE_COUNT
@@ -4993,11 +4996,12 @@ class GameWorld:
                     cyl.split_age = 0.0
                     cyl.split_base_angle = cyl.angle
                     face_angle = math.atan2(-cyl.center_v, -cyl.center_u)
+                    seam_base = cyl.split_base_angle + STATION_SPLIT_PHASE
                     best_k = min(
                         range(STATION_SPLIT_SLICE_COUNT),
-                        key=lambda k: _angle_diff_abs(cyl.split_base_angle + k * sector_step, face_angle),
+                        key=lambda k: _angle_diff_abs(seam_base + k * sector_step, face_angle),
                     )
-                    seam_ang = cyl.split_base_angle + best_k * sector_step
+                    seam_ang = seam_base + best_k * sector_step
                     cyl.split_seam_angle = seam_ang
                     cyl.split_seam_index = best_k
                     sux = math.cos(seam_ang)
@@ -5008,7 +5012,7 @@ class GameWorld:
                     goal_v = puy * STATION_SPLIT_CANYON_OFFSET
                     du0 = goal_u - cyl.center_u
                     dv0 = goal_v - cyl.center_v
-                    # Store (seam_distance, perp_distance) from initial cylinder center to the 6-way center goal
+                    # Store (seam_distance, perp_distance) from initial cylinder center to the 4-way center goal
                     cyl.split_entry_du = du0 * sux + dv0 * suy
                     cyl.split_entry_dv = du0 * pux + dv0 * puy
 
@@ -5018,7 +5022,7 @@ class GameWorld:
                         piece.roll_rate = 0.0
                         piece.split_active = True
                         piece.split_age = 0.0
-                        seam_angle = cyl.split_base_angle + piece.slice_index * sector_step
+                        seam_angle = seam_base + piece.slice_index * sector_step
                         seam_radial = cyl.right * math.cos(seam_angle) + cyl.up * math.sin(seam_angle)
                         spark_pos = cyl.axis_origin + seam_radial * (cyl.radius * 0.65) + cyl.axis_dir * 4.0
                         self.bursts.append(BurstEffect(position=spark_pos, duration=0.42, color=(1.0, 0.72, 0.28, 1.0)))
@@ -5026,7 +5030,7 @@ class GameWorld:
                     for piece in cyl_pieces:
                         piece.center_u = cyl.center_u
                         piece.center_v = cyl.center_v
-                        piece.angle = cyl.angle + (piece.slice_index + 0.5) * sector_step
+                        piece.angle = cyl.angle + STATION_SPLIT_PHASE + (piece.slice_index + 0.5) * sector_step
                         piece.axis_origin = cyl.axis_origin
                     continue
 
@@ -5052,7 +5056,7 @@ class GameWorld:
 
             start_frame = self.rail.sample(cyl.s_start)
             for piece in cyl_pieces:
-                mid = cyl.split_base_angle + (piece.slice_index + 0.5) * sector_step
+                mid = cyl.split_base_angle + STATION_SPLIT_PHASE + (piece.slice_index + 0.5) * sector_step
                 piece.split_age = cyl.split_age
                 piece.angle = mid
                 piece.center_u = clu + math.cos(mid) * r_disp
@@ -5100,7 +5104,9 @@ class GameWorld:
                         self._station_split_by_id.get(turret.split_piece_id) if turret.split_piece_id > 0 else None
                     )
                     if split_piece is not None:
-                        local_rel = turret.base_angle - (split_piece.slice_index + 0.5) * sector_step
+                        local_rel = (
+                            turret.base_angle - STATION_SPLIT_PHASE - (split_piece.slice_index + 0.5) * sector_step
+                        )
                         angle = split_piece.angle + local_rel
                         s_local = turret.s - split_piece.s_start
                         axis_pt = split_piece.axis_origin + split_piece.axis_dir * s_local

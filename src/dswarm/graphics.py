@@ -1327,9 +1327,12 @@ def build_warship_hull_mesh(
     return _build_warship_sector_mesh(radius, length, 0, WARSHIP_FACETS, 0.0, gun_ports)
 
 
-def build_warship_split_slice_mesh(radius: float = 18.0, length: float = 155.0) -> FlatMeshData:
-    """Build one solid 60-degree axial wedge (centered on +X) of a 6-way split warship hull."""
-    return _build_warship_sector_mesh(radius, length, 0, 2, -2.0 * math.pi / WARSHIP_FACETS)
+def build_warship_split_slice_mesh(
+    radius: float = 18.0, length: float = 155.0, first_facet: int = 0, facet_count: int = 3
+) -> FlatMeshData:
+    """Build one solid axial wedge (centered on +X) of a split warship, with the plates of the given hull facets."""
+    mid_angle = (first_facet + facet_count * 0.5) * 2.0 * math.pi / WARSHIP_FACETS
+    return _build_warship_sector_mesh(radius, length, first_facet, facet_count, -mid_angle)
 
 
 def build_repair_pillars_mesh(
