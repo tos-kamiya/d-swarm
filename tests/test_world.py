@@ -1069,7 +1069,7 @@ def _check_helix_chains_wrap_ship(ship_idx: int, clearance: float, drone_count: 
     world = GameWorld(stage="fleet")
     ship = world.station_cylinders[ship_idx]
     all_chains = [e for e in world.enemies if e.kind == "chain" and e.chain_pattern == "station_helix"]
-    assert len(all_chains) == 36
+    assert len(all_chains) == 48
     helix_chains = [e for e in all_chains if e.host_cylinder_id == ship.cylinder_id]
     assert len(helix_chains) == drone_count
     lead, second = helix_chains[:2]
@@ -1123,6 +1123,10 @@ def test_fleet_stage_wave2_helix_chain_can_be_shot_down_with_fixed_aim() -> None
         world.update(1.0 / 60.0, InputState(aim_x=0.25, aim_y=0.75, fire=True))
         world.missiles.clear()
     assert sum(e.hp <= 0 for e in chain) >= 10
+
+
+def test_fleet_stage_wave3_first_ship_helix_chains() -> None:
+    _check_helix_chains_wrap_ship(6, 7.2, 12)
 
 
 def test_fleet_stage_wave3_last_ship_helix_chains() -> None:

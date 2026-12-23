@@ -2084,7 +2084,7 @@ def _build_station_enemies(
     - Wave 1 Cyl 3 (upper-right): Asteroid mining mothership with many 6-legged crabs that jump up off its hull
       into the player's and wingmen's flight paths.
     - Wave 2 Cyl 1 (upper-left): Hull-perched fighters inside a wide helical chain stream.
-    - Wave 3 Cyl 3 (bottom): 2 helical chain streams wrapping from behind the hull.
+    - Wave 3 Cyl 1 (upper-right) and Cyl 3 (bottom): 1 and 2 helical chain streams wrapping from behind the hull.
     - Inter-wave pauses ('QUIET DRIFT') between Wave 1->2 and Wave 2->3 remain completely enemy-free.
     """
     total = rail.total_length
@@ -2209,13 +2209,14 @@ def _build_station_enemies(
                 )
             )
 
-    # Wave 2 Cylinder 1 (upper-left) and Wave 3 Cylinder 3 (bottom): helical chain streams coiling out from behind
-    # (cylinder_index, hull_clearance, speed_ratio, first_stream); Wave 2 only gets the second, later stream
-    helix_hosts: tuple[tuple[int, float, float, int], ...] = (
-        (3, STATION_CHAIN_WIDE_CLEARANCE, STATION_CHAIN_WIDE_SPEED_RATIO, 1),
-        (8, STATION_CHAIN_CLEARANCE, 1.0, 0),
+    # Wave 2 Cylinder 1, Wave 3 Cylinder 1, and Wave 3 Cylinder 3: helical chain streams coiling out from behind
+    # (cylinder_index, hull_clearance, speed_ratio, indices of the helix_streams it gets)
+    helix_hosts: tuple[tuple[int, float, float, tuple[int, ...]], ...] = (
+        (3, STATION_CHAIN_WIDE_CLEARANCE, STATION_CHAIN_WIDE_SPEED_RATIO, (1,)),
+        (6, STATION_CHAIN_CLEARANCE, 1.0, (0,)),
+        (8, STATION_CHAIN_CLEARANCE, 1.0, (0, 1)),
     )
-    for host_idx, clearance, speed_ratio, first_stream in helix_hosts:
+    for host_idx, clearance, speed_ratio, stream_ids in helix_hosts:
         if host_idx >= len(cylinders):
             continue
         host = cylinders[host_idx]
@@ -2225,13 +2226,15 @@ def _build_station_enemies(
         # Angular speed and launch interval follow orbit and speed, so drones stay equally spaced on every helix
         ang_speed = 1.55 * speed_ratio * (host.radius + STATION_CHAIN_CLEARANCE) / orbit_r
         launch_interval = 0.11 / speed_ratio
+        # The first ship of a wave holds its chain back until it is alongside, so the quiet pause before it stays empty
+        first_trigger = 2.0 if host_idx % STATION_CYLINDERS_PER_WAVE == 0 else -20.0
         # (trigger_offset_from_s_start, base_s_offset, drone_count, angular_speed)
         helix_streams: tuple[tuple[float, float, int, float], ...] = (
-            (-20.0, 114.0, 12, ang_speed),
+            (first_trigger, 114.0, 12, ang_speed),
             (25.0, 152.0, 12, -ang_speed),
         )
         for s_idx, (trig_off, base_off, count, ang_spd) in enumerate(helix_streams):
-            if s_idx < first_stream:
+            if s_idx not in stream_ids:
                 continue
             trig_s = host.s_start + trig_off
             base_s = host.s_start + base_off
