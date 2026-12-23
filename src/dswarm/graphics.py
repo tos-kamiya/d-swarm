@@ -699,10 +699,14 @@ def build_chain_drone_mesh() -> FlatMeshData:
     return _pack_flat_triangles(triangles, edge_color=(0.72, 1.0, 0.88, 1.0))
 
 
-def build_crab_mesh() -> FlatMeshData:
-    """Build a small geometric asteroid hopper: a thick square plate with 6 jointed legs (feet at y=0)."""
-    triangles: list[tuple[Vec3, Vec3, Vec3, tuple[float, float, float, float]]] = []
-
+def _append_crab_body_and_legs(
+    triangles: list[tuple[Vec3, Vec3, Vec3, tuple[float, float, float, float]]],
+    half_width: float,
+    body_y: tuple[float, float],
+    legs: Sequence[tuple[Vec3, Vec3, Vec3]],
+    leg_radii: tuple[float, float, float],
+) -> None:
+    """Append a square block body and mirrored jointed legs, given as right-side (root, knee, foot) points."""
     top_c = (0.96, 0.34, 0.22, 1.0)
     side_c = (0.78, 0.22, 0.16, 1.0)
     bot_c = (0.48, 0.14, 0.14, 1.0)
@@ -734,10 +738,8 @@ def build_crab_mesh() -> FlatMeshData:
         triangles.append((b[0], b[2], b[1], col))
         triangles.append((b[0], b[3], b[2], col))
 
-    # Thick square armored plate body (0.84 x 0.24 x 0.84)
-    h = 0.42
-    y0 = 0.16
-    y1 = 0.40
+    h = half_width
+    y0, y1 = body_y
     b0 = Vec3(-h, y0, -h)
     b1 = Vec3(h, y0, -h)
     b2 = Vec3(h, y0, h)
@@ -769,20 +771,24 @@ def build_crab_mesh() -> FlatMeshData:
         )
     )
 
-    # 6 jointed mechanical legs (3 on each side of the square plate) gripping y=0
-    leg_layouts = (
-        (0.28, 0.34, 0.40),
-        (0.0, 0.0, 0.0),
-        (-0.28, -0.34, -0.40),
-    )
+    r_root, r_knee, r_foot = leg_radii
     for sign in (1.0, -1.0):
-        for z_root, z_knee, z_foot in leg_layouts:
-            root = Vec3(sign * h, 0.26, z_root)
-            knee = Vec3(sign * 0.74, 0.36, z_knee)
-            foot = Vec3(sign * 0.90, 0.0, z_foot)
-            add_limb(root, knee, 0.052, 0.040, leg_c)
-            add_limb(knee, foot, 0.040, 0.022, leg_c)
+        for root, knee, foot in legs:
+            p0, p1, p2 = (Vec3(sign * p.x, p.y, p.z) for p in (root, knee, foot))
+            add_limb(p0, p1, r_root, r_knee, leg_c)
+            add_limb(p1, p2, r_knee, r_foot, leg_c)
 
+
+def build_crab_mesh() -> FlatMeshData:
+    """Build a small geometric asteroid hopper: a thick square plate with 6 jointed legs (feet at y=0)."""
+    triangles: list[tuple[Vec3, Vec3, Vec3, tuple[float, float, float, float]]] = []
+    h = 0.42
+    # 3 legs on each side of the square plate, gripping y=0
+    legs = [
+        (Vec3(h, 0.26, z_root), Vec3(0.74, 0.36, z_knee), Vec3(0.90, 0.0, z_foot))
+        for z_root, z_knee, z_foot in ((0.28, 0.34, 0.40), (0.0, 0.0, 0.0), (-0.28, -0.34, -0.40))
+    ]
+    _append_crab_body_and_legs(triangles, h, (0.16, 0.40), legs, (0.052, 0.040, 0.022))
     return _pack_flat_triangles(triangles, edge_color=(1.0, 0.82, 0.50, 1.0))
 
 
@@ -1902,73 +1908,16 @@ def build_heavy_turret_mesh() -> FlatMeshData:
 
 
 def build_hull_parasite_mesh() -> FlatMeshData:
-    """Build the Stage 4 boss: a low armored body whose six legs clutch the hull (+Y outward, +Z toward the player)."""
+    """Build the Stage 4 boss: a giant hull crab with a plain cube for a body (+Y outward, feet below y=0)."""
     triangles: list[tuple[Vec3, Vec3, Vec3, tuple[float, float, float, float]]] = []
-
-    def add_facing(a: Vec3, b: Vec3, c: Vec3, center: Vec3, color: tuple[float, float, float, float]) -> None:
-        """Add a triangle of a convex part, wound to face away from the part's center."""
-        if compute_face_normal(a, b, c).dot(a - center) < 0.0:
-            b, c = c, b
-        triangles.append((a, b, c, color))
-
-    # Armored shell: stacked eight-sided rings (height, half-width, half-length), sunk slightly into the hull
-    sides = 8
-    layers = ((-1.2, 3.4, 4.4), (0.7, 3.8, 4.8), (1.9, 3.0, 3.9), (3.1, 1.5, 2.3))
-    shell_colors = ((0.24, 0.12, 0.28, 1.0), (0.50, 0.17, 0.46, 1.0), (0.70, 0.24, 0.52, 1.0))
-    body_center = Vec3(0.0, 0.8, 0.0)
-    rings = [
-        [
-            Vec3(math.cos((k + 0.5) * math.tau / sides) * rx, y, math.sin((k + 0.5) * math.tau / sides) * rz)
-            for k in range(sides)
-        ]
-        for y, rx, rz in layers
+    h = 1.8
+    # The feet reach below the mounting point to follow the curve of the hull
+    legs = [
+        (Vec3(h, 1.5, z_root), Vec3(3.7, 2.4, z_knee), Vec3(5.2, -1.5, z_foot))
+        for z_root, z_knee, z_foot in ((1.25, 1.75, 2.2), (0.0, 0.0, 0.0), (-1.25, -1.75, -2.2))
     ]
-    for lower, upper, color in zip(rings, rings[1:], shell_colors, strict=False):
-        for k in range(sides):
-            kn = (k + 1) % sides
-            add_facing(lower[k], lower[kn], upper[kn], body_center, color)
-            add_facing(lower[k], upper[kn], upper[k], body_center, color)
-    crown = Vec3(0.0, 3.5, 0.0)
-    for k in range(sides):
-        add_facing(rings[-1][k], rings[-1][(k + 1) % sides], crown, body_center, (0.74, 0.30, 0.50, 1.0))
-
-    def add_limb(p: Vec3, q: Vec3, r0: float, r1: float, color: tuple[float, float, float, float]) -> None:
-        """Add a tapering three-sided strut from p to q."""
-        axis = (q - p).normalize()
-        side = axis.cross(Vec3(0.0, 0.0, 1.0)).normalize()
-        other = axis.cross(side).normalize()
-        mid = (p + q) * 0.5
-        near: list[Vec3] = []
-        far: list[Vec3] = []
-        for k in range(3):
-            ang = k * math.tau / 3.0
-            offset = side * math.cos(ang) + other * math.sin(ang)
-            near.append(p + offset * r0)
-            far.append(q + offset * r1)
-        for k in range(3):
-            kn = (k + 1) % 3
-            add_facing(near[k], near[kn], far[kn], mid, color)
-            add_facing(near[k], far[kn], far[k], mid, color)
-        add_facing(near[0], near[1], near[2], mid, color)
-        add_facing(far[0], far[1], far[2], mid, color)
-
-    for sign in (-1.0, 1.0):
-        for z in (-3.2, 0.0, 3.2):
-            hip = Vec3(sign * 2.8, 1.0, z * 0.85)
-            knee = Vec3(sign * 5.4, 2.4, z * 1.2)
-            claw = Vec3(sign * 7.0, -2.3, z * 1.45)
-            add_limb(hip, knee, 0.62, 0.48, (0.42, 0.16, 0.40, 1.0))
-            add_limb(knee, claw, 0.55, 0.16, (0.72, 0.62, 0.70, 1.0))
-
-    # Glowing eye on the slope that faces the approaching squadron
-    eye = Vec3(0.0, 2.3, 3.1)
-    eye_r = 1.25
-    tips = [Vec3(eye_r, 0.0, 0.0), Vec3(0.0, eye_r, 0.0), Vec3(-eye_r, 0.0, 0.0), Vec3(0.0, -eye_r, 0.0)]
-    for k in range(4):
-        for dz in (-eye_r, eye_r):
-            add_facing(eye + tips[k], eye + tips[(k + 1) % 4], eye + Vec3(0.0, 0.0, dz), eye, (1.0, 0.72, 0.20, 1.0))
-
-    return _pack_flat_triangles(triangles, edge_color=(0.90, 0.40, 0.68, 1.0))
+    _append_crab_body_and_legs(triangles, h, (0.3, 0.3 + 2.0 * h), legs, (0.32, 0.26, 0.14))
+    return _pack_flat_triangles(triangles, edge_color=(1.0, 0.82, 0.50, 1.0))
 
 
 def _moon_facet_color(
