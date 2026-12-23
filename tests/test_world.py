@@ -1697,6 +1697,67 @@ def test_moon_stage_mini_tanks_patrol_near_plants_and_jolt_ship_harmlessly() -> 
     assert world._fire_instant_laser() is True  # noqa: SLF001
     assert tank.alive is False
 
+    # Tiny lunar tanks can also be locked onto and destroyed by homing missiles
+    missile_world = GameWorld(stage="moon")
+    for enemy in missile_world.enemies:
+        enemy.alive = False
+    missile_world.moon_blade_laser = None
+    target_plant = next(
+        p
+        for p in missile_world.moon_plants
+        if missile_world.crater_ridges[0].s < p.s < missile_world.crater_ridges[1].s
+    )
+    target_tank = next(t for t in missile_world.moon_tanks if t.plant_id == target_plant.plant_id)
+    missile_world.player.s = max(0.0, target_plant.s - 44.0)
+    missile_world.player.offset_v = 1.5
+    missile_world.update(0.05, InputState())
+
+    tank_center = target_tank.position + target_tank.normal * 0.55
+    aim_dir = (tank_center - missile_world.player.world_pos).normalize()
+    missile_world.player.aim_dir = aim_dir
+    missile_world.player.lock_right, missile_world.player.lock_up, missile_world.player.lock_forward = (
+        compute_lockon_frame(aim_dir, missile_world.player.up, bank_angle=0.0)
+    )
+    missile_world._update_lockon_targets()  # noqa: SLF001
+    assert any(
+        t.target_kind == "moon_tank" and t.target_id == target_tank.tank_id for t in missile_world.locked_targets
+    )
+
+    missile_world._fire_missile_salvo()  # noqa: SLF001
+    assert any(m.target_kind == "moon_tank" and m.target_id == target_tank.tank_id for m in missile_world.missiles)
+    for _ in range(90):
+        missile_world._update_missiles(0.04)  # noqa: SLF001
+        if not target_tank.alive:
+            break
+    assert target_tank.alive is False
+
+
+def test_lockon_preserves_acquisition_order_over_distance() -> None:
+    world = GameWorld(stage="space")
+    for enemy in world.enemies:
+        enemy.alive = False
+    for b in world.beacons:
+        b.alive = False
+
+    far_beacon = world.beacons[0]
+    near_beacon = world.beacons[1]
+    far_beacon.alive = True
+    near_beacon.alive = False
+    far_beacon.position = world.player.world_pos + world.player.lock_forward * 72.0
+
+    # Acquire the farther target first
+    world._update_lockon_targets()  # noqa: SLF001
+    assert [(t.target_kind, t.target_id) for t in world.locked_targets] == [("beacon", far_beacon.beacon_id)]
+
+    # Later a much nearer target enters the lock-on prism -> original target stays first in acquisition order
+    near_beacon.alive = True
+    near_beacon.position = world.player.world_pos + world.player.lock_forward * 24.0
+    world._update_lockon_targets()  # noqa: SLF001
+    assert [(t.target_kind, t.target_id) for t in world.locked_targets] == [
+        ("beacon", far_beacon.beacon_id),
+        ("beacon", near_beacon.beacon_id),
+    ]
+
 
 def test_stronghold_multi_layer_dome_boss_rush_and_descent() -> None:
     world = GameWorld(stage="stronghold")

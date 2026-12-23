@@ -4199,6 +4199,32 @@ class GameWorld:
             if r_depth is not None:
                 candidates.append(LockedTarget("boss_rock", rock.rock_id, rock.position, r_depth))
 
+        for tank in self.moon_tanks:
+            if not tank.alive:
+                continue
+            tank_center = tank.position + tank.normal * 0.55
+            t_depth = is_inside_lockon_prism(
+                p.world_pos,
+                p.lock_right,
+                p.lock_up,
+                p.lock_forward,
+                tank_center,
+                tank.radius,
+            )
+            if t_depth is not None:
+                to_tank = tank_center - p.world_pos
+                dist = to_tank.length()
+                if dist > 1e-4:  # noqa: PLR2004
+                    hit = raycast_moon_terrain(
+                        p.world_pos,
+                        to_tank * (1.0 / dist),
+                        self.crater_ridges,
+                        max_distance=dist,
+                    )
+                    if hit is not None and hit.distance < dist - 1.5:
+                        continue
+                candidates.append(LockedTarget("moon_tank", tank.tank_id, tank_center, t_depth))
+
         if self.active_boss is not None and self.active_boss.alive:
             boss = self.active_boss
             if boss.kind != "asteroid_mining" and not boss.has_active_barrier:
@@ -4226,8 +4252,22 @@ class GameWorld:
                 if p_depth is not None:
                     candidates.append(LockedTarget("boss_pod", pod.pod_id, pod.position, p_depth))
 
-        candidates.sort(key=lambda t: t.distance)
-        self.locked_targets = candidates[:MAX_LOCKONS]
+        # Preserve existing lock-on targets in acquisition order, then append newly acquired targets
+        candidate_by_key: dict[tuple[TargetKind, int], LockedTarget] = {
+            (cand.target_kind, cand.target_id): cand for cand in candidates
+        }
+        preserved: list[LockedTarget] = []
+        preserved_keys: set[tuple[TargetKind, int]] = set()
+        for prev in self.locked_targets:
+            key = (prev.target_kind, prev.target_id)
+            updated = candidate_by_key.get(key)
+            if updated is not None and key not in preserved_keys:
+                preserved.append(updated)
+                preserved_keys.add(key)
+
+        newly_acquired = [cand for cand in candidates if (cand.target_kind, cand.target_id) not in preserved_keys]
+        newly_acquired.sort(key=lambda t: t.distance)
+        self.locked_targets = (preserved + newly_acquired)[:MAX_LOCKONS]
 
     def _fire_missile_salvo(self) -> None:
         """Launch homing missiles toward all currently locked targets."""
@@ -4281,6 +4321,11 @@ class GameWorld:
                 if rock.rock_id == target_id and rock.alive:
                     fwd_boost = max(0.0, rock.velocity.dot(self.player.forward))
                     return (rock.position, rock.radius, fwd_boost)
+            return None
+        if kind == "moon_tank":
+            for tank in self.moon_tanks:
+                if tank.tank_id == target_id and tank.alive:
+                    return (tank.position + tank.normal * 0.55, tank.radius, 0.0)
             return None
         if kind == "boss":
             if self.active_boss is not None and self.active_boss.alive and self.active_boss.boss_id == target_id:
@@ -4373,6 +4418,17 @@ class GameWorld:
                     hit_dist = _point_to_segment_distance(rock.position, missile.prev_position, missile.position)
                     if hit_dist <= rock.radius + missile.radius + 0.70:
                         self._apply_damage_to_boss_rock(rock, damage=MISSILE_DAMAGE, from_wingman=False)
+                        return True
+                    return False
+            return False
+
+        if missile.target_kind == "moon_tank":
+            for tank in self.moon_tanks:
+                if tank.tank_id == missile.target_id and tank.alive:
+                    center = tank.position + tank.normal * 0.55
+                    hit_dist = _point_to_segment_distance(center, missile.prev_position, missile.position)
+                    if hit_dist <= tank.radius + missile.radius + 0.65:
+                        self._apply_damage_to_moon_tank(tank, damage=MISSILE_DAMAGE)
                         return True
                     return False
             return False
