@@ -45,10 +45,7 @@ class InputState:
     move_y: float = 0.0  # Screen-plane up (+1) / down (-1)
     aim_x: float = 0.0  # Diagonal aim right (+1) / left (-1)
     aim_y: float = 0.0  # Diagonal aim up (+1) / down (-1)
-    fire: bool = False  # Instant forward laser
-    missile: bool = False  # Homing missile salvo at locked targets
-    boost: bool = False
-    brake: bool = False
+    fire: bool = False  # Hold: auto-laser on sighted targets / press or release: homing missile salvo
     device_name: str = "Keyboard"
 
 
@@ -136,9 +133,6 @@ class InputManager:
         aim_x = 0.0
         aim_y = 0.0
         fire = False
-        missile = False
-        boost = False
-        brake = False
 
         # Keyboard: WASD moves across screen plane, Arrow keys aim diagonally into depth
         if self._keys[key.D]:
@@ -159,12 +153,6 @@ class InputManager:
             aim_y -= 1.0
         if self._keys[key.SPACE] or self._keys[key.Z] or self._keys[key.ENTER]:
             fire = True
-        if self._keys[key.E] or self._keys[key.M] or self._keys[key.V]:
-            missile = True
-        if self._keys[key.LSHIFT] or self._keys[key.RSHIFT] or self._keys[key.X]:
-            boost = True
-        if self._keys[key.LCTRL] or self._keys[key.RCTRL] or self._keys[key.C]:
-            brake = True
 
         # Game controller (left stick = move, right stick = diagonal aim)
         # Note: pyglet Controller.lefty / righty follow raw SDL/evdev sign (down = +1, up = -1),
@@ -176,9 +164,6 @@ class InputManager:
             aim_x += apply_deadzone(ctrl.rightx, self.deadzone)
             aim_y += apply_deadzone(-ctrl.righty, self.deadzone)
             fire = fire or bool(ctrl.a or ctrl.righttrigger > TRIGGER_FIRE_THRESHOLD)
-            missile = missile or bool(ctrl.b or ctrl.x)
-            boost = boost or bool(ctrl.rightshoulder)
-            brake = brake or bool(ctrl.leftshoulder or ctrl.lefttrigger > TRIGGER_FIRE_THRESHOLD)
         # Raw joystick fallback (x/y = move, rx/ry = diagonal aim)
         elif self._joystick is not None:
             joy: Any = self._joystick
@@ -189,12 +174,6 @@ class InputManager:
             buttons = getattr(joy, "buttons", [])
             if len(buttons) > 0:
                 fire = fire or bool(buttons[0])
-            if len(buttons) > 1:
-                missile = missile or bool(buttons[1])
-            if len(buttons) > 2:  # noqa: PLR2004
-                boost = boost or bool(buttons[2])
-            if len(buttons) > 3:  # noqa: PLR2004
-                brake = brake or bool(buttons[3])
 
         if self.invert_y:
             move_y = -move_y
@@ -206,9 +185,6 @@ class InputManager:
             aim_x=clamp(aim_x),
             aim_y=clamp(aim_y),
             fire=fire,
-            missile=missile,
-            boost=boost,
-            brake=brake,
             device_name=self.active_device_name,
         )
 

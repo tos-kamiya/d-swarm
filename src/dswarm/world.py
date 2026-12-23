@@ -59,8 +59,6 @@ PodKind = Literal["pod", "barrier_gen", "mining_robot", "mass_driver", "tower_pa
 START_S = 50.0
 END_MARGIN_S = 26.0
 BASE_SPEED = 24.0
-BOOST_SPEED = 42.0
-BRAKE_SPEED = 12.0
 PLAYER_STRAFE_SPEED = 17.0
 PLAYER_RADIUS = 0.90
 PLAYER_FIRE_INTERVAL = 0.14
@@ -3627,10 +3625,6 @@ class GameWorld:
         target_speed = BASE_SPEED
         if self.stage == "asteroid" and self.asteroid_cleared:
             target_speed = BASE_SPEED + 12.0 * self.asteroid_evade_turn
-        elif inp.boost and not inp.brake:
-            target_speed = BOOST_SPEED
-        elif inp.brake and not inp.boost:
-            target_speed = BRAKE_SPEED
         blend = min(1.0, dt * 6.0)
         self.player.speed += (target_speed - self.player.speed) * blend
 
@@ -3813,7 +3807,7 @@ class GameWorld:
         self._prev_fire = inp.fire
 
         fired_missile = False
-        if (fire_edge or inp.missile) and self.player.missile_cooldown <= 0.0 and self.locked_targets:
+        if fire_edge and self.player.missile_cooldown <= 0.0 and self.locked_targets:
             self._fire_missile_salvo()
             self.player.missile_cooldown = MISSILE_COOLDOWN
             fired_missile = True

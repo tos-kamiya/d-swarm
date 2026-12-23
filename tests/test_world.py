@@ -71,17 +71,6 @@ def test_world_projects_shadow_onto_planet_at_mid_altitude() -> None:
     assert world.below_distance > 0.0
 
 
-def test_world_boost_and_brake() -> None:
-    world = GameWorld()
-    for _ in range(20):
-        world.update(0.05, InputState(boost=True))
-    assert world.player.speed > BASE_SPEED
-
-    for _ in range(30):
-        world.update(0.05, InputState(brake=True))
-    assert world.player.speed < BASE_SPEED
-
-
 def test_world_diagonal_aim_fires_instant_laser() -> None:
     world = GameWorld(stage="space")
     for _ in range(15):
