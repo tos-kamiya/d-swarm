@@ -44,7 +44,10 @@ from dswarm.graphics import (
     build_mass_driver_mesh,
     build_mining_robot_mesh,
     build_missile_mesh,
+    build_moon_collector_mesh,
     build_moon_floor_mesh,
+    build_moon_refinery_mesh,
+    build_moon_tank_mesh,
     build_moon_tower_mesh,
     build_planet_mesh,
     build_player_ship_mesh,
@@ -335,6 +338,9 @@ class GameWindow(pyglet.window.Window):
             self._unlit_program,
         )
         self._moon_tower_gpu = _GpuMesh(build_moon_tower_mesh(), self._lit_program, self._unlit_program)
+        self._moon_refinery_gpu = _GpuMesh(build_moon_refinery_mesh(), self._lit_program, self._unlit_program)
+        self._moon_collector_gpu = _GpuMesh(build_moon_collector_mesh(), self._lit_program, self._unlit_program)
+        self._moon_tank_gpu = _GpuMesh(build_moon_tank_mesh(), self._lit_program, self._unlit_program)
         self._dome_gpus: list[_GpuMesh] = []
         self._boss_core_gpu = _GpuMesh(build_boss_core_mesh(), self._lit_program, self._unlit_program)
         self._boss_pod_gpu = _GpuMesh(build_boss_pod_mesh(), self._lit_program, self._unlit_program)
@@ -1453,6 +1459,27 @@ class GameWindow(pyglet.window.Window):
                 (bl, tl), (br, tr) = pair
                 station_barrier_quads.append((bl, br, tr, tl))
         moon_tower_model = Mat4.from_translation(self.world.moon_tower_base) if self.world.stage == "moon" else None
+        moon_plant_draws = [
+            (
+                Mat4.from_translation(p.position)
+                @ Mat4.from_rotation(p.yaw, Vec3(0.0, 1.0, 0.0))
+                @ Mat4.from_scale(Vec3(p.scale, p.scale, p.scale)),
+                self._moon_refinery_gpu if p.kind == "refinery" else self._moon_collector_gpu,
+            )
+            for p in self.world.moon_plants
+        ]
+        moon_tank_models: list[Mat4] = []
+        for tank in self.world.moon_tanks:
+            if not tank.alive:
+                continue
+            up_n = tank.normal.normalize() if tank.normal.length() > 1e-4 else Vec3(0.0, 1.0, 0.0)  # noqa: PLR2004
+            fwd = tank.facing - up_n * tank.facing.dot(up_n)
+            if fwd.length() < 1e-4:  # noqa: PLR2004
+                ref = Vec3(0.0, 0.0, 1.0) if abs(up_n.z) < 0.9 else Vec3(1.0, 0.0, 0.0)  # noqa: PLR2004
+                fwd = ref - up_n * ref.dot(up_n)
+            fwd = fwd.normalize()
+            right = up_n.cross(fwd).normalize()
+            moon_tank_models.append(build_basis_matrix(tank.position, right, up_n, fwd * -1.0))
         dome_models = [
             (gpu, Mat4.from_translation(Vec3(0.0, layer.floor_y, 0.0)), layer.dome_tint)
             for gpu, layer in zip(self._dome_gpus, self.world.stronghold_layers, strict=True)
@@ -1560,6 +1587,16 @@ class GameWindow(pyglet.window.Window):
                 self._lit_program["model"] = Mat4()
                 self._lit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
                 self._moon_floor_gpu.triangles.draw(gl.GL_TRIANGLES)
+
+                for plant_model, plant_gpu in moon_plant_draws:
+                    self._lit_program["model"] = plant_model
+                    self._lit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
+                    plant_gpu.triangles.draw(gl.GL_TRIANGLES)
+
+                for tank_model in moon_tank_models:
+                    self._lit_program["model"] = tank_model
+                    self._lit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
+                    self._moon_tank_gpu.triangles.draw(gl.GL_TRIANGLES)
 
                 if moon_tower_model is not None:
                     self._configure_fog_uniforms(
@@ -1760,6 +1797,14 @@ class GameWindow(pyglet.window.Window):
                     if self._moon_floor_gpu.edges is not None:
                         self._unlit_program["model"] = Mat4()
                         self._moon_floor_gpu.edges.draw(gl.GL_LINES)
+                    for plant_model, plant_gpu in moon_plant_draws:
+                        if plant_gpu.edges is not None:
+                            self._unlit_program["model"] = plant_model
+                            plant_gpu.edges.draw(gl.GL_LINES)
+                    if self._moon_tank_gpu.edges is not None:
+                        for tank_model in moon_tank_models:
+                            self._unlit_program["model"] = tank_model
+                            self._moon_tank_gpu.edges.draw(gl.GL_LINES)
                     if moon_tower_model is not None and self._moon_tower_gpu.edges is not None:
                         self._configure_fog_uniforms(
                             self._unlit_program, fog_on=self.fog_enabled, fog_max=0.40, fog_far=1050.0
@@ -2327,10 +2372,15 @@ class GameWindow(pyglet.window.Window):
                     ref_up = Vec3(0.0, 1.0, 0.0) if abs(fwd.y) < 0.9 else Vec3(1.0, 0.0, 0.0)  # noqa: PLR2004
                     right = fwd.cross(ref_up).normalize()
                     up = right.cross(fwd).normalize()
-                    scale = Vec3(0.55, 0.55, 1.6) if proj.friendly else Vec3(0.85, 0.85, 0.85)
+                    if proj.friendly:
+                        scale = Vec3(0.55, 0.55, 1.6)
+                    elif proj.damage == 0:
+                        scale = Vec3(0.24, 0.24, 1.05)
+                    else:
+                        scale = Vec3(0.85, 0.85, 0.85)
                     self._unlit_program["model"] = build_basis_matrix(proj.position, right, up, fwd, scale)
                     if not proj.friendly:
-                        tint = (1.0, 0.42, 0.18, 1.0)
+                        tint = (1.0, 0.92, 0.56, 1.0) if proj.damage == 0 else (1.0, 0.42, 0.18, 1.0)
                     elif proj.from_wingman:
                         tint = (0.45, 0.95, 0.72, 1.0)
                     else:

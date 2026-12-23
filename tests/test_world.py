@@ -1611,6 +1611,93 @@ def test_moon_stage_enemies_fly_high_above_walls_on_overlook_trajectory() -> Non
     assert saw_overhead_pullup is True
 
 
+def test_moon_stage_valley_plants_are_grounded_and_unarmed() -> None:
+    world = GameWorld(stage="moon")
+    assert len(world.moon_plants) >= 12
+    # At least one plant sits in every inter-ridge valley between consecutive crater walls
+    for r0, r1 in itertools.pairwise(world.crater_ridges):
+        assert any(r0.s < p.s < r1.s for p in world.moon_plants)
+    for plant in world.moon_plants:
+        ground_y = moon_terrain_height(plant.position.x, plant.position.z, world.crater_ridges)
+        assert math.isclose(plant.position.y, ground_y, abs_tol=1e-4)
+
+    # Disable enemies, escort tanks, and tower hazards; the plants themselves never fire
+    for enemy in world.enemies:
+        enemy.alive = False
+    for tank in world.moon_tanks:
+        tank.alive = False
+    world.moon_blade_laser = None
+    first_valley_plant = next(p for p in world.moon_plants if world.crater_ridges[0].s < p.s < world.crater_ridges[1].s)
+    world.player.s = max(0.0, first_valley_plant.s - 30.0)
+    world.player.offset_v = -2.0
+    for _ in range(40):
+        world.update(0.05, InputState())
+    assert not any(not proj.friendly for proj in world.projectiles)
+
+
+def test_moon_stage_mini_tanks_patrol_near_plants_and_jolt_ship_harmlessly() -> None:
+    world = GameWorld(stage="moon")
+    assert len(world.moon_tanks) >= len(world.moon_plants)
+    plants_by_id = {p.plant_id: p for p in world.moon_plants}
+
+    # Every tiny tank spawns near its assigned lunar plant and moves slowly along the ground
+    for tank in world.moon_tanks:
+        plant = plants_by_id[tank.plant_id]
+        horiz_dist = math.hypot(tank.position.x - plant.position.x, tank.position.z - plant.position.z)
+        assert 3.5 <= horiz_dist <= 8.0
+        ground_y = moon_terrain_height(tank.position.x, tank.position.z, world.crater_ridges)
+        assert math.isclose(tank.position.y, ground_y, abs_tol=0.12)
+
+    # Isolate tanks in the first valley to verify slow movement and rapid harmless autocannon bursts
+    for enemy in world.enemies:
+        enemy.alive = False
+    world.moon_blade_laser = None
+    valley_plant = next(p for p in world.moon_plants if world.crater_ridges[0].s < p.s < world.crater_ridges[1].s)
+    tank = next(t for t in world.moon_tanks if t.plant_id == valley_plant.plant_id)
+    start_pos = tank.position
+
+    world.player.s = max(0.0, valley_plant.s - 60.0)
+    world.player.offset_v = 1.5
+    tank.fire_timer = 0.05
+
+    weak_shots_seen = 0
+    for _ in range(28):  # 1.4s
+        world.update(0.05, InputState())
+        weak_shots_seen = max(weak_shots_seen, sum(1 for p in world.projectiles if not p.friendly and p.damage == 0))
+
+    moved_dist = (tank.position - start_pos).length()
+    assert 0.5 < moved_dist < 5.0  # Slow patrol movement (~2.1 m/s over 1.4s)
+    assert weak_shots_seen >= 2  # Fires rapid autocannon bursts of harmless (damage=0) rounds
+
+    # Direct hit from a weak tank round deals zero HP damage, yet jolts the ship & disrupts aim
+    hp_before = world.player.hp
+    aim_before = world.player.aim_dir
+    bank_before = world.player.bank_angle
+    world.projectiles.append(
+        Projectile(
+            position=world.player.world_pos + world.player.right * 0.4,
+            velocity=world.player.right * -40.0,
+            friendly=False,
+            ttl=1.0,
+            radius=0.22,
+            damage=0,
+        )
+    )
+    world._update_projectiles(0.01)  # noqa: SLF001
+    assert world.player.hp == hp_before
+    assert world.player.invuln_timer == 0.0
+    assert world.hit_flash_timer == 0.0
+    assert world.player.jolt_amp > 0.3
+    assert abs(world.player.bank_angle - bank_before) > 0.08
+    assert (world.player.aim_dir - aim_before).length() > 0.05
+
+    # Aiming directly at a tiny tank lets the player destroy it with the forward laser
+    aim_to_tank = (tank.position + tank.normal * 0.55 - world.player.world_pos).normalize()
+    world.player.aim_dir = aim_to_tank
+    assert world._fire_instant_laser() is True  # noqa: SLF001
+    assert tank.alive is False
+
+
 def test_stronghold_multi_layer_dome_boss_rush_and_descent() -> None:
     world = GameWorld(stage="stronghold")
     assert world.stage == "stronghold"

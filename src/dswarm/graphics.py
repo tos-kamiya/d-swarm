@@ -2150,6 +2150,473 @@ def build_moon_tower_mesh() -> FlatMeshData:
     )
 
 
+def _append_axis_box(
+    triangles: list[tuple[Vec3, Vec3, Vec3, tuple[float, float, float, float]]],
+    edge_positions: list[float],
+    edge_colors: list[float],
+    *,
+    cx: float,
+    cy: float,
+    cz: float,
+    hx: float,
+    hy: float,
+    hz: float,
+    top_col: tuple[float, float, float, float],
+    side_col: tuple[float, float, float, float],
+    edge_col: tuple[float, float, float, float],
+) -> None:
+    """Append an axis-aligned box and its 12 perimeter edges to mesh buffers."""
+    b = (
+        Vec3(cx - hx, cy - hy, cz + hz),
+        Vec3(cx + hx, cy - hy, cz + hz),
+        Vec3(cx + hx, cy - hy, cz - hz),
+        Vec3(cx - hx, cy - hy, cz - hz),
+    )
+    t = (
+        Vec3(cx - hx, cy + hy, cz + hz),
+        Vec3(cx + hx, cy + hy, cz + hz),
+        Vec3(cx + hx, cy + hy, cz - hz),
+        Vec3(cx - hx, cy + hy, cz - hz),
+    )
+    for k in range(4):
+        kn = (k + 1) % 4
+        triangles.append((b[k], b[kn], t[kn], side_col))
+        triangles.append((b[k], t[kn], t[k], side_col))
+        for p, q in ((b[k], b[kn]), (t[k], t[kn]), (b[k], t[k])):
+            edge_positions.extend((p.x, p.y, p.z, q.x, q.y, q.z))
+            edge_colors.extend(edge_col * 2)
+    triangles.append((t[0], t[1], t[2], top_col))
+    triangles.append((t[0], t[2], t[3], top_col))
+    triangles.append((b[0], b[2], b[1], side_col))
+    triangles.append((b[0], b[3], b[2], side_col))
+
+
+def _append_hex_cylinder(
+    triangles: list[tuple[Vec3, Vec3, Vec3, tuple[float, float, float, float]]],
+    edge_positions: list[float],
+    edge_colors: list[float],
+    *,
+    cx: float,
+    cz: float,
+    y0: float,
+    y1: float,
+    radius: float,
+    side_col: tuple[float, float, float, float],
+    top_col: tuple[float, float, float, float],
+    edge_col: tuple[float, float, float, float],
+    sides: int = 6,
+) -> None:
+    """Append a vertical faceted cylinder/silo and its rim edges."""
+    bot = [
+        Vec3(cx + math.cos((math.tau * i) / sides) * radius, y0, cz + math.sin((math.tau * i) / sides) * radius)
+        for i in range(sides)
+    ]
+    top = [
+        Vec3(cx + math.cos((math.tau * i) / sides) * radius, y1, cz + math.sin((math.tau * i) / sides) * radius)
+        for i in range(sides)
+    ]
+    top_c = Vec3(cx, y1, cz)
+    for i in range(sides):
+        j = (i + 1) % sides
+        triangles.append((bot[i], top[i], top[j], side_col))
+        triangles.append((bot[i], top[j], bot[j], side_col))
+        triangles.append((top_c, top[j], top[i], top_col))
+        for p, q in ((top[i], top[j]), (bot[i], bot[j]), (bot[i], top[i])):
+            edge_positions.extend((p.x, p.y, p.z, q.x, q.y, q.z))
+            edge_colors.extend(edge_col * 2)
+
+
+def build_moon_refinery_mesh() -> FlatMeshData:
+    """Build a small unarmed lunar extraction plant (pad, housing, twin silos, duct, exhaust stack)."""
+    triangles: list[tuple[Vec3, Vec3, Vec3, tuple[float, float, float, float]]] = []
+    edge_positions: list[float] = []
+    edge_colors: list[float] = []
+
+    pad_side = (0.34, 0.37, 0.42, 1.0)
+    pad_top = (0.44, 0.48, 0.54, 1.0)
+    hull_side = (0.50, 0.56, 0.64, 1.0)
+    hull_top = (0.64, 0.70, 0.78, 1.0)
+    silo_side = (0.68, 0.71, 0.75, 1.0)
+    silo_top = (0.82, 0.85, 0.88, 1.0)
+    amber_c = (0.94, 0.68, 0.24, 1.0)
+    pipe_c = (0.46, 0.52, 0.60, 1.0)
+    edge_col = (0.72, 0.84, 0.96, 1.0)
+
+    # Embedded foundation pad (extends down to y=-0.70 so slopes never leave floating corners)
+    _append_axis_box(
+        triangles,
+        edge_positions,
+        edge_colors,
+        cx=0.0,
+        cy=-0.18,
+        cz=0.0,
+        hx=2.20,
+        hy=0.52,
+        hz=1.65,
+        top_col=pad_top,
+        side_col=pad_side,
+        edge_col=(0.56, 0.64, 0.74, 1.0),
+    )
+    # Main processing block (left half)
+    _append_axis_box(
+        triangles,
+        edge_positions,
+        edge_colors,
+        cx=-0.78,
+        cy=1.05,
+        cz=0.05,
+        hx=1.05,
+        hy=0.72,
+        hz=1.05,
+        top_col=hull_top,
+        side_col=hull_side,
+        edge_col=edge_col,
+    )
+    # Twin cylindrical storage silos (right half) with amber industrial trim caps
+    for sz in (-0.68, 0.68):
+        _append_hex_cylinder(
+            triangles,
+            edge_positions,
+            edge_colors,
+            cx=1.05,
+            cz=sz,
+            y0=0.32,
+            y1=2.05,
+            radius=0.54,
+            side_col=silo_side,
+            top_col=silo_top,
+            edge_col=edge_col,
+        )
+        _append_hex_cylinder(
+            triangles,
+            edge_positions,
+            edge_colors,
+            cx=1.05,
+            cz=sz,
+            y0=2.05,
+            y1=2.24,
+            radius=0.40,
+            side_col=amber_c,
+            top_col=amber_c,
+            edge_col=(1.0, 0.84, 0.48, 1.0),
+        )
+    # Overhead transfer conduit linking processing block to the twin silos
+    _append_axis_box(
+        triangles,
+        edge_positions,
+        edge_colors,
+        cx=0.18,
+        cy=1.42,
+        cz=0.0,
+        hx=0.88,
+        hy=0.18,
+        hz=0.22,
+        top_col=pipe_c,
+        side_col=pipe_c,
+        edge_col=edge_col,
+    )
+    # Compact exhaust vent stack + warm beacon tip
+    _append_hex_cylinder(
+        triangles,
+        edge_positions,
+        edge_colors,
+        cx=-1.30,
+        cz=-0.45,
+        y0=1.75,
+        y1=2.82,
+        radius=0.20,
+        side_col=pad_top,
+        top_col=amber_c,
+        edge_col=edge_col,
+    )
+
+    packed = _pack_flat_triangles(triangles, edge_color=edge_col)
+    return FlatMeshData(
+        positions=packed.positions,
+        normals=packed.normals,
+        colors=packed.colors,
+        edge_positions=tuple(edge_positions),
+        edge_colors=tuple(edge_colors),
+    )
+
+
+def build_moon_collector_mesh() -> FlatMeshData:
+    """Build a small unarmed lunar solar/thermal relay plant with angled collector wings."""
+    triangles: list[tuple[Vec3, Vec3, Vec3, tuple[float, float, float, float]]] = []
+    edge_positions: list[float] = []
+    edge_colors: list[float] = []
+
+    pad_side = (0.34, 0.37, 0.42, 1.0)
+    pad_top = (0.45, 0.49, 0.55, 1.0)
+    core_side = (0.56, 0.62, 0.70, 1.0)
+    core_top = (0.74, 0.80, 0.86, 1.0)
+    cyan_band = (0.32, 0.86, 0.94, 1.0)
+    panel_top = (0.24, 0.42, 0.64, 1.0)
+    panel_bot = (0.30, 0.35, 0.42, 1.0)
+    edge_col = (0.70, 0.86, 1.0, 1.0)
+
+    # Embedded hexagonal base pad
+    _append_hex_cylinder(
+        triangles,
+        edge_positions,
+        edge_colors,
+        cx=0.0,
+        cz=0.0,
+        y0=-0.70,
+        y1=0.34,
+        radius=1.95,
+        side_col=pad_side,
+        top_col=pad_top,
+        edge_col=(0.56, 0.64, 0.74, 1.0),
+    )
+    # Central compact generator housing + cyan status band
+    _append_hex_cylinder(
+        triangles,
+        edge_positions,
+        edge_colors,
+        cx=0.0,
+        cz=0.0,
+        y0=0.34,
+        y1=1.42,
+        radius=0.92,
+        side_col=core_side,
+        top_col=core_top,
+        edge_col=edge_col,
+    )
+    _append_hex_cylinder(
+        triangles,
+        edge_positions,
+        edge_colors,
+        cx=0.0,
+        cz=0.0,
+        y0=1.42,
+        y1=1.68,
+        radius=0.76,
+        side_col=cyan_band,
+        top_col=core_top,
+        edge_col=(0.68, 0.96, 1.0, 1.0),
+    )
+    # Twin low angled solar/thermal collector arrays flanking the core
+    for sign in (-1.0, 1.0):
+        _append_axis_box(
+            triangles,
+            edge_positions,
+            edge_colors,
+            cx=sign * 1.65,
+            cy=0.78,
+            cz=0.0,
+            hx=0.16,
+            hy=0.52,
+            hz=0.16,
+            top_col=pad_top,
+            side_col=pad_side,
+            edge_col=edge_col,
+        )
+        p0 = Vec3(sign * 0.92, 1.38, 1.10)
+        p1 = Vec3(sign * 2.55, 1.85, 1.10)
+        p2 = Vec3(sign * 2.55, 1.85, -1.10)
+        p3 = Vec3(sign * 0.92, 1.38, -1.10)
+        if sign > 0.0:
+            triangles.append((p0, p1, p2, panel_top))
+            triangles.append((p0, p2, p3, panel_top))
+            triangles.append((p0, p2, p1, panel_bot))
+            triangles.append((p0, p3, p2, panel_bot))
+        else:
+            triangles.append((p1, p0, p3, panel_top))
+            triangles.append((p1, p3, p2, panel_top))
+            triangles.append((p1, p3, p0, panel_bot))
+            triangles.append((p1, p2, p3, panel_bot))
+        for a, b in ((p0, p1), (p1, p2), (p2, p3), (p3, p0)):
+            edge_positions.extend((a.x, a.y, a.z, b.x, b.y, b.z))
+            edge_colors.extend(edge_col * 2)
+    # Small telemetry mast on top
+    _append_axis_box(
+        triangles,
+        edge_positions,
+        edge_colors,
+        cx=0.0,
+        cy=2.12,
+        cz=0.0,
+        hx=0.12,
+        hy=0.46,
+        hz=0.12,
+        top_col=cyan_band,
+        side_col=core_top,
+        edge_col=edge_col,
+    )
+
+    packed = _pack_flat_triangles(triangles, edge_color=edge_col)
+    return FlatMeshData(
+        positions=packed.positions,
+        normals=packed.normals,
+        colors=packed.colors,
+        edge_positions=tuple(edge_positions),
+        edge_colors=tuple(edge_colors),
+    )
+
+
+def build_moon_tank_mesh() -> FlatMeshData:
+    """Build a tiny rounded 4-legged lunar patrol tank with a compact autocannon (feet at y=0)."""
+    triangles: list[tuple[Vec3, Vec3, Vec3, tuple[float, float, float, float]]] = []
+    edge_positions: list[float] = []
+    edge_colors: list[float] = []
+
+    hull_top = (0.78, 0.80, 0.68, 1.0)
+    hull_mid = (0.64, 0.68, 0.56, 1.0)
+    hull_bot = (0.46, 0.50, 0.44, 1.0)
+    leg_c = (0.44, 0.48, 0.52, 1.0)
+    joint_c = (0.92, 0.66, 0.24, 1.0)
+    visor_c = (0.20, 0.34, 0.44, 1.0)
+    gun_c = (0.34, 0.38, 0.44, 1.0)
+    edge_col = (0.84, 0.90, 0.78, 1.0)
+
+    def add_limb(
+        p0: Vec3,
+        p1: Vec3,
+        r0: float,
+        r1: float,
+        col: tuple[float, float, float, float],
+    ) -> None:
+        delta = p1 - p0
+        if delta.length() < 1e-5:  # noqa: PLR2004
+            return
+        axis = delta.normalize()
+        ref = Vec3(0.0, 1.0, 0.0) if abs(axis.y) < 0.9 else Vec3(1.0, 0.0, 0.0)  # noqa: PLR2004
+        side = axis.cross(ref).normalize()
+        up_l = side.cross(axis).normalize()
+        dirs = (side, up_l, side * -1.0, up_l * -1.0)
+        b_pts = [p0 + d * r0 for d in dirs]
+        t_pts = [p1 + d * r1 for d in dirs]
+        for k in range(4):
+            kn = (k + 1) % 4
+            triangles.append((b_pts[k], b_pts[kn], t_pts[kn], col))
+            triangles.append((b_pts[k], t_pts[kn], t_pts[k], col))
+            edge_positions.extend((b_pts[k].x, b_pts[k].y, b_pts[k].z, t_pts[k].x, t_pts[k].y, t_pts[k].z))
+            edge_colors.extend(edge_col * 2)
+        triangles.append((t_pts[0], t_pts[1], t_pts[2], col))
+        triangles.append((t_pts[0], t_pts[2], t_pts[3], col))
+        triangles.append((b_pts[0], b_pts[2], b_pts[1], col))
+        triangles.append((b_pts[0], b_pts[3], b_pts[2], col))
+
+    # Rounded low-poly dome/ovoid body centered at y=0.62 (rx=0.62, ry=0.46, rz=0.66)
+    cy = 0.62
+    rx, ry, rz = 0.62, 0.46, 0.66
+    rings = 4
+    segs = 8
+    ring_pts: list[list[Vec3]] = []
+    for r_idx in range(1, rings):
+        phi = (math.pi * r_idx) / rings
+        sp = math.sin(phi)
+        cp = math.cos(phi)
+        row = [
+            Vec3(
+                math.sin((math.tau * s_idx) / segs) * sp * rx,
+                cy + cp * ry,
+                math.cos((math.tau * s_idx) / segs) * sp * rz,
+            )
+            for s_idx in range(segs)
+        ]
+        ring_pts.append(row)
+    north = Vec3(0.0, cy + ry, 0.0)
+    south = Vec3(0.0, cy - ry, 0.0)
+
+    for s_idx in range(segs):
+        sn = (s_idx + 1) % segs
+        # Upper cap
+        triangles.append((north, ring_pts[0][s_idx], ring_pts[0][sn], hull_top))
+        edge_positions.extend(
+            (
+                ring_pts[0][s_idx].x,
+                ring_pts[0][s_idx].y,
+                ring_pts[0][s_idx].z,
+                ring_pts[0][sn].x,
+                ring_pts[0][sn].y,
+                ring_pts[0][sn].z,
+            )
+        )
+        edge_colors.extend(edge_col * 2)
+        # Middle latitude bands
+        for b_idx in range(len(ring_pts) - 1):
+            p00 = ring_pts[b_idx][s_idx]
+            p01 = ring_pts[b_idx][sn]
+            p10 = ring_pts[b_idx + 1][s_idx]
+            p11 = ring_pts[b_idx + 1][sn]
+            band_col = hull_mid if b_idx == 0 else hull_bot
+            triangles.append((p00, p10, p11, band_col))
+            triangles.append((p00, p11, p01, band_col))
+            edge_positions.extend((p10.x, p10.y, p10.z, p11.x, p11.y, p11.z))
+            edge_colors.extend(edge_col * 2)
+        # Lower cap
+        triangles.append((south, ring_pts[-1][sn], ring_pts[-1][s_idx], hull_bot))
+
+    # Small rounded top hatch cap
+    _append_hex_cylinder(
+        triangles,
+        edge_positions,
+        edge_colors,
+        cx=0.0,
+        cz=-0.04,
+        y0=cy + ry - 0.04,
+        y1=cy + ry + 0.10,
+        radius=0.26,
+        side_col=joint_c,
+        top_col=hull_top,
+        edge_col=edge_col,
+    )
+    # Front optical sensor visor (+Z)
+    _append_axis_box(
+        triangles,
+        edge_positions,
+        edge_colors,
+        cx=0.0,
+        cy=0.72,
+        cz=0.58,
+        hx=0.22,
+        hy=0.09,
+        hz=0.10,
+        top_col=visor_c,
+        side_col=visor_c,
+        edge_col=(0.56, 0.88, 0.98, 1.0),
+    )
+    # Compact upward-angled autocannon barrel protruding forward (+Z, slightly +Y)
+    add_limb(Vec3(0.0, 0.66, 0.56), Vec3(0.0, 0.84, 1.24), 0.085, 0.055, gun_c)
+    add_limb(Vec3(0.0, 0.82, 1.16), Vec3(0.0, 0.86, 1.30), 0.075, 0.070, joint_c)
+
+    # 4 articulated spider-like tank legs at diagonal corners gripping the lunar floor (y=0)
+    for deg in (42.0, 138.0, -138.0, -42.0):
+        rad = math.radians(deg)
+        sx, sz = math.sin(rad), math.cos(rad)
+        hip = Vec3(sx * 0.48, 0.50, sz * 0.52)
+        knee = Vec3(sx * 0.88, 0.58, sz * 0.92)
+        foot = Vec3(sx * 1.02, 0.0, sz * 1.06)
+        add_limb(hip, knee, 0.085, 0.070, leg_c)
+        add_limb(knee, foot, 0.070, 0.050, leg_c)
+        # Small amber knee joint cap
+        _append_axis_box(
+            triangles,
+            edge_positions,
+            edge_colors,
+            cx=knee.x,
+            cy=knee.y,
+            cz=knee.z,
+            hx=0.08,
+            hy=0.08,
+            hz=0.08,
+            top_col=joint_c,
+            side_col=joint_c,
+            edge_col=edge_col,
+        )
+
+    packed = _pack_flat_triangles(triangles, edge_color=edge_col)
+    return FlatMeshData(
+        positions=packed.positions,
+        normals=packed.normals,
+        colors=packed.colors,
+        edge_positions=tuple(edge_positions),
+        edge_colors=tuple(edge_colors),
+    )
+
+
 def build_impact_marker_mesh(segments: int = 24) -> LineMeshData:
     """Build a unit-radius XY-plane warning target ring + crosshair for predicted laser impacts."""
     ring_col = (1.0, 0.28, 0.20, 0.95)

@@ -12,10 +12,12 @@ from pyglet.math import Vec3
 from dswarm.geometry import (
     MOON_RIDGE_WALL_THRESHOLD,
     CraterRidge,
+    MoonPlant,
     Obstacle,
     PlanetSurface,
     RayHit,
     build_moon_crater_ridges,
+    build_moon_plants,
     build_prototype_obstacles,
     closest_point_on_annular_sector_2d,
     compute_rock_surface_pose,
@@ -45,7 +47,7 @@ if TYPE_CHECKING:
     from dswarm.input import InputState
 
 StageId = Literal["planet", "space", "asteroid", "moon", "station", "stronghold"]
-TargetKind = Literal["enemy", "beacon", "turret", "boss", "boss_pod", "boss_rock"]
+TargetKind = Literal["enemy", "beacon", "turret", "boss", "boss_pod", "boss_rock", "moon_tank"]
 StrongholdPhase = Literal["orbit", "descent", "cleared"]
 ChargerState = Literal["rush", "hold", "lunge"]
 CrabState = Literal["perched", "leaping"]
@@ -244,6 +246,16 @@ MOON_ENEMY_TERRAIN_CLEARANCE = 5.5
 MOON_ENEMY_MIN_ALTITUDE = 18.5
 MOON_ENEMY_OVERLOOK_OFFSET = 5.5
 MOON_ENEMY_PULLUP_AHEAD = 26.0
+MOON_TANK_RADIUS = 0.78
+MOON_TANK_PATROL_SPEED = 2.1
+MOON_TANK_FIRE_RANGE = 122.0
+MOON_TANK_MIN_AHEAD = 8.0
+MOON_TANK_MIN_FIRE_DIST = 14.0
+MOON_TANK_SHOT_SPEED = 46.0
+MOON_TANK_BURST_COUNT = 4
+MOON_TANK_BURST_INTERVAL = 0.13
+MOON_TANK_COOLDOWN_MIN = 1.15
+MOON_TANK_COOLDOWN_MAX = 1.85
 
 # Stronghold multi-layer underground dome boss rush parameters
 STRONGHOLD_ORBIT_RADIUS = 76.0
@@ -296,6 +308,9 @@ class PlayerState:
     lock_forward: Vec3 = field(default_factory=lambda: Vec3(0.0, -0.5, -0.866))
     bank_angle: float = 0.0
     pitch_angle: float = 0.0
+    jolt_amp: float = 0.0
+    jolt_phase: float = 0.0
+    jolt_sign: float = 1.0
     speed: float = BASE_SPEED
     hp: int = 5
     max_hp: int = 5
@@ -654,6 +669,29 @@ class DomeBoss:
         if self.kind == "asteroid_mining":
             return self.approach_age < ASTEROID_BOSS_APPROACH_TIME * 0.90
         return False
+
+
+@dataclass(slots=True)
+class MoonTank:
+    """Tiny rounded 4-legged patrol tank near a lunar plant firing harmless autocannon tracers."""
+
+    tank_id: int
+    plant_id: int
+    anchor_x: float
+    anchor_z: float
+    orbit_radius: float
+    orbit_angle: float
+    orbit_speed: float
+    position: Vec3
+    normal: Vec3
+    facing: Vec3
+    radius: float = MOON_TANK_RADIUS
+    hp: int = 1
+    alive: bool = True
+    fire_timer: float = 0.75
+    burst_left: int = 0
+    burst_timer: float = 0.0
+    walk_phase: float = 0.0
 
 
 @dataclass(slots=True)
@@ -1027,6 +1065,7 @@ class Projectile:
     ttl: float
     radius: float = 0.40
     from_wingman: bool = False
+    damage: int = 1
 
 
 @dataclass(slots=True)
@@ -2362,6 +2401,47 @@ def _build_dome_boss(layer: StrongholdLayer, anchor_pos: Vec3, right: Vec3, up: 
     )
 
 
+def _build_moon_tanks(
+    plants: list[MoonPlant],
+    ridges: list[CraterRidge],
+) -> list[MoonTank]:
+    """Place tiny slow-moving 4-legged patrol tanks orbiting near each lunar valley plant."""
+    tanks: list[MoonTank] = []
+    tank_id = 1
+    for idx, plant in enumerate(plants):
+        # 1 tank near every plant, with a 2nd escort tank around every third plant
+        count = 2 if idx % 3 == 0 else 1
+        for slot in range(count):
+            orbit_r = 4.6 + ((idx * 3 + slot * 5) % 4) * 0.75
+            angle0 = plant.yaw + slot * math.pi + 0.65
+            direction_sign = 1.0 if (idx + slot) % 2 == 0 else -1.0
+            orbit_speed = direction_sign * (MOON_TANK_PATROL_SPEED / orbit_r)
+            wx = plant.position.x + math.cos(angle0) * orbit_r
+            wz = plant.position.z + math.sin(angle0) * orbit_r
+            wy = moon_terrain_height(wx, wz, ridges)
+            wn = moon_terrain_normal(wx, wz, ridges)
+            tx = -math.sin(angle0) * direction_sign
+            tz = math.cos(angle0) * direction_sign
+            tanks.append(
+                MoonTank(
+                    tank_id=tank_id,
+                    plant_id=plant.plant_id,
+                    anchor_x=plant.position.x,
+                    anchor_z=plant.position.z,
+                    orbit_radius=orbit_r,
+                    orbit_angle=angle0,
+                    orbit_speed=orbit_speed,
+                    position=Vec3(wx, wy, wz),
+                    normal=wn,
+                    facing=Vec3(tx, 0.0, tz).normalize(),
+                    fire_timer=0.45 + (tank_id % 5) * 0.22,
+                    walk_phase=tank_id * 1.1,
+                )
+            )
+            tank_id += 1
+    return tanks
+
+
 def _build_moon_enemies(rail: RailPath) -> list[Enemy]:
     """Build high-altitude enemy formations sweeping down from above to overlook the player."""
     formation_specs: list[tuple[str, str, float, float, float, float, float, float, float]] = [
@@ -2936,8 +3016,12 @@ class GameWorld:
         )
         self._station_hatch_by_id: dict[int, StationHatch] = {h.hatch_id: h for h in self.station_hatches}
 
-        # Lunar crater rim walls & distant enemy laser tower
+        # Lunar crater rim walls, unarmed valley plants, tiny patrol tanks & distant laser tower
         self.crater_ridges: list[CraterRidge] = build_moon_crater_ridges(self.rail) if stage == "moon" else []
+        self.moon_plants: list[MoonPlant] = build_moon_plants(self.rail, self.crater_ridges) if stage == "moon" else []
+        self.moon_tanks: list[MoonTank] = (
+            _build_moon_tanks(self.moon_plants, self.crater_ridges) if stage == "moon" else []
+        )
         end_frame = self.rail.sample(self.rail.total_length)
         self.moon_tower_base: Vec3 = Vec3(end_frame.position.x, 0.0, end_frame.position.z - 42.0)
         self.moon_tower_emitter: Vec3 = Vec3(self.moon_tower_base.x, MOON_TOWER_EMITTER_HEIGHT, self.moon_tower_base.z)
@@ -3137,6 +3221,8 @@ class GameWorld:
         else:
             self.turrets = []
         self.crater_ridges = build_moon_crater_ridges(self.rail) if self.stage == "moon" else []
+        self.moon_plants = build_moon_plants(self.rail, self.crater_ridges) if self.stage == "moon" else []
+        self.moon_tanks = _build_moon_tanks(self.moon_plants, self.crater_ridges) if self.stage == "moon" else []
         if self.stage == "space":
             self.enemies = _build_space_enemies(self.rail)
         elif self.stage == "asteroid":
@@ -3378,6 +3464,15 @@ class GameWorld:
         att_blend = min(1.0, dt * 10.0)
         self.player.bank_angle += (target_bank - self.player.bank_angle) * att_blend
         self.player.pitch_angle += (target_pitch - self.player.pitch_angle) * att_blend
+        if self.player.jolt_amp > 1e-3:  # noqa: PLR2004
+            self.player.jolt_phase += dt
+            self.player.jolt_amp *= math.exp(-dt * 6.5)
+            shake_bank = math.sin(self.player.jolt_phase * 28.0) * 0.36 * self.player.jolt_amp * self.player.jolt_sign
+            shake_pitch = math.cos(self.player.jolt_phase * 22.0) * 0.22 * self.player.jolt_amp
+            self.player.bank_angle += shake_bank * min(1.0, dt * 18.0)
+            self.player.pitch_angle += shake_pitch * min(1.0, dt * 18.0)
+        else:
+            self.player.jolt_amp = 0.0
 
         self._update_meteors(dt)
         self._update_meteor_dodge_slip(dt, inp)
@@ -3615,9 +3710,32 @@ class GameWorld:
         else:
             self.player.outward_dir = frame.up
 
-        raw_aim = p_frame.forward + p_frame.right * self.player.aim_u + p_frame.up * self.player.aim_v
+        jolt_aim_u = (
+            math.sin(self.player.jolt_phase * 26.0) * 0.26 * self.player.jolt_amp * self.player.jolt_sign
+            if self.player.jolt_amp > 1e-3  # noqa: PLR2004
+            else 0.0
+        )
+        jolt_aim_v = (
+            math.cos(self.player.jolt_phase * 21.0) * 0.22 * self.player.jolt_amp
+            if self.player.jolt_amp > 1e-3  # noqa: PLR2004
+            else 0.0
+        )
+        raw_aim = (
+            p_frame.forward
+            + p_frame.right * (self.player.aim_u + jolt_aim_u)
+            + p_frame.up * (self.player.aim_v + jolt_aim_v)
+        )
         self.player.aim_dir = raw_aim.normalize()
-        lock_r, lock_u, lock_f = compute_lockon_frame(self.player.aim_dir, p_frame.up, self.player.bank_angle)
+        jolt_bank = (
+            math.sin(self.player.jolt_phase * 28.0) * 0.36 * self.player.jolt_amp * self.player.jolt_sign
+            if self.player.jolt_amp > 1e-3  # noqa: PLR2004
+            else 0.0
+        )
+        lock_r, lock_u, lock_f = compute_lockon_frame(
+            self.player.aim_dir,
+            p_frame.up,
+            self.player.bank_angle + jolt_bank,
+        )
         self.player.lock_right = lock_r
         self.player.lock_up = lock_u
         self.player.lock_forward = lock_f
@@ -3887,6 +4005,10 @@ class GameWorld:
             if rock.alive:
                 check_candidate("boss_rock", rock.rock_id, rock.position, rock.radius)
 
+        for tank in self.moon_tanks:
+            if tank.alive:
+                check_candidate("moon_tank", tank.tank_id, tank.position + tank.normal * 0.55, tank.radius)
+
         if self.active_boss is not None and self.active_boss.alive:
             boss = self.active_boss
             if boss.kind != "asteroid_mining" and not boss.has_active_barrier:
@@ -3925,6 +4047,11 @@ class GameWorld:
             for rock in self.boss_rocks:
                 if rock.rock_id == target_id and rock.alive:
                     self._apply_damage_to_boss_rock(rock, damage=1, from_wingman=False)
+                    break
+        elif kind == "moon_tank":
+            for tank in self.moon_tanks:
+                if tank.tank_id == target_id and tank.alive:
+                    self._apply_damage_to_moon_tank(tank, damage=1)
                     break
         elif kind == "boss_pod" and self.active_boss is not None:
             for pod in self.active_boss.pods:
@@ -4733,12 +4860,109 @@ class GameWorld:
         else:
             blade.trail_uv.clear()
 
+    def _update_moon_tanks(self, dt: float) -> None:
+        """Advance slow-moving tiny 4-legged lunar tanks and fire harmless autocannon bursts."""
+        if not self.moon_tanks:
+            return
+        p_pos = self.player.world_pos
+        p_fwd = self.player.forward
+        for tank in self.moon_tanks:
+            if not tank.alive:
+                continue
+            tank.orbit_angle += tank.orbit_speed * dt
+            tank.walk_phase += dt * 9.5
+            wx = tank.anchor_x + math.cos(tank.orbit_angle) * tank.orbit_radius
+            wz = tank.anchor_z + math.sin(tank.orbit_angle) * tank.orbit_radius
+            wy = moon_terrain_height(wx, wz, self.crater_ridges)
+            wn = moon_terrain_normal(wx, wz, self.crater_ridges)
+            bob = abs(math.sin(tank.walk_phase)) * 0.06
+            tank.position = Vec3(wx, wy + bob, wz)
+            tank.normal = wn
+
+            to_player = p_pos - tank.position
+            dist = to_player.length()
+            ahead = (tank.position - p_pos).dot(p_fwd)
+
+            if 4.0 < ahead < MOON_TANK_FIRE_RANGE and dist > 1e-3:  # noqa: PLR2004
+                horiz = to_player - wn * to_player.dot(wn)
+                if horiz.length() > 1e-3:  # noqa: PLR2004
+                    tank.facing = horiz.normalize()
+            else:
+                sign = 1.0 if tank.orbit_speed >= 0.0 else -1.0
+                tan_vec = Vec3(-math.sin(tank.orbit_angle) * sign, 0.0, math.cos(tank.orbit_angle) * sign)
+                horiz = tan_vec - wn * tan_vec.dot(wn)
+                if horiz.length() > 1e-3:  # noqa: PLR2004
+                    tank.facing = horiz.normalize()
+
+            in_fire_zone = (
+                MOON_TANK_MIN_AHEAD < ahead < MOON_TANK_FIRE_RANGE
+                and MOON_TANK_MIN_FIRE_DIST <= dist <= MOON_TANK_FIRE_RANGE
+            )
+            if not in_fire_zone:
+                tank.burst_left = 0
+                continue
+
+            if tank.burst_left > 0:
+                tank.burst_timer -= dt
+                if tank.burst_timer <= 0.0:
+                    self._spawn_moon_tank_shot(tank)
+                    tank.burst_left -= 1
+                    tank.burst_timer = MOON_TANK_BURST_INTERVAL
+                    if tank.burst_left == 0:
+                        span = MOON_TANK_COOLDOWN_MAX - MOON_TANK_COOLDOWN_MIN
+                        tank.fire_timer = MOON_TANK_COOLDOWN_MIN + ((tank.tank_id * 37) % 10) / 9.0 * span
+            else:
+                tank.fire_timer -= dt
+                if tank.fire_timer <= 0.0:
+                    muzzle = tank.position + tank.normal * 0.85
+                    ray = p_pos - muzzle
+                    ray_len = ray.length()
+                    if ray_len > 1e-3:  # noqa: PLR2004
+                        hit = raycast_moon_terrain(
+                            muzzle, ray * (1.0 / ray_len), self.crater_ridges, max_distance=ray_len
+                        )
+                        if hit is None or hit.distance >= ray_len - 1.5:
+                            tank.burst_left = MOON_TANK_BURST_COUNT
+                            tank.burst_timer = 0.0
+                        else:
+                            tank.fire_timer = 0.55
+
+    def _spawn_moon_tank_shot(self, tank: MoonTank) -> None:
+        """Fire a weak harmless autocannon tracer round toward the player that jolts the ship on impact."""
+        muzzle = tank.position + tank.normal * 0.82 + tank.facing * 0.85
+        flight_t = min(1.4, (self.player.world_pos - muzzle).length() / MOON_TANK_SHOT_SPEED)
+        lead_pos = self.player.world_pos + self.player.forward * (self.player.speed * flight_t * 0.45)
+        to_target = lead_pos - muzzle
+        dist = to_target.length()
+        if dist < 1e-4:  # noqa: PLR2004
+            return
+        base_dir = to_target * (1.0 / dist)
+        ref_up = Vec3(0.0, 1.0, 0.0) if abs(base_dir.y) < 0.9 else Vec3(1.0, 0.0, 0.0)  # noqa: PLR2004
+        right = base_dir.cross(ref_up).normalize()
+        up = right.cross(base_dir).normalize()
+        # Subtle autocannon dispersion so bursts pepper around the ship
+        spread_phase = self.elapsed * 19.0 + tank.tank_id * 1.7 + tank.burst_left * 2.1
+        spread_r = math.sin(spread_phase) * 0.032
+        spread_u = math.cos(spread_phase * 1.3) * 0.028
+        shot_dir = (base_dir + right * spread_r + up * spread_u).normalize()
+        self.projectiles.append(
+            Projectile(
+                position=muzzle,
+                velocity=shot_dir * MOON_TANK_SHOT_SPEED,
+                friendly=False,
+                ttl=3.2,
+                radius=0.22,
+                damage=0,
+            )
+        )
+
     def _update_moon_stage(self, dt: float) -> None:
-        """Evaluate crater-wall cover, continuous blade laser, and intermittent tower strikes."""
+        """Evaluate crater-wall cover, tiny tank patrols, continuous blade laser, and tower strikes."""
         if self.stage != "moon":
             return
 
         self._update_moon_cover()
+        self._update_moon_tanks(dt)
         self._update_moon_blade_laser(dt)
 
         # Trigger one intermittent telegraphed strike over each crater rim ridge as the player approaches
@@ -5776,7 +6000,33 @@ class GameWorld:
                 self.player.offset_u = self.player.u - self.player.base_u
                 self.player.offset_v = self.player.v - self.player.base_v
                 self._update_player_frame(frame)
+                self._apply_ship_jolt(push_dir, strength=0.85)
                 self._damage_player(1)
+
+    def _apply_ship_jolt(self, impulse_dir: Vec3, *, strength: float = 0.65) -> None:
+        """Shake the player ship attitude and aim without dealing damage, disrupting aim & lock-on."""
+        du = impulse_dir.dot(self.player.right)
+        dv = impulse_dir.dot(self.player.up)
+        if abs(du) < 0.25:  # noqa: PLR2004
+            du = 0.65 * self.player.jolt_sign
+        if abs(dv) < 0.20:  # noqa: PLR2004
+            dv = 0.50 * (-self.player.jolt_sign)
+        self.player.jolt_sign = -self.player.jolt_sign
+        self.player.jolt_amp = min(1.0, max(self.player.jolt_amp, 0.25) + strength * 0.72)
+        self.player.jolt_phase = 0.04
+        # Immediate aim & attitude kick so firing right after impact visibly veers off-target
+        self.player.aim_u = max(
+            -AIM_STICK_DEFLECT_X,
+            min(AIM_STICK_DEFLECT_X, self.player.aim_u + du * 0.24 * strength),
+        )
+        self.player.aim_v = max(
+            -AIM_STICK_DEFLECT_Y,
+            min(AIM_STICK_DEFLECT_Y, self.player.aim_v + dv * 0.22 * strength),
+        )
+        self.player.bank_angle = max(-0.85, min(0.85, self.player.bank_angle - du * 0.38 * strength))
+        self.player.pitch_angle = max(-0.45, min(0.45, self.player.pitch_angle + dv * 0.24 * strength))
+        p_frame = self.rail.sample(self.player.s)
+        self._update_player_frame(p_frame)
 
     def _damage_player(self, amount: int) -> None:
         if self.player.invuln_timer > 0.0:
@@ -5890,6 +6140,11 @@ class GameWorld:
         for turret in self.turrets:
             turret.alive = True
             turret.hp = turret.max_hp
+        for tank in self.moon_tanks:
+            tank.alive = True
+            tank.hp = 1
+            tank.burst_left = 0
+            tank.burst_timer = 0.0
 
     def _update_enemies(self, dt: float) -> None:
         if self.stage == "stronghold":
@@ -6538,15 +6793,40 @@ class GameWorld:
                     or self._try_hit_boss_rock(proj)
                     or self._try_hit_boss(proj)
                     or self._try_hit_enemy(proj)
+                    or self._try_hit_moon_tank(proj)
                 ):
                     continue
             elif (proj.position - self.player.world_pos).length() <= PLAYER_RADIUS + proj.radius:
-                self._damage_player(1)
+                if proj.damage > 0:
+                    self._damage_player(proj.damage)
+                else:
+                    # Weak autocannon round deals no HP damage but jolts the ship and disrupts shooting
+                    vel_len = proj.velocity.length()
+                    imp_dir = proj.velocity * (1.0 / vel_len) if vel_len > 1e-4 else self.player.right  # noqa: PLR2004
+                    self._apply_ship_jolt(imp_dir, strength=0.65)
+                    self.bursts.append(BurstEffect(position=proj.position, duration=0.18, color=(1.0, 0.92, 0.62, 1.0)))
                 continue
 
             remaining.append(proj)
 
         self.projectiles = remaining
+
+    def _apply_damage_to_moon_tank(self, tank: MoonTank, *, damage: int) -> None:
+        tank.hp -= damage
+        if tank.hp <= 0:
+            tank.alive = False
+            self.player.score += 50
+            self.bursts.append(BurstEffect(position=tank.position + tank.normal * 0.55, duration=0.32))
+
+    def _try_hit_moon_tank(self, proj: Projectile) -> bool:
+        for tank in self.moon_tanks:
+            if not tank.alive:
+                continue
+            center = tank.position + tank.normal * 0.55
+            if (proj.position - center).length() <= tank.radius + proj.radius:
+                self._apply_damage_to_moon_tank(tank, damage=1)
+                return True
+        return False
 
     def _try_hit_boss_rock(self, proj: Projectile) -> bool:
         for rock in self.boss_rocks:

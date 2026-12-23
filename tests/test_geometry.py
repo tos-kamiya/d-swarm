@@ -13,11 +13,13 @@ from dswarm.geometry import (
     PlanetSurface,
     TerrainTriangle,
     build_moon_crater_ridges,
+    build_moon_plants,
     build_prototype_obstacles,
     closest_point_on_annular_sector_2d,
     compute_face_normal,
     moon_floor_height,
     moon_ridge_center_z,
+    moon_ridges_elevation,
     moon_terrain_height,
     point_hits_obstacle,
     ray_aabb_intersect,
@@ -127,6 +129,15 @@ def test_moon_terrain_raycast_stops_at_crater_wall_and_floor() -> None:
     assert moon_terrain_height(first.position.x, crest_z, ridges) > moon_floor_height(first.position.x, crest_z) + 8.0
     basin_z = 0.5 * (ridges[0].position.z + ridges[1].position.z)
     assert math.isclose(moon_terrain_height(0.0, basin_z, ridges), moon_floor_height(0.0, basin_z), abs_tol=1e-4)
+
+    # Small unarmed mechanical plants rest squarely on the valley floors between crater ridges
+    plants = build_moon_plants(moon_rail, ridges)
+    assert len(plants) >= 12
+    assert {p.kind for p in plants} == {"refinery", "collector"}
+    for plant in plants:
+        expected_y = moon_terrain_height(plant.position.x, plant.position.z, ridges)
+        assert math.isclose(plant.position.y, expected_y, abs_tol=1e-4)
+        assert moon_ridges_elevation(plant.position.x, plant.position.z, ridges) < 0.8
 
 
 def test_annular_sector_2d_and_prism_raycast() -> None:

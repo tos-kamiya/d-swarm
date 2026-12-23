@@ -6,7 +6,7 @@ from __future__ import annotations
 import math
 import random
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 from pyglet.math import Vec3
 
@@ -1024,6 +1024,90 @@ def build_moon_crater_ridges(rail: RailPath, rng: random.Random | None = None) -
             )
         )
     return ridges
+
+
+MoonPlantKind = Literal["refinery", "collector"]
+
+
+@dataclass(frozen=True, slots=True)
+class MoonPlant:
+    """Unarmed small industrial plant resting on the lunar valley floor between crater ridges."""
+
+    plant_id: int
+    s: float
+    position: Vec3
+    normal: Vec3
+    yaw: float
+    scale: float
+    kind: MoonPlantKind
+
+
+def build_moon_plants(
+    rail: RailPath,
+    ridges: Sequence[CraterRidge],
+    rng: random.Random | None = None,
+) -> list[MoonPlant]:
+    """Place small unarmed mechanical plants on the lunar valley floors between crater rim ridges."""
+    if not ridges:
+        return []
+    gen = rng if rng is not None else random.Random()  # noqa: S311
+
+    sorted_ridges = sorted(ridges, key=lambda r: r.s)
+    # Build (s_min, s_max, count) spans strictly inside each valley basin between crater walls
+    valley_spans: list[tuple[float, float, int]] = []
+    if sorted_ridges[0].s > 110.0:  # noqa: PLR2004
+        valley_spans.append((78.0, sorted_ridges[0].s - 46.0, 2))
+    for i in range(len(sorted_ridges) - 1):
+        r0 = sorted_ridges[i]
+        r1 = sorted_ridges[i + 1]
+        lo = r0.s + r0.depth * 0.65 + 14.0
+        hi = r1.s - r1.depth * 0.65 - 14.0
+        if hi > lo + 10.0:
+            valley_spans.append((lo, hi, 3))
+    last = sorted_ridges[-1]
+    tail_lo = last.s + last.depth * 0.65 + 16.0
+    tail_hi = min(rail.total_length - 28.0, last.s + 110.0)
+    if tail_hi > tail_lo + 10.0:
+        valley_spans.append((tail_lo, tail_hi, 2))
+
+    kinds: tuple[MoonPlantKind, ...] = ("refinery", "collector")
+    plants: list[MoonPlant] = []
+    plant_id = 1
+    for valley_idx, (s_lo, s_hi, count) in enumerate(valley_spans):
+        s_mid = 0.5 * (s_lo + s_hi)
+        for slot in range(count):
+            frac = 0.5 if count == 1 else (slot + 0.5) / count
+            s_pos = s_lo + (s_hi - s_lo) * frac + gen.uniform(-5.0, 5.0)
+            s_pos = max(s_lo, min(s_hi, s_pos))
+            # Distribute across left, center-offset, and right sides of the valley floor
+            lane_sign = -1.0 if (valley_idx + slot) % 2 == 0 else 1.0
+            u_off = lane_sign * gen.uniform(5.5, 21.0) if slot != 1 else gen.uniform(-7.0, 7.0)
+            frame = rail.sample(s_pos)
+            world_x = frame.position.x + u_off
+            world_z = frame.position.z
+
+            # Ensure the plant sits cleanly on the valley floor rather than on a ridge slope
+            if moon_ridges_elevation(world_x, world_z, sorted_ridges) >= 0.8:  # noqa: PLR2004
+                mid_frame = rail.sample(s_mid)
+                s_pos = s_mid
+                world_x = mid_frame.position.x + u_off
+                world_z = mid_frame.position.z
+
+            ground_y = moon_terrain_height(world_x, world_z, sorted_ridges)
+            ground_n = moon_terrain_normal(world_x, world_z, sorted_ridges)
+            plants.append(
+                MoonPlant(
+                    plant_id=plant_id,
+                    s=s_pos,
+                    position=Vec3(world_x, ground_y, world_z),
+                    normal=ground_n,
+                    yaw=gen.uniform(0.0, math.tau),
+                    scale=gen.uniform(0.85, 1.18),
+                    kind=kinds[(plant_id + valley_idx) % len(kinds)],
+                )
+            )
+            plant_id += 1
+    return plants
 
 
 ROCK_VERTICES: tuple[Vec3, ...] = (
