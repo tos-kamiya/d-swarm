@@ -1143,6 +1143,13 @@ def test_fleet_stage_repair_ship_is_unarmed_and_sweeps_pillars_across_lanes() ->
     assert {e.kind for e in hosted} == {"repair_bot"}
     assert all(not (ship.s_start - 60.0 <= e.trigger_s <= ship.s_end) for e in world.enemies if e not in hosted)
 
+    # Robots cling around the middle of the long pillars, not near their tips
+    workers = [p for p in world.repair_pillars if p.has_worker]
+    assert len(workers) == len(hosted)
+    for bot, pillar in zip(hosted, workers, strict=True):
+        exposed = pillar.tip_radius - ship.radius
+        assert 0.3 <= (bot.spiral_radius_u - ship.radius) / exposed <= 0.55
+
     # Fly straight from the stage start so the hull rotation matches real play
     world.player.score = 0
     crossed_player = crossed_wingman = 0

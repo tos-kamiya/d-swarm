@@ -255,15 +255,21 @@ FLEET_FORMATION_SIZE = 5  # The first warship waits at the center of a 5x5 grid 
 FLEET_FORMATION_PITCH = 135.0  # Axis spacing: ~99 m between hulls, so only the closest ships loom at close range
 # Unarmed repair ship (Wave 1, second warship): long thin pillars sweep across the squadron's lanes as the hull rolls
 REPAIR_PILLAR_RADIUS = 0.4  # Collision radius of the round pillars
-REPAIR_PILLARS_PER_ROW = 6
+REPAIR_PILLAR_SLOTS = 6  # Evenly spaced positions around the hull in each row, of which only half carry a pillar
+REPAIR_PILLAR_ROW_SLOTS = (
+    (0, 2, 5),
+    (0, 2, 4),
+)  # Used positions in even and odd rows; slot 0 reaches the player's lane
+REPAIR_WORKER_SLOTS = (0, 5)  # Pillars that carry a repair robot
 REPAIR_PILLAR_FIRST_ROW = 10.0
 REPAIR_PILLAR_ROW_STEP = 7.8
 # Angle (degrees) by which one pillar of each row leads the player's direction at the moment the player passes it.
 # 0 blocks an undodged course; the others cross just before or after, keeping clear of the upper-left wingman's
 # slot (about +16) and of the camera that follows 20 m behind (about -11).
 REPAIR_PILLAR_ROW_LEADS = (0, -22, 27, 5, -28, 0, -20, 30, 4, -25, 0, 25, -21, 3, 28, -24, 0, -26)
-REPAIR_PILLAR_TIP_RADII = (38.0, 33.0, 41.0, 30.0, 36.0, 34.0)  # From the hull axis; the player's lane is at ~26.7
-REPAIR_STUB_TIP_RADII = (22.0, 20.5, 21.5, 23.0, 21.0, 22.5)  # Short pillars between the rows, out of the lanes
+REPAIR_PILLAR_TIP_RADII = (58.0, 48.0, 64.0, 42.0, 54.0, 50.0)  # From the hull axis; the player's lane is at ~26.7
+REPAIR_STUB_TIP_RADII = (26.0, 23.0, 25.0, 28.0, 24.0, 27.0)  # Short pillars between the rows
+REPAIR_BOT_DROP = 3.4  # Robots work this far below the midpoint of a pillar's exposed length
 REPAIR_BOT_RADIUS = 1.1
 REPAIR_BOT_ACTIVE_AHEAD = 130.0
 StationLane = Literal["bottom", "upper_left", "upper_right"]
@@ -449,6 +455,7 @@ class RepairPillar:
     s_local: float
     base_angle: float
     tip_radius: float
+    has_worker: bool = False
 
 
 @dataclass(slots=True)
@@ -1730,17 +1737,20 @@ def _build_fleet_formation(rail: RailPath, cylinders: list[StationCylinder]) -> 
 def build_repair_pillars(cyl: StationCylinder) -> list[RepairPillar]:
     """Lay out rows of long lane-crossing pillars with rings of short ones in between."""
     face_angle = math.atan2(-cyl.center_v, -cyl.center_u)
-    step = math.tau / REPAIR_PILLARS_PER_ROW
+    step = math.tau / REPAIR_PILLAR_SLOTS
     pillars: list[RepairPillar] = []
     for row, lead in enumerate(REPAIR_PILLAR_ROW_LEADS):
         s_local = REPAIR_PILLAR_FIRST_ROW + row * REPAIR_PILLAR_ROW_STEP
         est_t = max(0.0, (cyl.s_start + s_local - START_S) / BASE_SPEED)
-        base = face_angle + math.radians(lead) - cyl.spin_rate * est_t
-        for k in range(REPAIR_PILLARS_PER_ROW):
+        arrival_face = face_angle - cyl.spin_rate * est_t
+        base = arrival_face + math.radians(lead)
+        # The tallest short pillars just reach the player's lane, so none of them points that way on arrival
+        stub_base = arrival_face + math.radians(lead * 0.5)
+        for i, k in enumerate(REPAIR_PILLAR_ROW_SLOTS[row % 2]):
             tip = REPAIR_PILLAR_TIP_RADII[(row + k) % len(REPAIR_PILLAR_TIP_RADII)]
-            pillars.append(RepairPillar(s_local, base + k * step, tip))
+            pillars.append(RepairPillar(s_local, base + k * step, tip, has_worker=k in REPAIR_WORKER_SLOTS))
             stub = REPAIR_STUB_TIP_RADII[(row * 5 + k) % len(REPAIR_STUB_TIP_RADII)]
-            pillars.append(RepairPillar(s_local + REPAIR_PILLAR_ROW_STEP * 0.5, base + (k + 0.5) * step, stub))
+            pillars.append(RepairPillar(s_local + REPAIR_PILLAR_ROW_STEP * 0.5, stub_base + (2 * i + 1) * step, stub))
     return pillars
 
 
@@ -2172,17 +2182,11 @@ def _build_station_enemies(
             v_bias=formation_v_bias,
         )
 
-    # Wave 1 Cylinder 2 (upper-left): harmless repair robots at work near the tops of some long pillars
+    # Wave 1 Cylinder 2 (upper-left): harmless repair robots at work around the middle of some long pillars
     for ship in cylinders:
         if not ship.is_repair_ship:
             continue
-        long_pillars = [p for p in build_repair_pillars(ship) if p.tip_radius >= min(REPAIR_PILLAR_TIP_RADII)]
-        # The first pillar of each row reaches the player's lane; every other row also has a worker on the next one
-        workers = [
-            pillar
-            for i, pillar in enumerate(long_pillars)
-            if i % REPAIR_PILLARS_PER_ROW == 0 or i % (REPAIR_PILLARS_PER_ROW * 2) == REPAIR_PILLARS_PER_ROW - 1
-        ]
+        workers = [p for p in build_repair_pillars(ship) if p.has_worker]
         for w_idx, pillar in enumerate(workers):
             host_s = ship.s_start + pillar.s_local
             enemies.append(
@@ -2208,7 +2212,7 @@ def _build_station_enemies(
                     phase=w_idx * 1.7,
                     host_cylinder_id=ship.cylinder_id,
                     host_base_angle=pillar.base_angle,
-                    spiral_radius_u=pillar.tip_radius - 3.4,
+                    spiral_radius_u=(ship.radius + pillar.tip_radius) * 0.5 - REPAIR_BOT_DROP,
                 )
             )
 
@@ -6895,14 +6899,15 @@ class GameWorld:
 
     def _repair_pillar_evasion(self, wm: Wingman) -> tuple[float, float]:
         """Return the planar shift that takes a wingman clear of pillars about to sweep through its slot."""
-        safe_dist = 3.4
+        safe_dist = 4.6
         look_ahead = 18.0
         shift_u = shift_v = 0.0
         for cyl in self.station_cylinders:
             if not cyl.is_repair_ship or not (cyl.s_start - look_ahead <= self.player.s <= cyl.s_end):
                 continue
-            du = wm.u - cyl.center_u
-            dv = wm.v - cyl.center_v
+            # Measure from the formation slot, so the shift does not shrink as the wingman moves aside
+            du = wm.base_u - cyl.center_u
+            dv = wm.base_v - cyl.center_v
             for pillar in self.repair_pillars:
                 ahead = cyl.s_start + pillar.s_local - self.player.s
                 if not (-PLAYER_RADIUS <= ahead <= look_ahead):
