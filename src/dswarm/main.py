@@ -2484,12 +2484,12 @@ class GameWindow(pyglet.window.Window):
                     if proj.friendly:
                         scale = Vec3(0.55, 0.55, 1.6)
                     elif proj.damage == 0:
-                        scale = Vec3(0.24, 0.24, 1.05)
+                        scale = Vec3(0.18, 0.18, 0.50)
                     else:
                         scale = Vec3(0.85, 0.85, 0.85)
                     self._unlit_program["model"] = build_basis_matrix(proj.position, right, up, fwd, scale)
                     if not proj.friendly:
-                        tint = (1.0, 0.92, 0.56, 1.0) if proj.damage == 0 else (1.0, 0.42, 0.18, 1.0)
+                        tint = (0.94, 0.88, 0.62, 1.0) if proj.damage == 0 else (1.0, 0.42, 0.18, 1.0)
                     elif proj.from_wingman:
                         tint = (0.45, 0.95, 0.72, 1.0)
                     else:

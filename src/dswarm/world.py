@@ -242,6 +242,10 @@ MOON_BOSS_SWAY_SPEED = 0.34
 MOON_BOSS_STRIKE_INTERVAL = 3.2
 MOON_BOSS_SURROUND_RADIUS = 30.0
 MOON_BOSS_SEARCHLIGHT_SPEED = 0.72  # Constant 360-degree searchlight rotation rate (rad/s)
+MOON_BOSS_TANK_FIRE_RANGE = 152.0
+MOON_BOSS_TANK_BURST_COUNT = 3
+MOON_BOSS_TANK_COOLDOWN_MIN = 1.65
+MOON_BOSS_TANK_COOLDOWN_MAX = 2.85
 TOWER_STRIKE_CHARGE_TIME = 1.55
 TOWER_STRIKE_FIRE_TIME = 0.55
 TOWER_STRIKE_RADIUS = 3.2
@@ -714,6 +718,8 @@ class MoonTank:
     burst_left: int = 0
     burst_timer: float = 0.0
     walk_phase: float = 0.0
+    is_boss_escort: bool = False
+    aim_player: bool = True
 
 
 @dataclass(slots=True)
@@ -3235,6 +3241,7 @@ class GameWorld:
         self.tower_strikes: list[TowerLaserStrike] = []
         self.moon_tower_active: bool = False
         self.moon_boss_engaged: bool = False
+        self.moon_boss_tanks_spawned: bool = False
         self.moon_boss_age: float = 0.0
         self.moon_cleared: bool = False
         self.moon_blade_laser: TowerBladeLaser | None = None
@@ -3410,6 +3417,7 @@ class GameWorld:
         self._next_beacon_id = 100
         self._next_boss_rock_id = 1
         self.moon_boss_engaged = False
+        self.moon_boss_tanks_spawned = False
         self.moon_boss_age = 0.0
         self.moon_cleared = False
         self.active_boss = _build_moon_tower_boss(self.moon_tower_base) if self.stage == "moon" else None
@@ -3574,6 +3582,9 @@ class GameWorld:
         elif self.stage == "moon" and (self.moon_boss_engaged or self.player.s >= MOON_BOSS_TRIGGER_S):
             self.moon_boss_engaged = True
             self.moon_boss_age += dt
+            if not self.moon_boss_tanks_spawned:
+                self.moon_boss_tanks_spawned = True
+                self._spawn_moon_boss_tank_ring()
             if self.active_boss is not None and self.active_boss.kind == "moon_tower":
                 self.active_boss.approach_ahead = 0.0
             remaining_s = max(0.0, MOON_BOSS_STANDOFF_S - self.player.s)
@@ -5275,6 +5286,58 @@ class GameWorld:
         else:
             blade.trail_uv.clear()
 
+    def _spawn_moon_boss_tank_ring(self) -> None:
+        """Spawn dozens of tiny 4-legged patrol tanks encircling the tower, player, and wingmen."""
+        tower = self.moon_tower_base
+        next_id = max((t.tank_id for t in self.moon_tanks), default=0) + 1
+        # Two concentric outer rings (12 inner + 16 outer = 28 tanks) surrounding the tower & 6-ship arena
+        ring_specs: tuple[tuple[int, float, float, float], ...] = (
+            (12, 58.0, 4.5, 0.12),
+            (16, 92.0, 5.5, 0.31),
+        )
+        spawn_idx = 0
+        for count, base_r, jitter_r, phase_off in ring_specs:
+            for k in range(count):
+                ang = phase_off + (math.tau * k) / count
+                radius = base_r + (((spawn_idx * 7) % 5) - 2) * (jitter_r * 0.45)
+                direction_sign = 1.0 if spawn_idx % 2 == 0 else -1.0
+                orbit_speed = direction_sign * (1.75 / radius)
+                wx = tower.x + math.sin(ang) * radius
+                wz = tower.z + math.cos(ang) * radius
+                wy = moon_terrain_height(wx, wz, self.crater_ridges)
+                wn = moon_terrain_normal(wx, wz, self.crater_ridges)
+                tx = math.cos(ang) * direction_sign
+                tz = -math.sin(ang) * direction_sign
+                # Mix of tanks targeting the player (~40%, disrupting aim) and surrounding wingmen (~60%)
+                targets_player = spawn_idx % 5 in (0, 2)
+                self.moon_tanks.append(
+                    MoonTank(
+                        tank_id=next_id,
+                        plant_id=-1,
+                        anchor_x=tower.x,
+                        anchor_z=tower.z,
+                        orbit_radius=radius,
+                        orbit_angle=ang,
+                        orbit_speed=orbit_speed,
+                        position=Vec3(wx, wy, wz),
+                        normal=wn,
+                        facing=Vec3(tx, 0.0, tz).normalize(),
+                        fire_timer=0.35 + ((spawn_idx * 29) % 14) * 0.16,
+                        walk_phase=spawn_idx * 0.9,
+                        is_boss_escort=True,
+                        aim_player=targets_player,
+                    )
+                )
+                next_id += 1
+                spawn_idx += 1
+
+    def _select_boss_tank_target(self, tank: MoonTank) -> Vec3:
+        """Choose either the player or the nearest surrounding wingman for a boss-ring tank to pepper."""
+        if tank.aim_player or not self.wingmen:
+            return self.player.world_pos
+        nearest_wm = min(self.wingmen, key=lambda wm: (wm.position - tank.position).length())
+        return nearest_wm.position
+
     def _update_moon_tanks(self, dt: float) -> None:
         """Advance slow-moving tiny 4-legged lunar tanks and fire harmless autocannon bursts."""
         if not self.moon_tanks:
@@ -5286,33 +5349,46 @@ class GameWorld:
                 continue
             tank.orbit_angle += tank.orbit_speed * dt
             tank.walk_phase += dt * 9.5
-            wx = tank.anchor_x + math.cos(tank.orbit_angle) * tank.orbit_radius
-            wz = tank.anchor_z + math.sin(tank.orbit_angle) * tank.orbit_radius
+            if tank.is_boss_escort:
+                wx = tank.anchor_x + math.sin(tank.orbit_angle) * tank.orbit_radius
+                wz = tank.anchor_z + math.cos(tank.orbit_angle) * tank.orbit_radius
+            else:
+                wx = tank.anchor_x + math.cos(tank.orbit_angle) * tank.orbit_radius
+                wz = tank.anchor_z + math.sin(tank.orbit_angle) * tank.orbit_radius
             wy = moon_terrain_height(wx, wz, self.crater_ridges)
             wn = moon_terrain_normal(wx, wz, self.crater_ridges)
             bob = abs(math.sin(tank.walk_phase)) * 0.06
             tank.position = Vec3(wx, wy + bob, wz)
             tank.normal = wn
 
-            to_player = p_pos - tank.position
-            dist = to_player.length()
+            target_pos = self._select_boss_tank_target(tank) if tank.is_boss_escort else p_pos
+            to_target = target_pos - tank.position
+            dist = to_target.length()
             ahead = (tank.position - p_pos).dot(p_fwd)
 
-            if 4.0 < ahead < MOON_TANK_FIRE_RANGE and dist > 1e-3:  # noqa: PLR2004
-                horiz = to_player - wn * to_player.dot(wn)
+            if (tank.is_boss_escort and 1e-3 < dist < MOON_BOSS_TANK_FIRE_RANGE) or (  # noqa: PLR2004
+                not tank.is_boss_escort and 4.0 < ahead < MOON_TANK_FIRE_RANGE and dist > 1e-3  # noqa: PLR2004
+            ):
+                horiz = to_target - wn * to_target.dot(wn)
                 if horiz.length() > 1e-3:  # noqa: PLR2004
                     tank.facing = horiz.normalize()
             else:
                 sign = 1.0 if tank.orbit_speed >= 0.0 else -1.0
-                tan_vec = Vec3(-math.sin(tank.orbit_angle) * sign, 0.0, math.cos(tank.orbit_angle) * sign)
+                if tank.is_boss_escort:
+                    tan_vec = Vec3(math.cos(tank.orbit_angle) * sign, 0.0, -math.sin(tank.orbit_angle) * sign)
+                else:
+                    tan_vec = Vec3(-math.sin(tank.orbit_angle) * sign, 0.0, math.cos(tank.orbit_angle) * sign)
                 horiz = tan_vec - wn * tan_vec.dot(wn)
                 if horiz.length() > 1e-3:  # noqa: PLR2004
                     tank.facing = horiz.normalize()
 
-            in_fire_zone = (
-                MOON_TANK_MIN_AHEAD < ahead < MOON_TANK_FIRE_RANGE
-                and MOON_TANK_MIN_FIRE_DIST <= dist <= MOON_TANK_FIRE_RANGE
-            )
+            if tank.is_boss_escort:
+                in_fire_zone = not self.moon_cleared and MOON_TANK_MIN_FIRE_DIST <= dist <= MOON_BOSS_TANK_FIRE_RANGE
+            else:
+                in_fire_zone = (
+                    MOON_TANK_MIN_AHEAD < ahead < MOON_TANK_FIRE_RANGE
+                    and MOON_TANK_MIN_FIRE_DIST <= dist <= MOON_TANK_FIRE_RANGE
+                )
             if not in_fire_zone:
                 tank.burst_left = 0
                 continue
@@ -5320,33 +5396,43 @@ class GameWorld:
             if tank.burst_left > 0:
                 tank.burst_timer -= dt
                 if tank.burst_timer <= 0.0:
-                    self._spawn_moon_tank_shot(tank)
+                    self._spawn_moon_tank_shot(tank, target_pos)
                     tank.burst_left -= 1
                     tank.burst_timer = MOON_TANK_BURST_INTERVAL
                     if tank.burst_left == 0:
-                        span = MOON_TANK_COOLDOWN_MAX - MOON_TANK_COOLDOWN_MIN
-                        tank.fire_timer = MOON_TANK_COOLDOWN_MIN + ((tank.tank_id * 37) % 10) / 9.0 * span
+                        if tank.is_boss_escort:
+                            span = MOON_BOSS_TANK_COOLDOWN_MAX - MOON_BOSS_TANK_COOLDOWN_MIN
+                            tank.fire_timer = MOON_BOSS_TANK_COOLDOWN_MIN + ((tank.tank_id * 37) % 10) / 9.0 * span
+                        else:
+                            span = MOON_TANK_COOLDOWN_MAX - MOON_TANK_COOLDOWN_MIN
+                            tank.fire_timer = MOON_TANK_COOLDOWN_MIN + ((tank.tank_id * 37) % 10) / 9.0 * span
             else:
                 tank.fire_timer -= dt
                 if tank.fire_timer <= 0.0:
                     muzzle = tank.position + tank.normal * 0.85
-                    ray = p_pos - muzzle
+                    ray = target_pos - muzzle
                     ray_len = ray.length()
                     if ray_len > 1e-3:  # noqa: PLR2004
                         hit = raycast_moon_terrain(
                             muzzle, ray * (1.0 / ray_len), self.crater_ridges, max_distance=ray_len
                         )
                         if hit is None or hit.distance >= ray_len - 1.5:
-                            tank.burst_left = MOON_TANK_BURST_COUNT
+                            tank.burst_left = (
+                                MOON_BOSS_TANK_BURST_COUNT if tank.is_boss_escort else MOON_TANK_BURST_COUNT
+                            )
                             tank.burst_timer = 0.0
                         else:
                             tank.fire_timer = 0.55
 
-    def _spawn_moon_tank_shot(self, tank: MoonTank) -> None:
-        """Fire a weak harmless autocannon tracer round toward the player that jolts the ship on impact."""
+    def _spawn_moon_tank_shot(self, tank: MoonTank, target_pos: Vec3 | None = None) -> None:
+        """Fire a weak harmless autocannon tracer round toward the player or a wingman."""
         muzzle = tank.position + tank.normal * 0.82 + tank.facing * 0.85
-        flight_t = min(1.4, (self.player.world_pos - muzzle).length() / MOON_TANK_SHOT_SPEED)
-        lead_pos = self.player.world_pos + self.player.forward * (self.player.speed * flight_t * 0.45)
+        aim_base = self.player.world_pos if target_pos is None else target_pos
+        if not tank.is_boss_escort:
+            flight_t = min(1.4, (aim_base - muzzle).length() / MOON_TANK_SHOT_SPEED)
+            lead_pos = aim_base + self.player.forward * (self.player.speed * flight_t * 0.45)
+        else:
+            lead_pos = aim_base
         to_target = lead_pos - muzzle
         dist = to_target.length()
         if dist < 1e-4:  # noqa: PLR2004
@@ -5355,17 +5441,18 @@ class GameWorld:
         ref_up = Vec3(0.0, 1.0, 0.0) if abs(base_dir.y) < 0.9 else Vec3(1.0, 0.0, 0.0)  # noqa: PLR2004
         right = base_dir.cross(ref_up).normalize()
         up = right.cross(base_dir).normalize()
-        # Subtle autocannon dispersion so bursts pepper around the ship
+        # Tighter spread during boss hover so encircling tanks consistently pepper & disrupt aim
+        spread_scale = 0.020 if tank.is_boss_escort else 0.032
         spread_phase = self.elapsed * 19.0 + tank.tank_id * 1.7 + tank.burst_left * 2.1
-        spread_r = math.sin(spread_phase) * 0.032
-        spread_u = math.cos(spread_phase * 1.3) * 0.028
+        spread_r = math.sin(spread_phase) * spread_scale
+        spread_u = math.cos(spread_phase * 1.3) * (spread_scale * 0.85)
         shot_dir = (base_dir + right * spread_r + up * spread_u).normalize()
         self.projectiles.append(
             Projectile(
                 position=muzzle,
                 velocity=shot_dir * MOON_TANK_SHOT_SPEED,
                 friendly=False,
-                ttl=3.2,
+                ttl=3.6,
                 radius=0.22,
                 damage=0,
             )
@@ -7308,9 +7395,27 @@ class GameWorld:
                     # Weak autocannon round deals no HP damage but jolts the ship and disrupts shooting
                     vel_len = proj.velocity.length()
                     imp_dir = proj.velocity * (1.0 / vel_len) if vel_len > 1e-4 else self.player.right  # noqa: PLR2004
-                    self._apply_ship_jolt(imp_dir, strength=0.65)
-                    self.bursts.append(BurstEffect(position=proj.position, duration=0.18, color=(1.0, 0.92, 0.62, 1.0)))
+                    jolt_strength = 0.55 if self.moon_boss_engaged else 0.65
+                    self._apply_ship_jolt(imp_dir, strength=jolt_strength)
+                    self.bursts.append(
+                        BurstEffect(position=proj.position, duration=0.16, color=(0.96, 0.90, 0.62, 1.0))
+                    )
                 continue
+            elif proj.damage == 0 and self.moon_boss_engaged:
+                # Weak rounds from surrounding boss-ring tanks also ping off the encircling wingmen
+                hit_wingman = False
+                for wm in self.wingmen:
+                    if (proj.position - wm.position).length() <= 1.25 + proj.radius:
+                        wm.bank_angle = max(
+                            -0.85, min(0.85, wm.bank_angle + (0.35 if wm.slot_index % 2 == 0 else -0.35))
+                        )
+                        self.bursts.append(
+                            BurstEffect(position=proj.position, duration=0.14, color=(0.96, 0.90, 0.62, 1.0))
+                        )
+                        hit_wingman = True
+                        break
+                if hit_wingman:
+                    continue
 
             remaining.append(proj)
 

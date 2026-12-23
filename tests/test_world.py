@@ -1886,6 +1886,31 @@ def test_moon_tower_boss_barrier_pillar_and_armor_panel_routes() -> None:
     assert all(38.0 <= gap <= 82.0 for gap in gaps)
     assert all((wm.position - w_a.player.world_pos).length() > 35.0 for wm in w_a.wingmen)
 
+    # Dozens of tiny 4-legged tanks spawn in an outer 360-degree ring around the boss, player, and wingmen,
+    # continuously firing weak (damage=0) rounds that jolt the player's ship and disrupt aim
+    boss_ring_tanks = [t for t in w_a.moon_tanks if t.is_boss_escort]
+    assert len(boss_ring_tanks) >= 24
+    ring_quadrants = {(t.position.x >= tower.x, t.position.z >= tower.z) for t in boss_ring_tanks}
+    assert len(ring_quadrants) == 4
+    assert any(t.aim_player for t in boss_ring_tanks)
+    assert any(not t.aim_player for t in boss_ring_tanks)
+    # Pause tower beams briefly to verify boss-ring tanks continuously pepper & jolt the player harmlessly
+    w_a.moon_blade_laser = None
+    w_a.tower_strikes.clear()
+    boss_a.laser_timer = 999.0
+    hp_before_pepper = w_a.player.hp
+    saw_weak_volley = False
+    saw_jolt_disruption = False
+    for _ in range(70):
+        w_a.update(0.05, InputState())
+        if any(not p.friendly and p.damage == 0 for p in w_a.projectiles):
+            saw_weak_volley = True
+        if w_a.player.jolt_amp > 0.25:
+            saw_jolt_disruption = True
+    assert saw_weak_volley is True
+    assert saw_jolt_disruption is True
+    assert w_a.player.hp == hp_before_pepper
+
     # Lower pillar resists damage while pyramid barrier is active
     hp0 = boss_a.hp
     w_a._apply_damage_to_boss_pod(lower_pillar, damage=5, from_wingman=False)  # noqa: SLF001
