@@ -325,7 +325,7 @@ def _station_section_name(s: float) -> str:
         (2835.0, "WAVE 3: TRANSIT A"),
         (3030.0, "WAVE 3: UPPER-LEFT WARSHIP"),
         (3185.0, "WAVE 3: TRANSIT B"),
-        (3380.0, "WAVE 3: LOWER WARSHIP"),
+        (3380.0, "WAVE 3: TWIN WARSHIPS"),
     )
     for limit_s, name in sections:
         if s < limit_s:

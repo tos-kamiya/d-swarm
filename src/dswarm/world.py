@@ -57,7 +57,7 @@ TargetKind = Literal["enemy", "beacon", "turret", "boss", "boss_pod", "boss_rock
 StrongholdPhase = Literal["orbit", "descent", "cleared"]
 ChargerState = Literal["rush", "hold", "lunge"]
 CrabState = Literal["perched", "leaping"]
-BossKind = Literal["dome", "beacon_carrier", "asteroid_mining", "moon_tower"]
+BossKind = Literal["dome", "beacon_carrier", "asteroid_mining", "moon_tower", "hull_parasite"]
 PodKind = Literal["pod", "barrier_gen", "mining_robot", "mass_driver", "tower_panel", "tower_pillar", "laser_cannon"]
 
 START_S = 50.0
@@ -182,8 +182,8 @@ STATION_FIRST_CYLINDER_S = 460.0  # Starts well ahead so Cylinder 1 looms from a
 STATION_VIS_RANGE = 185.0  # Long fog-in / draw range (< 195m intra gap) so drums loom smoothly from far away
 STATION_INTRA_WAVE_GAP = 195.0  # Gap between cylinders inside a wave (> STATION_VIS_RANGE)
 STATION_INTER_WAVE_GAP = 330.0  # Longer enemy-free quiet pause ('間') between waves (~6s empty space)
-STATION_ABREAST_SLOT = (2, 2)  # (wave, slot) of the ship that flies almost abreast of the previous one
-STATION_ABREAST_STAGGER = 25.0  # How much farther downrange it sits, so it appears about a second later
+# (wave, slot) of each ship that flies abreast of the previous one, and how much farther downrange it sits
+STATION_ABREAST_STAGGERS = {(2, 2): 25.0, (3, 3): 0.0}
 STATION_WAVE_COUNT = 3
 STATION_CYLINDERS_PER_WAVE = 3
 STATION_SPIN_RATE = 0.24  # Base axial rotation (rad/s) so hull turrets & crabs continuously crest the horizon
@@ -253,6 +253,25 @@ FLEET_GUN_GRAZE_DIST = 4.4  # Beam axis to fighter center: a near miss, with roo
 FLEET_GUN_SQUADRON_RANGE = 190.0  # Ships whose axis passes this close to any fighter join the salvo
 FLEET_FORMATION_SIZE = 5  # The first warship waits at the center of a 5x5 grid of identical hulls
 FLEET_FORMATION_PITCH = 135.0  # Axis spacing: ~99 m between hulls, so only the closest ships loom at close range
+# Stage 4 finale: once the squadron is partway along the last two ships, they match its speed until the boss dies
+FLEET_BOSS_HOLD_OFFSET = 45.0  # Distance past the front caps at which both ships start keeping pace
+FLEET_BOSS_BRAKE_RATE = 1.2  # Closing speed per meter left to the hold point (1/s), for a smooth match
+FLEET_BOSS_RELEASE_ACCEL = 9.0  # How quickly the ships fall behind again after the boss dies (u/s^2)
+FLEET_BOSS_OFFSET = 105.0  # Axial position of the boss along its host hull, 60 m ahead of the holding player
+FLEET_BOSS_FIRST_FACING_DELAY = 8.0  # Seconds after the hold starts until the boss first faces the player
+FLEET_BOSS_HP = 90  # Two to three passes over the horizon under steady fire
+FLEET_BOSS_MODEL_SCALE = 1.45
+FLEET_BOSS_RADIUS = 5.5
+FLEET_BOSS_MOUNT_HEIGHT = 2.3  # Hit-sphere center above the hull surface
+FLEET_BOSS_FOOTPRINT = (11.0, 0.70)  # Axial (m) and angular (rad) half-size kept free of turrets
+FLEET_BOSS_FIRE_INTERVAL = 1.5
+FLEET_BOSS_FAN_STEP_RAD = math.radians(7.0)
+FLEET_BOSS_BURST_SPEEDS = (28.0, 36.0, 44.0)  # Aimed shots launched together that string out into a line
+FLEET_ESCORT_DRONE_CLOSE_SPEED = 26.0  # Faster than usual, since the player no longer flies toward the drones
+# (axial offset, quarter turns behind the first row): one row crests the horizon about every five seconds
+FLEET_ESCORT_DRONE_ROWS = ((114.0, 0), (82.0, 1), (98.0, 2), (66.0, 3))
+FLEET_ESCORT_ROW_FOOTPRINT = (4.0, 0.42)
+FLEET_RESPAWN_FACING = 0.0  # Hull units regrow once they point away from the player, well below the horizon
 # Unarmed repair ship (Wave 1, second warship): long thin pillars sweep across the squadron's lanes as the hull rolls
 REPAIR_PILLAR_RADIUS = 0.4  # Collision radius of the round pillars
 REPAIR_PILLAR_SLOTS = 6  # Evenly spaced positions around the hull in each row, of which only half carry a pillar
@@ -432,6 +451,8 @@ class StationCylinder:
     up: Vec3
     angle: float = 0.0
     wave_index: int = 1
+    carries_boss: bool = False
+    is_boss_escort: bool = False
     is_splittable: bool = False
     split_triggered: bool = False
     split_age: float = 0.0
@@ -713,6 +734,9 @@ class DomeBoss:
     horn_burst_dirs: list[tuple[int, Vec3]] = field(default_factory=list)
     asteroid_pos: Vec3 = field(default_factory=lambda: Vec3(0.0, 0.0, 0.0))
     mass_driver_charge: float = 0.0
+    surface_normal: Vec3 = field(default_factory=lambda: Vec3(0.0, 1.0, 0.0))
+    surface_forward: Vec3 = field(default_factory=lambda: Vec3(0.0, 0.0, -1.0))
+    volley_count: int = 0
 
     @property
     def has_active_barrier(self) -> bool:
@@ -1639,17 +1663,14 @@ def _build_station_cylinders(rail: RailPath) -> list[StationCylinder]:
     """Build 3 waves of 3 disjoint rotating cylindrical warships with quiet pauses between waves.
 
     Intra-wave gap exceeds STATION_VIS_RANGE so cylinders appear one at a time, except that the last two ships of
-    Wave 2 fly almost abreast, slightly staggered in depth. The longer inter-wave gap creates a cylinder-free and enemy-free quiet pause ('間').
+    Wave 2 fly almost abreast, slightly staggered in depth, and the last two of Wave 3 exactly abreast. The longer inter-wave gap creates a cylinder-free and enemy-free quiet pause ('間').
     """
     lane_centers: dict[StationLane, tuple[float, float]] = {
         "bottom": (0.0, STATION_BOTTOM_CENTER_V),
         "upper_left": (-STATION_UPPER_CENTER_U, STATION_UPPER_CENTER_V),
         "upper_right": (STATION_UPPER_CENTER_U, STATION_UPPER_CENTER_V),
     }
-    wave_configs: tuple[
-        tuple[tuple[StationLane, float], tuple[StationLane, float], tuple[StationLane, float]],
-        ...,
-    ] = (
+    wave_configs: tuple[tuple[tuple[StationLane, float], ...], ...] = (
         # Wave 1: bottom -> upper-left -> upper-right
         (
             ("bottom", -STATION_SPIN_RATE),
@@ -1662,11 +1683,12 @@ def _build_station_cylinders(rail: RailPath) -> list[StationCylinder]:
             ("bottom", STATION_SPIN_RATE * 1.15),
             ("upper_right", STATION_SPIN_RATE * 1.15),
         ),
-        # Wave 3: upper-right -> upper-left -> bottom (fastest rotation)
+        # Wave 3: upper-right -> upper-left -> bottom and upper-left exactly side by side (fastest rotation)
         (
             ("upper_right", -STATION_SPIN_RATE * 1.30),
             ("upper_left", STATION_SPIN_RATE * 1.30),
             ("bottom", -STATION_SPIN_RATE * 1.30),
+            ("upper_left", STATION_SPIN_RATE * 1.30),
         ),
     )
 
@@ -1675,8 +1697,9 @@ def _build_station_cylinders(rail: RailPath) -> list[StationCylinder]:
     s_cursor = STATION_FIRST_CYLINDER_S
     for wave_idx, wave_lanes in enumerate(wave_configs, start=1):
         for slot_idx, (lane, spin_rate) in enumerate(wave_lanes):
-            if (wave_idx, slot_idx) == STATION_ABREAST_SLOT:
-                s_cursor = cylinders[-1].s_start + STATION_ABREAST_STAGGER
+            stagger = STATION_ABREAST_STAGGERS.get((wave_idx, slot_idx))
+            if stagger is not None:
+                s_cursor = cylinders[-1].s_start + stagger
             s_start = s_cursor
             s_end = s_start + STATION_SEGMENT_LENGTH
             cu, cv = lane_centers[lane]
@@ -1699,6 +1722,8 @@ def _build_station_cylinders(rail: RailPath) -> list[StationCylinder]:
                     has_main_guns=cid == 1,
                     is_repair_ship=cid == 2,  # noqa: PLR2004
                     is_splittable=(wave_idx == 3 and slot_idx == 1),  # noqa: PLR2004
+                    carries_boss=(wave_idx == 3 and slot_idx == 2),  # noqa: PLR2004
+                    is_boss_escort=(wave_idx == 3 and slot_idx == 3),  # noqa: PLR2004
                 )
             )
             cid += 1
@@ -1814,6 +1839,47 @@ def _closest_point_to_split_piece(
 def _station_hull_radius_at(s_local: float, hull_angle: float, length: float = STATION_SEGMENT_LENGTH) -> float:
     """Return the armor surface radius at axial offset s_local and hull-local (unrotated) angle."""
     return warship_hull_radius(s_local, hull_angle, STATION_RADIUS, length)
+
+
+def _fleet_hold_time(cyl: StationCylinder) -> float:
+    """Return the expected stage time at which the squadron settles alongside a finale ship."""
+    return (cyl.s_start + FLEET_BOSS_HOLD_OFFSET - START_S) / BASE_SPEED + 2.0
+
+
+def _fleet_boss_base_angle(host: StationCylinder) -> float:
+    """Return the hull angle of the boss, which starts hidden and rolls into view soon after the hold begins."""
+    face_angle = math.atan2(-host.center_v, -host.center_u)
+    return face_angle - host.spin_rate * (_fleet_hold_time(host) + FLEET_BOSS_FIRST_FACING_DELAY)
+
+
+def _fleet_escort_rows(cyl: StationCylinder) -> list[tuple[float, float]]:
+    """Return (axial offset, hull angle) of the center of each mini-fighter row on the boss escort ship."""
+    face_angle = math.atan2(-cyl.center_v, -cyl.center_u)
+    quarter_turn = 0.5 * math.pi / abs(cyl.spin_rate)
+    first_facing = _fleet_hold_time(cyl) + 2.0
+    return [
+        (s_off, face_angle - cyl.spin_rate * (first_facing + turns * quarter_turn))
+        for s_off, turns in FLEET_ESCORT_DRONE_ROWS
+    ]
+
+
+def _build_fleet_boss(cylinders: list[StationCylinder]) -> DomeBoss | None:
+    """Create the Stage 4 boss clinging to the hull of its host ship."""
+    host = next((c for c in cylinders if c.carries_boss), None)
+    if host is None:
+        return None
+    return DomeBoss(
+        boss_id=400,
+        layer_index=0,
+        name="HULL LEECH",
+        position=host.axis_origin + host.axis_dir * FLEET_BOSS_OFFSET,
+        radius=FLEET_BOSS_RADIUS,
+        hp=FLEET_BOSS_HP,
+        max_hp=FLEET_BOSS_HP,
+        pods=[],
+        kind="hull_parasite",
+        fire_timer=0.8,
+    )
 
 
 def _build_station_hatches(cylinders: list[StationCylinder]) -> list[StationHatch]:
@@ -1996,6 +2062,14 @@ def _build_station_turrets(
         spin_sign = 1.0 if cyl.spin_rate >= 0.0 else -1.0
         s_lo = cyl.s_start + 12.0
         s_hi = cyl.s_end - 18.0
+        # Hull spots taken by the finale boss or its escort's mini-fighters: (s, angle, axial and angular half-size)
+        reserved: list[tuple[float, float, float, float]] = []
+        if cyl.carries_boss:
+            reserved.append((cyl.s_start + FLEET_BOSS_OFFSET, _fleet_boss_base_angle(cyl), *FLEET_BOSS_FOOTPRINT))
+        if cyl.is_boss_escort:
+            reserved.extend(
+                (cyl.s_start + s_off, ang, *FLEET_ESCORT_ROW_FOOTPRINT) for s_off, ang in _fleet_escort_rows(cyl)
+            )
 
         for b_idx in range(batteries_per_cylinder):
             frac = b_idx / max(1, batteries_per_cylinder - 1)
@@ -2028,6 +2102,8 @@ def _build_station_turrets(
                     and _angle_diff_abs(angle, h.base_angle - h.hinge_side * (h.arc_span * 0.5)) <= h.arc_span * 0.65
                     for h in cyl_hatches
                 ):
+                    continue
+                if any(abs(s - rs) <= ds_r and _angle_diff_abs(angle, ra) <= da_r for rs, ra, ds_r, da_r in reserved):
                     continue
                 if any(abs(s - hs) <= 11.5 and _angle_diff_abs(angle, ha) <= 0.45 for hs, ha in cyl_heavies):  # noqa: PLR2004
                     continue
@@ -2333,31 +2409,40 @@ def _build_station_enemies(
 
     # Wave 2 Cylinder 1 (upper-left): compact mini-fighters perched directly on the rotating drum hull,
     # taking off to swarm the player upon approach (foreshadowing the enclosed hatch rows on Drum 2)
+    # The escort of the Wave 3 boss carries more of them, timed for a squadron that has stopped closing in
+    takeoff_ref_ahead = 66.0
+    # (host ship, [(axial offset, hull angle of the row center)], closing speed)
+    perched_ships: list[tuple[StationCylinder, list[tuple[float, float]], float]] = []
     wave2_cyls = [c for c in cylinders if c.wave_index == 2]  # noqa: PLR2004
     if wave2_cyls:
         cyl4 = wave2_cyls[0]
         cyl4_face = math.atan2(-cyl4.center_v, -cyl4.center_u)
-        perched_rows: tuple[tuple[float, float], ...] = (
-            (22.0, cyl4_face - 0.08),
-            (56.0, cyl4_face + 0.10),
-            (90.0, cyl4_face - 0.06),
-            (124.0, cyl4_face + 0.08),
-        )
-        takeoff_ref_ahead = 66.0
-        row_arc_span = math.radians(30.0)
-        for r_idx, (s_off, center_arrival) in enumerate(perched_rows):
-            host_s = cyl4.s_start + s_off
-            est_t = max(0.0, (host_s - takeoff_ref_ahead - START_S) / BASE_SPEED)
-            axis_pt = cyl4.axis_origin + cyl4.axis_dir * s_off
+        rows4 = [
+            (
+                s_off,
+                cyl4_face
+                + face_off
+                - cyl4.spin_rate * max(0.0, (cyl4.s_start + s_off - takeoff_ref_ahead - START_S) / BASE_SPEED),
+            )
+            for s_off, face_off in ((22.0, -0.08), (56.0, 0.10), (90.0, -0.06), (124.0, 0.08))
+        ]
+        perched_ships.append((cyl4, rows4, 15.0))
+    perched_ships.extend(
+        (c, _fleet_escort_rows(c), FLEET_ESCORT_DRONE_CLOSE_SPEED) for c in cylinders if c.is_boss_escort
+    )
+    row_arc_span = math.radians(30.0)
+    for perch_cyl, perched_rows, close_speed in perched_ships:
+        for r_idx, (s_off, row_angle) in enumerate(perched_rows):
+            host_s = perch_cyl.s_start + s_off
+            axis_pt = perch_cyl.axis_origin + perch_cyl.axis_dir * s_off
             for slot_idx in range(STATION_HATCH_COLS):
                 slot_frac = (slot_idx / max(1, STATION_HATCH_COLS - 1)) * 2.0 - 1.0
-                arrival_ang = center_arrival + slot_frac * (row_arc_span * 0.5)
-                base_ang = arrival_ang - cyl4.spin_rate * est_t
-                hull_r = _station_hull_radius_at(s_off, base_ang, cyl4.length) + 0.08
-                normal = (cyl4.right * math.cos(base_ang) + cyl4.up * math.sin(base_ang)).normalize()
+                base_ang = row_angle + slot_frac * (row_arc_span * 0.5)
+                hull_r = _station_hull_radius_at(s_off, base_ang, perch_cyl.length) + 0.08
+                normal = (perch_cyl.right * math.cos(base_ang) + perch_cyl.up * math.sin(base_ang)).normalize()
                 pos = axis_pt + normal * hull_r
-                u0 = cyl4.center_u + math.cos(base_ang) * hull_r
-                v0 = cyl4.center_v + math.sin(base_ang) * hull_r
+                u0 = perch_cyl.center_u + math.cos(base_ang) * hull_r
+                v0 = perch_cyl.center_v + math.sin(base_ang) * hull_r
                 enemies.append(
                     Enemy(
                         enemy_id=len(enemies) + 1,
@@ -2371,16 +2456,16 @@ def _build_station_enemies(
                         spawn_v=v0,
                         target_u=slot_frac * 9.0,
                         target_v=ring_axis_v * 0.28 + (abs(slot_frac) - 0.5) * 2.4,
-                        close_speed=15.0,
+                        close_speed=close_speed,
                         position=pos,
-                        facing=cyl4.axis_dir * -1.0,
+                        facing=perch_cyl.axis_dir * -1.0,
                         radius=STATION_HATCH_DRONE_RADIUS,
                         hp=1,
                         max_hp=1,
                         fire_timer=1.35 + (slot_idx % 3) * 0.45,
                         phase=float(r_idx * 3 + slot_idx * 0.65),
                         formation_id=0,
-                        host_cylinder_id=cyl4.cylinder_id,
+                        host_cylinder_id=perch_cyl.cylinder_id,
                         host_base_angle=base_ang,
                         host_hatch_id=0,
                         hatch_slot=slot_idx,
@@ -3459,6 +3544,10 @@ class GameWorld:
         self.active_boss: DomeBoss | None = (
             _build_moon_tower_boss(self.moon_tower_base, self.crater_ridges) if stage == "moon" else None
         )
+        if stage == "fleet":
+            self.active_boss = _build_fleet_boss(self.station_cylinders)
+        self.fleet_cleared: bool = False
+        self.fleet_scroll: float = 0.0  # Distance flown while the ships keep pace, for the space dust
         self.descent_enemies: list[Enemy] = []
         self._descent_angle_start: float = 0.0
 
@@ -3621,6 +3710,8 @@ class GameWorld:
         self.active_boss = (
             _build_moon_tower_boss(self.moon_tower_base, self.crater_ridges) if self.stage == "moon" else None
         )
+        self.fleet_cleared = False
+        self.fleet_scroll = 0.0
         self.descent_enemies.clear()
         if self.stage == "stronghold":
             self.obstacles = []
@@ -3637,6 +3728,7 @@ class GameWorld:
         self.station_hatches = _build_station_hatches(self.station_cylinders) if self.stage == "fleet" else []
         self._station_hatch_by_id = {h.hatch_id: h for h in self.station_hatches}
         if self.stage == "fleet":
+            self.active_boss = _build_fleet_boss(self.station_cylinders)
             self.turrets = _build_station_turrets(
                 self.station_cylinders, self.station_hatches, self.station_split_pieces
             )
@@ -3771,8 +3863,11 @@ class GameWorld:
         target_speed = BASE_SPEED
         if self.stage == "asteroid" and self.asteroid_cleared:
             target_speed = BASE_SPEED + 12.0 * self.asteroid_evade_turn
-        blend = min(1.0, dt * 6.0)
-        self.player.speed += (target_speed - self.player.speed) * blend
+        if self.stage == "fleet":
+            self._update_fleet_pace(dt)
+        else:
+            blend = min(1.0, dt * 6.0)
+            self.player.speed += (target_speed - self.player.speed) * blend
 
         if self.stage == "stronghold":
             frame = self._advance_stronghold_path(dt)
@@ -3869,6 +3964,8 @@ class GameWorld:
 
         self.player.in_choke_zone = frame.u_half < CHOKE_WIDTH_THRESHOLD
         self.player.section_name = frame.section_name
+        if self.fleet_boss_engaged and self.active_boss is not None:
+            self.player.section_name = f"BOSS: {self.active_boss.name}"
 
         # Move player strictly in the (u, v) plane
         self.player.offset_u += inp.move_x * PLAYER_STRAFE_SPEED * dt
@@ -3935,7 +4032,10 @@ class GameWorld:
         self._update_meteor_dodge_slip(dt, inp)
         self._update_formation(frame, dt)
         self._update_player_frame(frame)
+        if self.fleet_boss_engaged:
+            self._regrow_fleet_hull_units()  # Before the turret update, which moves them to their current spots
         self._update_station_turrets(dt)
+        self._update_fleet_boss(dt)
         self._update_fleet_guns(dt)
         self._update_moon_stage(dt)
         self._update_stronghold_stage(dt, frame)
@@ -4492,6 +4592,19 @@ class GameWorld:
                 best_dist = depth
                 best_hit = (kind, target_id, pos)
 
+        def check_grazing_candidate(kind: TargetKind, target_id: int, pos: Vec3, radius: float) -> None:
+            """Accept a target already confirmed visible even if the hull right beneath it clips the sight line."""
+            nonlocal best_dist, best_hit
+            rel = pos - origin
+            depth = rel.dot(direction)
+            if 0.5 < depth < LASER_RANGE and (best_hit is None or depth < best_dist):  # noqa: PLR2004
+                perp_sq = max(0.0, rel.dot(rel) - depth * depth)
+                pad = min(LASER_SIGHT_MAX_PAD, max(LASER_SIGHT_PADDING, depth * LASER_SIGHT_CONE_TAN))
+                sight_r = radius + pad
+                if perp_sq <= sight_r * sight_r:
+                    best_dist = depth
+                    best_hit = (kind, target_id, pos)
+
         for enemy in self.enemies:
             if enemy.alive and enemy.active:
                 check_candidate("enemy", enemy.enemy_id, enemy.position, enemy.radius)
@@ -4503,17 +4616,7 @@ class GameWorld:
         for turret in self.turrets:
             if turret.alive and self._is_turret_visible_to_player(turret):
                 if turret.is_cut_turret:
-                    # Visibility raycast already confirmed clear line-of-sight; allow grazing-angle shots
-                    # without the flat cut wall directly beneath the turret clipping the sight cone
-                    rel = turret.position - origin
-                    depth = rel.dot(direction)
-                    if 0.5 < depth < LASER_RANGE and (best_hit is None or depth < best_dist):  # noqa: PLR2004
-                        perp_sq = max(0.0, rel.dot(rel) - depth * depth)
-                        pad = min(LASER_SIGHT_MAX_PAD, max(LASER_SIGHT_PADDING, depth * LASER_SIGHT_CONE_TAN))
-                        sight_r = turret.radius + pad
-                        if perp_sq <= sight_r * sight_r:
-                            best_dist = depth
-                            best_hit = ("turret", turret.turret_id, turret.position)
+                    check_grazing_candidate("turret", turret.turret_id, turret.position, turret.radius)
                 else:
                     check_candidate("turret", turret.turret_id, turret.position, turret.radius)
 
@@ -4527,8 +4630,9 @@ class GameWorld:
 
         if self.active_boss is not None and self.active_boss.alive and not self.active_boss.is_approaching:
             boss = self.active_boss
-            if boss.kind not in ("asteroid_mining", "moon_tower") and not boss.has_active_barrier:
-                check_candidate("boss", boss.boss_id, boss.position, boss.radius)
+            if self._is_boss_core_targetable(boss):
+                check_boss = check_grazing_candidate if boss.kind == "hull_parasite" else check_candidate
+                check_boss("boss", boss.boss_id, boss.position, boss.radius)
             for pod in boss.pods:
                 if pod.alive and not boss.is_pod_shielded(pod):
                     check_candidate("boss_pod", pod.pod_id, pod.position, pod.radius)
@@ -4582,9 +4686,13 @@ class GameWorld:
 
     def _is_enemy_occluded_by_station(self, enemy: Enemy) -> bool:
         """Return True if a station cylinder hull lies directly between the player and enemy."""
+        return self._is_point_occluded_by_station(enemy.position)
+
+    def _is_point_occluded_by_station(self, point: Vec3) -> bool:
+        """Return True if a station cylinder hull lies directly between the player and a point."""
         if not self.station_cylinders:
             return False
-        to_enemy = enemy.position - self.player.world_pos
+        to_enemy = point - self.player.world_pos
         dist = to_enemy.length()
         if dist < 1e-4:  # noqa: PLR2004
             return False
@@ -4741,7 +4849,7 @@ class GameWorld:
 
         if self.active_boss is not None and self.active_boss.alive and not self.active_boss.is_approaching:
             boss = self.active_boss
-            if boss.kind not in ("asteroid_mining", "moon_tower") and not boss.has_active_barrier:
+            if self._is_boss_core_targetable(boss):
                 b_depth = is_inside_lockon_prism(
                     p.world_pos,
                     p.lock_right,
@@ -4843,7 +4951,8 @@ class GameWorld:
             return None
         if kind == "boss":
             if self.active_boss is not None and self.active_boss.alive and self.active_boss.boss_id == target_id:
-                return (self.active_boss.position, self.active_boss.radius, self.player.speed)
+                boss_boost = 0.0 if self.active_boss.kind == "hull_parasite" else self.player.speed
+                return (self.active_boss.position, self.active_boss.radius, boss_boost)
             return None
         if self.active_boss is not None and self.active_boss.alive:
             pod_boost = 0.0 if self.active_boss.kind == "moon_tower" else self.player.speed
@@ -5263,6 +5372,123 @@ class GameWorld:
                 self.fleet_gun_beams.extend(
                     FleetGunBeam(origin=muzzle, direction=ship.axis_dir * -1.0) for muzzle in gun_muzzles(ship)
                 )
+
+    @property
+    def fleet_boss_engaged(self) -> bool:
+        """Return True from the moment the squadron reaches the last two warships until their boss dies."""
+        boss = self.active_boss
+        if boss is None or not boss.alive or boss.kind != "hull_parasite":
+            return False
+        return any(c.carries_boss and self.player.s >= c.s_start for c in self.station_cylinders)
+
+    def _update_fleet_pace(self, dt: float) -> None:
+        """Set the speed relative to the ships, which keep pace with the squadron from the hold point on.
+
+        The rail position stands still while the ships follow; fleet_scroll keeps the space dust streaming past.
+        """
+        p = self.player
+        hold_s: float | None = None
+        if self.active_boss is not None and self.active_boss.alive:
+            hold_s = next((c.s_start + FLEET_BOSS_HOLD_OFFSET for c in self.station_cylinders if c.carries_boss), None)
+        elif self.fleet_cleared:
+            # Victory cruise through empty space at the end of the course, as after the other bosses
+            hold_s = self.rail.total_length - END_MARGIN_S - 1.0
+        p.speed = min(BASE_SPEED, p.speed + FLEET_BOSS_RELEASE_ACCEL * dt)
+        if hold_s is not None:
+            p.speed = min(p.speed, max(0.0, hold_s - p.s) * FLEET_BOSS_BRAKE_RATE)
+        self.fleet_scroll += (BASE_SPEED - p.speed) * dt
+
+    def _is_fleet_boss_exposed(self) -> bool:
+        """Return True while the rotation of the host ship leaves the boss in the player's line of sight."""
+        boss = self.active_boss
+        return boss is not None and not self._is_point_occluded_by_station(boss.position)
+
+    def _is_boss_core_targetable(self, boss: DomeBoss) -> bool:
+        """Return True when the boss body itself can currently be aimed at."""
+        if not boss.alive or boss.is_approaching or boss.kind in ("asteroid_mining", "moon_tower"):
+            return False
+        if boss.kind == "hull_parasite":
+            return self._is_fleet_boss_exposed()
+        return not boss.has_active_barrier
+
+    def _update_fleet_boss(self, dt: float) -> None:
+        """Roll the hull-clinging boss with its host ship, and let it fire when exposed."""
+        boss = self.active_boss
+        if boss is None or not boss.alive or boss.kind != "hull_parasite":
+            return
+        host = next((c for c in self.station_cylinders if c.carries_boss), None)
+        if host is None:
+            return
+        base_angle = _fleet_boss_base_angle(host)
+        angle = base_angle + host.angle
+        boss.surface_normal = (host.right * math.cos(angle) + host.up * math.sin(angle)).normalize()
+        boss.surface_forward = host.axis_dir
+        hull_r = _station_hull_radius_at(FLEET_BOSS_OFFSET, base_angle, host.length)
+        boss.position = (
+            host.axis_origin
+            + host.axis_dir * FLEET_BOSS_OFFSET
+            + boss.surface_normal * (hull_r + FLEET_BOSS_MOUNT_HEIGHT)
+        )
+        if not self.fleet_boss_engaged:
+            return
+        if not self._is_fleet_boss_exposed():
+            return
+        boss.fire_timer -= dt
+        if boss.fire_timer <= 0.0:
+            boss.fire_timer = FLEET_BOSS_FIRE_INTERVAL
+            boss.volley_count += 1
+            self._fire_fleet_boss_volley(boss)
+
+    def _fire_fleet_boss_volley(self, boss: DomeBoss) -> None:
+        """Alternate a five-way fan with three aimed shots of different speeds."""
+        muzzle = boss.position + boss.surface_normal - boss.surface_forward * 5.0
+        to_player = self.player.world_pos - muzzle
+        if to_player.length() < 1e-4:  # noqa: PLR2004
+            return
+        aim = to_player.normalize()
+        shots: list[tuple[Vec3, float]] = []
+        if boss.volley_count % 2 == 1:
+            side = self.player.right
+            for k in range(-2, 3):
+                ang = k * FLEET_BOSS_FAN_STEP_RAD
+                shots.append(((aim * math.cos(ang) + side * math.sin(ang)).normalize(), ENEMY_SHOT_SPEED))
+        else:
+            shots.extend((aim, speed) for speed in FLEET_BOSS_BURST_SPEEDS)
+        self.projectiles.extend(
+            Projectile(position=muzzle, velocity=direction * speed, friendly=False, ttl=4.0, radius=0.45)
+            for direction, speed in shots
+        )
+
+    def _regrow_fleet_hull_units(self) -> None:
+        """Restore destroyed turrets and mini-fighters of the finale ships once their spot has rolled out of sight."""
+        hidden_facing: dict[int, tuple[StationCylinder, float]] = {}
+        for cyl in self.station_cylinders:
+            if cyl.carries_boss or cyl.is_boss_escort:
+                to_player = math.atan2(self.player.v - cyl.center_v, self.player.u - cyl.center_u)
+                hidden_facing[cyl.cylinder_id] = (cyl, to_player)
+
+        def is_hidden(cylinder_id: int, base_angle: float) -> bool:
+            entry = hidden_facing.get(cylinder_id)
+            return entry is not None and math.cos(base_angle + entry[0].angle - entry[1]) < FLEET_RESPAWN_FACING
+
+        for turret in self.turrets:
+            if not turret.alive and is_hidden(turret.cylinder_id, turret.base_angle):
+                turret.alive = True
+                turret.hp = turret.max_hp
+        for enemy in self.enemies:
+            if (
+                not enemy.alive
+                and enemy.kind == "hatch_drone"
+                and enemy.host_hatch_id == 0
+                and is_hidden(enemy.host_cylinder_id, enemy.host_base_angle)
+            ):
+                enemy.alive = True
+                enemy.active = False
+                enemy.hp = enemy.max_hp
+                enemy.s = enemy.base_s
+                enemy.hatch_launched = False
+                enemy.hatch_launch_age = 0.0
+                enemy.crab_visible_time = 0.0
 
     def _update_station_hatches(self, dt: float) -> None:
         """Swing hinged station hatches open on approach and launch all clinging mini-fighters together."""
@@ -6128,7 +6354,9 @@ class GameWorld:
         if boss.hp <= 0:
             boss.alive = False
             self.player.kills += 1
-            self.player.score += 1500 if boss.kind == "beacon_carrier" else 1000 * (boss.layer_index + 1)
+            self.player.score += (
+                1500 if boss.kind in ("beacon_carrier", "hull_parasite") else 1000 * (boss.layer_index + 1)
+            )
             for pod in boss.pods:
                 if pod.alive:
                     pod.alive = False
@@ -6152,6 +6380,8 @@ class GameWorld:
                         self.bursts.append(
                             BurstEffect(position=rock.position, duration=0.42, color=(1.0, 0.64, 0.26, 1.0))
                         )
+            elif boss.kind == "hull_parasite":
+                self.fleet_cleared = True
             elif self.stronghold_layer_idx + 1 < len(self.stronghold_layers):
                 self.stronghold_layer_idx += 1
                 self.stronghold_phase = "descent"
@@ -6734,10 +6964,7 @@ class GameWorld:
             and e.s > self.player.s + 10.0
         ]
         if self.active_boss is not None and self.active_boss.alive and not self.active_boss.is_approaching:
-            if (
-                self.active_boss.kind not in ("asteroid_mining", "moon_tower")
-                and not self.active_boss.has_active_barrier
-            ):
+            if self._is_boss_core_targetable(self.active_boss):
                 targets.append(self.active_boss.position)
             targets.extend(
                 p.position for p in self.active_boss.pods if p.alive and not self.active_boss.is_pod_shielded(p)
@@ -7045,6 +7272,9 @@ class GameWorld:
             self.space_boss_spawned = False
             self.space_cleared = False
             self.active_boss = None
+        if self.stage == "fleet":
+            self.fleet_cleared = False
+            self.active_boss = _build_fleet_boss(self.station_cylinders)
         if self.stage == "asteroid":
             self.asteroid_boss_spawned = False
             self.asteroid_cleared = False

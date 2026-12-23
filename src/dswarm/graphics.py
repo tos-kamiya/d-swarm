@@ -1901,6 +1901,76 @@ def build_heavy_turret_mesh() -> FlatMeshData:
     )
 
 
+def build_hull_parasite_mesh() -> FlatMeshData:
+    """Build the Stage 4 boss: a low armored body whose six legs clutch the hull (+Y outward, +Z toward the player)."""
+    triangles: list[tuple[Vec3, Vec3, Vec3, tuple[float, float, float, float]]] = []
+
+    def add_facing(a: Vec3, b: Vec3, c: Vec3, center: Vec3, color: tuple[float, float, float, float]) -> None:
+        """Add a triangle of a convex part, wound to face away from the part's center."""
+        if compute_face_normal(a, b, c).dot(a - center) < 0.0:
+            b, c = c, b
+        triangles.append((a, b, c, color))
+
+    # Armored shell: stacked eight-sided rings (height, half-width, half-length), sunk slightly into the hull
+    sides = 8
+    layers = ((-1.2, 3.4, 4.4), (0.7, 3.8, 4.8), (1.9, 3.0, 3.9), (3.1, 1.5, 2.3))
+    shell_colors = ((0.24, 0.12, 0.28, 1.0), (0.50, 0.17, 0.46, 1.0), (0.70, 0.24, 0.52, 1.0))
+    body_center = Vec3(0.0, 0.8, 0.0)
+    rings = [
+        [
+            Vec3(math.cos((k + 0.5) * math.tau / sides) * rx, y, math.sin((k + 0.5) * math.tau / sides) * rz)
+            for k in range(sides)
+        ]
+        for y, rx, rz in layers
+    ]
+    for lower, upper, color in zip(rings, rings[1:], shell_colors, strict=False):
+        for k in range(sides):
+            kn = (k + 1) % sides
+            add_facing(lower[k], lower[kn], upper[kn], body_center, color)
+            add_facing(lower[k], upper[kn], upper[k], body_center, color)
+    crown = Vec3(0.0, 3.5, 0.0)
+    for k in range(sides):
+        add_facing(rings[-1][k], rings[-1][(k + 1) % sides], crown, body_center, (0.74, 0.30, 0.50, 1.0))
+
+    def add_limb(p: Vec3, q: Vec3, r0: float, r1: float, color: tuple[float, float, float, float]) -> None:
+        """Add a tapering three-sided strut from p to q."""
+        axis = (q - p).normalize()
+        side = axis.cross(Vec3(0.0, 0.0, 1.0)).normalize()
+        other = axis.cross(side).normalize()
+        mid = (p + q) * 0.5
+        near: list[Vec3] = []
+        far: list[Vec3] = []
+        for k in range(3):
+            ang = k * math.tau / 3.0
+            offset = side * math.cos(ang) + other * math.sin(ang)
+            near.append(p + offset * r0)
+            far.append(q + offset * r1)
+        for k in range(3):
+            kn = (k + 1) % 3
+            add_facing(near[k], near[kn], far[kn], mid, color)
+            add_facing(near[k], far[kn], far[k], mid, color)
+        add_facing(near[0], near[1], near[2], mid, color)
+        add_facing(far[0], far[1], far[2], mid, color)
+
+    for sign in (-1.0, 1.0):
+        for z in (-3.2, 0.0, 3.2):
+            hip = Vec3(sign * 2.8, 1.0, z * 0.85)
+            knee = Vec3(sign * 5.4, 2.4, z * 1.2)
+            claw = Vec3(sign * 7.0, -2.3, z * 1.45)
+            add_limb(hip, knee, 0.62, 0.48, (0.42, 0.16, 0.40, 1.0))
+            add_limb(knee, claw, 0.55, 0.16, (0.72, 0.62, 0.70, 1.0))
+
+    # Glowing eye on the slope that faces the approaching squadron
+    eye = Vec3(0.0, 2.3, 3.1)
+    eye_r = 1.25
+    tips = [Vec3(eye_r, 0.0, 0.0), Vec3(0.0, eye_r, 0.0), Vec3(-eye_r, 0.0, 0.0), Vec3(0.0, -eye_r, 0.0)]
+    for k in range(4):
+        for dz in (-eye_r, eye_r):
+            add_facing(eye + tips[k], eye + tips[(k + 1) % 4], eye + Vec3(0.0, 0.0, dz), eye, (1.0, 0.72, 0.20, 1.0))
+
+    return _pack_flat_triangles(triangles, edge_color=(0.90, 0.40, 0.68, 1.0))
+
+
 def _moon_facet_color(
     a: Vec3,
     b: Vec3,

@@ -887,26 +887,26 @@ def test_ring_projection_segment_omits_inner_radius() -> None:
 def test_fleet_stage_rotates_cylinder_and_occludes_backside_turrets() -> None:
     world = GameWorld(stage="fleet")
     assert world.stage == "fleet"
-    assert len(world.station_cylinders) == 9
-    assert [c.wave_index for c in world.station_cylinders] == [1, 1, 1, 2, 2, 2, 3, 3, 3]
+    assert len(world.station_cylinders) == 10
+    assert [c.wave_index for c in world.station_cylinders] == [1, 1, 1, 2, 2, 2, 3, 3, 3, 3]
     assert [c.lane for c in world.station_cylinders[:3]] == ["bottom", "upper_left", "upper_right"]
     for wave_idx in (1, 2, 3):
         wave_cyls = [c for c in world.station_cylinders if c.wave_index == wave_idx]
-        assert len(wave_cyls) == 3
+        assert len(wave_cyls) == (4 if wave_idx == 3 else 3)
         assert {c.lane for c in wave_cyls} == {"bottom", "upper_left", "upper_right"}
     assert math.isclose(STATION_RADIUS, 18.0)
     assert all(math.isclose(c.radius, STATION_RADIUS) for c in world.station_cylinders)
     assert len(world.turrets) >= 150
 
-    # All 9 cylinder axes are strictly parallel to flight direction, clear of the player's
-    # flight corridor (0, 0), and only the twin ships of Wave 2 are ever visible at the same time
+    # All 10 cylinder axes are strictly parallel to flight direction, clear of the player's
+    # flight corridor (0, 0), and only the twin ships of Waves 2 and 3 are ever visible at the same time
     min_hull_dist = STATION_RADIUS + PLAYER_RADIUS + STATION_HULL_CLEARANCE
     for cyl in world.station_cylinders:
         assert math.isclose(cyl.axis_dir.dot(world.player.forward), 1.0, abs_tol=1e-4)
         assert math.hypot(cyl.center_u, cyl.center_v) > min_hull_dist + 5.0
     for sample_s in range(0, int(world.rail.total_length), 10):
         vis = world.visible_station_cylinders(camera_s=float(sample_s))
-        assert len(vis) <= 1 or [c.cylinder_id for c in vis] == [5, 6]
+        assert len(vis) <= 1 or [c.cylinder_id for c in vis] in ([5, 6], [9, 10])
 
     # Flying neutral past each station drum keeps the player centered on (0, 0) without hull pushback
     for cyl in world.station_cylinders:
@@ -1006,7 +1006,7 @@ def test_fleet_stage_has_three_waves_with_enemy_free_quiet_pauses() -> None:
                 assert all(not (e.alive and e.active) for e in world.enemies)
                 cur_enemy_shots = sum(1 for p in world.projectiles if not p.friendly)
                 assert cur_enemy_shots <= prev_enemy_shots
-        if world.player.s > cyls[8].s_end:
+        if world.player.s > cyls[8].s_start:
             break
 
     # Both inter-wave pauses sustain >= 5 seconds (>= 100 steps at 0.05s) of completely empty, enemy-free space
@@ -1081,7 +1081,8 @@ def _check_helix_chains_wrap_ship(ship_idx: int, clearance: float, drone_count: 
     spacings: list[float] = []
     occluded_states: set[bool] = set()
     perched_gap = math.inf
-    while world.player.s < ship.s_end:
+    # The Wave 3 finale ships keep pace with the squadron, so also stop once every chain has streamed past
+    while world.player.s < ship.s_end and any(ch.alive for ch in helix_chains):
         world.update(0.05, InputState())
         for ch in helix_chains:
             if ch.alive and ch.active:
@@ -1133,10 +1134,101 @@ def test_fleet_stage_wave3_last_ship_helix_chains() -> None:
     _check_helix_chains_wrap_ship(8, 7.2, 24)
 
 
+def _fleet_world_at_finale() -> GameWorld:
+    world = GameWorld(stage="fleet")
+    world.player.s = world.station_cylinders[8].s_start - 60.0
+    world.elapsed = (world.player.s - START_S) / BASE_SPEED
+    return world
+
+
+def test_fleet_stage_finale_ships_keep_pace_until_boss_dies() -> None:
+    world = _fleet_world_at_finale()
+    host, escort = world.station_cylinders[8:]
+    boss = world.active_boss
+    assert boss is not None
+    assert boss.kind == "hull_parasite"
+    assert math.isclose(host.s_start, escort.s_start)
+    assert host.lane != escort.lane
+
+    exposures: list[bool] = []
+    for _ in range(1000):
+        world.update(0.05, InputState())
+        exposed = world._is_boss_core_targetable(boss)  # noqa: SLF001
+        if not exposures or exposures[-1] != exposed:
+            exposures.append(exposed)
+        # The boss stays attached to the rolling hull
+        rel = boss.position - host.axis_origin
+        radial = rel - host.axis_dir * rel.dot(host.axis_dir)
+        assert STATION_RADIUS < radial.length() < STATION_RADIUS + 6.0
+        if not exposed:
+            aim = (boss.position - world.player.world_pos).normalize()
+            sighted = world._find_laser_sight_target(world.player.world_pos, aim)  # noqa: SLF001
+            assert sighted is None or sighted[0] != "boss"
+            assert all(t.target_kind != "boss" for t in world.locked_targets)
+    # 50 seconds later both ships are still alongside, and the boss has come round several times
+    assert host.s_start + 40.0 < world.player.s < host.s_start + 50.0
+    assert world.fleet_boss_engaged
+    assert world.fleet_scroll > 900.0
+    assert exposures.count(True) >= 2
+
+    while not world._is_boss_core_targetable(boss):  # noqa: SLF001
+        world.update(0.05, InputState())
+    aim = (boss.position - world.player.world_pos).normalize()
+    for enemy in world.enemies:
+        enemy.alive = False
+    for turret in world.turrets:
+        turret.alive = False
+    sighted = world._find_laser_sight_target(world.player.world_pos, aim)  # noqa: SLF001
+    assert sighted is not None
+    assert sighted[0] == "boss"
+
+    world._apply_damage_to_boss(boss, damage=boss.hp, from_wingman=False)  # noqa: SLF001
+    assert world.fleet_cleared
+    for _ in range(400):
+        world.update(0.05, InputState())
+    # The ships fall behind, nothing regrows any more, and the squadron cruises on without a new lap
+    assert world.player.s > host.s_end
+    assert world.player.lap == 1
+    assert not any(t.alive for t in world.turrets)
+    world.reset()
+    assert not world.fleet_cleared
+    assert world.active_boss is not None
+    assert world.active_boss.alive
+
+
+def test_fleet_stage_finale_turrets_and_perched_drones_regrow_out_of_sight() -> None:
+    world = _fleet_world_at_finale()
+    for _ in range(200):
+        world.update(0.05, InputState())
+    turrets = [t for t in world.turrets if t.cylinder_id in (9, 10)]
+    drones = [e for e in world.enemies if e.kind == "hatch_drone" and e.host_cylinder_id == 10]
+    others = [t for t in world.turrets if t.cylinder_id not in (9, 10)]
+    assert {t.cylinder_id for t in turrets} == {9, 10}
+    assert len(drones) == 20
+    for _cycle in range(2):
+        for turret in (*turrets, *others):
+            turret.alive = False
+        for drone in drones:
+            drone.alive = False
+        revived: set[int] = set()
+        launched: set[int] = set()
+        for _ in range(520):  # A little more than one full turn of the hull
+            was_dead = [t for t in turrets if not t.alive]
+            world.update(0.05, InputState())
+            for t in was_dead:
+                if t.alive:
+                    revived.add(t.turret_id)
+                    assert not world._is_turret_visible_to_player(t)  # noqa: SLF001
+            launched.update(e.enemy_id for e in drones if e.alive and e.hatch_launched)
+        assert len(revived) == len(turrets)
+        assert len(launched) == len(drones)
+        assert not any(t.alive for t in others)
+
+
 def test_fleet_stage_repair_ship_is_unarmed_and_sweeps_pillars_across_lanes() -> None:
     world = GameWorld(stage="fleet")
     ship = world.station_cylinders[1]
-    assert [c.is_repair_ship for c in world.station_cylinders] == [False, True] + [False] * 7
+    assert [c.is_repair_ship for c in world.station_cylinders] == [False, True] + [False] * 8
     assert all(t.cylinder_id != ship.cylinder_id for t in world.turrets)
     hosted = [e for e in world.enemies if e.host_cylinder_id == ship.cylinder_id]
     assert len(hosted) >= 20
@@ -1219,7 +1311,9 @@ def test_fleet_stage_wave2_perched_drones_and_drum2_hatches() -> None:
     assert cyl5.wave_index == 2
 
     # Wave 2 Cylinder 1 (upper-left) has hull-perched mini-fighters (no hatches)
-    perched_drones = [e for e in world.enemies if e.kind == "hatch_drone" and e.host_hatch_id == 0]
+    perched_drones = [
+        e for e in world.enemies if e.kind == "hatch_drone" and e.host_hatch_id == 0 and e.host_cylinder_id < 10
+    ]
     assert len(perched_drones) == 20
     assert all(e.host_cylinder_id == cyl4.cylinder_id for e in perched_drones)
 
@@ -1281,7 +1375,7 @@ def test_fleet_stage_wave2_perched_drones_and_drum2_hatches() -> None:
 
 def test_fleet_stage_main_guns_graze_squadron_before_ship_is_visible() -> None:
     world = GameWorld(stage="fleet")
-    assert [c.has_main_guns for c in world.station_cylinders] == [True] + [False] * 8
+    assert [c.has_main_guns for c in world.station_cylinders] == [True] + [False] * 9
     first = world.station_cylinders[0]
     initial_hp = world.player.hp
 

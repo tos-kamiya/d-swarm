@@ -41,6 +41,7 @@ from dswarm.graphics import (
     build_enemy_mesh,
     build_hatch_drone_mesh,
     build_heavy_turret_mesh,
+    build_hull_parasite_mesh,
     build_lockon_rect_mesh,
     build_mass_driver_mesh,
     build_mining_robot_mesh,
@@ -78,6 +79,8 @@ from dswarm.graphics import (
 from dswarm.input import InputManager
 from dswarm.world import (
     AIM_AHEAD_DIST,
+    FLEET_BOSS_MODEL_SCALE,
+    FLEET_BOSS_MOUNT_HEIGHT,
     FLEET_GUN_BEAM_RADIUS,
     FLEET_GUN_COUNT,
     FLEET_GUN_MOUNT_RADIUS,
@@ -351,6 +354,7 @@ class GameWindow(pyglet.window.Window):
         self._moon_tank_gpu = _GpuMesh(build_moon_tank_mesh(), self._lit_program, self._unlit_program)
         self._dome_gpus: list[_GpuMesh] = []
         self._boss_core_gpu = _GpuMesh(build_boss_core_mesh(), self._lit_program, self._unlit_program)
+        self._hull_parasite_gpu = _GpuMesh(build_hull_parasite_mesh(), self._lit_program, self._unlit_program)
         self._boss_pod_gpu = _GpuMesh(build_boss_pod_mesh(), self._lit_program, self._unlit_program)
         self._beacon_carrier_gpu = _GpuMesh(build_beacon_carrier_mesh(), self._lit_program, self._unlit_program)
         self._barrier_gen_gpu = _GpuMesh(build_barrier_generator_mesh(), self._lit_program, self._unlit_program)
@@ -748,6 +752,11 @@ class GameWindow(pyglet.window.Window):
             hull_dist = self.world.below_distance
             hull_text = f"{hull_dist:4.1f}m" if hull_dist is not None else "OPEN"
             stage_info = f"Turrets: {player.turrets_destroyed}/{total_turrets} | Hull: {hull_text}"
+            if self.world.fleet_cleared:
+                stage_info = "STAGE 4 CLEARED! HULL LEECH DESTROYED (Press R to Replay)"
+            elif self.world.fleet_boss_engaged and self.world.active_boss is not None:
+                boss = self.world.active_boss
+                stage_info = f"BOSS: {boss.name} HP {boss.hp}/{boss.max_hp} | Hull: {hull_text}"
         elif self.world.stage == "moon":
             if self.world.moon_cleared:
                 stage_info = "STAGE 3 CLEARED! LASER TOWER DESTROYED (Press R to Replay)"
@@ -793,6 +802,15 @@ class GameWindow(pyglet.window.Window):
             f"[3] Edges: {'ON' if self.edges_enabled else 'OFF'}  "
             f"[I] InvertY: {'ON' if self.input_manager.invert_y else 'OFF'}"
         )
+
+    def _dust_offsets(self) -> tuple[Vec3, ...]:
+        """Return where to draw the space dust; two copies stream past while the fleet keeps pace with the squadron."""
+        if self.world.stage != "fleet":
+            return (Vec3(0.0, 0.0, 0.0),)
+        period = self.world.rail.total_length
+        forward = self.world.player.forward
+        shift = self.world.fleet_scroll % period
+        return (forward * -shift, forward * (period - shift))
 
     def _player_model_matrix(self) -> Mat4:
         p = self.world.player
@@ -1452,8 +1470,9 @@ class GameWindow(pyglet.window.Window):
                 if self._dust_vlist is not None:
                     gl.glPointSize(2.5)
                     self._configure_fog_uniforms(self._unlit_program, fog_on=self.fog_enabled, fog_max=0.95)
-                    self._unlit_program["model"] = Mat4()
-                    self._dust_vlist.draw(gl.GL_POINTS)
+                    for dust_offset in self._dust_offsets():
+                        self._unlit_program["model"] = Mat4.from_translation(dust_offset)
+                        self._dust_vlist.draw(gl.GL_POINTS)
 
         # Pass 2: Flat-shaded + distance-fogged 3D scene
         gl.glEnable(gl.GL_DEPTH_TEST)
@@ -1565,13 +1584,20 @@ class GameWindow(pyglet.window.Window):
         boss_is_carrier = False
         boss_is_mining = False
         boss_is_moon_tower = False
-        if self.world.active_boss is not None and (
-            self.world.active_boss.alive or self.world.active_boss.kind == "asteroid_mining"
+        boss_is_parasite = False
+        if (
+            self.world.active_boss is not None
+            and (self.world.active_boss.alive or self.world.active_boss.kind == "asteroid_mining")
+            and (
+                self.world.active_boss.kind != "hull_parasite"
+                or (self.world.active_boss.position - cam.position).length() < STATION_VIS_RANGE
+            )
         ):
             boss = self.world.active_boss
             boss_is_carrier = boss.kind == "beacon_carrier"
             boss_is_mining = boss.kind == "asteroid_mining"
             boss_is_moon_tower = boss.kind == "moon_tower"
+            boss_is_parasite = boss.kind == "hull_parasite"
             p_cur = self.world.player
             if boss_is_mining:
                 boss_asteroid_model = build_basis_matrix(
@@ -1590,6 +1616,14 @@ class GameWindow(pyglet.window.Window):
                         p_cur.forward,
                         Vec3(b_scale, b_scale, b_scale),
                     ) @ Mat4.from_rotation(math.sin(boss.spin * 0.5) * 0.22, Vec3(0.0, 0.0, 1.0))
+                elif boss_is_parasite:
+                    boss_core_model = build_basis_matrix(
+                        boss.position - boss.surface_normal * FLEET_BOSS_MOUNT_HEIGHT,
+                        boss.surface_forward.cross(boss.surface_normal).normalize(),
+                        boss.surface_normal,
+                        boss.surface_forward,
+                        Vec3(FLEET_BOSS_MODEL_SCALE, FLEET_BOSS_MODEL_SCALE, FLEET_BOSS_MODEL_SCALE),
+                    )
                 elif not boss_is_mining and not boss_is_moon_tower:
                     b_scale = boss.radius * 0.72
                     boss_core_model = (
@@ -1749,6 +1783,8 @@ class GameWindow(pyglet.window.Window):
                         core_gpu = self._beacon_carrier_gpu
                     elif boss_is_mining:
                         core_gpu = self._boss_pyramid_gpu
+                    elif boss_is_parasite:
+                        core_gpu = self._hull_parasite_gpu
                     else:
                         core_gpu = self._boss_core_gpu
                     self._lit_program["model"] = boss_core_model
@@ -1967,6 +2003,8 @@ class GameWindow(pyglet.window.Window):
                             core_gpu = self._beacon_carrier_gpu
                         elif boss_is_mining:
                             core_gpu = self._boss_pyramid_gpu
+                        elif boss_is_parasite:
+                            core_gpu = self._hull_parasite_gpu
                         else:
                             core_gpu = self._boss_core_gpu
                         if core_gpu.edges is not None:
