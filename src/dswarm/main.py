@@ -721,7 +721,7 @@ class GameWindow(pyglet.window.Window):
                 boss = self.world.active_boss
                 gens = boss.barrier_group_alive_count(0)
                 panels = sum(1 for p in boss.pods if p.alive and p.pod_kind == "tower_panel")
-                stage_info = f"BOSS: {boss.name} HP {boss.hp}/{boss.max_hp} [BARRIER {gens}/4 | PANELS {panels}/6]"
+                stage_info = f"BOSS: {boss.name} HP {boss.hp}/{boss.max_hp} [BARRIER {gens}/5 | PANELS {panels}/6]"
             elif self.world.moon_tower_active:
                 cover_text = "SAFE (IN CRATER)" if self.world.player_in_crater_cover else "EXPOSED!"
                 stage_info = f"ALT: {self.world.altitude:4.1f}m | Tower Cover: {cover_text}"
@@ -778,6 +778,16 @@ class GameWindow(pyglet.window.Window):
         return basis @ attitude
 
     def _wingman_model_matrix(self, position: Vec3, outward_dir: Vec3, bank_angle: float) -> Mat4:
+        if self.world.stage == "moon" and self.world.moon_boss_engaged:
+            aim_target = self.world.moon_tower_base + Vec3(0.0, 18.0, 0.0)
+            to_boss = aim_target - position
+            ship_f = to_boss.normalize() if to_boss.length() > 1e-4 else Vec3(0.0, 0.0, -1.0)  # noqa: PLR2004
+            ref_up = Vec3(0.0, 1.0, 0.0) if abs(ship_f.y) < 0.9 else Vec3(1.0, 0.0, 0.0)  # noqa: PLR2004
+            ship_r = ship_f.cross(ref_up).normalize()
+            ship_u = ship_r.cross(ship_f).normalize()
+            return build_basis_matrix(position, ship_r, ship_u, ship_f) @ Mat4.from_rotation(
+                bank_angle, Vec3(0.0, 0.0, 1.0)
+            )
         p = self.world.player
         base_flare = (
             OUTWARD_FLARE_RAD if self.world.stage in ("space", "asteroid", "station") else PLANET_HOVER_FLARE_RAD
@@ -2139,36 +2149,45 @@ class GameWindow(pyglet.window.Window):
                 self._unlit_program["model"] = Mat4()
 
                 if boss.kind == "moon_tower":
-                    # Lower unfinished-bay energy barrier spanned across the 4 corner barrier generators
+                    # Square-pyramid energy barrier enclosing the unfinished lower opening & exposed pillar
                     self._configure_fog_uniforms(
                         self._unlit_program, fog_on=self.fog_enabled, fog_max=0.54, fog_far=1800.0
                     )
                     gens_by_idx = {
                         g.vertex_index: g for g in boss.pods if g.pod_kind == "barrier_gen" and g.barrier_group == 0
                     }
-                    if len(gens_by_idx) == 4:  # noqa: PLR2004
-                        b_verts = [gens_by_idx[i].position for i in range(4)]
-                        alive_cnt = sum(1 for g in gens_by_idx.values() if g.alive)
-                        face_alpha = (0.14 + 0.06 * alive_cnt) * (1.0 if alive_cnt == 4 else flicker)  # noqa: PLR2004
+                    if len(gens_by_idx) == 5:  # noqa: PLR2004
+                        p_verts = [gens_by_idx[i].position for i in range(5)]
                         gl.glDisable(gl.GL_CULL_FACE)
-                        for i0, i1, i2 in ((0, 1, 2), (0, 2, 3)):
-                            v0, v1, v2 = b_verts[i0], b_verts[i1], b_verts[i2]
+                        for i0, i1, i2 in PYRAMID_BARRIER_FACES:
+                            alive_corners = sum(1 for i in (i0, i1, i2) if gens_by_idx[i].alive)
+                            if alive_corners == 0:
+                                continue
+                            v0, v1, v2 = p_verts[i0], p_verts[i1], p_verts[i2]
                             self._barrier_face_vlist.set_attribute_data(
                                 "position",
                                 (v0.x, v0.y, v0.z, v1.x, v1.y, v1.z, v2.x, v2.y, v2.z),
                             )
-                            self._unlit_program["tint_color"] = (0.28, 0.90, 1.0, face_alpha)
+                            if alive_corners == 3:  # noqa: PLR2004
+                                self._unlit_program["tint_color"] = (0.30, 0.90, 1.0, 0.34)
+                            elif alive_corners == 2:  # noqa: PLR2004
+                                self._unlit_program["tint_color"] = (0.48, 0.90, 1.0, 0.24 * flicker)
+                            else:
+                                self._unlit_program["tint_color"] = (0.72, 0.94, 1.0, 0.12 * flicker)
                             self._barrier_face_vlist.draw(gl.GL_TRIANGLES)
-                        for a_idx, b_idx in ((0, 1), (1, 2), (2, 3), (3, 0), (0, 2), (1, 3)):
+                        for a_idx, b_idx in PYRAMID_BARRIER_EDGES:
                             a_alive = gens_by_idx[a_idx].alive
                             b_alive = gens_by_idx[b_idx].alive
                             if not a_alive and not b_alive:
                                 continue
-                            va, vb = b_verts[a_idx], b_verts[b_idx]
+                            va, vb = p_verts[a_idx], p_verts[b_idx]
                             self._laser_line_vlist.set_attribute_data("position", (va.x, va.y, va.z, vb.x, vb.y, vb.z))
-                            gl.glLineWidth(2.6 if (a_alive and b_alive) else 1.2)
-                            edge_a = 0.95 if (a_alive and b_alive) else 0.28 * flicker
-                            self._unlit_program["tint_color"] = (0.58, 0.98, 1.0, edge_a)
+                            if a_alive and b_alive:
+                                gl.glLineWidth(2.8)
+                                self._unlit_program["tint_color"] = (0.58, 0.98, 1.0, 0.98)
+                            else:
+                                gl.glLineWidth(1.5)
+                                self._unlit_program["tint_color"] = (0.58, 0.96, 1.0, 0.40 * flicker)
                             self._laser_line_vlist.draw(gl.GL_LINES)
                         gl.glEnable(gl.GL_CULL_FACE)
                 elif boss.kind == "asteroid_mining":

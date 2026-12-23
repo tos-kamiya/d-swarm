@@ -240,6 +240,7 @@ MOON_BOSS_GEN_HP = 3
 MOON_BOSS_SWAY_AMP = 6.5
 MOON_BOSS_SWAY_SPEED = 0.34
 MOON_BOSS_STRIKE_INTERVAL = 3.2
+MOON_BOSS_SURROUND_RADIUS = 30.0
 TOWER_STRIKE_CHARGE_TIME = 1.55
 TOWER_STRIKE_FIRE_TIME = 0.55
 TOWER_STRIKE_RADIUS = 3.2
@@ -1198,6 +1199,29 @@ def _build_planet_wingmen() -> list[Wingman]:
             fire_cooldown=0.50 + slot * 0.20,
         )
         for slot, ds, du, dv in v_slots
+    ]
+
+
+def _build_moon_wingmen() -> list[Wingman]:
+    """Create 5 wingmen in a V-formation (2 left, 3 right) that fan into a 6-way boss surround."""
+    # (slot_index, trail_s, lateral_u, vertical_v, boss_surround_deg around tower where player is 0 deg / +Z)
+    moon_slots = (
+        (1, -8.5, -15.0, -0.51, -60.0),  # Left inner -> 300 deg (front-left)
+        (2, -8.5, 15.0, -0.51, 60.0),  # Right inner -> 60 deg (front-right)
+        (3, -17.7, -29.2, -1.53, -120.0),  # Left outer -> 240 deg (rear-left)
+        (4, -17.7, 29.2, -1.53, 120.0),  # Right mid -> 120 deg (rear-right)
+        (5, -26.5, 43.0, -2.55, 180.0),  # Right outer -> 180 deg (swings around right to rear of tower)
+    )
+    return [
+        Wingman(
+            slot_index=slot,
+            angle_rad=math.radians(surround_deg),
+            v_offset_s=ds,
+            v_offset_u=du,
+            v_offset_v=dv,
+            fire_cooldown=0.50 + slot * 0.20,
+        )
+        for slot, ds, du, dv, surround_deg in moon_slots
     ]
 
 
@@ -2653,12 +2677,13 @@ def _build_moon_tower_boss(tower_base: Vec3) -> DomeBoss:
     pods: list[BossPod] = []
     pod_id = 1
 
-    # Route A: 4 corner barrier generators shielding the unfinished lower bay (y = 2..14m)
+    # Route A: 5-vertex square-pyramid barrier projecting cleanly outside the lower unfinished opening
     gen_offsets: tuple[Vec3, ...] = (
-        Vec3(-6.8, 3.0, 7.6),  # 0: bottom-left
-        Vec3(6.8, 3.0, 7.6),  # 1: bottom-right
-        Vec3(6.8, 13.0, 7.6),  # 2: top-right
-        Vec3(-6.8, 13.0, 7.6),  # 3: top-left
+        Vec3(0.0, 8.3, 22.0),  # 0: front apex projecting sharply toward the player
+        Vec3(-9.6, 1.8, 8.4),  # 1: bottom-left base corner outside tower pillar
+        Vec3(9.6, 1.8, 8.4),  # 2: bottom-right base corner outside tower pillar
+        Vec3(9.6, 14.8, 8.4),  # 3: top-right base corner
+        Vec3(-9.6, 14.8, 8.4),  # 4: top-left base corner
     )
     for v_idx, offset in enumerate(gen_offsets):
         pods.append(
@@ -3247,9 +3272,12 @@ class GameWorld:
             self.enemies = []
         else:
             self.enemies = _build_planet_enemies(self.rail, self.obstacles)
-        self.wingmen: list[Wingman] = (
-            _build_planet_wingmen() if stage in ("planet", "moon", "stronghold") else _build_space_wingmen()
-        )
+        if stage == "moon":
+            self.wingmen: list[Wingman] = _build_moon_wingmen()
+        elif stage in ("planet", "stronghold"):
+            self.wingmen = _build_planet_wingmen()
+        else:
+            self.wingmen = _build_space_wingmen()
         self.projectiles: list[Projectile] = []
         self.lasers: list[LaserBeam] = []
         self.missiles: list[Missile] = []
@@ -3407,9 +3435,12 @@ class GameWorld:
             self.enemies = []
         else:
             self.enemies = _build_planet_enemies(self.rail, self.obstacles)
-        self.wingmen = (
-            _build_planet_wingmen() if self.stage in ("planet", "moon", "stronghold") else _build_space_wingmen()
-        )
+        if self.stage == "moon":
+            self.wingmen = _build_moon_wingmen()
+        elif self.stage in ("planet", "stronghold"):
+            self.wingmen = _build_planet_wingmen()
+        else:
+            self.wingmen = _build_space_wingmen()
         self.elapsed = 0.0
         self.hit_flash_timer = 0.0
         self._prev_fire = False
@@ -3714,8 +3745,54 @@ class GameWorld:
         self._update_bursts(dt)
         self._update_camera(dt)
 
+    def _update_moon_boss_surround_formation(self, frame: RailFrame, dt: float) -> None:
+        """Spread the 5 wingmen away from the player to encircle the lunar tower from 6 directions."""
+        self.ring_radius = 0.0
+        self.player.base_u = 0.0
+        self.player.base_v = 0.0
+
+        tower = self.moon_tower_base
+        aim_center = tower + Vec3(0.0, 18.0, 0.0)
+        move_blend = min(1.0, dt * 1.75) if dt > 0.0 else 1.0
+        bank_blend = min(1.0, dt * 5.0) if dt > 0.0 else 1.0
+
+        for wm in self.wingmen:
+            sway_ang = math.sin(self.elapsed * 0.45 + wm.slot_index * 1.1) * 0.08
+            angle = wm.angle_rad + sway_ang
+            abs_deg = abs(math.degrees(wm.angle_rad))
+            if abs_deg >= 170.0:  # noqa: PLR2004
+                base_y = 38.0
+            elif abs_deg >= 100.0:  # noqa: PLR2004
+                base_y = 22.5
+            else:
+                base_y = 15.5
+            bob_y = math.sin(self.elapsed * 1.35 + wm.slot_index * 1.3) * 1.6
+            target_pos = Vec3(
+                tower.x + math.sin(angle) * MOON_BOSS_SURROUND_RADIUS,
+                base_y + bob_y,
+                tower.z + math.cos(angle) * MOON_BOSS_SURROUND_RADIUS,
+            )
+            if dt > 0.0:
+                wm.position = wm.position + (target_pos - wm.position) * move_blend
+            else:
+                wm.position = target_pos
+            rel_f = wm.position - frame.position
+            wm.u = rel_f.dot(frame.right)
+            wm.v = rel_f.dot(frame.up)
+            wm.base_u = wm.u
+            wm.base_v = wm.v
+            wm.offset_u = 0.0
+            wm.offset_v = 0.0
+            to_boss = aim_center - wm.position
+            wm.outward_dir = to_boss.normalize() if to_boss.length() > 1e-4 else frame.up  # noqa: PLR2004
+            target_bank = math.sin(self.elapsed * 0.9 + wm.slot_index) * 0.18
+            wm.bank_angle += (target_bank - wm.bank_angle) * bank_blend
+
     def _update_formation(self, frame: RailFrame, dt: float) -> None:
-        """Update stage-specific formation: fixed 2x circle in space, gentle V-chevron on planet/moon/stronghold."""
+        """Update stage-specific formation: fixed 2x circle in space, gentle V-chevron, or 6-way boss surround."""
+        if self.stage == "moon" and self.moon_boss_engaged:
+            self._update_moon_boss_surround_formation(frame, dt)
+            return
         if self.stage in ("planet", "moon", "stronghold"):
             self._update_planet_v_formation(frame, dt)
             return

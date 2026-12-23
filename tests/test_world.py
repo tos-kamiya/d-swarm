@@ -1436,7 +1436,10 @@ def test_moon_stage_crater_cover_and_telegraphed_tower_laser() -> None:
     assert any(r.peak_offset_x < -10.0 for r in world.crater_ridges)
     assert any(r.peak_offset_x > 10.0 for r in world.crater_ridges)
     assert world.ring_radius == 0.0
-    assert len(world.wingmen) == PLANET_WINGMAN_COUNT
+    assert len(world.wingmen) == SPACE_WINGMAN_COUNT
+    # At stage start, moon uses a V-formation with 2 wingmen on the left and 3 on the right (none blocking center)
+    assert sum(1 for wm in world.wingmen if wm.v_offset_u < 0.0) == 2
+    assert sum(1 for wm in world.wingmen if wm.v_offset_u > 0.0) == 3
 
     # Wave 1 starts with the distant tower silent and NO aerial enemies until partway through Wave 1
     assert world.moon_tower_active is False
@@ -1825,17 +1828,37 @@ def test_moon_tower_boss_barrier_pillar_and_armor_panel_routes() -> None:
     gens_a = [p for p in boss_a.pods if p.pod_kind == "barrier_gen"]
     panels_a = [p for p in boss_a.pods if p.pod_kind == "tower_panel"]
     lower_pillar = next(p for p in boss_a.pods if p.pod_kind == "tower_pillar" and p.barrier_group == 0)
-    assert len(gens_a) == 4
+    # 5-vertex square-pyramid barrier (front apex + 4 base corners) enclosing the lower opening
+    assert len(gens_a) == 5
+    apex_gen = next(g for g in gens_a if g.vertex_index == 0)
+    base_gens = [g for g in gens_a if g.vertex_index != 0]
+    assert len(base_gens) == 4
+    assert all(apex_gen.position.z > bg.position.z + 6.0 for bg in base_gens)
     assert len(panels_a) == 6
     assert boss_a.has_active_barrier is True
     assert boss_a.is_pod_shielded(lower_pillar) is True
 
-    # Lower pillar resists damage while barrier is active
+    # Wingmen break away from the player and encircle the tower with the player from 6 distinct directions (~60 deg)
+    assert len(w_a.wingmen) == SPACE_WINGMAN_COUNT
+    tower = w_a.moon_tower_base
+    surround_angles = [
+        math.degrees(math.atan2(pos.x - tower.x, pos.z - tower.z)) % 360.0
+        for pos in [w_a.player.world_pos, *(wm.position for wm in w_a.wingmen)]
+    ]
+    surround_angles.sort()
+    gaps = [
+        (surround_angles[(i + 1) % len(surround_angles)] - surround_angles[i]) % 360.0
+        for i in range(len(surround_angles))
+    ]
+    assert all(38.0 <= gap <= 82.0 for gap in gaps)
+    assert all((wm.position - w_a.player.world_pos).length() > 35.0 for wm in w_a.wingmen)
+
+    # Lower pillar resists damage while pyramid barrier is active
     hp0 = boss_a.hp
     w_a._apply_damage_to_boss_pod(lower_pillar, damage=5, from_wingman=False)  # noqa: SLF001
     assert boss_a.hp == hp0
 
-    # Destroy all 4 barrier generators -> barrier drops and lower pillar becomes vulnerable
+    # Destroy all 5 pyramid barrier generators -> barrier drops and lower pillar becomes vulnerable
     for gen in gens_a:
         w_a._apply_damage_to_boss_pod(gen, damage=gen.hp, from_wingman=False)  # noqa: SLF001
     assert boss_a.has_active_barrier is False
