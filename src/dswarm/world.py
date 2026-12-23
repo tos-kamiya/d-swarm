@@ -186,7 +186,8 @@ STATION_WAVE_COUNT = 3
 STATION_CYLINDERS_PER_WAVE = 3
 STATION_SPIN_RATE = 0.24  # Base axial rotation (rad/s) so hull turrets & crabs continuously crest the horizon
 STATION_CHAIN_CLEARANCE = 7.2  # Wide radial clearance off station hull for helical chain streams wrapping drums
-STATION_CHAIN_WIDE_CLEARANCE = 14.0  # Orbit outside the player's lane, clear of fighters perched on the hull below
+STATION_CHAIN_WIDE_CLEARANCE = 10.5  # Orbit just outside the player's lane, clear of fighters perched on the hull
+STATION_CHAIN_WIDE_SPEED_RATIO = 0.75  # Slow enough for held laser fire at one spot to pick off drones one by one
 STATION_CRAB_LEAP_AHEAD = 62.0  # Forward distance window at which hull crabs jump off the mining mothership
 STATION_CRAB_ROWS = 12
 STATION_CRABS_PER_ROW = 3
@@ -2208,20 +2209,21 @@ def _build_station_enemies(
             )
 
     # Wave 2 Cylinder 1 (upper-left) and Wave 3 Cylinder 3 (bottom): helical chain streams coiling out from behind
-    # (cylinder_index, hull_clearance, first_stream); Wave 2 only gets the second, later stream
-    helix_hosts: tuple[tuple[int, float, int], ...] = (
-        (3, STATION_CHAIN_WIDE_CLEARANCE, 1),
-        (8, STATION_CHAIN_CLEARANCE, 0),
+    # (cylinder_index, hull_clearance, speed_ratio, first_stream); Wave 2 only gets the second, later stream
+    helix_hosts: tuple[tuple[int, float, float, int], ...] = (
+        (3, STATION_CHAIN_WIDE_CLEARANCE, STATION_CHAIN_WIDE_SPEED_RATIO, 1),
+        (8, STATION_CHAIN_CLEARANCE, 1.0, 0),
     )
-    for host_idx, clearance, first_stream in helix_hosts:
+    for host_idx, clearance, speed_ratio, first_stream in helix_hosts:
         if host_idx >= len(cylinders):
             continue
         host = cylinders[host_idx]
         face_angle = math.atan2(-host.center_v, -host.center_u)
         back_angle = face_angle + math.pi
         orbit_r = host.radius + clearance
-        # Same flight speed on every orbit, so drones stay equally spaced along a wider helix
-        ang_speed = 1.55 * (host.radius + STATION_CHAIN_CLEARANCE) / orbit_r
+        # Angular speed and launch interval follow orbit and speed, so drones stay equally spaced on every helix
+        ang_speed = 1.55 * speed_ratio * (host.radius + STATION_CHAIN_CLEARANCE) / orbit_r
+        launch_interval = 0.11 / speed_ratio
         # (trigger_offset_from_s_start, base_s_offset, drone_count, angular_speed)
         helix_streams: tuple[tuple[float, float, int, float], ...] = (
             (-20.0, 114.0, 12, ang_speed),
@@ -2263,7 +2265,7 @@ def _build_station_enemies(
                         spiral_radius_u=orbit_r,
                         spiral_speed=ang_spd,
                         chain_pattern="station_helix",
-                        chain_delay=m_idx * 0.11,
+                        chain_delay=m_idx * launch_interval,
                         chain_duration=5.5,
                         chain_index=m_idx,
                         host_cylinder_id=host.cylinder_id,

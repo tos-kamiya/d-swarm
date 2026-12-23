@@ -1105,7 +1105,24 @@ def _check_helix_chains_wrap_ship(ship_idx: int, clearance: float, drone_count: 
 
 
 def test_fleet_stage_wave2_first_ship_wide_helix_chains() -> None:
-    _check_helix_chains_wrap_ship(3, 14.0, 12)
+    _check_helix_chains_wrap_ship(3, 10.5, 12)
+
+
+def test_fleet_stage_wave2_helix_chain_can_be_shot_down_with_fixed_aim() -> None:
+    world = GameWorld(stage="fleet")
+    ship = world.station_cylinders[3]
+    chain = [e for e in world.enemies if e.kind == "chain" and e.host_cylinder_id == ship.cylinder_id]
+    world.enemies = chain
+    world.turrets = []
+    world.wingmen = []
+    world.player.s = ship.s_start - 5.0
+    world.elapsed = (world.player.s - START_S) / BASE_SPEED
+
+    # Holding the laser on one spot, without steering, picks off nearly the whole chain as it streams past
+    while world.player.s < ship.s_end:
+        world.update(1.0 / 60.0, InputState(aim_x=0.25, aim_y=0.75, fire=True))
+        world.missiles.clear()
+    assert sum(e.hp <= 0 for e in chain) >= 10
 
 
 def test_fleet_stage_wave3_last_ship_helix_chains() -> None:
