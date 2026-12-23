@@ -2275,16 +2275,16 @@ def build_moon_tower_mesh() -> FlatMeshData:
             sides=8,
         )
 
-    # 5. Upper laser emitter crown (y = 38.4..46.0)
+    # 5. Upper laser emitter crown (y = 38.4..42.8) topped by exposed 360-deg red emitter core (y = 42.8..45.2)
     _append_axis_box(
         triangles,
         edge_positions,
         edge_colors,
         cx=0.0,
-        cy=41.8,
+        cy=40.6,
         cz=0.0,
         hx=9.4,
-        hy=3.4,
+        hy=2.2,
         hz=8.4,
         top_col=wall_top,
         side_col=crown_c,
@@ -2296,8 +2296,8 @@ def build_moon_tower_mesh() -> FlatMeshData:
         edge_colors,
         cx=0.0,
         cz=0.0,
-        y0=43.2,
-        y1=45.6,
+        y0=42.8,
+        y1=45.2,
         radius=3.6,
         side_col=emitter_c,
         top_col=emitter_c,

@@ -19,6 +19,7 @@ from dswarm.world import (
     LOCKON_HALF_H,
     LOCKON_HALF_W,
     LOCKON_MAX_DIST,
+    MOON_BOSS_SEARCHLIGHT_SPEED,
     MOON_BOSS_STANDOFF_S,
     MOON_BOSS_TRIGGER_S,
     MOON_WAVE2_TRIGGER_S,
@@ -1822,6 +1823,38 @@ def test_moon_tower_boss_barrier_pillar_and_armor_panel_routes() -> None:
     assert w_a.moon_boss_engaged is True
     assert math.isclose(w_a.player.s, MOON_BOSS_STANDOFF_S, abs_tol=1.5)
     assert max(sway_xs) - min(sway_xs) > 2.0
+
+    # Boss searchlight beam rotates smoothly at a constant speed through a full 360-degree circle,
+    # staying active even while pointing behind the tower and sweeping across the player plane in front
+    blade = w_a.moon_blade_laser
+    assert blade is not None
+    assert blade.is_rotary is True
+    prev_ang = blade.sweep_angle
+    total_rot = 0.0
+    saw_front_plane_hit = False
+    saw_rear_sweep = False
+    for _ in range(180):  # 9.0s (> 1 full 360-degree revolution at 0.72 rad/s)
+        w_a.update(0.05, InputState())
+        step_ang = (blade.sweep_angle - prev_ang) % math.tau
+        assert math.isclose(step_ang, MOON_BOSS_SEARCHLIGHT_SPEED * 0.05, abs_tol=1e-4)
+        total_rot += step_ang
+        prev_ang = blade.sweep_angle
+        geom = compute_moon_beam_geometry(
+            blade.origin,
+            blade.target_pos,
+            w_a.player.world_pos,
+            w_a.player.forward,
+            w_a.crater_ridges,
+            allow_away_from_plane=True,
+        )
+        assert geom is not None
+        if geom.reaches_player_plane:
+            saw_front_plane_hit = True
+        else:
+            saw_rear_sweep = True
+    assert total_rot >= math.tau
+    assert saw_front_plane_hit is True
+    assert saw_rear_sweep is True
 
     boss_a = w_a.active_boss
     assert boss_a is not None

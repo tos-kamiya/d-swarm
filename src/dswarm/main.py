@@ -1142,6 +1142,7 @@ class GameWindow(pyglet.window.Window):
                 p_cur.world_pos,
                 p_cur.forward,
                 self.world.crater_ridges,
+                allow_away_from_plane=blade.is_rotary,
             )
             b_hit = blade_geom.plane_hit if blade_geom is not None else blade.target_pos
             b_end = blade_geom.beam_end if blade_geom is not None else blade.target_pos

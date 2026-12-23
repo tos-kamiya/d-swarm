@@ -241,6 +241,7 @@ MOON_BOSS_SWAY_AMP = 6.5
 MOON_BOSS_SWAY_SPEED = 0.34
 MOON_BOSS_STRIKE_INTERVAL = 3.2
 MOON_BOSS_SURROUND_RADIUS = 30.0
+MOON_BOSS_SEARCHLIGHT_SPEED = 0.72  # Constant 360-degree searchlight rotation rate (rad/s)
 TOWER_STRIKE_CHARGE_TIME = 1.55
 TOWER_STRIKE_FIRE_TIME = 0.55
 TOWER_STRIKE_RADIUS = 3.2
@@ -774,6 +775,9 @@ class TowerBladeLaser:
     end_u: float = 24.0
     end_y: float = 9.0
     is_slashing: bool = False
+    is_rotary: bool = False
+    sweep_angle: float = 0.0
+    sweep_y: float = 15.0
     trail_uv: list[tuple[float, float]] = field(default_factory=list)
 
 
@@ -948,6 +952,7 @@ def compute_moon_beam_geometry(
     *,
     near_extension: float = TOWER_BEAM_NEAR_EXTENSION,
     clip_terrain: bool = True,
+    allow_away_from_plane: bool = False,
 ) -> StrikeBeamGeometry | None:
     """Compute a tower laser's intersection with the player plane and clipping against lunar terrain."""
     delta = target_pos - origin
@@ -956,11 +961,23 @@ def compute_moon_beam_geometry(
         return None
     ray_dir = delta * (1.0 / target_dist)
     denom = ray_dir.dot(plane_normal)
-    if abs(denom) < 1e-4:  # noqa: PLR2004
-        return None
-    t_plane = (plane_origin - origin).dot(plane_normal) / denom
-    if t_plane <= 1e-4:  # noqa: PLR2004
-        return None
+    t_plane = (plane_origin - origin).dot(plane_normal) / denom if abs(denom) >= 1e-4 else -1.0  # noqa: PLR2004
+    if t_plane <= 1e-4 or (allow_away_from_plane and t_plane > 460.0):  # noqa: PLR2004
+        if not allow_away_from_plane:
+            return None
+        max_away_dist = 420.0
+        terrain_hit = (
+            raycast_moon_terrain(origin, ray_dir, crater_ridges or [], max_distance=max_away_dist)
+            if clip_terrain
+            else None
+        )
+        beam_end = terrain_hit.point if terrain_hit is not None else origin + ray_dir * max_away_dist
+        return StrikeBeamGeometry(
+            plane_hit=None,
+            beam_end=beam_end,
+            terrain_hit=terrain_hit,
+            reaches_player_plane=False,
+        )
     plane_hit = origin + ray_dir * t_plane
     max_beam_dist = max(t_plane, target_dist) + near_extension
 
@@ -3755,6 +3772,8 @@ class GameWorld:
         aim_center = tower + Vec3(0.0, 18.0, 0.0)
         move_blend = min(1.0, dt * 1.75) if dt > 0.0 else 1.0
         bank_blend = min(1.0, dt * 5.0) if dt > 0.0 else 1.0
+        blade = self.moon_blade_laser
+        rotary_beam = blade is not None and blade.is_rotary
 
         for wm in self.wingmen:
             sway_ang = math.sin(self.elapsed * 0.45 + wm.slot_index * 1.1) * 0.08
@@ -3767,9 +3786,21 @@ class GameWorld:
             else:
                 base_y = 15.5
             bob_y = math.sin(self.elapsed * 1.35 + wm.slot_index * 1.3) * 1.6
+
+            # Wingmen dip/climb and bank sharply whenever the boss's 360-deg searchlight sweeps past them
+            dodge_y = 0.0
+            dodge_bank = 0.0
+            if rotary_beam and blade is not None:
+                ang_diff = math.atan2(math.sin(angle - blade.sweep_angle), math.cos(angle - blade.sweep_angle))
+                if abs(ang_diff) < 0.48:  # noqa: PLR2004
+                    evade = (1.0 - abs(ang_diff) / 0.48) ** 1.4
+                    dodge_sign = 1.0 if wm.slot_index % 2 == 0 else -1.0
+                    dodge_y = dodge_sign * 5.8 * evade
+                    dodge_bank = dodge_sign * 0.68 * evade
+
             target_pos = Vec3(
                 tower.x + math.sin(angle) * MOON_BOSS_SURROUND_RADIUS,
-                base_y + bob_y,
+                max(6.5, base_y + bob_y + dodge_y),
                 tower.z + math.cos(angle) * MOON_BOSS_SURROUND_RADIUS,
             )
             if dt > 0.0:
@@ -3785,7 +3816,7 @@ class GameWorld:
             wm.offset_v = 0.0
             to_boss = aim_center - wm.position
             wm.outward_dir = to_boss.normalize() if to_boss.length() > 1e-4 else frame.up  # noqa: PLR2004
-            target_bank = math.sin(self.elapsed * 0.9 + wm.slot_index) * 0.18
+            target_bank = math.sin(self.elapsed * 0.9 + wm.slot_index) * 0.18 + dodge_bank
             wm.bank_angle += (target_bank - wm.bank_angle) * bank_blend
 
     def _update_formation(self, frame: RailFrame, dt: float) -> None:
@@ -5146,6 +5177,55 @@ class GameWorld:
 
         frame = self.rail.sample(self.player.s)
         blade.origin = self.moon_tower_emitter
+
+        if self.moon_boss_engaged:
+            # Boss battle: constant-speed 360-degree searchlight rotation sweeping across player & wingmen
+            if not blade.is_rotary:
+                rel0 = blade.target_pos - blade.origin
+                blade.sweep_angle = math.atan2(rel0.x, rel0.z) % math.tau
+                blade.sweep_y = max(9.5, min(23.0, self.player.world_pos.y))
+                blade.is_rotary = True
+            blade.is_slashing = True
+            blade.sweep_angle = (blade.sweep_angle + MOON_BOSS_SEARCHLIGHT_SPEED * dt) % math.tau
+            desired_y = max(9.0, min(23.0, self.player.world_pos.y))
+            blade.sweep_y += (desired_y - blade.sweep_y) * min(1.0, dt * 0.65)
+            ref_dist = max(
+                36.0,
+                math.hypot(self.player.world_pos.x - blade.origin.x, self.player.world_pos.z - blade.origin.z),
+            )
+            blade.target_pos = Vec3(
+                blade.origin.x + math.sin(blade.sweep_angle) * ref_dist,
+                blade.sweep_y,
+                blade.origin.z + math.cos(blade.sweep_angle) * ref_dist,
+            )
+            blade_geom = compute_moon_beam_geometry(
+                blade.origin,
+                blade.target_pos,
+                self.player.world_pos,
+                self.player.forward,
+                self.crater_ridges,
+                allow_away_from_plane=True,
+            )
+            if blade_geom is not None and blade_geom.reaches_player_plane and blade_geom.plane_hit is not None:
+                rel_hit = blade_geom.plane_hit - frame.position
+                hit_u = rel_hit.dot(frame.right)
+                hit_v = rel_hit.dot(frame.up)
+                blade.u = hit_u
+                blade.y = blade_geom.plane_hit.y
+                if abs(hit_u) <= 38.0:  # noqa: PLR2004
+                    blade.trail_uv.append((hit_u, hit_v))
+                    if len(blade.trail_uv) > TOWER_BLADE_TRAIL_LEN:
+                        del blade.trail_uv[: len(blade.trail_uv) - TOWER_BLADE_TRAIL_LEN]
+                else:
+                    blade.trail_uv.clear()
+                dist_on_plane = (self.player.world_pos - blade_geom.plane_hit).length()
+                if dist_on_plane <= blade.radius + PLAYER_RADIUS:
+                    self._damage_player(1)
+            else:
+                blade.trail_uv.clear()
+            return
+
+        blade.is_rotary = False
         blade.cycle_time += dt
         while blade.cycle_time >= TOWER_BLADE_CYCLE_TIME:
             blade.cycle_time -= TOWER_BLADE_CYCLE_TIME
