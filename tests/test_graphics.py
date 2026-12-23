@@ -12,7 +12,6 @@ from dswarm.geometry import PlanetSurface, build_moon_crater_ridges, rotate_eule
 from dswarm.graphics import (
     WarshipGunPorts,
     build_barrier_generator_mesh,
-    build_barrier_pillar_mesh,
     build_basis_matrix,
     build_beacon_carrier_mesh,
     build_beacon_mesh,
@@ -101,7 +100,6 @@ def test_low_poly_meshes_have_unit_normals_and_edges() -> None:
         build_turret_mesh(),
         build_small_turret_mesh(),
         build_heavy_turret_mesh(),
-        build_barrier_pillar_mesh(),
         build_moon_floor_mesh(cols=6, rows=8),
         build_moon_floor_mesh(cols=12, rows=24, ridges=build_moon_crater_ridges(build_moon_rail())),
         build_moon_refinery_mesh(),

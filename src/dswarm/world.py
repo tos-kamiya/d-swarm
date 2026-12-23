@@ -181,6 +181,7 @@ STATION_FIRST_CYLINDER_S = 460.0  # Starts well ahead so Cylinder 1 looms from a
 STATION_VIS_RANGE = 185.0  # Long fog-in / draw range (< 195m intra gap) so drums loom smoothly from far away
 STATION_INTRA_WAVE_GAP = 195.0  # Gap between cylinders inside a wave (> STATION_VIS_RANGE)
 STATION_INTER_WAVE_GAP = 330.0  # Longer enemy-free quiet pause ('間') between waves (~6s empty space)
+STATION_ABREAST_SLOT = (2, 2)  # (wave, slot) of the ship that flies abreast of the previous one
 STATION_WAVE_COUNT = 3
 STATION_CYLINDERS_PER_WAVE = 3
 STATION_SPIN_RATE = 0.24  # Base axial rotation (rad/s) so hull turrets & crabs continuously crest the horizon
@@ -205,11 +206,7 @@ STATION_HATCH_COLS = 5
 STATION_HATCH_DRONES_PER_HATCH = STATION_HATCH_ROWS * STATION_HATCH_COLS
 STATION_HATCH_DRONE_RADIUS = 0.88
 STATION_PERCHED_DRONE_TAKEOFF_AHEAD = 76.0  # Distance at which hull-perched Wave 2 Drum 1 mini-fighters take off
-STATION_BARRIER_PILLAR_HEIGHT = 3.5  # Height of low twin barrier pillars shielding Wave 2 Drum 3 heavy turrets
-STATION_BARRIER_FRONT_OFFSET = 4.8  # Distance ahead (-s) of each heavy turret where its twin barrier pillars stand
-STATION_BARRIER_HALF_ANGLE = 0.19  # Half circumferential spacing between the 2 low pillars (~7.2m wide wall)
 STATION_HEAVY_TURRET_HP = 5
-STATION_BARRIER_GEN_HP = 2
 STATION_HEAVY_TURRET_RANGE = 210.0  # Long-range engagement: rear-mounted heavy turrets fire from far downrange
 STATION_HEAVY_SHOT_SPEED = 42.0  # Faster heavy plasma bolts that cross long range cleanly
 STATION_HEAVY_TURRET_SPREAD_RAD = math.radians(6.0)  # 3-bullet simultaneous spread angle
@@ -545,7 +542,7 @@ def compute_hatch_drone_pose(
 
 @dataclass(slots=True)
 class StationTurret:
-    """Surface-mounted turret (single-barrel, heavy 3-shot, or twin-pillar barrier generator)."""
+    """Surface-mounted turret (single-barrel or heavy 3-shot)."""
 
     turret_id: int
     cylinder_id: int
@@ -559,8 +556,6 @@ class StationTurret:
     alive: bool = True
     fire_timer: float = 1.5
     is_heavy: bool = False
-    barrier_group: int = 0
-    is_barrier_gen: bool = False
     pillar_base: Vec3 = field(default_factory=lambda: Vec3(0.0, 0.0, 0.0))
     split_piece_id: int = 0
     is_cut_turret: bool = False
@@ -1631,8 +1626,8 @@ def _build_asteroid_enemies(rail: RailPath, meteors: list[CrossingMeteor]) -> li
 def _build_station_cylinders(rail: RailPath) -> list[StationCylinder]:
     """Build 3 waves of 3 disjoint rotating cylindrical warships with quiet pauses between waves.
 
-    Intra-wave gap (155m) exceeds STATION_VIS_RANGE (145m) so at most one cylinder is ever visible at once.
-    Inter-wave gap (290m) creates a ~6s cylinder-free and enemy-free quiet pause ('間') between waves.
+    Intra-wave gap exceeds STATION_VIS_RANGE so cylinders appear one at a time, except that the last two ships of
+    Wave 2 fly abreast. The longer inter-wave gap creates a cylinder-free and enemy-free quiet pause ('間').
     """
     lane_centers: dict[StationLane, tuple[float, float]] = {
         "bottom": (0.0, STATION_BOTTOM_CENTER_V),
@@ -1649,10 +1644,10 @@ def _build_station_cylinders(rail: RailPath) -> list[StationCylinder]:
             ("upper_left", STATION_SPIN_RATE),
             ("upper_right", -STATION_SPIN_RATE),
         ),
-        # Wave 2: upper-left -> bottom -> upper-right (slightly brisker rotation)
+        # Wave 2: upper-left -> bottom and upper-right side by side (slightly brisker rotation)
         (
             ("upper_left", STATION_SPIN_RATE * 1.15),
-            ("bottom", -STATION_SPIN_RATE * 1.15),
+            ("bottom", STATION_SPIN_RATE * 1.15),
             ("upper_right", STATION_SPIN_RATE * 1.15),
         ),
         # Wave 3: upper-right -> upper-left -> bottom (fastest rotation)
@@ -1668,6 +1663,8 @@ def _build_station_cylinders(rail: RailPath) -> list[StationCylinder]:
     s_cursor = STATION_FIRST_CYLINDER_S
     for wave_idx, wave_lanes in enumerate(wave_configs, start=1):
         for slot_idx, (lane, spin_rate) in enumerate(wave_lanes):
+            if (wave_idx, slot_idx) == STATION_ABREAST_SLOT:
+                s_cursor = cylinders[-1].s_start
             s_start = s_cursor
             s_end = s_start + STATION_SEGMENT_LENGTH
             cu, cv = lane_centers[lane]
@@ -1811,15 +1808,15 @@ def _build_station_hatches(cylinders: list[StationCylinder]) -> list[StationHatc
         return []
     cyl = wave2_cyls[1]
     player_face = math.atan2(-cyl.center_v, -cyl.center_u)
-    # 4 well-spaced hatches, all hinged on the right end (-1). The spin carries open doors to the right, so a
-    # left-hinged door would drift right behind the next right-hinged one; varied angles scatter them instead.
+    # 4 well-spaced hatches, all hinged on the left end (+1). The spin carries open doors to the left, away from the
+    # ship flying abreast on the right; varied angles scatter them so they do not overlap on screen.
     # Hatch #1 opens with 1 row (5 craft), then Hatches #2-#4 escalate to 2 rows (2x5 = 10 craft)
     # (s_offset, center_arrival_angle, hinge_side, rows)
     hatch_specs: tuple[tuple[float, float, int, int], ...] = (
-        (24.0, player_face - 0.06, -1, 1),
-        (58.0, player_face + 0.10, -1, 2),
-        (92.0, player_face - 0.12, -1, 2),
-        (126.0, player_face + 0.06, -1, 2),
+        (24.0, player_face + 0.06, 1, 1),
+        (58.0, player_face - 0.10, 1, 2),
+        (92.0, player_face + 0.12, 1, 2),
+        (126.0, player_face - 0.06, 1, 2),
     )
     hatches: list[StationHatch] = []
     open_ref_ahead = 74.0
@@ -1852,7 +1849,7 @@ def _build_station_turrets(
     hatches: list[StationHatch] | None = None,
     split_pieces: list[StationSplitPiece] | None = None,
 ) -> list[StationTurret]:
-    """Place helical hull turrets plus Wave 2 Drum 3 barrier-shielded heavy triple-shot turrets."""
+    """Place helical hull turrets plus Wave 2 Drum 3 heavy triple-shot turrets."""
     turrets: list[StationTurret] = []
     next_id = 1
     hatches_by_cyl: dict[int, list[StationHatch]] = {}
@@ -1862,7 +1859,7 @@ def _build_station_turrets(
     for piece in split_pieces or ():
         pieces_by_cyl.setdefault(piece.cylinder_id, []).append(piece)
 
-    # Wave 2 Cylinder 3 (upper-right): 2 heavy 3-shot turrets each shielded by 2 low barrier-generator pillars
+    # Wave 2 Cylinder 3 (upper-right): 2 exposed heavy 3-shot turrets
     heavy_footprints_by_cyl: dict[int, list[tuple[float, float]]] = {}
     wave2_cyls = [c for c in cylinders if c.wave_index == 2]  # noqa: PLR2004
     if len(wave2_cyls) >= 3:  # noqa: PLR2004
@@ -1873,13 +1870,13 @@ def _build_station_turrets(
             (140.0, player_face + 0.08),
         )
         ref_ahead = 66.0
-        for group_id, (s_off, arrival_ang) in enumerate(heavy_specs, start=1):
+        for h_idx, (s_off, arrival_ang) in enumerate(heavy_specs, start=1):
             s_turret = cyl6.s_start + s_off
             est_t = max(0.0, (s_turret - ref_ahead - START_S) / BASE_SPEED)
             base_ang = arrival_ang - cyl6.spin_rate * est_t
             heavy_footprints_by_cyl.setdefault(cyl6.cylinder_id, []).append((s_turret, base_ang))
 
-            # Heavy triple-barrel turret bolted onto the hull behind the twin-pillar barrier
+            # Heavy triple-barrel turret bolted onto the hull
             t_hull_r = _station_hull_radius_at(s_off, base_ang, cyl6.length)
             t_axis = cyl6.axis_origin + cyl6.axis_dir * s_off
             t_norm = (cyl6.right * math.cos(base_ang) + cyl6.up * math.sin(base_ang)).normalize()
@@ -1895,41 +1892,12 @@ def _build_station_turrets(
                     radius=1.95,
                     hp=STATION_HEAVY_TURRET_HP,
                     max_hp=STATION_HEAVY_TURRET_HP,
-                    fire_timer=1.35 + (group_id % 2) * 0.45,
+                    fire_timer=1.35 + (h_idx % 2) * 0.45,
                     is_heavy=True,
-                    barrier_group=group_id,
                     pillar_base=t_axis + t_norm * t_hull_r,
                 )
             )
             next_id += 1
-
-            # 2 low pillars directly in front of the heavy turret (-s) with a barrier generator atop each pillar
-            s_pylon_off = max(6.0, s_off - STATION_BARRIER_FRONT_OFFSET)
-            s_pylon = cyl6.s_start + s_pylon_off
-            p_axis = cyl6.axis_origin + cyl6.axis_dir * s_pylon_off
-            for side_sign in (-1.0, 1.0):
-                p_ang = base_ang + side_sign * STATION_BARRIER_HALF_ANGLE
-                p_norm = (cyl6.right * math.cos(p_ang) + cyl6.up * math.sin(p_ang)).normalize()
-                p_base = p_axis + p_norm * _station_hull_radius_at(s_pylon_off, p_ang, cyl6.length)
-                p_top = p_base + p_norm * STATION_BARRIER_PILLAR_HEIGHT
-                turrets.append(
-                    StationTurret(
-                        turret_id=next_id,
-                        cylinder_id=cyl6.cylinder_id,
-                        s=s_pylon,
-                        base_angle=p_ang,
-                        position=p_top,
-                        normal=p_norm,
-                        radius=1.35,
-                        hp=STATION_BARRIER_GEN_HP,
-                        max_hp=STATION_BARRIER_GEN_HP,
-                        fire_timer=999.0,
-                        barrier_group=group_id,
-                        is_barrier_gen=True,
-                        pillar_base=p_base,
-                    )
-                )
-                next_id += 1
 
     # Wave 3 Drum 2 (splittable): 4 geometric groups of compact small turrets mounted on 4 distinct cut faces
     # (group_id, rel_slice, cut_side, hp, base_fire_delay, points: tuple of (s_offset, cut_radial))
@@ -2168,9 +2136,8 @@ def _build_station_enemies(
         (2, -167.0, "echelon_left", "flank", -3.2, -0.15, -0.24, -0.10, 8.0),
         (2, -103.0, "diamond", "swoop", -0.45, -2.8, -0.22, -0.14, 8.0),
         # --- Quiet Drift #1 ("間"): no enemies between Wave 1 (cyl 2) and Wave 2 (cyl 3) ---
-        # Wave 2: intra-wave gap escorts
+        # Wave 2: escorts in the only gap, before Cyl 2 and Cyl 3 arrive together
         (3, 35.0, "diamond", "swoop", -0.35, 2.9, -0.14, 0.16, 8.0),
-        (4, 35.0, "v_wedge", "flank", -3.2, 0.20, -0.16, 0.12, 8.5),
         # --- Quiet Drift #2 ("間"): no enemies between Wave 2 (cyl 5) and Wave 3 (cyl 6) ---
         # Wave 3: intra-wave gap escorts
         (6, 35.0, "v_wedge", "flank", 3.2, -0.15, 0.16, -0.10, 8.5),
@@ -4434,13 +4401,6 @@ class GameWorld:
                 nearest = p_hit.distance
         return nearest
 
-    def is_turret_barrier_active(self, barrier_group: int) -> bool:
-        """Return True only while BOTH pillar generators of a heavy turret barrier remain alive."""
-        if barrier_group <= 0:
-            return False
-        gens = [t for t in self.turrets if t.is_barrier_gen and t.barrier_group == barrier_group]
-        return len(gens) == 2 and all(g.alive for g in gens)  # noqa: PLR2004
-
     def _is_turret_visible_to_player(self, turret: StationTurret) -> bool:
         """Return True when a hull or tower turret is in unobstructed line-of-sight of the player."""
         if turret.cylinder_id == 0:
@@ -4714,8 +4674,6 @@ class GameWorld:
 
         for turret in self.turrets:
             if not turret.alive:
-                continue
-            if turret.is_heavy and self.is_turret_barrier_active(turret.barrier_group):
                 continue
             depth = is_inside_lockon_prism(
                 p.world_pos,
@@ -5002,28 +4960,13 @@ class GameWorld:
         return False
 
     def _apply_damage_to_turret(self, turret: StationTurret, *, damage: int, from_wingman: bool) -> None:
-        if turret.is_heavy and self.is_turret_barrier_active(turret.barrier_group):
-            # Energy barrier between the twin front pillars deflects incoming hits until either generator breaks
-            self.bursts.append(BurstEffect(position=turret.position, duration=0.20, color=(0.35, 0.92, 1.0, 1.0)))
-            return
-
-        was_barrier_active = turret.is_barrier_gen and self.is_turret_barrier_active(turret.barrier_group)
         turret.hp -= damage
         if turret.hp <= 0:
             turret.alive = False
             self.player.turrets_destroyed += 1
-            if turret.is_barrier_gen:
-                self.player.score += 180 if not from_wingman else 90
-                self.bursts.append(BurstEffect(position=turret.position, duration=0.38, color=(0.38, 0.96, 1.0, 1.0)))
-                if was_barrier_active:
-                    siblings = [g for g in self.turrets if g.is_barrier_gen and g.barrier_group == turret.barrier_group]
-                    if len(siblings) == 2:  # noqa: PLR2004
-                        mid = (siblings[0].position + siblings[1].position) * 0.5
-                        self.bursts.append(BurstEffect(position=mid, duration=0.52, color=(0.55, 0.98, 1.0, 1.0)))
-            else:
-                pts = 340 if turret.is_heavy else 180
-                self.player.score += pts if not from_wingman else pts // 2
-                self.bursts.append(BurstEffect(position=turret.position, color=(1.0, 0.58, 0.22, 1.0)))
+            pts = 340 if turret.is_heavy else 180
+            self.player.score += pts if not from_wingman else pts // 2
+            self.bursts.append(BurstEffect(position=turret.position, color=(1.0, 0.58, 0.22, 1.0)))
         else:
             self.bursts.append(BurstEffect(position=turret.position, duration=0.18, color=(0.55, 0.95, 1.0, 1.0)))
 
@@ -5127,7 +5070,7 @@ class GameWorld:
         }
         for turret in self.turrets:
             t_cyl = self._station_cyl_by_id.get(turret.cylinder_id)
-            if t_cyl is not None and (turret.alive or turret.is_barrier_gen):
+            if t_cyl is not None and turret.alive:
                 if turret.is_cut_turret:
                     if not t_cyl.split_triggered:
                         continue
@@ -5166,10 +5109,6 @@ class GameWorld:
                         normal = (t_cyl.right * math.cos(angle) + t_cyl.up * math.sin(angle)).normalize()
                         turret.normal = normal
                         hull_r = _station_hull_radius_at(s_local, turret.base_angle, t_cyl.length)
-                        if turret.is_barrier_gen:
-                            turret.pillar_base = axis_pt + normal * hull_r
-                            turret.position = turret.pillar_base + normal * STATION_BARRIER_PILLAR_HEIGHT
-                            continue
                         if turret.is_heavy:
                             turret.pillar_base = axis_pt + normal * hull_r
                             turret.position = turret.pillar_base + normal * STATION_TURRET_HEIGHT
@@ -5178,7 +5117,7 @@ class GameWorld:
             else:
                 normal = turret.normal
 
-            if not turret.alive or turret.is_barrier_gen:
+            if not turret.alive:
                 continue
 
             ahead = turret.s - self.player.s

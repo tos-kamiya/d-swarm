@@ -23,7 +23,6 @@ from dswarm.graphics import (
     FlatMeshData,
     WarshipGunPorts,
     build_barrier_generator_mesh,
-    build_barrier_pillar_mesh,
     build_basis_matrix,
     build_beacon_carrier_mesh,
     build_beacon_mesh,
@@ -88,7 +87,6 @@ from dswarm.world import (
     MAX_LOCKONS,
     OUTWARD_FLARE_RAD,
     PLANET_HOVER_FLARE_RAD,
-    STATION_BARRIER_PILLAR_HEIGHT,
     STATION_HATCH_ARC_SPAN,
     STATION_HATCH_AXIAL_LEN,
     STATION_HATCH_MOUNT_RADIUS,
@@ -341,11 +339,6 @@ class GameWindow(pyglet.window.Window):
         self._turret_gpu = _GpuMesh(build_turret_mesh(), self._lit_program, self._unlit_program)
         self._small_turret_gpu = _GpuMesh(build_small_turret_mesh(), self._lit_program, self._unlit_program)
         self._heavy_turret_gpu = _GpuMesh(build_heavy_turret_mesh(), self._lit_program, self._unlit_program)
-        self._barrier_pillar_gpu = _GpuMesh(
-            build_barrier_pillar_mesh(height=STATION_BARRIER_PILLAR_HEIGHT),
-            self._lit_program,
-            self._unlit_program,
-        )
         self._moon_tower_gpu = _GpuMesh(build_moon_tower_mesh(), self._lit_program, self._unlit_program)
         self._moon_laser_cannon_gpu = _GpuMesh(build_moon_laser_cannon_mesh(), self._lit_program, self._unlit_program)
         self._moon_tower_panel_gpu = _GpuMesh(build_moon_tower_panel_mesh(), self._lit_program, self._unlit_program)
@@ -1498,7 +1491,6 @@ class GameWindow(pyglet.window.Window):
             for t in self.world.turrets
             if t.alive
             and not t.is_heavy
-            and not t.is_barrier_gen
             and not t.is_cut_turret
             and (t.cylinder_id == 0 or t.cylinder_id in visible_cyl_ids)
         ]
@@ -1526,20 +1518,6 @@ class GameWindow(pyglet.window.Window):
             for t in self.world.turrets
             if t.alive and t.is_heavy and t.cylinder_id in visible_cyl_ids
         ]
-        visible_barrier_gens = [t for t in self.world.turrets if t.is_barrier_gen and t.cylinder_id in visible_cyl_ids]
-        barrier_pillar_models = [build_surface_matrix(t.pillar_base, t.normal, scale=1.0) for t in visible_barrier_gens]
-        barrier_gen_models = [
-            build_surface_matrix(t.position, t.normal, scale=0.62) for t in visible_barrier_gens if t.alive
-        ]
-        station_barrier_quads: list[tuple[Vec3, Vec3, Vec3, Vec3]] = []
-        vis_gens_by_group: dict[int, list[tuple[Vec3, Vec3]]] = {}
-        for g in visible_barrier_gens:
-            if g.alive and g.barrier_group > 0:
-                vis_gens_by_group.setdefault(g.barrier_group, []).append((g.pillar_base, g.position))
-        for pair in vis_gens_by_group.values():
-            if len(pair) == 2:  # noqa: PLR2004
-                (bl, tl), (br, tr) = pair
-                station_barrier_quads.append((bl, br, tr, tl))
         moon_tower_model = (
             Mat4.from_translation(self.world.moon_tower_base)
             if self.world.stage == "moon" and not self.world.moon_cleared
@@ -1836,7 +1814,7 @@ class GameWindow(pyglet.window.Window):
                     clip_mode=0.0,
                 )
 
-            if turret_models or small_cut_turret_draws or heavy_turret_models or barrier_pillar_models:
+            if turret_models or small_cut_turret_draws or heavy_turret_models:
                 if self.world.stage == "fleet":
                     self._configure_fog_uniforms(
                         self._lit_program,
@@ -1862,14 +1840,6 @@ class GameWindow(pyglet.window.Window):
                     self._lit_program["model"] = model
                     self._lit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
                     self._heavy_turret_gpu.triangles.draw(gl.GL_TRIANGLES)
-                for model in barrier_pillar_models:
-                    self._lit_program["model"] = model
-                    self._lit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
-                    self._barrier_pillar_gpu.triangles.draw(gl.GL_TRIANGLES)
-                for model in barrier_gen_models:
-                    self._lit_program["model"] = model
-                    self._lit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
-                    self._barrier_gen_gpu.triangles.draw(gl.GL_TRIANGLES)
 
             self._configure_fog_uniforms(self._lit_program, fog_on=self.fog_enabled, fog_max=OBJECT_FOG_MAX)
 
@@ -2057,7 +2027,7 @@ class GameWindow(pyglet.window.Window):
                     )
 
                 if self._turret_gpu.edges is not None and (
-                    turret_models or small_cut_turret_draws or heavy_turret_models or barrier_pillar_models
+                    turret_models or small_cut_turret_draws or heavy_turret_models
                 ):
                     if self.world.stage == "fleet":
                         self._configure_fog_uniforms(
@@ -2083,14 +2053,6 @@ class GameWindow(pyglet.window.Window):
                         for model in heavy_turret_models:
                             self._unlit_program["model"] = model
                             self._heavy_turret_gpu.edges.draw(gl.GL_LINES)
-                    if self._barrier_pillar_gpu.edges is not None:
-                        for model in barrier_pillar_models:
-                            self._unlit_program["model"] = model
-                            self._barrier_pillar_gpu.edges.draw(gl.GL_LINES)
-                    if self._barrier_gen_gpu.edges is not None:
-                        for model in barrier_gen_models:
-                            self._unlit_program["model"] = model
-                            self._barrier_gen_gpu.edges.draw(gl.GL_LINES)
 
                 self._configure_fog_uniforms(self._unlit_program, fog_on=self.fog_enabled, fog_max=OBJECT_FOG_MAX)
 
@@ -2201,35 +2163,6 @@ class GameWindow(pyglet.window.Window):
                 )
                 self._unlit_program["tint_color"] = (burst.color[0], burst.color[1], burst.color[2], alpha * 0.65)
                 self._unit_circle_vlist.draw(gl.GL_LINES)
-
-            # Translucent energy barrier curtains spanning between twin low pillars in front of Wave 2 Drum 3 turrets
-            if station_barrier_quads:
-                self._configure_fog_uniforms(
-                    self._unlit_program,
-                    fog_on=self.fog_enabled,
-                    fog_max=1.0,
-                    fog_far=STATION_VIS_RANGE,
-                )
-                self._unlit_program["model"] = Mat4()
-                gl.glDisable(gl.GL_CULL_FACE)
-                gl.glDepthMask(gl.GL_FALSE)
-                shimmer = 0.28 + 0.08 * math.sin(self.world.elapsed * 8.0)
-                for bl, br, tr, tl in station_barrier_quads:
-                    self._unlit_program["tint_color"] = (0.30, 0.92, 1.0, shimmer)
-                    for v0, v1, v2 in ((bl, br, tr), (bl, tr, tl)):
-                        self._barrier_face_vlist.set_attribute_data(
-                            "position",
-                            (v0.x, v0.y, v0.z, v1.x, v1.y, v1.z, v2.x, v2.y, v2.z),
-                        )
-                        self._barrier_face_vlist.draw(gl.GL_TRIANGLES)
-                    gl.glLineWidth(2.4)
-                    self._unlit_program["tint_color"] = (0.58, 0.98, 1.0, 0.94)
-                    for va, vb in ((bl, br), (br, tr), (tr, tl), (tl, bl)):
-                        self._laser_line_vlist.set_attribute_data("position", (va.x, va.y, va.z, vb.x, vb.y, vb.z))
-                        self._laser_line_vlist.draw(gl.GL_LINES)
-                gl.glLineWidth(1.2)
-                gl.glDepthMask(gl.GL_TRUE)
-                gl.glEnable(gl.GL_CULL_FACE)
 
             # Boss energy barriers: Stage 1 Octahedral Barrier & Stage 2 Pyramid Barrier
             if (

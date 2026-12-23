@@ -1898,61 +1898,6 @@ def build_heavy_turret_mesh() -> FlatMeshData:
     )
 
 
-def build_barrier_pillar_mesh(height: float = 3.5) -> FlatMeshData:
-    """Build a low armored barrier pylon column extending along local +Y to hold a top barrier generator."""
-    triangles: list[tuple[Vec3, Vec3, Vec3, tuple[float, float, float, float]]] = []
-    edge_positions: list[float] = []
-    edge_colors: list[float] = []
-    edge_col = (0.48, 0.92, 1.0, 1.0)
-
-    def add_frustum(
-        y0: float,
-        y1: float,
-        r0: float,
-        r1: float,
-        side_col: tuple[float, float, float, float],
-        top_col: tuple[float, float, float, float],
-    ) -> None:
-        b = (
-            Vec3(-r0, y0, r0),
-            Vec3(r0, y0, r0),
-            Vec3(r0, y0, -r0),
-            Vec3(-r0, y0, -r0),
-        )
-        t = (
-            Vec3(-r1, y1, r1),
-            Vec3(r1, y1, r1),
-            Vec3(r1, y1, -r1),
-            Vec3(-r1, y1, -r1),
-        )
-        for k in range(4):
-            kn = (k + 1) % 4
-            triangles.append((b[k], b[kn], t[kn], side_col))
-            triangles.append((b[k], t[kn], t[k], side_col))
-            for p, q in ((b[k], b[kn]), (t[k], t[kn]), (b[k], t[k])):
-                edge_positions.extend((p.x, p.y, p.z, q.x, q.y, q.z))
-                edge_colors.extend(edge_col * 2)
-        triangles.append((t[0], t[1], t[2], top_col))
-        triangles.append((t[0], t[2], t[3], top_col))
-
-    collar_y = max(1.2, height - 0.58)
-    # Flared base foot seating solidly onto the curved hull
-    add_frustum(0.0, 0.55, 0.92, 0.58, (0.28, 0.36, 0.48, 1.0), (0.38, 0.48, 0.62, 1.0))
-    # Main low pylon shaft
-    add_frustum(0.55, collar_y - 0.35, 0.48, 0.42, (0.36, 0.46, 0.60, 1.0), (0.46, 0.60, 0.76, 1.0))
-    # Emitter cradle collar right beneath the top barrier generator node
-    add_frustum(collar_y - 0.35, collar_y, 0.42, 0.64, (0.26, 0.76, 0.92, 1.0), (0.46, 0.94, 1.0, 1.0))
-
-    packed = _pack_flat_triangles(triangles, edge_color=edge_col)
-    return FlatMeshData(
-        positions=packed.positions,
-        normals=packed.normals,
-        colors=packed.colors,
-        edge_positions=tuple(edge_positions),
-        edge_colors=tuple(edge_colors),
-    )
-
-
 def _moon_facet_color(
     a: Vec3,
     b: Vec3,

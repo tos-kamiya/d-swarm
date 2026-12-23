@@ -899,14 +899,14 @@ def test_fleet_stage_rotates_cylinder_and_occludes_backside_turrets() -> None:
     assert len(world.turrets) >= 150
 
     # All 9 cylinder axes are strictly parallel to flight direction, clear of the player's
-    # flight corridor (0, 0), and strictly <= 1 cylinder is ever visible at once
+    # flight corridor (0, 0), and only the twin ships of Wave 2 are ever visible at the same time
     min_hull_dist = STATION_RADIUS + PLAYER_RADIUS + STATION_HULL_CLEARANCE
     for cyl in world.station_cylinders:
         assert math.isclose(cyl.axis_dir.dot(world.player.forward), 1.0, abs_tol=1e-4)
         assert math.hypot(cyl.center_u, cyl.center_v) > min_hull_dist + 5.0
     for sample_s in range(0, int(world.rail.total_length), 10):
         vis = world.visible_station_cylinders(camera_s=float(sample_s))
-        assert len(vis) <= 1
+        assert len(vis) <= 1 or [c.cylinder_id for c in vis] == [5, 6]
 
     # Flying neutral past each station drum keeps the player centered on (0, 0) without hull pushback
     for cyl in world.station_cylinders:
@@ -1346,35 +1346,25 @@ def test_fleet_stage_open_hatch_doors_do_not_overlap_on_screen() -> None:
     assert {(1, 2), (2, 3), (3, 4)} <= pairs_seen
 
 
-def test_fleet_stage_wave2_drum3_shielded_heavy_triple_shot_turrets() -> None:
+def test_fleet_stage_wave2_drum3_arrives_with_drum2_and_exposed_heavy_turrets() -> None:
     world = GameWorld(stage="fleet")
     cyl6 = world.station_cylinders[5]
     assert cyl6.wave_index == 2
     assert cyl6.lane == "upper_right"
+    # It flies abreast of the hatch carrier, without their hulls touching
+    cyl5 = world.station_cylinders[4]
+    assert math.isclose(cyl5.s_start, cyl6.s_start)
+    assert math.hypot(cyl5.center_u - cyl6.center_u, cyl5.center_v - cyl6.center_v) > 2.0 * STATION_RADIUS + 8.0
 
     heavies = [t for t in world.turrets if t.is_heavy and t.cylinder_id == cyl6.cylinder_id]
-    gens = [t for t in world.turrets if t.is_barrier_gen and t.cylinder_id == cyl6.cylinder_id]
     assert len(heavies) == 2
-    assert len(gens) == 4
     # One heavy turret sits near the front and the second at the very rear of Cylinder 6 (>= 100m apart)
     cyl6_mid_s = 0.5 * (cyl6.s_start + cyl6.s_end)
     assert heavies[0].s < cyl6_mid_s - 30.0
     assert heavies[1].s > cyl6_mid_s + 50.0
     assert heavies[1].s - heavies[0].s >= 100.0
 
-    # Each heavy turret has 2 low front pillars with barrier generators; destroying EITHER drops the barrier
     h0 = heavies[0]
-    h0_gens = [g for g in gens if g.barrier_group == h0.barrier_group]
-    assert len(h0_gens) == 2
-    assert all(g.s < h0.s for g in h0_gens)
-    assert world.is_turret_barrier_active(h0.barrier_group) is True
-
-    # While both pillar generators are alive, the heavy turret deflects damage and cannot be locked on
-    hp_before = h0.hp
-    world._apply_damage_to_turret(h0, damage=3, from_wingman=False)  # noqa: SLF001
-    assert h0.hp == hp_before
-    assert h0.alive is True
-
     # Position player far downrange (155m away!) and verify heavy turret opens fire with 3 bullets simultaneously
     world.player.s = h0.s - 155.0
     world._update_player_frame(world.rail.sample(world.player.s))  # noqa: SLF001
@@ -1385,14 +1375,10 @@ def test_fleet_stage_wave2_drum3_shielded_heavy_triple_shot_turrets() -> None:
     enemy_shots = [p for p in world.projectiles if not p.friendly]
     assert len(enemy_shots) >= 3
 
-    # Destroying just ONE of the two pillar generators immediately drops the barrier
-    g_left, g_right = h0_gens
-    world._apply_damage_to_turret(g_left, damage=g_left.hp, from_wingman=False)  # noqa: SLF001
-    assert g_left.alive is False
-    assert g_right.alive is True
-    assert world.is_turret_barrier_active(h0.barrier_group) is False
-
-    # Now the exposed heavy turret takes full damage and can be destroyed
+    # No barrier protects the turret: every hit counts from the start
+    hp_before = h0.hp
+    world._apply_damage_to_turret(h0, damage=1, from_wingman=False)  # noqa: SLF001
+    assert h0.hp == hp_before - 1
     world._apply_damage_to_turret(h0, damage=h0.hp, from_wingman=False)  # noqa: SLF001
     assert h0.alive is False
 

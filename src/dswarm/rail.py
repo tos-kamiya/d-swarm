@@ -319,15 +319,13 @@ def _station_section_name(s: float) -> str:
         (1625.0, "QUIET DRIFT"),
         (1820.0, "WAVE 2: UPPER-LEFT WARSHIP"),
         (1975.0, "WAVE 2: TRANSIT A"),
-        (2170.0, "WAVE 2: LOWER WARSHIP"),
-        (2325.0, "WAVE 2: TRANSIT B"),
-        (2520.0, "WAVE 2: UPPER-RIGHT WARSHIP"),
-        (2810.0, "QUIET DRIFT"),
-        (3005.0, "WAVE 3: UPPER-RIGHT WARSHIP"),
-        (3160.0, "WAVE 3: TRANSIT A"),
-        (3355.0, "WAVE 3: UPPER-LEFT WARSHIP"),
-        (3510.0, "WAVE 3: TRANSIT B"),
-        (3705.0, "WAVE 3: LOWER WARSHIP"),
+        (2170.0, "WAVE 2: TWIN WARSHIPS"),
+        (2460.0, "QUIET DRIFT"),
+        (2655.0, "WAVE 3: UPPER-RIGHT WARSHIP"),
+        (2810.0, "WAVE 3: TRANSIT A"),
+        (3005.0, "WAVE 3: UPPER-LEFT WARSHIP"),
+        (3160.0, "WAVE 3: TRANSIT B"),
+        (3355.0, "WAVE 3: LOWER WARSHIP"),
     )
     for limit_s, name in sections:
         if s < limit_s:
@@ -337,11 +335,11 @@ def _station_section_name(s: float) -> str:
 
 def build_station_rail() -> RailPath:
     """Create a straight run parallel to Wave 0 approach and 3 waves of 3 rotating alien warships."""
-    # Straight rail along (0, -0.22, -0.975) spanning ~3840m: Wave 0 approach + 3 waves x 3 cylinders + quiet pauses
+    # Straight rail along (0, -0.22, -0.975) spanning ~3520m: Wave 0 approach + 3 waves x 3 cylinders + quiet pauses
     step_y = -17.6
     step_z = -78.0
     step_len = math.hypot(step_y, step_z)
-    node_count = 49
+    node_count = 45
     nodes = [
         RailNode(
             Vec3(0.0, 24.0 + i * step_y, 40.0 + i * step_z),
