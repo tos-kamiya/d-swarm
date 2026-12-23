@@ -1286,7 +1286,7 @@ def test_fleet_stage_first_ship_leads_five_by_five_formation() -> None:
     assert all(math.isclose(c.s_start, lead.s_start) and math.isclose(c.s_end, lead.s_end) for c in ships)
     # Hulls never touch, and no sister ship reaches into the player's flight corridor
     for a, b in itertools.combinations(ships, 2):
-        assert math.hypot(a.center_u - b.center_u, a.center_v - b.center_v) > 2.0 * STATION_RADIUS + 10.0
+        assert math.hypot(a.center_u - b.center_u, a.center_v - b.center_v) > 2.0 * STATION_RADIUS + 90.0
     assert all(math.hypot(c.center_u, c.center_v) > STATION_RADIUS + 12.0 for c in world.fleet_formation)
 
     # Sister ships are solid: they stop shots and block sightlines
@@ -1296,7 +1296,7 @@ def test_fleet_stage_first_ship_leads_five_by_five_formation() -> None:
     center = above.axis_origin + above.axis_dir * 40.0
     assert world._hits_obstacle(center, 0.1) is True  # noqa: SLF001
     origin = world.player.world_pos
-    assert world._raycast_blocker_distance(origin, (center - origin).normalize(), 100.0) < 20.0  # noqa: SLF001
+    assert world._raycast_blocker_distance(origin, (center - origin).normalize(), 150.0) < 110.0  # noqa: SLF001
 
 
 def test_fleet_stage_open_hatch_doors_do_not_overlap_on_screen() -> None:

@@ -247,9 +247,9 @@ FLEET_GUN_BEAM_SPEED = 420.0
 FLEET_GUN_BEAM_DURATION = 0.9  # Emission time, so each beam is speed * duration long
 FLEET_GUN_BEAM_RANGE = 360.0
 FLEET_GUN_GRAZE_DIST = 4.4  # Beam axis to fighter center: a near miss, with room for wingmen weaving ~1 m
-FLEET_GUN_SQUADRON_RANGE = 70.0  # Ships whose axis passes this close to any fighter join the salvo
+FLEET_GUN_SQUADRON_RANGE = 190.0  # Ships whose axis passes this close to any fighter join the salvo
 FLEET_FORMATION_SIZE = 5  # The first warship waits at the center of a 5x5 grid of identical hulls
-FLEET_FORMATION_PITCH = 56.0  # Axis spacing: ~20 m between hulls, leaving the flight corridor and camera clear
+FLEET_FORMATION_PITCH = 135.0  # Axis spacing: ~99 m between hulls, so only the closest ships loom at close range
 # Unarmed repair ship (Wave 1, second warship): long thin pillars sweep across the squadron's lanes as the hull rolls
 REPAIR_PILLAR_RADIUS = 0.4  # Collision radius of the round pillars
 REPAIR_PILLARS_PER_ROW = 6
