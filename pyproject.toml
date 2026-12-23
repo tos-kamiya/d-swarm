@@ -50,13 +50,14 @@ fleet-demo = "python -m dswarm --stage fleet {args}"
 planet-demo = "python -m dswarm --stage planet {args}"
 stronghold-demo = "python -m dswarm --stage stronghold {args}"
 joystick-check = "python -m dswarm.input {args}"
+simulate-fleet-boss = "python tools/simulate_fleet_boss.py {args}"
 
 [tool.hatch.envs.types]
 extra-dependencies = [
   "mypy>=1.0.0",
 ]
 [tool.hatch.envs.types.scripts]
-check = "mypy --install-types --non-interactive {args:src/dswarm tests}"
+check = "mypy --install-types --non-interactive {args:src/dswarm tests tools}"
 
 [tool.coverage.run]
 source_pkgs = ["dswarm", "tests"]

@@ -15,6 +15,7 @@ Guidelines for coding agents working on `dswarm`.
 - `src/dswarm/graphics.py` — OpenGL 3.3 Core shaders (`WindowBlock` UBO) and CPU-side mesh builders.
 - `src/dswarm/input.py` — `InputManager` (`ControllerManager` with hot-plug, raw `Joystick` fallback, keyboard fallback), deadzone math, and CLI joystick checker.
 - `tests/` — Headless unit tests (`pytest`).
+- `tools/simulate_fleet_boss.py` — Headless player simulation of the Stage 4 boss fight for difficulty tuning (Stage 4 only).
 
 ## Hatch Commands
 
@@ -23,6 +24,7 @@ Always run commands and manage dependencies through Hatch (edit `pyproject.toml`
 ```bash
 hatch run start            # Launch the 3D application
 hatch run joystick-check   # Inspect connected controllers / joysticks
+hatch run simulate-fleet-boss  # Simulate the Stage 4 boss fight (args: fight | watch)
 hatch test                 # Run pytest unit tests
 hatch check code           # Run ruff linter (add --fix to auto-fix)
 hatch check fmt            # Check ruff formatting (add --fix to format)
