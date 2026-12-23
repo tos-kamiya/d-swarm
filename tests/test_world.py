@@ -1065,33 +1065,51 @@ def test_fleet_stage_wave0_spiral_and_wave1_jumping_crabs() -> None:
     assert cyl3_fighter_active is True
 
 
-def test_fleet_stage_wave3_last_ship_helix_chains() -> None:
+def _check_helix_chains_wrap_ship(ship_idx: int, clearance: float, drone_count: int) -> None:
     world = GameWorld(stage="fleet")
-    cyl9 = world.station_cylinders[8]
-    helix_chains = [e for e in world.enemies if e.kind == "chain" and e.chain_pattern == "station_helix"]
-    assert len(helix_chains) == 24
-    assert all(e.host_cylinder_id == cyl9.cylinder_id for e in helix_chains)
+    ship = world.station_cylinders[ship_idx]
+    all_chains = [e for e in world.enemies if e.kind == "chain" and e.chain_pattern == "station_helix"]
+    assert len(all_chains) == 36
+    helix_chains = [e for e in all_chains if e.host_cylinder_id == ship.cylinder_id]
+    assert len(helix_chains) == drone_count
     lead, second = helix_chains[:2]
+    perched = [e for e in world.enemies if e.kind == "hatch_drone" and e.host_cylinder_id == ship.cylinder_id]
 
-    world.player.s = cyl9.s_start - 60.0
+    world.player.s = ship.s_start - 60.0
+    world.elapsed = (world.player.s - START_S) / BASE_SPEED
     radii: list[float] = []
     spacings: list[float] = []
     occluded_states: set[bool] = set()
-    while world.player.s < cyl9.s_end:
+    perched_gap = math.inf
+    while world.player.s < ship.s_end:
         world.update(0.05, InputState())
         for ch in helix_chains:
             if ch.alive and ch.active:
-                radii.append(math.hypot(ch.u - cyl9.center_u, ch.v - cyl9.center_v))
+                radii.append(math.hypot(ch.u - ship.center_u, ch.v - ship.center_v))
                 occluded_states.add(world._is_enemy_occluded_by_station(ch))  # noqa: SLF001
+                for e in perched:
+                    if e.alive and e.active and not e.hatch_launched:
+                        perched_gap = min(perched_gap, (e.position - ch.position).length())
         if lead.alive and lead.active and second.alive and second.active:
             spacings.append((lead.position - second.position).length())
 
-    # Drones keep a wide clearance outside the hull, stay tightly spaced, and wrap from behind to the front
+    # Drones keep their clearance outside the hull, stay tightly spaced, and wrap from behind to the front
     assert radii
-    assert all(math.isclose(r, STATION_RADIUS + 7.2, abs_tol=0.15) for r in radii)
+    assert all(math.isclose(r, STATION_RADIUS + clearance, abs_tol=0.15) for r in radii)
     assert spacings
     assert all(3.0 <= d <= 5.5 for d in spacings)
     assert occluded_states == {True, False}
+    if perched:
+        # The wide helix stays well clear of the fighters sitting on the hull
+        assert 10.0 < perched_gap < math.inf
+
+
+def test_fleet_stage_wave2_first_ship_wide_helix_chains() -> None:
+    _check_helix_chains_wrap_ship(3, 14.0, 12)
+
+
+def test_fleet_stage_wave3_last_ship_helix_chains() -> None:
+    _check_helix_chains_wrap_ship(8, 7.2, 24)
 
 
 def test_fleet_stage_repair_ship_is_unarmed_and_sweeps_pillars_across_lanes() -> None:

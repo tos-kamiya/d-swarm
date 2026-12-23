@@ -185,6 +185,7 @@ STATION_WAVE_COUNT = 3
 STATION_CYLINDERS_PER_WAVE = 3
 STATION_SPIN_RATE = 0.24  # Base axial rotation (rad/s) so hull turrets & crabs continuously crest the horizon
 STATION_CHAIN_CLEARANCE = 7.2  # Wide radial clearance off station hull for helical chain streams wrapping drums
+STATION_CHAIN_WIDE_CLEARANCE = 14.0  # Orbit outside the player's lane, clear of fighters perched on the hull below
 STATION_CRAB_LEAP_AHEAD = 62.0  # Forward distance window at which hull crabs jump off the mining mothership
 STATION_CRAB_ROWS = 12
 STATION_CRABS_PER_ROW = 3
@@ -2112,6 +2113,7 @@ def _build_station_enemies(
     - Wave 1 Cyl 2 (upper-left): Unarmed repair ship whose pillars sweep the lanes, with harmless repair robots.
     - Wave 1 Cyl 3 (upper-right): Asteroid mining mothership with many 6-legged crabs that jump up off its hull
       into the player's and wingmen's flight paths.
+    - Wave 2 Cyl 1 (upper-left): Hull-perched fighters inside a wide helical chain stream.
     - Wave 3 Cyl 3 (bottom): 2 helical chain streams wrapping from behind the hull.
     - Inter-wave pauses ('QUIET DRIFT') between Wave 1->2 and Wave 2->3 remain completely enemy-free.
     """
@@ -2238,25 +2240,36 @@ def _build_station_enemies(
                 )
             )
 
-    # Wave 3 Cylinder 3 (bottom): 2 helical chain streams coiling out from behind the drum at R + 7.2m
-    if len(cylinders) >= 9:  # noqa: PLR2004
-        cyl9 = cylinders[8]
-        face_angle = math.atan2(-cyl9.center_v, -cyl9.center_u)
+    # Wave 2 Cylinder 1 (upper-left) and Wave 3 Cylinder 3 (bottom): helical chain streams coiling out from behind
+    # (cylinder_index, hull_clearance, first_stream); Wave 2 only gets the second, later stream
+    helix_hosts: tuple[tuple[int, float, int], ...] = (
+        (3, STATION_CHAIN_WIDE_CLEARANCE, 1),
+        (8, STATION_CHAIN_CLEARANCE, 0),
+    )
+    for host_idx, clearance, first_stream in helix_hosts:
+        if host_idx >= len(cylinders):
+            continue
+        host = cylinders[host_idx]
+        face_angle = math.atan2(-host.center_v, -host.center_u)
         back_angle = face_angle + math.pi
-        orbit_r = cyl9.radius + STATION_CHAIN_CLEARANCE
+        orbit_r = host.radius + clearance
+        # Same flight speed on every orbit, so drones stay equally spaced along a wider helix
+        ang_speed = 1.55 * (host.radius + STATION_CHAIN_CLEARANCE) / orbit_r
         # (trigger_offset_from_s_start, base_s_offset, drone_count, angular_speed)
         helix_streams: tuple[tuple[float, float, int, float], ...] = (
-            (-20.0, 114.0, 12, 1.55),
-            (25.0, 152.0, 12, -1.55),
+            (-20.0, 114.0, 12, ang_speed),
+            (25.0, 152.0, 12, -ang_speed),
         )
         for s_idx, (trig_off, base_off, count, ang_spd) in enumerate(helix_streams):
-            trig_s = cyl9.s_start + trig_off
-            base_s = cyl9.s_start + base_off
-            axis_pt = cyl9.axis_origin + cyl9.axis_dir * (base_s - cyl9.s_start)
-            radial = cyl9.right * math.cos(back_angle) + cyl9.up * math.sin(back_angle)
+            if s_idx < first_stream:
+                continue
+            trig_s = host.s_start + trig_off
+            base_s = host.s_start + base_off
+            axis_pt = host.axis_origin + host.axis_dir * (base_s - host.s_start)
+            radial = host.right * math.cos(back_angle) + host.up * math.sin(back_angle)
             init_pos = axis_pt + radial * orbit_r
-            init_u = cyl9.center_u + math.cos(back_angle) * orbit_r
-            init_v = cyl9.center_v + math.sin(back_angle) * orbit_r
+            init_u = host.center_u + math.cos(back_angle) * orbit_r
+            init_v = host.center_v + math.sin(back_angle) * orbit_r
             for m_idx in range(count):
                 enemies.append(
                     Enemy(
@@ -2273,7 +2286,7 @@ def _build_station_enemies(
                         target_v=init_v,
                         close_speed=4.0,
                         position=init_pos,
-                        facing=cyl9.axis_dir * -1.0,
+                        facing=host.axis_dir * -1.0,
                         radius=1.35,
                         hp=1,
                         max_hp=1,
@@ -2286,7 +2299,7 @@ def _build_station_enemies(
                         chain_delay=m_idx * 0.11,
                         chain_duration=5.5,
                         chain_index=m_idx,
-                        host_cylinder_id=cyl9.cylinder_id,
+                        host_cylinder_id=host.cylinder_id,
                         host_base_angle=back_angle,
                     )
                 )
