@@ -240,6 +240,10 @@ TOWER_BLADE_HOLD_TIME = 0.50
 TOWER_BLADE_CYCLE_TIME = TOWER_BLADE_WINDUP_TIME + TOWER_BLADE_SLASH_TIME + TOWER_BLADE_HOLD_TIME
 TOWER_BLADE_TRAIL_LEN = 14
 MOON_FLOOR_CLEARANCE = 1.8
+MOON_ENEMY_TERRAIN_CLEARANCE = 5.5
+MOON_ENEMY_MIN_ALTITUDE = 18.5
+MOON_ENEMY_OVERLOOK_OFFSET = 5.5
+MOON_ENEMY_PULLUP_AHEAD = 26.0
 
 # Stronghold multi-layer underground dome boss rush parameters
 STRONGHOLD_ORBIT_RADIUS = 76.0
@@ -2359,12 +2363,12 @@ def _build_dome_boss(layer: StrongholdLayer, anchor_pos: Vec3, right: Vec3, up: 
 
 
 def _build_moon_enemies(rail: RailPath) -> list[Enemy]:
-    """Build compact enemy patrol formations skimming above the lunar crater basins."""
+    """Build high-altitude enemy formations sweeping down from above to overlook the player."""
     formation_specs: list[tuple[str, str, float, float, float, float, float, float, float]] = [
-        ("tri_wing", "flank", 0.16, 66.0, -3.1, 0.35, -0.22, 0.25, 7.5),
-        ("echelon_right", "flank", 0.36, 68.0, 3.1, 0.30, 0.20, 0.22, 8.0),
-        ("tri_wing", "swoop", 0.58, 68.0, 0.20, 2.8, 0.12, 0.24, 8.0),
-        ("echelon_left", "flank", 0.78, 68.0, -3.1, 0.30, -0.18, 0.22, 8.5),
+        ("tri_wing", "flank", 0.14, 90.0, -2.5, 3.0, 0.30, 1.40, 7.5),
+        ("echelon_right", "flank", 0.35, 92.0, 2.5, 3.1, -0.28, 1.45, 8.0),
+        ("tri_wing", "swoop", 0.56, 94.0, 0.15, 3.4, -0.15, 1.38, 8.0),
+        ("echelon_left", "flank", 0.77, 92.0, -2.4, 2.9, 0.26, 1.48, 8.5),
     ]
     enemies: list[Enemy] = []
     for fid, (pattern, kind, trig_frac, ahead, su_m, sv_m, tu_r, tv_r, close_spd) in enumerate(
@@ -5948,19 +5952,53 @@ class GameWorld:
                 continue
 
             frame = self.rail.sample(enemy.s)
-            weave_amp_u = 1.15 if enemy.formation_id > 0 else 1.6
-            weave_amp_v = 0.65 if enemy.formation_id > 0 else 0.9
-            weave_u = math.sin(self.elapsed * 1.85 + enemy.phase) * weave_amp_u * ease
-            weave_v = math.cos(self.elapsed * 1.45 + enemy.phase) * weave_amp_v * ease
-            enemy.u = enemy.spawn_u + (enemy.target_u - enemy.spawn_u) * ease + weave_u
-            enemy.v = enemy.spawn_v + (enemy.target_v - enemy.spawn_v) * ease + weave_v
-            enemy.position = frame.to_world(enemy.u, enemy.v)
+            if self.stage == "moon":
+                # High-altitude overlook arc: descend from high above crater walls, sweep across while
+                # looking down at the player, then pull up overhead without ever clipping terrain ridges
+                weave_u = math.sin(self.elapsed * 1.45 + enemy.phase) * 2.4 * ease
+                weave_v = math.cos(self.elapsed * 1.25 + enemy.phase) * 0.9 * ease
+                pullup_v = (
+                    ((MOON_ENEMY_PULLUP_AHEAD - ahead_dist) ** 1.35) * 0.14
+                    if ahead_dist < MOON_ENEMY_PULLUP_AHEAD
+                    else 0.0
+                )
+                enemy.u = enemy.spawn_u + (enemy.target_u - enemy.spawn_u) * ease + weave_u
+                enemy.v = enemy.spawn_v + (enemy.target_v - enemy.spawn_v) * ease + weave_v + pullup_v
+                raw_pos = frame.to_world(enemy.u, enemy.v)
+                terrain_y = moon_terrain_height(raw_pos.x, raw_pos.z, self.crater_ridges)
+                min_world_y = max(
+                    MOON_ENEMY_MIN_ALTITUDE,
+                    terrain_y + MOON_ENEMY_TERRAIN_CLEARANCE,
+                    self.player.world_pos.y + MOON_ENEMY_OVERLOOK_OFFSET,
+                )
+                if raw_pos.y < min_world_y:
+                    enemy.v += min_world_y - raw_pos.y
+                    raw_pos = frame.to_world(enemy.u, enemy.v)
+                enemy.position = raw_pos
 
-            move_delta = enemy.position - prev_pos
-            if move_delta.length() > 1e-3:  # noqa: PLR2004
-                enemy.facing = move_delta.normalize()
+                move_delta = enemy.position - prev_pos
+                move_dir = move_delta.normalize() if move_delta.length() > 1e-3 else frame.forward * -1.0  # noqa: PLR2004
+                to_player = self.player.world_pos - enemy.position
+                if ahead_dist > 8.0 and to_player.length() > 1e-3:  # noqa: PLR2004
+                    look_dir = to_player.normalize()
+                    blended = move_dir * 0.35 + look_dir * 0.65
+                    enemy.facing = blended.normalize() if blended.length() > 1e-4 else look_dir  # noqa: PLR2004
+                else:
+                    enemy.facing = move_dir
             else:
-                enemy.facing = frame.forward * -1.0
+                weave_amp_u = 1.15 if enemy.formation_id > 0 else 1.6
+                weave_amp_v = 0.65 if enemy.formation_id > 0 else 0.9
+                weave_u = math.sin(self.elapsed * 1.85 + enemy.phase) * weave_amp_u * ease
+                weave_v = math.cos(self.elapsed * 1.45 + enemy.phase) * weave_amp_v * ease
+                enemy.u = enemy.spawn_u + (enemy.target_u - enemy.spawn_u) * ease + weave_u
+                enemy.v = enemy.spawn_v + (enemy.target_v - enemy.spawn_v) * ease + weave_v
+                enemy.position = frame.to_world(enemy.u, enemy.v)
+
+                move_delta = enemy.position - prev_pos
+                if move_delta.length() > 1e-3:  # noqa: PLR2004
+                    enemy.facing = move_delta.normalize()
+                else:
+                    enemy.facing = frame.forward * -1.0
 
             if enemy.entry_t > 0.55 and ahead_dist > 14.0:  # noqa: PLR2004
                 enemy.fire_timer -= dt

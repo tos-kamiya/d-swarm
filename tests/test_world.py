@@ -8,7 +8,7 @@ import math
 
 from pyglet.math import Mat4, Vec3
 
-from dswarm.geometry import compute_rock_surface_pose
+from dswarm.geometry import compute_rock_surface_pose, moon_terrain_height
 from dswarm.input import InputState
 from dswarm.main import compute_edge_warning, compute_ring_projection_segment, enemy_tint_color
 from dswarm.world import (
@@ -1560,6 +1560,55 @@ def test_moon_stage_crater_cover_and_telegraphed_tower_laser() -> None:
     # Terminates cleanly at the rear crater wall or lunar ground behind the player
     assert clear_geom.beam_end.y >= -0.05
     assert clear_geom.beam_end.z <= ridge1.position.z + ridge1.depth
+
+
+def test_moon_stage_enemies_fly_high_above_walls_on_overlook_trajectory() -> None:
+    world = GameWorld(stage="moon")
+    assert len(world.enemies) >= 12
+
+    # Position player just before the first lunar enemy formation triggers
+    first_squad = [e for e in world.enemies if e.formation_id == 1]
+    assert first_squad
+    world.player.s = max(0.0, first_squad[0].trigger_s - 2.0)
+
+    saw_active = False
+    saw_high_entry = False
+    saw_descent_overlook = False
+    saw_downward_facing = False
+    saw_overhead_pullup = False
+    min_y_over_mid = float("inf")
+    pullup_max_y = 0.0
+
+    for _ in range(95):  # 4.75s covers entry, overlook glide, and overhead pull-up
+        world.update(0.05, InputState())
+        for enemy in first_squad:
+            if not enemy.active or not enemy.alive:
+                continue
+            saw_active = True
+            terrain_y = moon_terrain_height(enemy.position.x, enemy.position.z, world.crater_ridges)
+            # Never clips crater walls or lunar ridges, and always stays above the player
+            assert enemy.position.y >= terrain_y + 5.0
+            assert enemy.position.y >= world.player.world_pos.y + 5.0
+
+            ahead = enemy.s - world.player.s
+            if ahead > 65.0 and enemy.position.y > 26.0:
+                saw_high_entry = True
+            if 22.0 <= ahead <= 55.0:
+                min_y_over_mid = min(min_y_over_mid, enemy.position.y)
+                if enemy.position.y < 25.0:
+                    saw_descent_overlook = True
+                if enemy.facing.y < -0.10:
+                    saw_downward_facing = True
+            if ahead < 10.0:
+                pullup_max_y = max(pullup_max_y, enemy.position.y)
+                if pullup_max_y > min_y_over_mid + 2.0:
+                    saw_overhead_pullup = True
+
+    assert saw_active is True
+    assert saw_high_entry is True
+    assert saw_descent_overlook is True
+    assert saw_downward_facing is True
+    assert saw_overhead_pullup is True
 
 
 def test_stronghold_multi_layer_dome_boss_rush_and_descent() -> None:
