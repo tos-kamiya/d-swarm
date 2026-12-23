@@ -313,7 +313,7 @@ def _station_section_name(s: float) -> str:
         (440.0, "WAVE 0: APPROACH"),
         (635.0, "WAVE 1: LOWER WARSHIP"),
         (790.0, "WAVE 1: TRANSIT A"),
-        (985.0, "WAVE 1: UPPER-LEFT WARSHIP"),
+        (985.0, "WAVE 1: REPAIR SHIP"),
         (1140.0, "WAVE 1: TRANSIT B"),
         (1335.0, "WAVE 1: UPPER-RIGHT WARSHIP"),
         (1625.0, "QUIET DRIFT"),

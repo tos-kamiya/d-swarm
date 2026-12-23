@@ -55,6 +55,8 @@ from dswarm.graphics import (
     build_moon_tower_pillar_mesh,
     build_planet_mesh,
     build_player_ship_mesh,
+    build_repair_bot_mesh,
+    build_repair_pillars_mesh,
     build_ring_guide_mesh,
     build_rock_mesh,
     build_shadow_disc_mesh,
@@ -242,7 +244,7 @@ def enemy_tint_color(enemy: Enemy, elapsed: float = 0.0) -> tuple[float, float, 
             pulse = 0.5 + 0.5 * math.sin(elapsed * 16.0 + enemy.phase)
             return (1.0, 0.82 + 0.18 * pulse, 0.72 + 0.28 * pulse, 1.0)
         return (1.0, 1.0, 1.0, 1.0)
-    if enemy.kind == "chain":
+    if enemy.kind in ("chain", "repair_bot"):
         return (1.0, 1.0, 1.0, 1.0)
     if enemy.kind == "crab":
         if enemy.crab_state == "leaping":
@@ -365,6 +367,7 @@ class GameWindow(pyglet.window.Window):
         self._charger_gpu = _GpuMesh(build_charger_mesh(), self._lit_program, self._unlit_program)
         self._chain_gpu = _GpuMesh(build_chain_drone_mesh(), self._lit_program, self._unlit_program)
         self._crab_gpu = _GpuMesh(build_crab_mesh(), self._lit_program, self._unlit_program)
+        self._repair_bot_gpu = _GpuMesh(build_repair_bot_mesh(), self._lit_program, self._unlit_program)
         self._hatch_drone_gpu = _GpuMesh(build_hatch_drone_mesh(), self._lit_program, self._unlit_program)
         self._hatch_bay_single_gpu = _GpuMesh(
             build_station_hatch_bay_mesh(
@@ -497,6 +500,7 @@ class GameWindow(pyglet.window.Window):
         self._station_gpu: _GpuMesh | None = None
         self._station_split_slice_gpu: _GpuMesh | None = None
         self._gun_ship_gpu: _GpuMesh | None = None
+        self._repair_pillars_gpu: _GpuMesh | None = None
         self._moon_floor_gpu: _GpuMesh | None = None
         self._dust_vlist: pyglet.graphics.vertexdomain.VertexList | None = None
         self.world = GameWorld(stage=stage)
@@ -586,6 +590,7 @@ class GameWindow(pyglet.window.Window):
         self._station_gpu = None
         self._station_split_slice_gpu = None
         self._gun_ship_gpu = None
+        self._repair_pillars_gpu = None
         self._moon_floor_gpu = None
         self._dome_gpus = []
         self._dust_vlist = None
@@ -615,6 +620,13 @@ class GameWindow(pyglet.window.Window):
                     build_warship_hull_mesh(
                         radius=STATION_RADIUS,
                         length=STATION_SEGMENT_LENGTH,
+                    ),
+                    self._lit_program,
+                    self._unlit_program,
+                )
+                self._repair_pillars_gpu = _GpuMesh(
+                    build_repair_pillars_mesh(
+                        [(p.s_local, p.base_angle, p.tip_radius) for p in self.world.repair_pillars]
                     ),
                     self._lit_program,
                     self._unlit_program,
@@ -964,11 +976,13 @@ class GameWindow(pyglet.window.Window):
             return self._crab_gpu
         if kind == "hatch_drone":
             return self._hatch_drone_gpu
+        if kind == "repair_bot":
+            return self._repair_bot_gpu
         return self._enemy_gpu
 
     def _enemy_model_matrix(self, enemy: Enemy) -> Mat4:
-        if enemy.kind == "crab" or (enemy.kind == "hatch_drone" and not enemy.hatch_launched):
-            if enemy.kind == "hatch_drone" or enemy.crab_state == "perched":
+        if enemy.kind in ("crab", "repair_bot") or (enemy.kind == "hatch_drone" and not enemy.hatch_launched):
+            if enemy.kind != "crab" or enemy.crab_state == "perched":
                 up = enemy.surface_normal.normalize() if enemy.surface_normal.length() > 1e-4 else Vec3(0.0, 1.0, 0.0)  # noqa: PLR2004
                 fwd = enemy.facing - up * enemy.facing.dot(up)
                 if fwd.length() < 1e-4:  # noqa: PLR2004
@@ -1456,6 +1470,7 @@ class GameWindow(pyglet.window.Window):
         station_models = [
             self._station_model_matrix(c) for c in visible_cyls if not c.is_splittable and not c.has_main_guns
         ]
+        repair_ship_models = [self._station_model_matrix(c) for c in visible_cyls if c.is_repair_ship]
         gun_ship_models = [
             self._station_model_matrix(c)
             for c in (*visible_cyls, *self.world.visible_fleet_formation())
@@ -1782,6 +1797,11 @@ class GameWindow(pyglet.window.Window):
                     self._lit_program["model"] = model
                     self._lit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
                     self._station_gpu.triangles.draw(gl.GL_TRIANGLES)
+                if self._repair_pillars_gpu is not None:
+                    for model in repair_ship_models:
+                        self._lit_program["model"] = model
+                        self._lit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
+                        self._repair_pillars_gpu.triangles.draw(gl.GL_TRIANGLES)
                 if self._gun_ship_gpu is not None:
                     for model in gun_ship_models:
                         self._lit_program["model"] = model
@@ -1997,6 +2017,10 @@ class GameWindow(pyglet.window.Window):
                     for model in station_models:
                         self._unlit_program["model"] = model
                         self._station_gpu.edges.draw(gl.GL_LINES)
+                    if self._repair_pillars_gpu is not None and self._repair_pillars_gpu.edges is not None:
+                        for model in repair_ship_models:
+                            self._unlit_program["model"] = model
+                            self._repair_pillars_gpu.edges.draw(gl.GL_LINES)
                     if self._gun_ship_gpu is not None and self._gun_ship_gpu.edges is not None:
                         for model in gun_ship_models:
                             self._unlit_program["model"] = model

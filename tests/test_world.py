@@ -1014,20 +1014,14 @@ def test_fleet_stage_has_three_waves_with_enemy_free_quiet_pauses() -> None:
     assert pause_samples[1] >= 100
 
 
-def test_fleet_stage_wave0_spiral_wave1_helix_chains_and_ramming_crabs() -> None:
+def test_fleet_stage_wave0_spiral_and_wave1_ramming_crabs() -> None:
     world = GameWorld(stage="fleet")
-    cyl1, cyl2, cyl3 = world.station_cylinders[:3]
+    cyl1, _cyl2, cyl3 = world.station_cylinders[:3]
 
     # Wave 0 opens with a solo spiral carrier before Cylinder 1 becomes visible
     spirals = [e for e in world.enemies if e.kind == "spiral"]
     assert len(spirals) == 1
     assert spirals[0].trigger_s < cyl1.s_start - 200.0
-
-    # Wave 1 Cylinder 2 hosts helical chains wrapping at a wide clearance outside its hull
-    helix_chains = [e for e in world.enemies if e.kind == "chain" and e.chain_pattern == "station_helix"]
-    assert len(helix_chains) == 24
-    assert all(e.host_cylinder_id == cyl2.cylinder_id for e in helix_chains)
-    stream1 = helix_chains[:12]
 
     # Wave 1 Cylinder 3 hosts rotating hull crabs that lunge to ram the player alongside regular Stage 1 fighters
     station_crabs = [e for e in world.enemies if e.kind == "crab" and e.host_cylinder_id == cyl3.cylinder_id]
@@ -1040,11 +1034,6 @@ def test_fleet_stage_wave0_spiral_wave1_helix_chains_and_ramming_crabs() -> None
     assert len(cyl3_fighters) >= 6
 
     spiral_active = False
-    helix_min_rad = float("inf")
-    helix_max_rad = 0.0
-    helix_saw_occluded = False
-    helix_saw_visible = False
-    helix_pair_spacings: list[float] = []
     leaped_crab_ids: set[int] = set()
     crab_ram_hits = 0
     cyl3_fighter_active = False
@@ -1053,19 +1042,6 @@ def test_fleet_stage_wave0_spiral_wave1_helix_chains_and_ramming_crabs() -> None
         world.update(0.05, InputState())
         if spirals[0].alive and spirals[0].active:
             spiral_active = True
-
-        for ch in helix_chains:
-            if not (ch.alive and ch.active):
-                continue
-            rad = math.hypot(ch.u - cyl2.center_u, ch.v - cyl2.center_v)
-            helix_min_rad = min(helix_min_rad, rad)
-            helix_max_rad = max(helix_max_rad, rad)
-            if world._is_enemy_occluded_by_station(ch):  # noqa: SLF001
-                helix_saw_occluded = True
-            else:
-                helix_saw_visible = True
-        if stream1[0].alive and stream1[0].active and stream1[1].alive and stream1[1].active:
-            helix_pair_spacings.append((stream1[0].position - stream1[1].position).length())
 
         if any(e.alive and e.active for e in cyl3_fighters):
             cyl3_fighter_active = True
@@ -1084,19 +1060,110 @@ def test_fleet_stage_wave0_spiral_wave1_helix_chains_and_ramming_crabs() -> None
             break
 
     assert spiral_active is True
-    # Helical chain maintains wider radial clearance outside Cylinder 2 (R=18 + 7.2 = 25.2m)
-    assert math.isclose(helix_min_rad, STATION_RADIUS + 7.2, abs_tol=0.15)
-    assert math.isclose(helix_max_rad, STATION_RADIUS + 7.2, abs_tol=0.15)
-    # Consecutive drones along the helix remain tightly spaced (~4.3m apart)
-    assert helix_pair_spacings
-    assert all(3.0 <= d <= 5.5 for d in helix_pair_spacings)
-    # Chain emerges from behind the cylinder (occluded) and wraps around to the visible front face
-    assert helix_saw_occluded is True
-    assert helix_saw_visible is True
     # Multiple hull crabs rotate into view and lunge straight at the player to ram alongside regular fighters
     assert len(leaped_crab_ids) >= 6
     assert crab_ram_hits >= 6
     assert cyl3_fighter_active is True
+
+
+def test_fleet_stage_wave3_last_ship_helix_chains() -> None:
+    world = GameWorld(stage="fleet")
+    cyl9 = world.station_cylinders[8]
+    helix_chains = [e for e in world.enemies if e.kind == "chain" and e.chain_pattern == "station_helix"]
+    assert len(helix_chains) == 24
+    assert all(e.host_cylinder_id == cyl9.cylinder_id for e in helix_chains)
+    lead, second = helix_chains[:2]
+
+    world.player.s = cyl9.s_start - 60.0
+    radii: list[float] = []
+    spacings: list[float] = []
+    occluded_states: set[bool] = set()
+    while world.player.s < cyl9.s_end:
+        world.update(0.05, InputState())
+        for ch in helix_chains:
+            if ch.alive and ch.active:
+                radii.append(math.hypot(ch.u - cyl9.center_u, ch.v - cyl9.center_v))
+                occluded_states.add(world._is_enemy_occluded_by_station(ch))  # noqa: SLF001
+        if lead.alive and lead.active and second.alive and second.active:
+            spacings.append((lead.position - second.position).length())
+
+    # Drones keep a wide clearance outside the hull, stay tightly spaced, and wrap from behind to the front
+    assert radii
+    assert all(math.isclose(r, STATION_RADIUS + 7.2, abs_tol=0.15) for r in radii)
+    assert spacings
+    assert all(3.0 <= d <= 5.5 for d in spacings)
+    assert occluded_states == {True, False}
+
+
+def test_fleet_stage_repair_ship_is_unarmed_and_sweeps_pillars_across_lanes() -> None:
+    world = GameWorld(stage="fleet")
+    ship = world.station_cylinders[1]
+    assert [c.is_repair_ship for c in world.station_cylinders] == [False, True] + [False] * 7
+    assert all(t.cylinder_id != ship.cylinder_id for t in world.turrets)
+    hosted = [e for e in world.enemies if e.host_cylinder_id == ship.cylinder_id]
+    assert len(hosted) >= 20
+    assert {e.kind for e in hosted} == {"repair_bot"}
+    assert all(not (ship.s_start - 60.0 <= e.trigger_s <= ship.s_end) for e in world.enemies if e not in hosted)
+
+    # Fly straight from the stage start so the hull rotation matches real play
+    world.player.score = 0
+    crossed_player = crossed_wingman = 0
+    wing_clearance = math.inf
+    hits = 0
+    saw_bot = False
+    prev_side: dict[tuple[int, int], float] = {}
+    while world.player.s < ship.s_end + 5.0:
+        hp_before = world.player.hp
+        world.update(1.0 / 60.0, InputState())
+        if world.player.s < ship.s_start - 60.0:
+            continue
+        hits += world.player.hp < hp_before
+        # No shots are fired anywhere along the ship
+        if world.player.s > ship.s_start:
+            assert all(p.friendly for p in world.projectiles)
+        saw_bot = saw_bot or any(e.alive and e.active for e in hosted)
+        crafts = [(0.0, 0.0), *((wm.u, wm.v) for wm in world.wingmen)]
+        for p_idx, pillar in enumerate(world.repair_pillars):
+            ahead = ship.s_start + pillar.s_local - world.player.s
+            if not (-0.6 <= ahead <= 60.0):
+                continue
+            ang = pillar.base_angle + ship.angle
+            for c_idx, (u, v) in enumerate(crafts):
+                du, dv = u - ship.center_u, v - ship.center_v
+                along = du * math.cos(ang) + dv * math.sin(ang)
+                side = dv * math.cos(ang) - du * math.sin(ang)
+                if not (0.0 < along < pillar.tip_radius):
+                    continue
+                if c_idx > 0 and abs(ahead) < 0.6:
+                    wing_clearance = min(wing_clearance, abs(side))
+                key = (p_idx, c_idx)
+                if abs(side) < 3.0 and prev_side.get(key, side) * side < 0.0:
+                    crossed_player += c_idx == 0
+                    crossed_wingman += c_idx > 0
+                prev_side[key] = side
+
+    # Pillars sweep across both lanes ahead of the squadron, and an undodged course gets hit
+    assert crossed_player >= 5
+    assert crossed_wingman >= 5
+    assert hits >= 1
+    assert saw_bot
+    # Wingmen slip between the pillars
+    assert wing_clearance > 1.5
+
+
+def test_fleet_stage_repair_bot_is_harmless_but_destructible() -> None:
+    world = GameWorld(stage="fleet")
+    bot = next(e for e in world.enemies if e.kind == "repair_bot")
+    world.player.s = bot.base_s - 40.0
+    world.update(0.05, InputState())
+    assert bot.active is True
+    hp_before = world.player.hp
+    bot.position = world.player.world_pos
+    world._check_player_collisions(world.rail.sample(world.player.s))  # noqa: SLF001
+    assert bot.alive is True
+    assert world.player.hp == hp_before
+    world._apply_damage_to_enemy(bot, damage=1, from_wingman=False)  # noqa: SLF001
+    assert bot.alive is False
 
 
 def test_fleet_stage_wave2_perched_drones_and_drum2_hatches() -> None:

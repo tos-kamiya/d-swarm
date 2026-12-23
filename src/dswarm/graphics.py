@@ -1332,6 +1332,115 @@ def build_warship_split_slice_mesh(radius: float = 18.0, length: float = 155.0) 
     return _build_warship_sector_mesh(radius, length, 0, 2, -2.0 * math.pi / WARSHIP_FACETS)
 
 
+def build_repair_pillars_mesh(
+    pillars: Sequence[tuple[float, float, float]],
+    root_radius: float = 16.5,
+    thickness: float = 0.42,
+) -> FlatMeshData:
+    """Build straight flat-ended round columns given (axial offset, angle, tip radius) in the ship's hull frame."""
+    triangles: list[tuple[Vec3, Vec3, Vec3, tuple[float, float, float, float]]] = []
+    edge_positions: list[float] = []
+    edge_colors: list[float] = []
+    edge_col = (0.70, 0.80, 0.90, 1.0)
+    shaft_cols = ((0.44, 0.49, 0.56, 1.0), (0.34, 0.38, 0.45, 1.0))
+    tip_col = (0.86, 0.58, 0.20, 1.0)
+    sides = 8
+    band_length = 1.2
+
+    for s_local, angle, tip_radius in pillars:
+        outward = Vec3(math.cos(angle), math.sin(angle), 0.0)
+        tangent = Vec3(-math.sin(angle), math.cos(angle), 0.0)
+        axial = Vec3(0.0, 0.0, 1.0)
+        rings = [
+            [
+                Vec3(0.0, 0.0, -s_local)
+                + outward * r
+                + (tangent * math.cos(math.tau * i / sides) + axial * math.sin(math.tau * i / sides)) * thickness
+                for i in range(sides)
+            ]
+            for r in (root_radius, tip_radius - band_length, tip_radius)
+        ]
+        cap_center = Vec3(0.0, 0.0, -s_local) + outward * tip_radius
+        for i in range(sides):
+            j = (i + 1) % sides
+            for ring0, ring1, col in ((rings[0], rings[1], shaft_cols[i % 2]), (rings[1], rings[2], tip_col)):
+                triangles.append((ring0[i], ring0[j], ring1[j], col))
+                triangles.append((ring0[i], ring1[j], ring1[i], col))
+            triangles.append((cap_center, rings[2][i], rings[2][j], tip_col))
+            # Outline the end cap and band; two opposite shaft lines are enough on such thin columns
+            outline = [(rings[1][i], rings[1][j]), (rings[2][i], rings[2][j])]
+            if i % (sides // 2) == 0:
+                outline.append((rings[0][i], rings[2][i]))
+            for p, q in outline:
+                edge_positions.extend((p.x, p.y, p.z, q.x, q.y, q.z))
+                edge_colors.extend(edge_col * 2)
+
+    packed = _pack_flat_triangles(triangles, edge_color=edge_col)
+    return FlatMeshData(
+        positions=packed.positions,
+        normals=packed.normals,
+        colors=packed.colors,
+        edge_positions=tuple(edge_positions),
+        edge_colors=tuple(edge_colors),
+    )
+
+
+def build_repair_bot_mesh() -> FlatMeshData:
+    """Build a boxy unarmed work robot clinging to y = 0, head toward +Z, with two tool arms reaching ahead."""
+    triangles: list[tuple[Vec3, Vec3, Vec3, tuple[float, float, float, float]]] = []
+    edge_positions: list[float] = []
+    edge_colors: list[float] = []
+    body = (0.92, 0.90, 0.84, 1.0)
+    body_side = (0.70, 0.69, 0.66, 1.0)
+    joint = (0.36, 0.40, 0.46, 1.0)
+    lamp = (0.40, 0.92, 1.0, 1.0)
+    torch = (1.0, 0.94, 0.70, 1.0)
+    edge_col = (1.0, 1.0, 1.0, 1.0)
+    # (center, half extents, top color, side color)
+    parts: tuple[
+        tuple[
+            tuple[float, float, float],
+            tuple[float, float, float],
+            tuple[float, float, float, float],
+            tuple[float, float, float, float],
+        ],
+        ...,
+    ] = (
+        ((0.0, 0.75, -0.25), (0.62, 0.40, 0.70), body, body_side),
+        ((0.0, 0.95, 0.72), (0.34, 0.26, 0.24), body, body_side),
+        ((0.0, 1.24, 0.72), (0.22, 0.05, 0.16), lamp, lamp),
+        ((0.78, 0.55, 0.75), (0.12, 0.12, 0.72), joint, joint),
+        ((-0.78, 0.55, 0.75), (0.12, 0.12, 0.72), joint, joint),
+        ((0.62, 0.35, 1.52), (0.16, 0.16, 0.12), torch, torch),
+        ((-0.62, 0.35, 1.52), (0.20, 0.10, 0.12), joint, joint),
+        ((0.70, 0.22, -0.70), (0.14, 0.26, 0.14), joint, joint),
+        ((-0.70, 0.22, -0.70), (0.14, 0.26, 0.14), joint, joint),
+    )
+    for (cx, cy, cz), (hx, hy, hz), top_col, side_col in parts:
+        _append_axis_box(
+            triangles,
+            edge_positions,
+            edge_colors,
+            cx=cx,
+            cy=cy,
+            cz=cz,
+            hx=hx,
+            hy=hy,
+            hz=hz,
+            top_col=top_col,
+            side_col=side_col,
+            edge_col=edge_col,
+        )
+    packed = _pack_flat_triangles(triangles, edge_color=edge_col)
+    return FlatMeshData(
+        positions=packed.positions,
+        normals=packed.normals,
+        colors=packed.colors,
+        edge_positions=tuple(edge_positions),
+        edge_colors=tuple(edge_colors),
+    )
+
+
 def build_station_hatch_bay_mesh(
     radius: float = 19.044,
     arc_span: float = math.radians(34.0),

@@ -245,6 +245,19 @@ FLEET_GUN_GRAZE_DIST = 4.4  # Beam axis to fighter center: a near miss, with roo
 FLEET_GUN_SQUADRON_RANGE = 70.0  # Ships whose axis passes this close to any fighter join the salvo
 FLEET_FORMATION_SIZE = 5  # The first warship waits at the center of a 5x5 grid of identical hulls
 FLEET_FORMATION_PITCH = 56.0  # Axis spacing: ~20 m between hulls, leaving the flight corridor and camera clear
+# Unarmed repair ship (Wave 1, second warship): long thin pillars sweep across the squadron's lanes as the hull rolls
+REPAIR_PILLAR_RADIUS = 0.4  # Collision radius of the round pillars
+REPAIR_PILLARS_PER_ROW = 6
+REPAIR_PILLAR_FIRST_ROW = 10.0
+REPAIR_PILLAR_ROW_STEP = 7.8
+# Angle (degrees) by which one pillar of each row leads the player's direction at the moment the player passes it.
+# 0 blocks an undodged course; the others cross just before or after, keeping clear of the upper-left wingman's
+# slot (about +16) and of the camera that follows 20 m behind (about -11).
+REPAIR_PILLAR_ROW_LEADS = (0, -22, 27, 5, -28, 0, -20, 30, 4, -25, 0, 25, -21, 3, 28, -24, 0, -26)
+REPAIR_PILLAR_TIP_RADII = (38.0, 33.0, 41.0, 30.0, 36.0, 34.0)  # From the hull axis; the player's lane is at ~26.7
+REPAIR_STUB_TIP_RADII = (22.0, 20.5, 21.5, 23.0, 21.0, 22.5)  # Short pillars between the rows, out of the lanes
+REPAIR_BOT_RADIUS = 1.1
+REPAIR_BOT_ACTIVE_AHEAD = 130.0
 StationLane = Literal["bottom", "upper_left", "upper_right"]
 
 # Moon crater-cover & distant laser tower parameters
@@ -414,10 +427,20 @@ class StationCylinder:
     split_entry_du: float = 0.0
     split_entry_dv: float = 0.0
     has_main_guns: bool = False
+    is_repair_ship: bool = False
 
     @property
     def length(self) -> float:
         return self.s_end - self.s_start
+
+
+@dataclass(frozen=True, slots=True)
+class RepairPillar:
+    """Thin round pillar standing on the repair ship hull, fixed in the rotating hull frame."""
+
+    s_local: float
+    base_angle: float
+    tip_radius: float
 
 
 @dataclass(slots=True)
@@ -1659,6 +1682,7 @@ def _build_station_cylinders(rail: RailPath) -> list[StationCylinder]:
                     up=frame.up,
                     wave_index=wave_idx,
                     has_main_guns=cid == 1,
+                    is_repair_ship=cid == 2,  # noqa: PLR2004
                     is_splittable=(wave_idx == 3 and slot_idx == 1),  # noqa: PLR2004
                 )
             )
@@ -1693,6 +1717,23 @@ def _build_fleet_formation(rail: RailPath, cylinders: list[StationCylinder]) -> 
                 )
             )
     return hulls
+
+
+def build_repair_pillars(cyl: StationCylinder) -> list[RepairPillar]:
+    """Lay out rows of long lane-crossing pillars with rings of short ones in between."""
+    face_angle = math.atan2(-cyl.center_v, -cyl.center_u)
+    step = math.tau / REPAIR_PILLARS_PER_ROW
+    pillars: list[RepairPillar] = []
+    for row, lead in enumerate(REPAIR_PILLAR_ROW_LEADS):
+        s_local = REPAIR_PILLAR_FIRST_ROW + row * REPAIR_PILLAR_ROW_STEP
+        est_t = max(0.0, (cyl.s_start + s_local - START_S) / BASE_SPEED)
+        base = face_angle + math.radians(lead) - cyl.spin_rate * est_t
+        for k in range(REPAIR_PILLARS_PER_ROW):
+            tip = REPAIR_PILLAR_TIP_RADII[(row + k) % len(REPAIR_PILLAR_TIP_RADII)]
+            pillars.append(RepairPillar(s_local, base + k * step, tip))
+            stub = REPAIR_STUB_TIP_RADII[(row * 5 + k) % len(REPAIR_STUB_TIP_RADII)]
+            pillars.append(RepairPillar(s_local + REPAIR_PILLAR_ROW_STEP * 0.5, base + (k + 0.5) * step, stub))
+    return pillars
 
 
 def _build_station_split_pieces(cylinders: list[StationCylinder]) -> list[StationSplitPiece]:
@@ -1956,6 +1997,8 @@ def _build_station_turrets(
                 next_id += 1
 
     for cyl in cylinders:
+        if cyl.is_repair_ship:
+            continue
         batteries_per_cylinder = 4 + cyl.wave_index  # Escalate 5 -> 6 -> 7 batteries across Waves 1-3
         cyl_hatches = hatches_by_cyl.get(cyl.cylinder_id, ())
         cyl_heavies = heavy_footprints_by_cyl.get(cyl.cylinder_id, ())
@@ -2057,13 +2100,14 @@ def _build_station_enemies(
     cylinders: list[StationCylinder],
     hatches: list[StationHatch] | None = None,
 ) -> list[Enemy]:
-    """Build Stage 4 enemies: Wave 0 solo spiral, Wave 1 helical chain & hull crabs, plus wave escorts.
+    """Build Stage 4 enemies: Wave 0 solo spiral, Wave 1 repair robots & hull crabs, Wave 3 helical chains, wave escorts.
 
     - Wave 0: Solo spiral donut approaching down the formation ring while Cylinder 1 looms from afar.
     - Wave 1 Cyl 1 (bottom): Rotating turret drum only (approaching smoothly from afar).
-    - Wave 1 Cyl 2 (upper-left): Previous-stage escorts + 2 helical chain streams wrapping from behind the drum.
+    - Wave 1 Cyl 2 (upper-left): Unarmed repair ship whose pillars sweep the lanes, with harmless repair robots.
     - Wave 1 Cyl 3 (upper-right): Rotating drum with 6-legged crabs that emerge and leap perpendicularly into
       the player's and wingmen's flight paths.
+    - Wave 3 Cyl 3 (bottom): 2 helical chain streams wrapping from behind the hull.
     - Inter-wave pauses ('QUIET DRIFT') between Wave 1->2 and Wave 2->3 remain completely enemy-free.
     """
     total = rail.total_length
@@ -2108,12 +2152,11 @@ def _build_station_enemies(
         )
     )
 
-    # Escort squadrons placed inside intra-wave gaps, Wave 1 Cyl 2, and Wave 1 Cyl 3 (none in inter-wave pauses!)
+    # Escort squadrons placed inside intra-wave gaps and Wave 1 Cyl 3 (none in inter-wave pauses!)
     # (cyl_index, offset_from_s_end, pattern, kind, su_m, sv_m, tu_r, tv_r, close_spd)
     formation_specs: tuple[tuple[int, float, str, str, float, float, float, float, float], ...] = (
-        # Wave 1: Gap 1A, Cyl 2 lower-right escort, Gap 1B, and Cyl 3 left/lower-left escorts alongside crabs
+        # Wave 1: Gap 1A, Gap 1B (nothing beside the unarmed repair ship, Cyl 2), and Cyl 3 left/lower-left escorts alongside crabs
         (0, 35.0, "tri_wing", "flank", 3.1, -0.15, 0.20, -0.10, 7.5),
-        (1, -170.0, "echelon_right", "flank", 3.2, -0.20, 0.24, -0.12, 8.0),
         (1, 35.0, "tri_wing", "flank", -3.1, -0.15, -0.20, -0.10, 8.0),
         (2, -167.0, "echelon_left", "flank", -3.2, -0.15, -0.24, -0.10, 8.0),
         (2, -103.0, "diamond", "swoop", -0.45, -2.8, -0.22, -0.14, 8.0),
@@ -2150,25 +2193,65 @@ def _build_station_enemies(
             v_bias=formation_v_bias,
         )
 
-    # Wave 1 Cylinder 2 (upper-left): 2 helical chain streams coiling out from behind the drum at R + 7.2m
-    if len(cylinders) >= 2:  # noqa: PLR2004
-        cyl2 = cylinders[1]
-        face_angle = math.atan2(-cyl2.center_v, -cyl2.center_u)
+    # Wave 1 Cylinder 2 (upper-left): harmless repair robots at work near the tops of some long pillars
+    for ship in cylinders:
+        if not ship.is_repair_ship:
+            continue
+        long_pillars = [p for p in build_repair_pillars(ship) if p.tip_radius >= min(REPAIR_PILLAR_TIP_RADII)]
+        # The first pillar of each row reaches the player's lane; every other row also has a worker on the next one
+        workers = [
+            pillar
+            for i, pillar in enumerate(long_pillars)
+            if i % REPAIR_PILLARS_PER_ROW == 0 or i % (REPAIR_PILLARS_PER_ROW * 2) == REPAIR_PILLARS_PER_ROW - 1
+        ]
+        for w_idx, pillar in enumerate(workers):
+            host_s = ship.s_start + pillar.s_local
+            enemies.append(
+                Enemy(
+                    enemy_id=len(enemies) + 1,
+                    kind="repair_bot",
+                    trigger_s=host_s,
+                    base_s=host_s,
+                    s=host_s,
+                    u=ship.center_u,
+                    v=ship.center_v,
+                    spawn_u=ship.center_u,
+                    spawn_v=ship.center_v,
+                    target_u=ship.center_u,
+                    target_v=ship.center_v,
+                    close_speed=0.0,
+                    position=ship.axis_origin + ship.axis_dir * pillar.s_local,
+                    facing=ship.axis_dir * -1.0,
+                    radius=REPAIR_BOT_RADIUS,
+                    hp=1,
+                    max_hp=1,
+                    fire_timer=999.0,
+                    phase=w_idx * 1.7,
+                    host_cylinder_id=ship.cylinder_id,
+                    host_base_angle=pillar.base_angle,
+                    spiral_radius_u=pillar.tip_radius - 3.4,
+                )
+            )
+
+    # Wave 3 Cylinder 3 (bottom): 2 helical chain streams coiling out from behind the drum at R + 7.2m
+    if len(cylinders) >= 9:  # noqa: PLR2004
+        cyl9 = cylinders[8]
+        face_angle = math.atan2(-cyl9.center_v, -cyl9.center_u)
         back_angle = face_angle + math.pi
-        orbit_r = cyl2.radius + STATION_CHAIN_CLEARANCE
+        orbit_r = cyl9.radius + STATION_CHAIN_CLEARANCE
         # (trigger_offset_from_s_start, base_s_offset, drone_count, angular_speed)
         helix_streams: tuple[tuple[float, float, int, float], ...] = (
             (-20.0, 114.0, 12, 1.55),
             (25.0, 152.0, 12, -1.55),
         )
         for s_idx, (trig_off, base_off, count, ang_spd) in enumerate(helix_streams):
-            trig_s = cyl2.s_start + trig_off
-            base_s = cyl2.s_start + base_off
-            axis_pt = cyl2.axis_origin + cyl2.axis_dir * (base_s - cyl2.s_start)
-            radial = cyl2.right * math.cos(back_angle) + cyl2.up * math.sin(back_angle)
+            trig_s = cyl9.s_start + trig_off
+            base_s = cyl9.s_start + base_off
+            axis_pt = cyl9.axis_origin + cyl9.axis_dir * (base_s - cyl9.s_start)
+            radial = cyl9.right * math.cos(back_angle) + cyl9.up * math.sin(back_angle)
             init_pos = axis_pt + radial * orbit_r
-            init_u = cyl2.center_u + math.cos(back_angle) * orbit_r
-            init_v = cyl2.center_v + math.sin(back_angle) * orbit_r
+            init_u = cyl9.center_u + math.cos(back_angle) * orbit_r
+            init_v = cyl9.center_v + math.sin(back_angle) * orbit_r
             for m_idx in range(count):
                 enemies.append(
                     Enemy(
@@ -2185,7 +2268,7 @@ def _build_station_enemies(
                         target_v=init_v,
                         close_speed=4.0,
                         position=init_pos,
-                        facing=cyl2.axis_dir * -1.0,
+                        facing=cyl9.axis_dir * -1.0,
                         radius=1.35,
                         hp=1,
                         max_hp=1,
@@ -2198,7 +2281,7 @@ def _build_station_enemies(
                         chain_delay=m_idx * 0.11,
                         chain_duration=5.5,
                         chain_index=m_idx,
-                        host_cylinder_id=cyl2.cylinder_id,
+                        host_cylinder_id=cyl9.cylinder_id,
                         host_base_angle=back_angle,
                     )
                 )
@@ -3334,6 +3417,9 @@ class GameWorld:
         self.fleet_formation: list[StationCylinder] = (
             _build_fleet_formation(self.rail, self.station_cylinders) if stage == "fleet" else []
         )
+        self.repair_pillars: list[RepairPillar] = [
+            pillar for cyl in self.station_cylinders if cyl.is_repair_ship for pillar in build_repair_pillars(cyl)
+        ]
         self._station_cyl_by_id: dict[int, StationCylinder] = {c.cylinder_id: c for c in self.station_cylinders}
         self.station_split_pieces: list[StationSplitPiece] = (
             _build_station_split_pieces(self.station_cylinders) if stage == "fleet" else []
@@ -4011,6 +4097,11 @@ class GameWorld:
                         evade = (7.5 - d) * 0.55
                         target_ou -= (du / d) * evade
                         target_ov -= (dv / d) * evade
+
+            if self.repair_pillars:
+                shift_u, shift_v = self._repair_pillar_evasion(wm)
+                target_ou += shift_u
+                target_ov += shift_v
 
             off_mag = math.hypot(target_ou, target_ov)
             if off_mag > WINGMAN_MAX_PLANAR_OFFSET:
@@ -6677,7 +6768,7 @@ class GameWorld:
             for e in self.enemies
             if e.alive
             and e.active
-            and e.kind not in ("spiral", "chain")
+            and e.kind not in ("spiral", "chain", "repair_bot")
             and not (e.kind == "crab" and e.crab_state == "perched")
             and e.s > self.player.s + 10.0
         ]
@@ -6752,6 +6843,8 @@ class GameWorld:
         for enemy in self.enemies:
             if not enemy.alive or not enemy.active:
                 continue
+            if enemy.kind == "repair_bot":
+                continue  # Harmless by itself; only its pillar can hurt
             if (self.player.world_pos - enemy.position).length() <= enemy.radius + PLAYER_RADIUS:
                 enemy.alive = False
                 self.bursts.append(BurstEffect(position=enemy.position, color=(1.0, 0.36, 0.16, 1.0)))
@@ -6791,6 +6884,8 @@ class GameWorld:
                 self._update_player_frame(frame)
                 self._damage_player(1)
 
+        self._check_repair_pillar_collisions(frame)
+
         for meteor in self.meteors:
             if not meteor.active or meteor.passed:
                 continue
@@ -6809,6 +6904,61 @@ class GameWorld:
                 self._update_player_frame(frame)
                 self._apply_ship_jolt(push_dir, strength=0.85)
                 self._damage_player(1)
+
+    def _check_repair_pillar_collisions(self, frame: RailFrame) -> None:
+        """Knock the player aside when a sweeping repair ship pillar strikes the craft."""
+        reach = REPAIR_PILLAR_RADIUS + PLAYER_RADIUS
+        for cyl in self.station_cylinders:
+            if not cyl.is_repair_ship or not (cyl.s_start <= self.player.s <= cyl.s_end):
+                continue
+            du = self.player.u - cyl.center_u
+            dv = self.player.v - cyl.center_v
+            for pillar in self.repair_pillars:
+                if abs(cyl.s_start + pillar.s_local - self.player.s) > reach:
+                    continue
+                angle = pillar.base_angle + cyl.angle
+                cos_a, sin_a = math.cos(angle), math.sin(angle)
+                along = du * cos_a + dv * sin_a
+                side = dv * cos_a - du * sin_a
+                if not (0.0 < along < pillar.tip_radius + PLAYER_RADIUS) or abs(side) >= reach:
+                    continue
+                sign = 1.0 if side >= 0.0 else -1.0
+                push = reach - abs(side) + 0.45
+                nu, nv = -sin_a * sign, cos_a * sign
+                self.player.u += nu * push
+                self.player.v += nv * push
+                self.player.u = max(-frame.u_half + PLAYER_RADIUS, min(frame.u_half - PLAYER_RADIUS, self.player.u))
+                self.player.v = max(-frame.v_half + PLAYER_RADIUS, min(frame.v_half - PLAYER_RADIUS, self.player.v))
+                self.player.offset_u = self.player.u - self.player.base_u
+                self.player.offset_v = self.player.v - self.player.base_v
+                self._update_player_frame(frame)
+                self._apply_ship_jolt(frame.right * nu + frame.up * nv, strength=0.85)
+                self._damage_player(1)
+                return
+
+    def _repair_pillar_evasion(self, wm: Wingman) -> tuple[float, float]:
+        """Return the planar shift that takes a wingman clear of pillars about to sweep through its slot."""
+        safe_dist = 3.4
+        look_ahead = 18.0
+        shift_u = shift_v = 0.0
+        for cyl in self.station_cylinders:
+            if not cyl.is_repair_ship or not (cyl.s_start - look_ahead <= self.player.s <= cyl.s_end):
+                continue
+            du = wm.u - cyl.center_u
+            dv = wm.v - cyl.center_v
+            for pillar in self.repair_pillars:
+                ahead = cyl.s_start + pillar.s_local - self.player.s
+                if not (-PLAYER_RADIUS <= ahead <= look_ahead):
+                    continue
+                # Pillar direction at the moment the squadron reaches its row
+                angle = pillar.base_angle + cyl.angle + cyl.spin_rate * ahead / max(1.0, self.player.speed)
+                along = du * math.cos(angle) + dv * math.sin(angle)
+                side = dv * math.cos(angle) - du * math.sin(angle)
+                if 0.0 < along < pillar.tip_radius + 1.5 and abs(side) < safe_dist:
+                    push = (safe_dist - abs(side)) * (1.0 if side >= 0.0 else -1.0)
+                    shift_u -= math.sin(angle) * push
+                    shift_v += math.cos(angle) * push
+        return shift_u, shift_v
 
     def _apply_ship_jolt(self, impulse_dir: Vec3, *, strength: float = 0.65) -> None:
         """Shake the player ship attitude and aim without dealing damage, disrupting aim & lock-on."""
@@ -6990,6 +7140,9 @@ class GameWorld:
                 continue
             if enemy.kind == "hatch_drone":
                 self._update_hatch_drone_enemy(enemy, dt)
+                continue
+            if enemy.kind == "repair_bot":
+                self._update_repair_bot(enemy)
                 continue
 
             if not enemy.active:
@@ -7442,6 +7595,29 @@ class GameWorld:
             if enemy.fire_timer <= 0.0:
                 self._spawn_enemy_shot(enemy)
                 enemy.fire_timer = 2.45
+
+    def _update_repair_bot(self, enemy: Enemy) -> None:
+        """Carry an unarmed repair robot around with its pillar while it creeps up and down the shaft."""
+        cyl = self._station_cyl_by_id.get(enemy.host_cylinder_id)
+        ahead = enemy.base_s - self.player.s
+        if cyl is None or ahead < -ENEMY_DESPAWN_BEHIND:
+            enemy.alive = False
+            enemy.active = False
+            return
+        enemy.active = ahead <= REPAIR_BOT_ACTIVE_AHEAD
+        angle = enemy.host_base_angle + cyl.angle
+        outward = cyl.right * math.cos(angle) + cyl.up * math.sin(angle)
+        height = enemy.spiral_radius_u + math.sin(self.elapsed * 0.9 + enemy.phase) * 1.2
+        # Cling to the side of the pillar that faces the approaching player
+        enemy.surface_normal = cyl.axis_dir * -1.0
+        enemy.position = (
+            cyl.axis_origin
+            + cyl.axis_dir * (enemy.base_s - cyl.s_start - REPAIR_PILLAR_RADIUS * 0.8)
+            + outward * height
+        )
+        enemy.facing = outward
+        enemy.u = cyl.center_u + math.cos(angle) * height
+        enemy.v = cyl.center_v + math.sin(angle) * height
 
     def _update_station_crab_perched(self, enemy: Enemy, dt: float) -> None:
         """Ride a rotating station drum until in view, then launch straight at the player to ram."""
