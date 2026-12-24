@@ -516,6 +516,13 @@ SWEEP_FIRE_TIME = 0.9
 SWEEP_COVER_ARC = (9.0, 14.0)  # Distance to the sheltering pillar at which the boss starts charging
 SWEEP_COOLDOWNS = (7.0, 6.5, 6.0)
 SWEEP_BEAM_RANGE = 90.0
+# Places in the shadow of a pillar where wingmen hide: distance behind its surface and distance from its middle
+WINGMAN_HIDE_SLOTS = tuple((back, side) for back in (2.6, 5.8, 9.0, 12.2, 15.4) for side in (-1.6, 1.6))
+WINGMAN_HIDE_REACH = 28.0  # Longest way to a hiding place
+WINGMAN_HIDE_TIME = 1.5
+WINGMAN_REJOIN_TIME = 1.8
+WINGMAN_HIDE_SPEED = 28.0  # Limit on the way to a hiding place and back, on top of the flight speed
+WINGMAN_HIDE_GAP = 2.8  # Free space around each hidden wingman and the player's lateral plane
 
 # Camera framing
 CAMERA_BACK_DIST = 26.5
@@ -603,6 +610,11 @@ class Wingman:
     fire_cooldown: float = 0.6
     move_offset: Vec3 = field(default_factory=lambda: Vec3(0.0, 0.0, 0.0))  # Left over from the previous formation
     move_age: float = BOSS_SURROUND_MOVE_TIME  # Time since the last change between V formation and boss surround
+    hide_pillar_id: int = 0  # Pillar that shields it from the room sweep, or 0
+    hide_slot: tuple[float, float] = (0.0, 0.0)
+    hide_offset: Vec3 = field(default_factory=lambda: Vec3(0.0, 0.0, 0.0))  # From the formation to the hiding place
+    hide_weight: float = 0.0  # 1 when fully hidden, 0 in formation
+    is_hiding: bool = False  # Until it is back in formation
     cover_shift: float = 0.0  # Sideways shift around stronghold pillars while surrounding a boss
     surround_weight: float = 0.0  # 1 when facing the surrounded boss, 0 when facing along the flight path
 
@@ -1460,6 +1472,7 @@ class RoomSweep:
     age: float = 0.0
     hit_player: bool = False
     beams: list[tuple[Vec3, Vec3]] = field(default_factory=list)
+    wingmen_sent: bool = False  # Whether the wingmen have been told where to hide
 
     @property
     def is_firing(self) -> bool:
@@ -4704,6 +4717,7 @@ class GameWorld:
             self._update_planet_v_formation(frame, dt)
             if self.stage != "moon" and dt > 0.0:
                 self._update_boss_surround(frame, dt, previous)
+                self._update_wingman_hiding(dt, previous)
             return
 
         self.ring_radius = SPACE_RING_RADIUS
@@ -4849,6 +4863,109 @@ class GameWorld:
             wanted += layer.orbit_radius - dist
         wm.cover_shift += (wanted - wm.cover_shift) * min(1.0, dt * 5.0)
         return position + Vec3(position.x, 0.0, position.z) * (wm.cover_shift / dist)
+
+    def _hiding_place(self, pillar: CoverPillar, slot: tuple[float, float], height: float) -> Vec3:
+        """Return a place in the shadow that a pillar casts as seen from the boss."""
+        boss = self.active_boss
+        source = boss.position if boss is not None else Vec3(0.0, 0.0, 0.0)
+        away = Vec3(pillar.base.x - source.x, 0.0, pillar.base.z - source.z).normalize()
+        across = Vec3(away.z, 0.0, -away.x)
+        back, side = slot
+        spot = pillar.base + away * (pillar.outer_radius + back) + across * side
+        return Vec3(spot.x, height, spot.z)
+
+    def _assign_hiding_places(self) -> None:
+        """Send each wingman to the nearest free place behind a pillar, if there is one within its reach."""
+        boss = self.active_boss
+        if boss is None:
+            return
+        p = self.player
+        taken: list[Vec3] = []
+        for wm in self.wingmen:
+            wm.hide_pillar_id = 0
+            best_dist = WINGMAN_HIDE_REACH
+            best_spot: Vec3 | None = None
+            for pillar in self.cover_pillars:
+                if pillar.rise < 1.0 or pillar.retracting:
+                    continue
+                if (pillar.base - wm.position).length() > WINGMAN_HIDE_REACH + STRONGHOLD_WALL_HEIGHT:
+                    continue
+                for slot in WINGMAN_HIDE_SLOTS:
+                    spot = self._hiding_place(pillar, slot, wm.position.y)
+                    dist = (spot - wm.position).length()
+                    # The player needs the shadow too, and still glides a little while braking
+                    row_gap = (spot - p.world_pos).dot(p.forward) - p.speed / 6.0
+                    if (
+                        dist >= best_dist
+                        or abs(row_gap) < WINGMAN_HIDE_GAP
+                        or any((spot - other).length() < WINGMAN_HIDE_GAP for other in taken)
+                        or point_hits_cover(spot, 1.5, self.cover_pillars) is not None
+                        or cover_between(wm.position, spot, self.cover_pillars) is not None
+                        or cover_between(boss.position, spot, self.cover_pillars) is None
+                    ):
+                        continue
+                    best_dist, best_spot = dist, spot
+                    wm.hide_pillar_id, wm.hide_slot = pillar.pillar_id, slot
+            if best_spot is not None:
+                taken.append(best_spot)
+
+    def _update_wingman_hiding(self, dt: float, previous: list[Vec3]) -> None:
+        """Move the wingmen behind pillars while the boss sweeps the room, and back into formation afterwards.
+
+        Expects their formation positions of this step.
+        """
+        if self.stage != "stronghold":
+            return
+        sweep = self.room_sweep
+        if sweep is not None and not sweep.wingmen_sent:
+            sweep.wingmen_sent = True
+            self._assign_hiding_places()
+        for wm, old_position in zip(self.wingmen, previous, strict=True):
+            pillar = None
+            if sweep is not None and wm.hide_pillar_id:
+                pillar = next((c for c in self.cover_pillars if c.pillar_id == wm.hide_pillar_id), None)
+            formation = wm.position
+            if pillar is not None:
+                wm.is_hiding = True
+                wm.hide_offset = self._hiding_place(pillar, wm.hide_slot, formation.y) - formation
+                wm.hide_weight = min(1.0, wm.hide_weight + dt / WINGMAN_HIDE_TIME)
+            else:
+                wm.hide_weight = max(0.0, wm.hide_weight - dt / WINGMAN_REJOIN_TIME)
+            if not wm.is_hiding:
+                continue
+            t = wm.hide_weight * wm.hide_weight * (3.0 - 2.0 * wm.hide_weight)
+            goal = self._pass_beside_cover(formation + wm.hide_offset * t, old_position, pillar)
+            step = goal - old_position
+            longest = (self.player.speed + WINGMAN_HIDE_SPEED) * dt
+            if step.length() > longest:
+                step = step.normalize() * longest
+            wm.position = old_position + step
+            if wm.hide_weight <= 0.0 and (wm.position - formation).length() < 0.3:  # noqa: PLR2004
+                wm.is_hiding = False
+
+    def _pass_beside_cover(self, position: Vec3, old_position: Vec3, shelter: CoverPillar | None) -> Vec3:
+        """Lead a craft around the pillars other than its shelter, on the side where it already is."""
+        orbit_r = self.stronghold_layers[self.stronghold_layer_idx].orbit_radius
+        dist = math.hypot(position.x, position.z)
+        if dist < 1.0:
+            return position
+        angle = math.atan2(position.z, position.x)
+        u = dist - orbit_r
+        old_u = math.hypot(old_position.x, old_position.z) - orbit_r
+        for pillar in self.cover_pillars:
+            if pillar is shelter:
+                continue
+            reach = pillar.outer_radius + 1.8
+            # Full distance beside the pillar, easing in and out before and behind it
+            beyond = (abs(arc_ahead(angle, pillar, dist)) - reach) / (reach * 1.2)
+            if beyond >= 1.0:
+                continue
+            ease = 1.0 - max(0.0, beyond)
+            clearance = reach * ease * ease * (3.0 - 2.0 * ease)
+            side = 1.0 if old_u >= pillar.u else -1.0
+            if (u - pillar.u) * side < clearance and abs(old_u - pillar.u) < reach * 2.0:
+                u = pillar.u + side * clearance
+        return Vec3(position.x * (orbit_r + u) / dist, position.y, position.z * (orbit_r + u) / dist)
 
     def _update_planet_v_formation(self, frame: RailFrame, dt: float) -> None:
         """Keep the wingmen in a gentle Blue-Impulse-style V (chevron) trailing behind the leading player."""

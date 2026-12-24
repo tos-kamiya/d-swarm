@@ -2857,7 +2857,8 @@ def test_wingmen_chase_the_first_two_stronghold_bosses_in_v_formation() -> None:
             p = world.player
             assert (boss.position - p.world_pos).dot(p.forward) > 20.0
             assert abs(math.hypot(boss.position.x, boss.position.z) - layer.orbit_radius) < 14.0
-            assert all((wm.position - p.world_pos).dot(p.forward) < 0.0 for wm in world.wingmen)
+            # except on the way to a pillar ahead that shields it from a sweep
+            assert all(wm.is_hiding or (wm.position - p.world_pos).dot(p.forward) < 0.0 for wm in world.wingmen)
             for wm in world.wingmen:
                 checked += 1
                 inside += point_hits_cover(wm.position, 0.0, world.cover_pillars) is not None
@@ -2867,6 +2868,10 @@ def test_wingmen_chase_the_first_two_stronghold_bosses_in_v_formation() -> None:
                     assert math.hypot(wm.position.x, wm.position.z) < layer.dome_radius - 2.0
         assert inside <= checked * 0.01
         # Two arms that spread out toward the rear
+        world._sweep_timer = 99.0  # noqa: SLF001
+        while world.room_sweep is not None or any(wm.is_hiding for wm in world.wingmen):
+            world.update(1.0 / 30.0, InputState())
+            assert world.elapsed < 90.0
         rel = [wm.position - world.player.world_pos for wm in world.wingmen]
         sides = [r.dot(world.player.right) for r in rel]
         assert min(sides) < -4.0

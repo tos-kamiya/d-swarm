@@ -294,3 +294,34 @@ def test_squadron_can_shoot_the_guns_in_the_notch() -> None:
             )
         world.update(STEP, InputState())
     assert world.player.turrets_destroyed > destroyed
+
+
+def test_wingmen_hide_behind_pillars_during_the_sweep_and_return_smoothly() -> None:
+    for layer_idx in (0, 1):
+        world = _world_with_pillars_up(layer_idx)
+        world.invincible = True
+        hidden = checked = sweeps = 0
+        was_sweeping = False
+        previous = [wm.position for wm in world.wingmen]
+        for _ in range(1500):
+            world.update(1.0 / 30.0, InputState())
+            boss = world.active_boss
+            assert boss is not None
+            boss.hp = boss.max_hp
+            sweep = world.room_sweep
+            sweeps += sweep is not None and not was_sweeping
+            was_sweeping = sweep is not None
+            for wm, old in zip(world.wingmen, previous, strict=True):
+                assert (wm.position - old).length() < 2.0
+                if sweep is not None and sweep.is_firing:
+                    checked += 1
+                    hidden += cover_between(boss.position, wm.position, world.cover_pillars) is not None
+            previous = [wm.position for wm in world.wingmen]
+        assert sweeps >= 2
+        assert hidden >= checked * 0.8
+        # Without a sweep, everybody finds back into formation
+        world._sweep_timer = 99.0  # noqa: SLF001
+        for _ in range(300):
+            world.update(1.0 / 30.0, InputState())
+        assert world.room_sweep is None
+        assert not any(wm.is_hiding for wm in world.wingmen)
