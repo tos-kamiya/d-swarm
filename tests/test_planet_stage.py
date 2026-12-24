@@ -1,0 +1,115 @@
+# SPDX-FileCopyrightText: 2026-present Toshihiro Kamiya <kamiya@mbj.nifty.com>
+#
+# SPDX-License-Identifier: MIT
+from __future__ import annotations
+
+import math
+
+from pyglet.math import Vec3
+
+from dswarm.input import InputState
+from dswarm.planet import (
+    PLANET_GRAVITY,
+    ballistic_position,
+    entry_buffet_velocity,
+    entry_turbulence,
+    free_fall_time,
+    solve_ballistic_velocity,
+)
+from dswarm.world import GameWorld
+
+
+def _planet_world(rail_fraction: float) -> GameWorld:
+    world = GameWorld(stage="planet")
+    world.invincible = True
+    world.player.s = world.rail.total_length * rail_fraction
+    return world
+
+
+def test_turbulence_is_limited_to_the_atmospheric_entry() -> None:
+    assert entry_turbulence(262.0) == 0.0
+    assert entry_turbulence(150.0) == 1.0
+    assert entry_turbulence(20.0) == 0.0
+    assert entry_buffet_velocity(3.0, 0.0) == (0.0, 0.0)
+
+
+def test_controls_answer_poorly_during_the_entry() -> None:
+    def drift(world: GameWorld, move_x: float) -> float:
+        for _ in range(12):
+            world.update(1.0 / 30.0, InputState(move_x=move_x))
+        return world.player.u
+
+    # Compare flying with and without the stick, which cancels out the buffeting itself
+    entry_answer = drift(_planet_world(0.15), 1.0) - drift(_planet_world(0.15), 0.0)
+    plains_answer = drift(_planet_world(0.45), 1.0) - drift(_planet_world(0.45), 0.0)
+    assert 0.0 < entry_answer < plains_answer * 0.5
+    # The craft is pushed off course even though nobody touches the stick
+    idle = _planet_world(0.12)
+    offsets = []
+    for _ in range(90):
+        idle.update(1.0 / 30.0, InputState())
+        offsets.append(math.hypot(idle.player.u, idle.player.v))
+    assert max(offsets) > 2.0
+
+
+def test_no_enemy_appears_before_the_entry_is_over() -> None:
+    world = _planet_world(0.0)
+    entry_end = next(f.s for f in world.rail.sample_frames if f.section_name == "AIR DEFENSE ZONE")
+    assert all(e.trigger_s > entry_end * 0.95 for e in world.enemies)
+    kinds = [e.kind for e in sorted(world.enemies, key=lambda e: e.trigger_s)]
+    assert kinds.index("bomber") < kinds.index("howitzer")
+
+
+def test_ballistic_solution_reaches_the_target_on_a_curve() -> None:
+    origin, target = Vec3(0.0, 0.0, 0.0), Vec3(10.0, 5.0, -60.0)
+    velocity = solve_ballistic_velocity(origin, target, 2.0)
+    assert (ballistic_position(origin, velocity, 2.0) - target).length() < 1e-6
+    midpoint = ballistic_position(origin, velocity, 1.0)
+    assert midpoint.y > 5.0 + 1.0  # Well above the straight line
+    assert math.isclose(-0.5 * PLANET_GRAVITY.y * free_fall_time(15.0) ** 2, 15.0)
+
+
+def test_howitzer_shell_curves_into_a_player_that_does_not_dodge() -> None:
+    world = _planet_world(0.60)
+    for enemy in world.enemies:
+        enemy.alive = enemy.kind == "howitzer"
+    world.turrets.clear()
+    world.obstacles.clear()
+    paths: dict[int, list[Vec3]] = {}
+    for _ in range(300):
+        world.update(1.0 / 30.0, InputState())
+        for shell in world.projectiles:
+            if shell.is_ballistic:
+                paths.setdefault(id(shell), []).append(shell.position)
+        if any(e.source == "shell" for e in world.damage_log):
+            break
+    assert any(e.source == "shell" for e in world.damage_log)
+    # The flight path bulges upward from the straight line between its ends
+    path = max(paths.values(), key=len)
+    middle = len(path) // 2
+    straight = path[0] + (path[-1] - path[0]) * (middle / (len(path) - 1))
+    assert path[middle].y > straight.y + 2.0
+
+
+def test_siege_mortar_blocks_the_shaft_until_destroyed() -> None:
+    world = _planet_world(0.90)
+    for _ in range(300):
+        world.update(1.0 / 30.0, InputState())
+    boss = world.active_boss
+    assert boss is not None
+    assert boss.alive
+    assert world.siege_engaged
+    assert world.player.speed < 1.0
+    # The core is armored while a mortar is left
+    hp_before = boss.hp
+    world._apply_damage_to_boss(boss, damage=5, from_wingman=False)  # noqa: SLF001
+    assert boss.hp == hp_before
+    for pod in boss.pods:
+        world._apply_damage_to_boss_pod(pod, damage=pod.hp, from_wingman=False)  # noqa: SLF001
+    world._apply_damage_to_boss(boss, damage=boss.hp, from_wingman=False)  # noqa: SLF001
+    assert not boss.alive
+    assert not world.planet_cleared
+    for _ in range(300):
+        world.update(1.0 / 30.0, InputState())
+    assert world.planet_cleared
+    assert world.player.lap == 1

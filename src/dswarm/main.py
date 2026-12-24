@@ -28,6 +28,7 @@ from dswarm.graphics import (
     build_beacon_carrier_mesh,
     build_beacon_mesh,
     build_beam_cylinder_mesh,
+    build_bomber_mesh,
     build_boss_asteroid_mesh,
     build_boss_core_mesh,
     build_boss_pod_mesh,
@@ -35,12 +36,14 @@ from dswarm.graphics import (
     build_box_mesh,
     build_chain_drone_mesh,
     build_charger_mesh,
+    build_cover_pillar_mesh,
     build_crab_mesh,
     build_dashed_segment_positions,
     build_dome_mesh,
     build_enemy_mesh,
     build_hatch_drone_mesh,
     build_heavy_turret_mesh,
+    build_howitzer_mesh,
     build_hull_parasite_mesh,
     build_lockon_rect_mesh,
     build_mass_driver_mesh,
@@ -62,6 +65,8 @@ from dswarm.graphics import (
     build_rock_mesh,
     build_shadow_disc_mesh,
     build_shot_mesh,
+    build_siege_fortress_mesh,
+    build_siege_mortar_mesh,
     build_small_turret_mesh,
     build_spacedust_mesh,
     build_sphere_mesh,
@@ -77,8 +82,11 @@ from dswarm.graphics import (
     create_unlit_fog_program,
 )
 from dswarm.input import InputManager
+from dswarm.planet import ballistic_position
+from dswarm.squadron import DEBRIEF_TIME, SquadronState
 from dswarm.world import (
     AIM_AHEAD_DIST,
+    BALLISTIC_EXTRA_TTL,
     FLEET_BOSS_MODEL_SCALE,
     FLEET_BOSS_MOUNT_HEIGHT,
     FLEET_GUN_BEAM_RADIUS,
@@ -91,6 +99,11 @@ from dswarm.world import (
     MAX_LOCKONS,
     OUTWARD_FLARE_RAD,
     PLANET_HOVER_FLARE_RAD,
+    PLAYER_RADIUS,
+    SHELL_RADIUS,
+    SIEGE_BOSS_CORE_HEIGHT,
+    SIEGE_MORTAR_OFFSETS,
+    STAGE_ORDER,
     STATION_HATCH_ARC_SPAN,
     STATION_HATCH_AXIAL_LEN,
     STATION_HATCH_MOUNT_RADIUS,
@@ -102,6 +115,8 @@ from dswarm.world import (
     STATION_TURRET_HEIGHT,
     STATION_VIS_RANGE,
     STRONGHOLD_OCULUS_RADIUS,
+    STRONGHOLD_VAULT_HEIGHT,
+    STRONGHOLD_WALL_HEIGHT,
     Enemy,
     GameWorld,
     StageId,
@@ -119,6 +134,10 @@ if TYPE_CHECKING:
 FOG_COLOR = (0.02, 0.04, 0.08)
 PLANET_ATMO_FOG_COLOR = (0.05, 0.10, 0.18)
 STRONGHOLD_FOG_COLOR = (0.06, 0.025, 0.035)
+ENTRY_FOG_COLOR = (0.30, 0.11, 0.05)  # Glowing air at full atmospheric entry turbulence
+PLASMA_STREAKS = 34
+HP_BAR_WIDTH = 220
+RETRY_DELAY = 1.5  # Seconds after a failure until the fire button restarts the stage
 FOG_NEAR = 28.0
 FOG_FAR = 260.0
 PLANET_FOG_FAR = 560.0
@@ -129,7 +148,6 @@ MAX_DT = 0.05
 KEY_TOGGLE_FOG = ord("1")
 KEY_TOGGLE_SHADOW = ord("2")
 KEY_TOGGLE_EDGES = ord("3")
-STAGE_ORDER: tuple[StageId, ...] = ("space", "asteroid", "moon", "fleet", "planet", "stronghold")
 MAX_WARNING_TRIANGLES = 12
 MAX_DEPTH_DASHES = 120
 
@@ -248,7 +266,7 @@ def enemy_tint_color(enemy: Enemy, elapsed: float = 0.0) -> tuple[float, float, 
             pulse = 0.5 + 0.5 * math.sin(elapsed * 16.0 + enemy.phase)
             return (1.0, 0.82 + 0.18 * pulse, 0.72 + 0.28 * pulse, 1.0)
         return (1.0, 1.0, 1.0, 1.0)
-    if enemy.kind in ("chain", "repair_bot"):
+    if enemy.kind in ("chain", "repair_bot", "bomber", "howitzer", "sentry"):
         return (1.0, 1.0, 1.0, 1.0)
     if enemy.kind == "crab":
         if enemy.crab_state == "leaping":
@@ -409,6 +427,15 @@ class GameWindow(pyglet.window.Window):
             self._lit_program,
             self._unlit_program,
         )
+        self._cover_pillar_gpu = _GpuMesh(build_cover_pillar_mesh(), self._lit_program, self._unlit_program)
+        self._bomber_gpu = _GpuMesh(build_bomber_mesh(), self._lit_program, self._unlit_program)
+        self._howitzer_gpu = _GpuMesh(build_howitzer_mesh(), self._lit_program, self._unlit_program)
+        self._siege_mortar_gpu = _GpuMesh(build_siege_mortar_mesh(), self._lit_program, self._unlit_program)
+        self._siege_fortress_gpu = _GpuMesh(
+            build_siege_fortress_mesh(SIEGE_BOSS_CORE_HEIGHT, SIEGE_MORTAR_OFFSETS),
+            self._lit_program,
+            self._unlit_program,
+        )
         self._missile_gpu = _GpuMesh(build_missile_mesh(), self._lit_program, self._unlit_program)
         flame_orb = build_sphere_mesh(radius=1.0, rings=5, segments=10)
         self._flame_orb_vlist = self._unlit_program.vertex_list(
@@ -533,6 +560,22 @@ class GameWindow(pyglet.window.Window):
             color=(170, 182, 200, 255),
             batch=self._hud_batch,
         )
+        self._hp_back = pyglet.shapes.Rectangle(12, 0, HP_BAR_WIDTH, 12, color=(40, 46, 60, 190), batch=self._hud_batch)
+        self._hp_fill = pyglet.shapes.Rectangle(
+            12, 0, HP_BAR_WIDTH, 12, color=(90, 225, 140, 235), batch=self._hud_batch, group=pyglet.graphics.Group(1)
+        )
+        self._message_label = pyglet.text.Label(
+            "",
+            x=width // 2,
+            y=height * 3 // 4,
+            anchor_x="center",
+            anchor_y="center",
+            font_size=22,
+            color=(255, 236, 190, 255),
+            batch=self._hud_batch,
+        )
+        self._layout_hud(width, height)
+        self._prev_fire = False
         self._far_reticle_lines = [
             pyglet.shapes.Line(0, 0, 0, 0, thickness=2, color=(75, 165, 255, 215), batch=self._hud_batch)
             for _ in range(4)
@@ -584,8 +627,8 @@ class GameWindow(pyglet.window.Window):
         else:
             self._moon_floor_gpu = None
 
-    def _load_stage(self, stage: StageId) -> None:
-        self.world = GameWorld(stage=stage)
+    def _load_stage(self, stage: StageId, squadron: SquadronState | None = None) -> None:
+        self.world = GameWorld(stage=stage, squadron=squadron)
         self._planet_gpu = None
         self._station_gpu = None
         self._station_split_slice_gpus = ()
@@ -606,6 +649,8 @@ class GameWindow(pyglet.window.Window):
                 _GpuMesh(
                     build_dome_mesh(
                         radius=layer.dome_radius,
+                        wall_height=STRONGHOLD_WALL_HEIGHT,
+                        dome_height=STRONGHOLD_VAULT_HEIGHT,
                         oculus_radius=STRONGHOLD_OCULUS_RADIUS,
                     ),
                     self._lit_program,
@@ -675,8 +720,14 @@ class GameWindow(pyglet.window.Window):
 
     def on_resize(self, width: int, height: int) -> None:
         super().on_resize(width, height)
+        self._layout_hud(width, height)
+
+    def _layout_hud(self, width: int, height: int) -> None:
         self._status_label.y = height - 24
         self._visual_label.y = height - 46
+        self._hp_back.y = self._hp_fill.y = height - 68
+        self._message_label.x = width // 2
+        self._message_label.y = height * 3 // 4
 
     def on_key_press(self, symbol: int, _modifiers: int) -> None:
         if symbol == key.ESCAPE:
@@ -694,8 +745,42 @@ class GameWindow(pyglet.window.Window):
         elif symbol == key.I:
             self.input_manager.invert_y = not self.input_manager.invert_y
         elif symbol == key.R:
-            self.world.reset()
-            self._rebuild_moon_terrain_mesh()
+            self._restart_stage()
+
+    def _restart_stage(self) -> None:
+        self.world.reset()
+        self._rebuild_moon_terrain_mesh()
+
+    def _handle_stage_flow(self, *, fire_pressed: bool) -> None:
+        """Restart after a failure, or fly on to the next stage after the debrief, on a new press of fire."""
+        world = self.world
+        if not fire_pressed:
+            return
+        if world.mission_failed:
+            if world.mission_failed_age >= RETRY_DELAY:
+                self._restart_stage()
+        elif world.debrief is not None and world.debrief.is_ready_for_next_stage and world.next_stage is not None:
+            self._load_stage(world.next_stage, world.squadron_after_stage())
+
+    def _hud_message(self) -> str:
+        """Return the large message in the upper part of the screen."""
+        world = self.world
+        if world.mission_failed:
+            return "SHIP DESTROYED - PRESS FIRE TO RETRY"
+        debrief = world.debrief
+        if debrief is not None:
+            if world.next_stage is None:
+                return "ALL STAGES CLEARED!"
+            if debrief.repairing_slot is not None and debrief.age < DEBRIEF_TIME:
+                return "WINGMAN SPENT - HULL REPAIRED" if debrief.repaired else "WINGMAN DOCKING FOR REPAIRS..."
+            if debrief.is_ready_for_next_stage:
+                return "PRESS FIRE FOR NEXT STAGE"
+            return "STAGE CLEARED"
+        if world.room_sweep is not None:
+            return "SHIELDED" if world.sheltering_pillar_id else "TAKE COVER BEHIND A PILLAR!"
+        if world.turbulence > 0.25:  # noqa: PLR2004
+            return "ATMOSPHERIC ENTRY - CONTROLS UNSTABLE"
+        return ""
 
     def on_close(self) -> None:
         self.input_manager.close()
@@ -705,6 +790,8 @@ class GameWindow(pyglet.window.Window):
         clamped_dt = min(dt, MAX_DT)
         inp = self.input_manager.poll()
         self.world.update(clamped_dt, inp)
+        self._handle_stage_flow(fire_pressed=inp.fire and not self._prev_fire)
+        self._prev_fire = inp.fire
 
         player = self.world.player
         if self.world.stage == "space":
@@ -785,6 +872,16 @@ class GameWindow(pyglet.window.Window):
                 stage_info = f"BOSS: {boss.name} HP {boss.hp}/{boss.max_hp} (Pods: {alive_pods})"
             else:
                 stage_info = f"Layer {self.world.stronghold_layer_idx + 1}/3"
+        elif self.world.planet_cleared:
+            stage_info = "STAGE 5 CLEARED! UNDERGROUND BASE ENTERED"
+        elif self.world.siege_engaged and self.world.active_boss is not None:
+            boss = self.world.active_boss
+            mortars = sum(1 for pod in boss.pods if pod.alive)
+            stage_info = (
+                f"ARMORED, MORTARS {mortars}/{len(boss.pods)}"
+                if mortars
+                else f"CORE EXPOSED HP {boss.hp}/{boss.max_hp}"
+            )
         else:
             below = self.world.below_distance
             below_text = f"{below:5.1f}m" if below is not None else "  OPEN"
@@ -792,9 +889,16 @@ class GameWindow(pyglet.window.Window):
 
         lock_count = len(self.world.locked_targets)
         self._status_label.text = (
-            f"[{self.world.stage.upper()}] HP: {player.hp}/{player.max_hp} | Score: {player.score:5d} | "
+            f"[{self.world.stage.upper()}] HP: {player.hp}/{player.max_hp} | Wingmen: {self.world.wingmen_left} | "
+            f"Score: {player.score:5d} | "
             f"Lock: {lock_count}/{MAX_LOCKONS} | {stage_info} | {player.section_name} | {inp.device_name}"
         )
+        hp_ratio = player.hp / player.max_hp
+        self._hp_fill.width = max(1, round(HP_BAR_WIDTH * hp_ratio))
+        self._hp_fill.color = (90, 225, 140, 235) if hp_ratio > 0.6 else (255, 196, 70, 235)  # noqa: PLR2004
+        if hp_ratio <= 0.3:  # noqa: PLR2004
+            self._hp_fill.color = (255, 84, 64, 235)
+        self._message_label.text = self._hud_message()
         self._visual_label.text = (
             f"[Tab] Stage: {self.world.stage.upper()}  "
             f"[1] Fog: {'ON' if self.fog_enabled else 'OFF'}  "
@@ -998,10 +1102,18 @@ class GameWindow(pyglet.window.Window):
             return self._hatch_drone_gpu
         if kind == "repair_bot":
             return self._repair_bot_gpu
+        if kind == "bomber":
+            return self._bomber_gpu
+        if kind == "howitzer":
+            return self._howitzer_gpu
+        if kind == "sentry":
+            return self._hatch_drone_gpu
         return self._enemy_gpu
 
     def _enemy_model_matrix(self, enemy: Enemy) -> Mat4:
-        if enemy.kind in ("crab", "repair_bot") or (enemy.kind == "hatch_drone" and not enemy.hatch_launched):
+        if enemy.kind in ("crab", "repair_bot", "howitzer") or (
+            enemy.kind == "hatch_drone" and not enemy.hatch_launched
+        ):
             if enemy.kind != "crab" or enemy.crab_state == "perched":
                 up = enemy.surface_normal.normalize() if enemy.surface_normal.length() > 1e-4 else Vec3(0.0, 1.0, 0.0)  # noqa: PLR2004
                 fwd = enemy.facing - up * enemy.facing.dot(up)
@@ -1032,7 +1144,16 @@ class GameWindow(pyglet.window.Window):
             return STRONGHOLD_FOG_COLOR
         if self.world.stage != "planet":
             return FOG_COLOR
-        alt = self.world.player.world_pos.y
+        heat = self.world.turbulence
+        base = self._planet_fog_color(self.world.player.world_pos.y)
+        return (
+            base[0] + (ENTRY_FOG_COLOR[0] - base[0]) * heat,
+            base[1] + (ENTRY_FOG_COLOR[1] - base[1]) * heat,
+            base[2] + (ENTRY_FOG_COLOR[2] - base[2]) * heat,
+        )
+
+    @staticmethod
+    def _planet_fog_color(alt: float) -> tuple[float, float, float]:
         if alt >= 145.0:  # noqa: PLR2004
             return FOG_COLOR
         if alt >= 70.0:  # noqa: PLR2004
@@ -1088,6 +1209,123 @@ class GameWindow(pyglet.window.Window):
         self._depth_line_vlist.set_attribute_data("position", pos_buf)
         self._depth_line_vlist.set_attribute_data("color", col_buf)
         self._depth_line_vlist.draw(gl.GL_LINES)
+
+    def _draw_line(self, start: Vec3, end: Vec3, tint: tuple[float, float, float, float]) -> None:
+        self._laser_line_vlist.set_attribute_data("position", (start.x, start.y, start.z, end.x, end.y, end.z))
+        self._unlit_program["tint_color"] = tint
+        self._laser_line_vlist.draw(gl.GL_LINES)
+
+    def _draw_ballistic_guides(self) -> None:
+        """Show the curved past and future of every gravity-bent shell, and a ring where it will meet the player."""
+        shells = [proj for proj in self.world.projectiles if proj.is_ballistic and proj.impact_point is not None]
+        if not shells:
+            return
+        p = self.world.player
+        gl.glEnable(gl.GL_BLEND)
+        gl.glBlendFunc(gl.GL_SRC_ALPHA, gl.GL_ONE_MINUS_SRC_ALPHA)
+        gl.glDepthMask(gl.GL_FALSE)
+        with self._unlit_program:
+            self._configure_fog_uniforms(self._unlit_program, fog_on=False)
+            for shell in shells:
+                if shell.impact_point is None or (shell.impact_point - p.world_pos).dot(p.forward) < -PLAYER_RADIUS:
+                    continue
+                self._unlit_program["model"] = Mat4()
+                gl.glLineWidth(3.0)
+                for step in range(7):
+                    fade = 1.0 - step / 7.0
+                    self._draw_line(
+                        ballistic_position(shell.position, shell.velocity, -0.07 * step),
+                        ballistic_position(shell.position, shell.velocity, -0.07 * (step + 1)),
+                        (1.0, 0.62, 0.22, 0.85 * fade),
+                    )
+                time_left = shell.ttl - BALLISTIC_EXTRA_TTL
+                if time_left <= 0.0:
+                    continue
+                gl.glLineWidth(1.4)
+                for step in range(0, 16, 2):
+                    self._draw_line(
+                        ballistic_position(shell.position, shell.velocity, time_left * step / 16.0),
+                        ballistic_position(shell.position, shell.velocity, time_left * (step + 1) / 16.0),
+                        (1.0, 0.55, 0.25, 0.42),
+                    )
+                pulse = 0.70 + 0.30 * math.sin(self.world.elapsed * 14.0)
+                for radius, alpha in ((SHELL_RADIUS + PLAYER_RADIUS, 0.95 * pulse), (0.6 + time_left * 2.2, 0.55)):
+                    self._unlit_program["model"] = build_basis_matrix(
+                        shell.impact_point, p.right, p.up, p.forward, Vec3(radius, radius, 1.0)
+                    )
+                    self._unlit_program["tint_color"] = (1.0, 0.46, 0.16, alpha)
+                    self._unit_circle_vlist.draw(gl.GL_LINES)
+        gl.glLineWidth(1.2)
+        gl.glDepthMask(gl.GL_TRUE)
+        gl.glDisable(gl.GL_BLEND)
+
+    def _draw_room_sweep(self) -> None:
+        """Draw the stronghold boss charging up, then its beams filling the room except behind the pillars."""
+        sweep = self.world.room_sweep
+        boss = self.world.active_boss
+        if sweep is None or boss is None:
+            return
+        p = self.world.player
+        gl.glEnable(gl.GL_BLEND)
+        gl.glBlendFunc(gl.GL_SRC_ALPHA, gl.GL_ONE_MINUS_SRC_ALPHA)
+        gl.glDepthMask(gl.GL_FALSE)
+        with self._unlit_program:
+            self._configure_fog_uniforms(self._unlit_program, fog_on=False)
+            glow = boss.radius * (0.4 + 1.1 * sweep.charge_progress)
+            self._unlit_program["model"] = Mat4.from_translation(boss.position) @ Mat4.from_scale(
+                Vec3(glow, glow, glow)
+            )
+            self._unlit_program["tint_color"] = (1.7, 0.8, 0.35, 0.20 + 0.35 * sweep.charge_progress)
+            self._flame_orb_vlist.draw(gl.GL_TRIANGLES)
+            gl.glLineWidth(2.2)
+            closing = boss.radius * (4.0 - 3.0 * ((sweep.age * 1.6) % 1.0))
+            self._unlit_program["model"] = build_basis_matrix(
+                boss.position, p.right, p.up, p.forward, Vec3(closing, closing, 1.0)
+            )
+            self._unlit_program["tint_color"] = (1.0, 0.52, 0.24, 0.8)
+            self._unit_circle_vlist.draw(gl.GL_LINES)
+            self._unlit_program["model"] = Mat4()
+            for start, end in sweep.beams:
+                gl.glLineWidth(6.0)
+                self._draw_line(start, end, (1.0, 0.26, 0.14, 0.45))
+                gl.glLineWidth(2.0)
+                self._draw_line(start, end, (1.0, 0.90, 0.72, 0.9))
+        gl.glLineWidth(1.2)
+        gl.glDepthMask(gl.GL_TRUE)
+        gl.glDisable(gl.GL_BLEND)
+
+    def _draw_entry_plasma(self) -> None:
+        """Wrap the squadron in glowing air and streaks during the atmospheric entry."""
+        heat = self.world.turbulence
+        if heat <= 0.02:  # noqa: PLR2004
+            return
+        p = self.world.player
+        time = self.world.elapsed
+        gl.glEnable(gl.GL_BLEND)
+        gl.glBlendFunc(gl.GL_SRC_ALPHA, gl.GL_ONE)
+        gl.glDepthMask(gl.GL_FALSE)
+        with self._unlit_program:
+            self._configure_fog_uniforms(self._unlit_program, fog_on=False)
+            flicker = 0.85 + 0.15 * math.sin(time * 41.0)
+            for position in (p.world_pos, *(wm.position for wm in self.world.wingmen)):
+                for size, alpha in ((1.9, 0.20), (1.3, 0.26)):
+                    self._unlit_program["model"] = build_basis_matrix(
+                        position + p.forward * 1.2, p.right, p.up, p.forward, Vec3(size, size * 0.8, size * 1.5)
+                    )
+                    self._unlit_program["tint_color"] = (2.6, 0.75, 0.16, alpha * heat * flicker)
+                    self._flame_orb_vlist.draw(gl.GL_TRIANGLES)
+            self._unlit_program["model"] = Mat4()
+            gl.glLineWidth(2.0)
+            for idx in range(PLASMA_STREAKS):
+                angle = idx * 2.399963
+                spread = 3.0 + (idx * 7 % 17) * 0.9
+                along = 46.0 - ((idx * 0.381 + time * (1.5 + (idx % 5) * 0.16)) % 1.0) * 66.0
+                center = p.world_pos + p.right * (math.cos(angle) * spread) + p.up * (math.sin(angle) * spread)
+                head = center + p.forward * along
+                self._draw_line(head, head + p.forward * (5.0 + idx % 4), (1.0, 0.55, 0.22, 0.42 * heat))
+        gl.glLineWidth(1.2)
+        gl.glDepthMask(gl.GL_TRUE)
+        gl.glDisable(gl.GL_BLEND)
 
     def _draw_tower_strikes(self) -> None:
         """Render moon & stronghold boss lasers projected onto the player's perpendicular plane.
@@ -1585,6 +1823,7 @@ class GameWindow(pyglet.window.Window):
         boss_is_mining = False
         boss_is_moon_tower = False
         boss_is_parasite = False
+        boss_is_siege = False
         if (
             self.world.active_boss is not None
             and (self.world.active_boss.alive or self.world.active_boss.kind == "asteroid_mining")
@@ -1598,6 +1837,7 @@ class GameWindow(pyglet.window.Window):
             boss_is_mining = boss.kind == "asteroid_mining"
             boss_is_moon_tower = boss.kind == "moon_tower"
             boss_is_parasite = boss.kind == "hull_parasite"
+            boss_is_siege = boss.kind == "siege_mortar"
             p_cur = self.world.player
             if boss_is_mining:
                 boss_asteroid_model = build_basis_matrix(
@@ -1624,6 +1864,8 @@ class GameWindow(pyglet.window.Window):
                         boss.surface_forward,
                         Vec3(FLEET_BOSS_MODEL_SCALE, FLEET_BOSS_MODEL_SCALE, FLEET_BOSS_MODEL_SCALE),
                     )
+                elif boss_is_siege:
+                    boss_core_model = Mat4.from_translation(boss.position - Vec3(0.0, SIEGE_BOSS_CORE_HEIGHT, 0.0))
                 elif not boss_is_mining and not boss_is_moon_tower:
                     b_scale = boss.radius * 0.72
                     boss_core_model = (
@@ -1700,6 +1942,16 @@ class GameWindow(pyglet.window.Window):
                     else:
                         p_scale = pod.radius * 0.78
                         pod_gpu = self._barrier_gen_gpu if boss_is_carrier else self._boss_pod_gpu
+                        if boss_is_siege:
+                            wear = pod.hp / max(1, pod.max_hp)
+                            boss_pod_draws.append(
+                                (
+                                    Mat4.from_translation(pod.position),
+                                    self._siege_mortar_gpu,
+                                    (1.0, 0.55 + 0.45 * wear, 0.45 + 0.55 * wear, 1.0),
+                                )
+                            )
+                            continue
                         boss_pod_draws.append(
                             (
                                 Mat4.from_translation(pod.position)
@@ -1709,6 +1961,15 @@ class GameWindow(pyglet.window.Window):
                                 (1.0, 1.0, 1.0, 1.0),
                             )
                         )
+        shelter_id = self.world.sheltering_pillar_id if self.world.room_sweep is not None else 0
+        pillar_draws = [
+            (
+                Mat4.from_translation(p.base) @ Mat4.from_scale(Vec3(p.radius, p.current_height, p.radius)),
+                (0.62, 1.15, 1.25, 1.0) if p.pillar_id == shelter_id else (1.0, 1.0, 1.0, 1.0),
+            )
+            for p in self.world.cover_pillars
+            if p.current_height > 0.0
+        ]
         alive_boss_rocks = [r for r in self.world.boss_rocks if r.alive]
         boss_rock_models = [
             self._meteor_model_matrix(
@@ -1785,11 +2046,13 @@ class GameWindow(pyglet.window.Window):
                         core_gpu = self._boss_pyramid_gpu
                     elif boss_is_parasite:
                         core_gpu = self._hull_parasite_gpu
+                    elif boss_is_siege:
+                        core_gpu = self._siege_fortress_gpu
                     else:
                         core_gpu = self._boss_core_gpu
                     self._lit_program["model"] = boss_core_model
                     if (
-                        boss_is_carrier
+                        (boss_is_carrier or boss_is_siege)
                         and self.world.active_boss is not None
                         and not self.world.active_boss.has_active_barrier
                     ):
@@ -1916,6 +2179,16 @@ class GameWindow(pyglet.window.Window):
                     self._lit_program, fog_on=self.fog_enabled, fog_max=OBJECT_FOG_MAX, clip_mode=0.0
                 )
 
+            if pillar_draws:
+                self._configure_fog_uniforms(
+                    self._lit_program, fog_on=self.fog_enabled, fog_max=0.78, fog_far=200.0, clip_mode=1.0
+                )
+                for model, tint in pillar_draws:
+                    self._lit_program["model"] = model
+                    self._lit_program["tint_color"] = tint
+                    self._cover_pillar_gpu.triangles.draw(gl.GL_TRIANGLES)
+                self._configure_fog_uniforms(self._lit_program, fog_on=self.fog_enabled, fog_max=OBJECT_FOG_MAX)
+
             for enemy, model in zip(alive_enemies, enemy_models, strict=True):
                 self._lit_program["model"] = model
                 self._lit_program["tint_color"] = enemy_tint_color(enemy, self.world.elapsed)
@@ -1977,6 +2250,16 @@ class GameWindow(pyglet.window.Window):
                                 self._unlit_program["model"] = tp_model
                                 tp_gpu.edges.draw(gl.GL_LINES)
 
+                if pillar_draws and self._cover_pillar_gpu.edges is not None:
+                    self._configure_fog_uniforms(
+                        self._unlit_program, fog_on=self.fog_enabled, fog_max=0.78, fog_far=200.0, clip_mode=1.0
+                    )
+                    for model, tint in pillar_draws:
+                        self._unlit_program["model"] = model
+                        self._unlit_program["tint_color"] = tint
+                        self._cover_pillar_gpu.edges.draw(gl.GL_LINES)
+                    self._unlit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
+
                 if dome_models:
                     self._configure_fog_uniforms(
                         self._unlit_program, fog_on=self.fog_enabled, fog_max=0.78, fog_far=320.0
@@ -2005,6 +2288,8 @@ class GameWindow(pyglet.window.Window):
                             core_gpu = self._boss_pyramid_gpu
                         elif boss_is_parasite:
                             core_gpu = self._hull_parasite_gpu
+                        elif boss_is_siege:
+                            core_gpu = self._siege_fortress_gpu
                         else:
                             core_gpu = self._boss_core_gpu
                         if core_gpu.edges is not None:
@@ -2426,7 +2711,7 @@ class GameWindow(pyglet.window.Window):
         gl.glEnable(gl.GL_CULL_FACE)
 
         # Pass 4b: Translucent near-half of meteors & 4-way split station slabs (camera side of player plane)
-        if active_meteors or split_piece_draws:
+        if active_meteors or split_piece_draws or pillar_draws:
             gl.glEnable(gl.GL_BLEND)
             gl.glBlendFunc(gl.GL_SRC_ALPHA, gl.GL_ONE_MINUS_SRC_ALPHA)
             gl.glDepthMask(gl.GL_FALSE)
@@ -2447,6 +2732,18 @@ class GameWindow(pyglet.window.Window):
                         self._lit_program["model"] = model
                         self._lit_program["tint_color"] = meteor.color
                         self._rock_gpu.triangles.draw(gl.GL_TRIANGLES)
+                if pillar_draws:
+                    self._configure_fog_uniforms(
+                        self._lit_program,
+                        fog_on=self.fog_enabled,
+                        fog_max=0.78,
+                        clip_mode=-1.0,
+                        near_alpha=0.20,
+                    )
+                    for model, tint in pillar_draws:
+                        self._lit_program["model"] = model
+                        self._lit_program["tint_color"] = tint
+                        self._cover_pillar_gpu.triangles.draw(gl.GL_TRIANGLES)
                 if split_piece_draws:
                     self._configure_fog_uniforms(
                         self._lit_program,
@@ -2554,6 +2851,10 @@ class GameWindow(pyglet.window.Window):
             gl.glDepthMask(gl.GL_TRUE)
             gl.glDisable(gl.GL_BLEND)
 
+        self._draw_ballistic_guides()
+        self._draw_room_sweep()
+        self._draw_entry_plasma()
+
         if self.world.projectiles:
             with self._unlit_program:
                 self._configure_fog_uniforms(self._unlit_program, fog_on=self.fog_enabled, fog_max=OBJECT_FOG_MAX)
@@ -2567,6 +2868,8 @@ class GameWindow(pyglet.window.Window):
                         scale = Vec3(0.55, 0.55, 1.6)
                     elif proj.damage == 0:
                         scale = Vec3(0.18, 0.18, 0.50)
+                    elif proj.is_ballistic:
+                        scale = Vec3(2.6, 2.6, 1.3)
                     else:
                         scale = Vec3(0.85, 0.85, 0.85)
                     self._unlit_program["model"] = build_basis_matrix(proj.position, right, up, fwd, scale)
@@ -2596,7 +2899,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description="dswarm 3D shooter prototype")
     parser.add_argument(
         "--stage",
-        choices=("planet", "space", "asteroid", "moon", "fleet", "stronghold"),
+        choices=STAGE_ORDER,
         default="planet",
         help="Initial demo stage to launch (default: planet; press Tab in-game to cycle stages).",
     )

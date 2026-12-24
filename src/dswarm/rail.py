@@ -374,28 +374,36 @@ def build_space_rail() -> RailPath:
 
 
 def build_prototype_rail() -> RailPath:
-    """Create a 3-act planetary infiltration rail: atmospheric entry, vast plains cruise, and underground base dive.
+    """Create the Target Planet rail: turbulent atmospheric entry, plains battle, and underground base dive.
 
-    1) High Orbit & Atmospheric Entry (descending from y ~ 230m into the upper atmosphere)
-    2) Vast Planetary Plains (long low-altitude near-level cruise across the massive near-flat surface)
-    3) Fortress Approach & Underground Base (diving into the deep central subterranean shaft at z = -760)
+    1) High Orbit & Atmospheric Entry (steep descent from y ~ 260m through the turbulent atmosphere)
+    2) Vast Planetary Plains (low-altitude cruise: air defense zone, then ground defense line)
+    3) Fortress Approach & Underground Base (diving into the central subterranean shaft at z = -760)
     """
+    course: tuple[tuple[float, float, float, float, float, str], ...] = (
+        # (x, y, z, u_half, v_half, section); the first node leads in for a smooth initial camera tangent
+        (0.0, 300.0, 806.0, 12.0, 7.0, "HIGH ORBIT"),
+        (0.0, 262.0, 760.0, 12.0, 7.0, "HIGH ORBIT"),
+        (8.0, 206.0, 680.0, 11.5, 6.8, "ATMOSPHERE ENTRY"),
+        (14.0, 150.0, 600.0, 11.0, 6.6, "ATMOSPHERE ENTRY"),
+        (4.0, 98.0, 515.0, 11.0, 6.4, "ATMOSPHERE ENTRY"),
+        (-8.0, 54.0, 425.0, 11.0, 6.2, "LOWER ATMOSPHERE"),
+        (-10.0, 28.0, 330.0, 11.5, 6.2, "AIR DEFENSE ZONE"),
+        (-18.0, 20.0, 230.0, 11.5, 6.2, "AIR DEFENSE ZONE"),
+        (6.0, 17.0, 120.0, 11.5, 6.2, "AIR DEFENSE ZONE"),
+        (18.0, 15.0, 10.0, 11.5, 6.2, "AIR DEFENSE ZONE"),
+        (8.0, 14.0, -100.0, 11.0, 6.0, "GROUND DEFENSE LINE"),
+        (-14.0, 14.0, -210.0, 11.0, 6.0, "GROUND DEFENSE LINE"),
+        (-16.0, 14.0, -320.0, 11.0, 6.0, "GROUND DEFENSE LINE"),
+        (8.0, 15.0, -430.0, 11.0, 6.0, "GROUND DEFENSE LINE"),
+        (12.0, 16.0, -530.0, 11.0, 6.0, "FORTRESS APPROACH"),
+        (0.0, 17.0, -620.0, 11.0, 6.4, "FORTRESS APPROACH"),
+        (0.0, 17.0, -694.0, 11.0, 6.4, "FORTRESS APPROACH"),
+        (0.0, 4.0, -736.0, 6.8, 4.6, "UNDERGROUND BASE"),
+        (0.0, -24.0, -764.0, 6.8, 4.6, "UNDERGROUND BASE"),
+    )
     nodes = [
-        # Lead-in behind start for smooth initial camera tangent
-        RailNode(Vec3(0.0, 232.0, 46.0), u_half=12.0, v_half=7.0, section_name="HIGH ORBIT"),
-        # 1. Atmospheric entry descent toward the vast planetary horizon
-        RailNode(Vec3(0.0, 198.0, 0.0), u_half=12.0, v_half=7.0, section_name="HIGH ORBIT"),
-        RailNode(Vec3(8.0, 146.0, -76.0), u_half=11.5, v_half=6.8, section_name="ATMOSPHERE ENTRY"),
-        RailNode(Vec3(14.0, 96.0, -154.0), u_half=10.5, v_half=6.4, section_name="ATMOSPHERE ENTRY"),
-        RailNode(Vec3(4.0, 52.0, -236.0), u_half=8.4, v_half=5.6, section_name="LOWER ATMOSPHERE"),
-        # 2. Level off and cruise low across the vast near-flat planetary plains
-        RailNode(Vec3(-10.0, 24.0, -326.0), u_half=9.8, v_half=6.0, section_name="PLANET PLAINS"),
-        RailNode(Vec3(-18.0, 19.0, -424.0), u_half=10.5, v_half=6.0, section_name="PLANET PLAINS"),
-        RailNode(Vec3(6.0, 18.0, -522.0), u_half=10.5, v_half=6.0, section_name="PLANET PLAINS"),
-        RailNode(Vec3(12.0, 17.0, -618.0), u_half=9.2, v_half=5.6, section_name="FORTRESS APPROACH"),
-        RailNode(Vec3(0.0, 15.0, -694.0), u_half=8.0, v_half=5.2, section_name="FORTRESS APPROACH"),
-        # 3. Final dive into the underground base shaft
-        RailNode(Vec3(0.0, 4.0, -736.0), u_half=6.8, v_half=4.6, section_name="UNDERGROUND BASE"),
-        RailNode(Vec3(0.0, -24.0, -764.0), u_half=6.8, v_half=4.6, section_name="UNDERGROUND BASE"),
+        RailNode(Vec3(x, y, z), u_half=u_half, v_half=v_half, section_name=section)
+        for x, y, z, u_half, v_half, section in course
     ]
     return RailPath(nodes, closed=False, samples_per_segment=18)

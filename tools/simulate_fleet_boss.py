@@ -59,6 +59,7 @@ class Pilot:
 def simulate(mode: str) -> None:
     """Run one fight and write its timeline and totals to stdout."""
     world = GameWorld(stage="fleet")
+    world.invincible = True  # Keep the fight going and only count the hits
     boss = world.active_boss
     if boss is None:
         return
@@ -72,11 +73,10 @@ def simulate(mode: str) -> None:
 
     pilot = Pilot()
     exposed = killed = False
-    regrown_turrets = regrown_drones = launches = max_flying = hits = 0
+    regrown_turrets = regrown_drones = launches = max_flying = 0
     while world.elapsed - start_time < DURATIONS[mode]:
         turrets_before = [t.alive for t in turrets]
         drones_before = [(e.alive, e.hatch_launched) for e in drones]
-        hp_before = world.player.hp
         world.update(TIME_STEP, pilot.poll(world) if mode == "fight" else InputState())
         now = world.elapsed - start_time
 
@@ -93,7 +93,6 @@ def simulate(mode: str) -> None:
             regrown_drones += drone.alive and not was_alive
             launches += drone.hatch_launched and not was_launched
         max_flying = max(max_flying, sum(e.alive and e.active and e.hatch_launched for e in drones))
-        hits += world.player.hp < hp_before
 
         if mode == "watch" and world.elapsed % TURRET_CLEAR_INTERVAL < TIME_STEP:
             for turret in turrets:
@@ -103,7 +102,7 @@ def simulate(mode: str) -> None:
 
     sys.stdout.write(
         f"regrown turrets {regrown_turrets}, regrown drones {regrown_drones}, drone launches {launches}, "
-        f"max drones flying {max_flying}, player hits {hits}\n"
+        f"max drones flying {max_flying}, player hits {len(world.damage_log)}\n"
     )
 
 

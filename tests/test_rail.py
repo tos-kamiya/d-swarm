@@ -45,7 +45,7 @@ def test_rail_frames_are_orthonormal_and_three_act_profile() -> None:
     assert 12.0 < plains_mid.position.y < 26.0
 
     # Act 3: Final plunge dives down into the underground base shaft
-    dive = rail.sample(rail.total_length * 0.96)
+    dive = rail.sample(rail.total_length * 0.985)
     assert dive.forward.y < -0.35
 
 

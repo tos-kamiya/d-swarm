@@ -714,6 +714,7 @@ def test_asteroid_stage_second_pause_and_asteroid_shielded_chains() -> None:
 
 def test_asteroid_stage_mining_boss_offscreen_entry_rocks_and_pyramid_barrier() -> None:
     world = GameWorld(stage="asteroid")
+    world.invincible = True  # Nobody dodges in this test
     assert world.active_boss is None
     assert world.asteroid_boss_spawned is False
 
@@ -976,6 +977,7 @@ def test_fleet_stage_rotates_cylinder_and_occludes_backside_turrets() -> None:
 
 def test_fleet_stage_has_three_waves_with_enemy_free_quiet_pauses() -> None:
     world = GameWorld(stage="fleet")
+    world.invincible = True  # Nobody dodges in this test
     cyls = world.station_cylinders
     # Inter-wave quiet gaps: Wave 1 (cyl 2) -> Wave 2 (cyl 3) and Wave 2 (cyl 5) -> Wave 3 (cyl 6)
     pause_windows = (
@@ -1075,6 +1077,7 @@ def _check_helix_chains_wrap_ship(ship_idx: int, clearance: float, drone_count: 
     lead, second = helix_chains[:2]
     perched = [e for e in world.enemies if e.kind == "hatch_drone" and e.host_cylinder_id == ship.cylinder_id]
 
+    world.invincible = True  # Nobody dodges in this test
     world.player.s = ship.s_start - 60.0
     world.elapsed = (world.player.s - START_S) / BASE_SPEED
     radii: list[float] = []
@@ -1136,6 +1139,7 @@ def test_fleet_stage_wave3_last_ship_helix_chains() -> None:
 
 def _fleet_world_at_finale() -> GameWorld:
     world = GameWorld(stage="fleet")
+    world.invincible = True
     world.player.s = world.station_cylinders[8].s_start - 60.0
     world.elapsed = (world.player.s - START_S) / BASE_SPEED
     return world
@@ -1305,6 +1309,7 @@ def test_fleet_stage_repair_bot_is_harmless_but_destructible() -> None:
 
 def test_fleet_stage_wave2_perched_drones_and_drum2_hatches() -> None:
     world = GameWorld(stage="fleet")
+    world.invincible = True  # Nobody dodges in this test
     cyl4 = world.station_cylinders[3]
     cyl5 = world.station_cylinders[4]
     assert cyl4.wave_index == 2
@@ -2089,6 +2094,7 @@ def test_lockon_preserves_acquisition_order_over_distance() -> None:
 def test_moon_tower_boss_barrier_pillar_and_armor_panel_routes() -> None:
     # --- Route A: Destroy 4 lower barrier generators -> expose lower pillar -> destroy boss ---
     w_a = GameWorld(stage="moon")
+    w_a.invincible = True  # Nobody dodges in this test
     assert w_a.active_boss is not None
     assert w_a.active_boss.kind == "moon_tower"
     assert w_a.moon_boss_engaged is False
@@ -2213,6 +2219,7 @@ def test_moon_tower_boss_barrier_pillar_and_armor_panel_routes() -> None:
 
     # --- Route B: Strip an upper armor panel with laser + homing missiles -> expose internal pillar -> destroy boss ---
     w_b = GameWorld(stage="moon")
+    w_b.invincible = True  # Nobody dodges in this test
     w_b.player.s = MOON_BOSS_STANDOFF_S
     w_b.update(0.05, InputState())
     boss_b = w_b.active_boss
@@ -2346,7 +2353,7 @@ def test_stronghold_multi_layer_dome_boss_rush_and_descent() -> None:
     radii = [layer.dome_radius for layer in world.stronghold_layers]
     orbit_radii = [layer.orbit_radius for layer in world.stronghold_layers]
     assert radii[0] > radii[1] > radii[2]
-    assert radii[0] > 120.0
+    assert radii[0] <= 100.0  # Basement rooms, not open caverns
     assert orbit_radii[0] > orbit_radii[1] > orbit_radii[2]
     assert math.isclose(world.stronghold_radius, orbit_radii[0])
     assert world.stronghold_layer_idx == 0
@@ -2360,7 +2367,7 @@ def test_stronghold_multi_layer_dome_boss_rush_and_descent() -> None:
     start_y = world.stronghold_y
     for _ in range(20):
         world.update(0.05, InputState())
-    assert world.stronghold_angle < start_angle - 0.3
+    assert world.stronghold_angle < start_angle - 0.15
     assert math.isclose(world.stronghold_y, start_y, abs_tol=0.1)
 
     # Lock onto Layer 1 boss + its orbiting pods simultaneously

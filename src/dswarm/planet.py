@@ -1,0 +1,59 @@
+# SPDX-FileCopyrightText: 2026-present Toshihiro Kamiya <kamiya@mbj.nifty.com>
+#
+# SPDX-License-Identifier: MIT
+"""Target Planet physics: atmospheric entry turbulence and gravity-bent projectile paths."""
+
+from __future__ import annotations
+
+import math
+
+from pyglet.math import Vec3
+
+PLANET_GRAVITY = Vec3(0.0, -20.0, 0.0)
+
+# Entry turbulence fades in between the first two altitudes and out between the last two
+ENTRY_ALTITUDES = (238.0, 200.0, 85.0, 48.0)
+ENTRY_STEER_LOSS = 0.50  # Fraction of the strafe speed lost at full turbulence
+ENTRY_STEER_LAG = 0.55  # Time constant (s) with which the craft answers the stick at full turbulence
+ENTRY_BUFFET_U = 8.5  # Peak drift speed forced on the craft (u/s)
+ENTRY_BUFFET_V = 5.0
+ENTRY_AIM_SHAKE = 0.16
+
+
+def _smooth_step(value: float, start: float, end: float) -> float:
+    t = max(0.0, min(1.0, (value - start) / (end - start)))
+    return t * t * (3.0 - 2.0 * t)
+
+
+def entry_turbulence(altitude: float) -> float:
+    """Return the atmospheric entry intensity in [0, 1] at an altitude."""
+    enter_top, enter_full, leave_full, leave_bottom = ENTRY_ALTITUDES
+    return _smooth_step(altitude, enter_top, enter_full) * _smooth_step(altitude, leave_bottom, leave_full)
+
+
+def entry_buffet_velocity(elapsed: float, intensity: float) -> tuple[float, float]:
+    """Return the (u, v) drift velocity that friction-heated air forces on the craft."""
+    # Slow gusts carry the craft off course; the quicker terms only rattle it
+    gust_u = 0.62 * math.sin(elapsed * 1.13 + 0.4) + 0.38 * math.sin(elapsed * 2.47 + 1.9)
+    gust_v = 0.60 * math.sin(elapsed * 1.41 + 2.2) + 0.40 * math.sin(elapsed * 2.89 + 0.7)
+    rattle_u = 0.30 * math.sin(elapsed * 23.0) * math.sin(elapsed * 3.1)
+    rattle_v = 0.36 * math.sin(elapsed * 27.0 + 1.0) * math.sin(elapsed * 3.7)
+    return (
+        (gust_u + rattle_u) * ENTRY_BUFFET_U * intensity,
+        (gust_v + rattle_v) * ENTRY_BUFFET_V * intensity,
+    )
+
+
+def solve_ballistic_velocity(origin: Vec3, target: Vec3, flight_time: float, gravity: Vec3 = PLANET_GRAVITY) -> Vec3:
+    """Return the launch velocity that carries a projectile from origin to target in flight_time seconds."""
+    return (target - origin) * (1.0 / flight_time) - gravity * (0.5 * flight_time)
+
+
+def ballistic_position(position: Vec3, velocity: Vec3, time: float, gravity: Vec3 = PLANET_GRAVITY) -> Vec3:
+    """Return where a ballistic projectile is (or was, for negative time) relative to its current state."""
+    return position + velocity * time + gravity * (0.5 * time * time)
+
+
+def free_fall_time(drop: float, gravity: Vec3 = PLANET_GRAVITY) -> float:
+    """Return how long a bomb released without vertical speed takes to fall the given height."""
+    return math.sqrt(max(0.0, 2.0 * drop / -gravity.y))

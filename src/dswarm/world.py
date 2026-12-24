@@ -5,11 +5,22 @@ from __future__ import annotations
 
 import itertools
 import math
+import random
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Literal
 
 from pyglet.math import Vec3
 
+from dswarm.cover import (
+    COVER_RISE_TIME,
+    CoverPillar,
+    arc_ahead,
+    build_cover_pillars,
+    cover_between,
+    find_clear_offset,
+    point_hits_cover,
+    raycast_cover,
+)
 from dswarm.geometry import (
     MOON_RIDGE_WALL_THRESHOLD,
     WARSHIP_CORE_RATIO,
@@ -37,6 +48,16 @@ from dswarm.geometry import (
     raycast_moon_terrain,
     warship_hull_radius,
 )
+from dswarm.planet import (
+    ENTRY_AIM_SHAKE,
+    ENTRY_STEER_LAG,
+    ENTRY_STEER_LOSS,
+    PLANET_GRAVITY,
+    entry_buffet_velocity,
+    entry_turbulence,
+    free_fall_time,
+    solve_ballistic_velocity,
+)
 from dswarm.rail import (
     RailFrame,
     RailPath,
@@ -46,6 +67,18 @@ from dswarm.rail import (
     build_space_rail,
     build_station_rail,
 )
+from dswarm.squadron import (
+    ATTACK_DAMAGE,
+    ATTACK_INVULN_TIME,
+    COLLISION_DAMAGE,
+    COLLISION_INVULN_TIME,
+    PLAYER_MAX_HP,
+    DamageCause,
+    DamageEvent,
+    SquadronState,
+    StageDebrief,
+    needs_wingman_repair,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -53,12 +86,15 @@ if TYPE_CHECKING:
     from dswarm.input import InputState
 
 StageId = Literal["planet", "space", "asteroid", "moon", "fleet", "stronghold"]
+STAGE_ORDER: tuple[StageId, ...] = ("space", "asteroid", "moon", "fleet", "planet", "stronghold")
 TargetKind = Literal["enemy", "beacon", "turret", "boss", "boss_pod", "boss_rock", "moon_tank"]
 StrongholdPhase = Literal["orbit", "descent", "cleared"]
 ChargerState = Literal["rush", "hold", "lunge"]
 CrabState = Literal["perched", "leaping"]
-BossKind = Literal["dome", "beacon_carrier", "asteroid_mining", "moon_tower", "hull_parasite"]
-PodKind = Literal["pod", "barrier_gen", "mining_robot", "mass_driver", "tower_panel", "tower_pillar", "laser_cannon"]
+BossKind = Literal["dome", "beacon_carrier", "asteroid_mining", "moon_tower", "hull_parasite", "siege_mortar"]
+PodKind = Literal[
+    "pod", "barrier_gen", "mining_robot", "mass_driver", "tower_panel", "tower_pillar", "laser_cannon", "mortar"
+]
 
 START_S = 50.0
 END_MARGIN_S = 26.0
@@ -84,7 +120,6 @@ MAX_LOCKONS = 6
 WINGMAN_SHOT_SPEED = 120.0
 ENEMY_SHOT_SPEED = 32.0
 CHOKE_WIDTH_THRESHOLD = 8.2
-INVULN_DURATION = 1.1
 ENEMY_DESPAWN_BEHIND = 12.0
 
 # Stage 1 special enemy parameters (spiral power-up carrier & close-range kamikaze charger)
@@ -341,14 +376,59 @@ MOON_TANK_BURST_INTERVAL = 0.13
 MOON_TANK_COOLDOWN_MIN = 2.30
 MOON_TANK_COOLDOWN_MAX = 3.70
 
-# Stronghold multi-layer underground dome boss rush parameters
-STRONGHOLD_ORBIT_RADIUS = 76.0
+# Target Planet: enemies whose bombs and shells follow gravity (provisional roster)
+BOMBER_ALTITUDE = 15.0  # Height above the flight path while bombing
+BOMBER_HOLD_AHEAD = 46.0
+BOMBER_HOLD_TIME = 8.0
+BOMBER_BOMB_INTERVAL = 1.5
+BOMBER_HP = 6
+HOWITZER_HP = 4
+HOWITZER_RANGE = (26.0, 118.0)  # Distances ahead between which a howitzer fires
+HOWITZER_INTERVAL = 3.4
+HOWITZER_SHELL_TIME = 2.1  # Flight time from muzzle to the player's predicted position
+HOWITZER_MUZZLE_HEIGHT = 3.2
+SHELL_RADIUS = 1.0
+BALLISTIC_EXTRA_TTL = 2.5  # Lifetime of a shell that missed its impact point
+SIEGE_STANDOFF_Z = -686.0  # Where the squadron hovers while the mortar fortress still blocks the shaft
+SIEGE_ENGAGE_AHEAD = 60.0
+SIEGE_BOSS_CORE_HEIGHT = 18.5
+SIEGE_BOSS_HP = 55
+SIEGE_BOSS_RADIUS = 4.2
+SIEGE_MORTAR_HP = 12
+SIEGE_MORTAR_OFFSETS = (  # (right, up, toward the player) from the ground center of the fortress
+    (-21.0, 12.5, 14.0),
+    (-9.0, 12.0, 25.0),
+    (9.0, 12.0, 25.0),
+    (21.0, 12.5, 14.0),
+)
+SIEGE_SHELL_TIME = 2.3
+SIEGE_MORTAR_INTERVAL = 4.0  # Per mortar; the four take turns
+SIEGE_CURTAIN_INTERVAL = 3.2
+SIEGE_CURTAIN_SPACING = 4.6
+SIEGE_CORE_INTERVAL = 2.8
+
+# Stronghold multi-layer underground boss rush parameters
+STRONGHOLD_ORBIT_RADIUS = 74.0
 STRONGHOLD_OCULUS_RADIUS = 14.0  # Inter-layer floor pit & ceiling oculus opening radius (half of 28m)
 STRONGHOLD_SHAFT_RADIUS = 5.0  # Spiral inward cleanly through the R=14 central opening during descent
-STRONGHOLD_BOSS_ARC = 34.0
+STRONGHOLD_BOSS_ARC_RATIO = 0.50  # Distance kept ahead by the boss, relative to the radius of the flight path
 STRONGHOLD_ORBIT_HEIGHT = 15.0
+STRONGHOLD_WALL_HEIGHT = 21.0
+STRONGHOLD_VAULT_HEIGHT = 13.0
+STRONGHOLD_CORRIDOR_U_HALF = 13.0
 STRONGHOLD_DESCENT_PITCH = -0.58  # Smooth helical dive through the central shaft between dome layers
 STRONGHOLD_FLOOR_CLEARANCE = 2.2
+STRONGHOLD_ORBIT_SPEED = 13.0  # Slow enough to weave between the pillars
+STRONGHOLD_DESCENT_SPEED = 20.0
+STRONGHOLD_SHOT_SPEED = 18.0  # Slow, as shots are fired from close range
+SENTRY_HP = 2
+SENTRY_RANGE = (9.0, 44.0)
+SENTRY_FIRE_INTERVAL = 2.4
+SWEEP_CHARGE_TIME = 2.4  # Time to get behind a pillar before the boss sweeps the room
+SWEEP_FIRE_TIME = 0.9
+SWEEP_COVER_ARC = (9.0, 14.0)  # Distance to the sheltering pillar at which the boss starts charging
+SWEEP_COOLDOWNS = (7.0, 6.5, 6.0)
+SWEEP_BEAM_RANGE = 90.0
 
 # Camera framing
 CAMERA_BACK_DIST = 26.5
@@ -396,9 +476,10 @@ class PlayerState:
     jolt_phase: float = 0.0
     jolt_sign: float = 1.0
     speed: float = BASE_SPEED
-    hp: int = 5
-    max_hp: int = 5
+    hp: int = PLAYER_MAX_HP
+    max_hp: int = PLAYER_MAX_HP
     invuln_timer: float = 0.0
+    collision_timer: float = 0.0  # Protects against repeated collisions, but not against attacks
     fire_cooldown: float = 0.0
     missile_cooldown: float = 0.0
     score: int = 0
@@ -663,6 +744,12 @@ class StrongholdLayer:
     pod_count: int
     pod_hp: int
     pod_orbit_radius: float
+    sentry_count: int
+
+    @property
+    def boss_arc(self) -> float:
+        """Flight distance that the boss keeps ahead of the player."""
+        return self.orbit_radius * STRONGHOLD_BOSS_ARC_RATIO
 
 
 @dataclass(slots=True)
@@ -743,6 +830,8 @@ class DomeBoss:
         """Return True while a barrier-protected boss still has any live barrier generator."""
         if self.kind == "beacon_carrier":
             return any(pod.alive for pod in self.pods)
+        if self.kind == "siege_mortar":
+            return any(pod.alive for pod in self.pods)
         if self.kind in ("asteroid_mining", "moon_tower"):
             return any(pod.alive and pod.pod_kind == "barrier_gen" for pod in self.pods)
         return False
@@ -776,7 +865,7 @@ class DomeBoss:
             return self.approach_ahead > SPACE_BOSS_AHEAD + 12.0
         if self.kind == "asteroid_mining":
             return self.approach_age < ASTEROID_BOSS_APPROACH_TIME * 0.90
-        if self.kind == "moon_tower":
+        if self.kind in ("moon_tower", "siege_mortar"):
             return self.approach_ahead > 0.0
         return False
 
@@ -934,7 +1023,7 @@ class Enemy:
     """Low-poly enemy unit with archetype-specific entry, movement, and attack behaviors."""
 
     enemy_id: int
-    kind: str  # "flank", "swoop", "ambush", "choke", "spiral", "charger", "chain"
+    kind: str  # "flank", "swoop", "choke", "spiral", "charger", "chain", "bomber", "howitzer", "sentry", ...
     trigger_s: float
     base_s: float
     s: float
@@ -983,6 +1072,7 @@ class Enemy:
     crab_velocity: Vec3 = field(default_factory=lambda: Vec3(0.0, 0.0, 0.0))
     crab_leap_age: float = 0.0
     crab_visible_time: float = 0.0
+    host_pillar_id: int = 0
 
 
 ENEMY_FORMATIONS: dict[str, tuple[tuple[float, float, float], ...]] = {
@@ -1215,7 +1305,31 @@ class Projectile:
     ttl: float
     radius: float = 0.40
     from_wingman: bool = False
-    damage: int = 1
+    damage: int = ATTACK_DAMAGE  # HP taken from the player; 0 only jolts the ship
+    is_ballistic: bool = False  # Bent by the planet's gravity
+    impact_point: Vec3 | None = None  # Where a ballistic shell was aimed, for the warning ring
+    source: str = "shot"
+
+
+@dataclass(slots=True)
+class RoomSweep:
+    """Stronghold boss attack that sweeps the whole room; only a pillar in between protects the player."""
+
+    age: float = 0.0
+    hit_player: bool = False
+    beams: list[tuple[Vec3, Vec3]] = field(default_factory=list)
+
+    @property
+    def is_firing(self) -> bool:
+        return self.age >= SWEEP_CHARGE_TIME
+
+    @property
+    def is_done(self) -> bool:
+        return self.age >= SWEEP_CHARGE_TIME + SWEEP_FIRE_TIME
+
+    @property
+    def charge_progress(self) -> float:
+        return min(1.0, self.age / SWEEP_CHARGE_TIME)
 
 
 @dataclass(slots=True)
@@ -2578,52 +2692,55 @@ def _build_station_enemies(
 
 
 def _build_stronghold_layers() -> tuple[StrongholdLayer, ...]:
-    """Build 3 stacked subterranean drum layers: widest at top, narrowing toward the final boss core."""
+    """Build 3 stacked cramped basement rooms, narrowing toward the final boss core."""
     return (
         StrongholdLayer(
             layer_index=0,
-            name="UPPER DOME [1/3]",
-            floor_y=190.0,
-            orbit_y=190.0 + STRONGHOLD_ORBIT_HEIGHT,
-            dome_radius=148.0,
-            orbit_radius=76.0,
+            name="UPPER VAULT [1/3]",
+            floor_y=112.0,
+            orbit_y=112.0 + STRONGHOLD_ORBIT_HEIGHT,
+            dome_radius=100.0,
+            orbit_radius=74.0,
             dome_tint=(0.95, 0.92, 1.0, 1.0),
             boss_name="WARDEN SENTINEL",
-            boss_hp=16,
-            boss_radius=3.2,
+            boss_hp=80,
+            boss_radius=3.0,
             pod_count=3,
-            pod_hp=4,
-            pod_orbit_radius=6.2,
+            pod_hp=8,
+            pod_orbit_radius=5.0,
+            sentry_count=4,
         ),
         StrongholdLayer(
             layer_index=1,
-            name="REACTOR DOME [2/3]",
-            floor_y=95.0,
-            orbit_y=95.0 + STRONGHOLD_ORBIT_HEIGHT,
-            dome_radius=106.0,
-            orbit_radius=54.0,
+            name="REACTOR VAULT [2/3]",
+            floor_y=56.0,
+            orbit_y=56.0 + STRONGHOLD_ORBIT_HEIGHT,
+            dome_radius=88.0,
+            orbit_radius=64.0,
             dome_tint=(1.10, 0.72, 0.78, 1.0),
             boss_name="CRIMSON CRUSHER",
-            boss_hp=22,
-            boss_radius=3.6,
+            boss_hp=100,
+            boss_radius=3.2,
             pod_count=4,
-            pod_hp=5,
-            pod_orbit_radius=7.0,
+            pod_hp=9,
+            pod_orbit_radius=5.4,
+            sentry_count=5,
         ),
         StrongholdLayer(
             layer_index=2,
             name="CORE SANCTUM [3/3]",
             floor_y=0.0,
-            orbit_y=STRONGHOLD_ORBIT_HEIGHT,
-            dome_radius=72.0,
-            orbit_radius=36.0,
+            orbit_y=0.0 + STRONGHOLD_ORBIT_HEIGHT,
+            dome_radius=78.0,
+            orbit_radius=55.0,
             dome_tint=(1.22, 0.52, 0.58, 1.0),
             boss_name="OVERMIND CORE",
-            boss_hp=30,
-            boss_radius=4.1,
+            boss_hp=120,
+            boss_radius=3.6,
             pod_count=5,
-            pod_hp=6,
-            pod_orbit_radius=7.8,
+            pod_hp=10,
+            pod_orbit_radius=5.8,
+            sentry_count=6,
         ),
     )
 
@@ -3379,25 +3496,22 @@ def _build_space_enemies(rail: RailPath) -> list[Enemy]:
     return enemies
 
 
-def _build_planet_enemies(rail: RailPath, obstacles: list[Obstacle]) -> list[Enemy]:
+def _build_planet_enemies(rail: RailPath, planet: PlanetSurface) -> list[Enemy]:
+    """Build the provisional Stage 5 roster: fighters and bombers first, then howitzer batteries on the ground."""
     total = rail.total_length
     enemies: list[Enemy] = []
 
-    # (pattern, kind, trig_frac, ahead, su_m, sv_m, tu_r, tv_r, close_spd)
+    # (pattern, kind, trig_frac, ahead, su_m, sv_m, tu_r, tv_r, close_spd); none during the atmospheric entry
     formation_specs: list[tuple[str, str, float, float, float, float, float, float, float]] = [
-        # Atmospheric entry squadrons
-        ("v_wedge", "flank", 0.10, 64.0, -3.2, 0.30, -0.18, 0.10, 7.5),
-        ("echelon_right", "flank", 0.19, 66.0, 3.2, 0.15, 0.20, 0.12, 8.0),
-        ("diamond", "swoop", 0.28, 68.0, -0.35, 2.9, -0.12, 0.14, 8.0),
-        ("tri_wing", "choke", 0.36, 62.0, 3.0, 0.12, 0.12, 0.08, 6.5),
-        # Vast planetary plains low-altitude patrols
-        ("echelon_left", "flank", 0.45, 66.0, -3.2, 0.28, -0.14, 0.10, 8.5),
-        ("line_abreast", "flank", 0.54, 68.0, 3.2, 0.25, 0.14, 0.10, 8.5),
-        ("v_wedge", "swoop", 0.63, 68.0, -0.30, 2.8, -0.10, 0.12, 8.5),
-        ("diamond", "flank", 0.72, 66.0, -3.2, 0.20, 0.12, 0.08, 8.5),
-        # Underground base perimeter & entrance defenders
-        ("echelon_right", "choke", 0.80, 64.0, 3.0, 0.18, 0.08, 0.06, 7.0),
-        ("v_wedge", "choke", 0.88, 62.0, -3.0, 0.12, 0.04, 0.04, 7.0),
+        # Air defense zone
+        ("v_wedge", "flank", 0.315, 70.0, -3.2, 0.40, -0.18, 0.10, 8.0),
+        ("diamond", "swoop", 0.360, 68.0, -0.30, 2.9, 0.16, 0.10, 8.0),
+        ("echelon_right", "flank", 0.430, 68.0, 3.2, 0.20, 0.18, 0.10, 8.5),
+        ("line_abreast", "flank", 0.505, 68.0, -3.2, 0.25, -0.10, 0.12, 8.5),
+        ("v_wedge", "swoop", 0.550, 68.0, 0.30, 2.8, 0.10, 0.12, 8.5),
+        # Ground defense line: light air cover above the batteries
+        ("tri_wing", "flank", 0.665, 66.0, 3.2, 0.30, 0.14, 0.20, 8.5),
+        ("diamond", "flank", 0.765, 66.0, -3.2, 0.30, -0.12, 0.20, 8.5),
     ]
     for fid, (pattern, kind, trig_frac, ahead, su_m, sv_m, tu_r, tv_r, close_spd) in enumerate(
         formation_specs, start=1
@@ -3416,52 +3530,130 @@ def _build_planet_enemies(rail: RailPath, obstacles: list[Obstacle]) -> list[Ene
             tv_r=tv_r,
             close_spd=close_spd,
             base_fire_delay=1.15,
-            fire_stagger=0.52,
-            hp=3 if kind == "choke" else 2,
+            fire_stagger=0.62,
         )
 
-    ambush_obs_indices = [0, 2, 4, 6, 8]
-    for obs_idx in ambush_obs_indices:
-        if obs_idx >= len(obstacles):
-            continue
-        obs = obstacles[obs_idx]
-        ambush_s = min(total - 22.0, obs.s + 6.5)
-        frame = rail.sample(ambush_s)
-        pop_dir = -1.0 if obs.u >= 0.0 else 1.0
-        target_u = max(-frame.u_half * 0.65, min(frame.u_half * 0.65, obs.u + pop_dir * 4.5))
-        target_v = max(-frame.v_half * 0.60, min(frame.v_half * 0.60, obs.v + 0.5))
-        enemy_id = len(enemies) + 1
-        enemies.append(
-            Enemy(
-                enemy_id=enemy_id,
-                kind="ambush",
-                trigger_s=max(0.0, ambush_s - 82.0),
-                base_s=ambush_s,
-                s=ambush_s,
-                u=obs.u,
-                v=obs.v,
-                spawn_u=obs.u,
-                spawn_v=obs.v,
-                target_u=target_u,
-                target_v=target_v,
-                close_speed=4.5,
-                position=frame.to_world(obs.u, obs.v),
-                facing=frame.forward * -1.0,
-                hp=2,
-                fire_timer=0.65,
-                phase=enemy_id * 0.8,
-                formation_id=0,
+    # Bomber flights hold above the flight path and drop bombs: (trig_frac, lateral offsets)
+    bomber_specs: list[tuple[float, tuple[float, ...]]] = [
+        (0.395, (0.0,)),
+        (0.465, (-7.0, 7.0)),
+        (0.590, (-8.0, 8.0)),
+    ]
+    for trig_frac, offsets in bomber_specs:
+        for slot, u in enumerate(offsets):
+            trigger_s = trig_frac * total
+            frame = rail.sample(trigger_s + 120.0)
+            enemies.append(
+                Enemy(
+                    enemy_id=len(enemies) + 1,
+                    kind="bomber",
+                    trigger_s=trigger_s,
+                    base_s=frame.s,
+                    s=frame.s,
+                    u=u,
+                    v=BOMBER_ALTITUDE + 12.0,
+                    spawn_u=u,
+                    spawn_v=BOMBER_ALTITUDE + 12.0,
+                    target_u=u,
+                    target_v=BOMBER_ALTITUDE,
+                    close_speed=0.0,
+                    position=frame.to_world(u, BOMBER_ALTITUDE + 12.0),
+                    facing=frame.forward,
+                    radius=2.6,
+                    hp=BOMBER_HP,
+                    max_hp=BOMBER_HP,
+                    fire_timer=1.0 + slot * BOMBER_BOMB_INTERVAL * 0.5,
+                    phase=slot * 2.0,
+                )
             )
-        )
+
+    # Howitzer batteries dug in beside the flight path: (rail_frac, lateral offsets)
+    battery_specs: list[tuple[float, tuple[float, ...]]] = [
+        (0.630, (-9.0, 8.0)),
+        (0.700, (-10.0, 5.0)),
+        (0.755, (-8.0, 1.0, 10.0)),
+        (0.815, (-11.0, -3.0, 9.0)),
+        (0.865, (-10.0, 10.0)),
+    ]
+    for frac, offsets in battery_specs:
+        for slot, u in enumerate(offsets):
+            frame = rail.sample(frac * total + slot * 5.0)
+            above = frame.to_world(u, 0.0)
+            hit = planet.raycast(above, Vec3(0.0, -1.0, 0.0), max_distance=120.0)
+            ground = hit.point if hit is not None else Vec3(above.x, planet.height_at(above.x, above.z), above.z)
+            enemies.append(
+                Enemy(
+                    enemy_id=len(enemies) + 1,
+                    kind="howitzer",
+                    trigger_s=frame.s - HOWITZER_RANGE[1] - 60.0,
+                    base_s=frame.s,
+                    s=frame.s,
+                    u=u,
+                    v=ground.y - frame.position.y,
+                    spawn_u=u,
+                    spawn_v=ground.y - frame.position.y,
+                    target_u=u,
+                    target_v=ground.y - frame.position.y,
+                    close_speed=0.0,
+                    position=ground + Vec3(0.0, 1.4, 0.0),
+                    facing=frame.forward * -1.0,
+                    radius=2.2,
+                    hp=HOWITZER_HP,
+                    max_hp=HOWITZER_HP,
+                    fire_timer=0.3 + slot * 0.9,
+                    phase=slot * 1.7 + frac * 40.0,
+                )
+            )
 
     return enemies
+
+
+def _build_siege_mortar_boss(planet: PlanetSurface) -> DomeBoss:
+    """Create the provisional Stage 5 boss: a mortar fortress plugging the shaft into the underground base."""
+    center = Vec3(planet.center_x, 0.0, planet.center_z)
+    pods = [
+        BossPod(
+            pod_id=idx + 1,
+            angle_offset=0.0,
+            orbit_radius=0.0,
+            position=center + Vec3(right, up, back),
+            radius=2.6,
+            hp=SIEGE_MORTAR_HP,
+            max_hp=SIEGE_MORTAR_HP,
+            fire_timer=1.5 + idx * SIEGE_MORTAR_INTERVAL / len(SIEGE_MORTAR_OFFSETS),
+            pod_kind="mortar",
+        )
+        for idx, (right, up, back) in enumerate(SIEGE_MORTAR_OFFSETS)
+    ]
+    return DomeBoss(
+        boss_id=1,
+        layer_index=0,
+        name="SIEGE MORTAR",
+        position=center + Vec3(0.0, SIEGE_BOSS_CORE_HEIGHT, 0.0),
+        radius=SIEGE_BOSS_RADIUS,
+        hp=SIEGE_BOSS_HP,
+        max_hp=SIEGE_BOSS_HP,
+        pods=pods,
+        fire_timer=2.0,
+        kind="siege_mortar",
+    )
 
 
 class GameWorld:
     """Headless 3D rail-shooter simulation supporting Space, Asteroid, Station, Moon, and Planet demos."""
 
-    def __init__(self, rail: RailPath | None = None, *, stage: StageId = "planet") -> None:
+    def __init__(
+        self,
+        rail: RailPath | None = None,
+        *,
+        stage: StageId = "planet",
+        squadron: SquadronState | None = None,
+        seed: int | None = None,
+    ) -> None:
         self.stage: StageId = stage
+        self.squadron = squadron if squadron is not None else SquadronState()  # As it entered this stage
+        self._rng = random.Random(seed)  # Lunar terrain; a fixed seed repeats it  # noqa: S311
+        self.invincible = False  # Record damage without losing HP (difficulty tuning)
         if rail is not None:
             self.rail = rail
         elif stage == "space":
@@ -3502,8 +3694,12 @@ class GameWorld:
         self._station_hatch_by_id: dict[int, StationHatch] = {h.hatch_id: h for h in self.station_hatches}
 
         # Lunar crater rim walls, unarmed valley plants, tiny patrol tanks & distant laser tower
-        self.crater_ridges: list[CraterRidge] = build_moon_crater_ridges(self.rail) if stage == "moon" else []
-        self.moon_plants: list[MoonPlant] = build_moon_plants(self.rail, self.crater_ridges) if stage == "moon" else []
+        self.crater_ridges: list[CraterRidge] = (
+            build_moon_crater_ridges(self.rail, self._rng) if stage == "moon" else []
+        )
+        self.moon_plants: list[MoonPlant] = (
+            build_moon_plants(self.rail, self.crater_ridges, self._rng) if stage == "moon" else []
+        )
         self.moon_tanks: list[MoonTank] = (
             _build_moon_tanks(self.rail, self.moon_plants, self.crater_ridges) if stage == "moon" else []
         )
@@ -3574,14 +3770,16 @@ class GameWorld:
             self.enemies = _build_moon_enemies(self.rail)
         elif stage == "stronghold":
             self.enemies = []
-        else:
-            self.enemies = _build_planet_enemies(self.rail, self.obstacles)
+        elif self.planet is not None:
+            self.enemies = _build_planet_enemies(self.rail, self.planet)
         if stage == "moon":
             self.wingmen: list[Wingman] = _build_moon_wingmen()
         elif stage in ("planet", "stronghold"):
             self.wingmen = _build_planet_wingmen()
         else:
             self.wingmen = _build_space_wingmen()
+        self._reset_mission_state()
+        self._frame = start_frame
         self.projectiles: list[Projectile] = []
         self.lasers: list[LaserBeam] = []
         self.missiles: list[Missile] = []
@@ -3629,6 +3827,7 @@ class GameWorld:
             outward_dir=start_frame.up,
             aim_dir=start_frame.forward,
             section_name=start_frame.section_name,
+            hp=self.squadron.hp,
         )
 
         cam_back = SPACE_CAMERA_BACK_DIST if is_open_space else CAMERA_BACK_DIST
@@ -3702,8 +3901,8 @@ class GameWorld:
         self.moon_boss_tanks_spawned = False
         self.moon_boss_age = 0.0
         self.moon_cleared = False
-        self.crater_ridges = build_moon_crater_ridges(self.rail) if self.stage == "moon" else []
-        self.moon_plants = build_moon_plants(self.rail, self.crater_ridges) if self.stage == "moon" else []
+        self.crater_ridges = build_moon_crater_ridges(self.rail, self._rng) if self.stage == "moon" else []
+        self.moon_plants = build_moon_plants(self.rail, self.crater_ridges, self._rng) if self.stage == "moon" else []
         self.moon_tanks = (
             _build_moon_tanks(self.rail, self.moon_plants, self.crater_ridges) if self.stage == "moon" else []
         )
@@ -3746,14 +3945,16 @@ class GameWorld:
             self.enemies = _build_moon_enemies(self.rail)
         elif self.stage == "stronghold":
             self.enemies = []
-        else:
-            self.enemies = _build_planet_enemies(self.rail, self.obstacles)
+        elif self.planet is not None:
+            self.enemies = _build_planet_enemies(self.rail, self.planet)
         if self.stage == "moon":
             self.wingmen = _build_moon_wingmen()
         elif self.stage in ("planet", "stronghold"):
             self.wingmen = _build_planet_wingmen()
         else:
             self.wingmen = _build_space_wingmen()
+        self._reset_mission_state()
+        self._frame = self.rail.sample(self._start_s)
         self.elapsed = 0.0
         self.hit_flash_timer = 0.0
         self._prev_fire = False
@@ -3792,6 +3993,7 @@ class GameWorld:
             outward_dir=start_frame.up,
             aim_dir=start_frame.forward,
             section_name=start_frame.section_name,
+            hp=self.squadron.hp,
         )
         self.camera.smooth_u = 0.0
         self.camera.smooth_v = 0.0
@@ -3799,6 +4001,83 @@ class GameWorld:
         self._update_player_frame(start_frame)
         self._update_moon_cover()
         self._update_camera(dt=1.0)
+
+    def _reset_mission_state(self) -> None:
+        """Clear damage records and launch only the wingmen the squadron still has."""
+        self.damage_log: list[DamageEvent] = []
+        self.mission_failed = False
+        self.mission_failed_age = 0.0
+        self.debrief: StageDebrief | None = None
+        self.wingmen_left = self.squadron.wingmen
+        self.wingmen = self.wingmen[: self.wingmen_left]
+        # Target Planet
+        self.turbulence = 0.0  # Atmospheric entry intensity in [0, 1]
+        self._steer_u = 0.0  # Actual strafe velocity, which lags behind the stick during the entry
+        self._steer_v = 0.0
+        self.planet_cleared = False
+        self._siege_curtain_timer = 2.4
+        self._siege_curtain_count = 0
+        self.siege_hold_s = 0.0
+        if self.planet is not None:
+            self.active_boss = _build_siege_mortar_boss(self.planet)
+            self.active_boss.approach_ahead = 1.0
+            frames = self.rail.sample_frames
+            self.siege_hold_s = next(f.s for f in frames if f.position.z <= SIEGE_STANDOFF_Z)
+        # Enemy Stronghold
+        self.cover_pillars: list[CoverPillar] = []
+        self.room_sweep: RoomSweep | None = None
+        self.sheltering_pillar_id = 0  # Pillar currently between the boss and the player, or 0
+        self._sweep_timer = SWEEP_COOLDOWNS[0]
+        self._boss_u = 0.0  # Smoothed offset of the stronghold boss, which slips past the pillars
+
+    @property
+    def stage_cleared(self) -> bool:
+        """Return True once the current stage's objective is complete."""
+        return (
+            self.space_cleared
+            or self.asteroid_cleared
+            or self.moon_cleared
+            or self.fleet_cleared
+            or self.planet_cleared
+            or self.stronghold_cleared
+        )
+
+    @property
+    def next_stage(self) -> StageId | None:
+        """Return the stage that follows this one, or None after the last."""
+        index = STAGE_ORDER.index(self.stage) + 1
+        return STAGE_ORDER[index] if index < len(STAGE_ORDER) else None
+
+    def squadron_after_stage(self) -> SquadronState:
+        """Return the HP and wingmen to carry into the next stage."""
+        return SquadronState(hp=self.player.hp, wingmen=self.wingmen_left)
+
+    def _update_debrief(self, dt: float) -> None:
+        """After a clear, spend one wingman to repair a badly damaged player before the next stage."""
+        if not self.stage_cleared:
+            return
+        if self.debrief is None:
+            self.debrief = StageDebrief(hp_at_clear=self.player.hp)
+            if self.next_stage is not None and needs_wingman_repair(self.player.hp, self.wingmen_left):
+                # Prefer the wingman closest to the player, whose approach is visible on screen
+                docking = min(self.wingmen, key=lambda wm: (wm.position - self.player.world_pos).length())
+                self.debrief.repairing_slot = docking.slot_index
+        debrief = self.debrief
+        debrief.age += dt
+        if debrief.repairing_slot is None or debrief.repaired:
+            return
+        t = debrief.dock_progress
+        ease = t * t * (3.0 - 2.0 * t)
+        dock_pos = self.player.world_pos + self.player.up * 1.8
+        for wm in self.wingmen:
+            if wm.slot_index == debrief.repairing_slot:
+                wm.position = wm.position + (dock_pos - wm.position) * ease
+        if t >= 1.0:
+            debrief.repaired = True
+            self.wingmen = [wm for wm in self.wingmen if wm.slot_index != debrief.repairing_slot]
+            self.wingmen_left -= 1
+            self.player.hp = self.player.max_hp
+            self.bursts.append(BurstEffect(position=dock_pos, duration=0.8, color=(0.45, 1.0, 0.72, 1.0)))
 
     @property
     def aim_point(self) -> Vec3:
@@ -3853,18 +4132,33 @@ class GameWorld:
         """Advance the stage simulation by dt seconds."""
         if dt <= 0.0:
             return
+        if self.mission_failed:
+            self.mission_failed_age += dt
+            self.hit_flash_timer = max(0.0, self.hit_flash_timer - dt)
+            self._update_bursts(dt)
+            return
 
         self.elapsed += dt
         self.hit_flash_timer = max(0.0, self.hit_flash_timer - dt)
         self.player.invuln_timer = max(0.0, self.player.invuln_timer - dt)
+        self.player.collision_timer = max(0.0, self.player.collision_timer - dt)
         self.player.fire_cooldown = max(0.0, self.player.fire_cooldown - dt)
         self.player.missile_cooldown = max(0.0, self.player.missile_cooldown - dt)
 
         target_speed = BASE_SPEED
         if self.stage == "asteroid" and self.asteroid_cleared:
             target_speed = BASE_SPEED + 12.0 * self.asteroid_evade_turn
+        if self.stage == "stronghold":
+            if self.room_sweep is not None:
+                target_speed = 0.0  # Hover behind the pillar until the sweep is over
+            else:
+                target_speed = (
+                    STRONGHOLD_DESCENT_SPEED if self.stronghold_phase == "descent" else STRONGHOLD_ORBIT_SPEED
+                )
         if self.stage == "fleet":
             self._update_fleet_pace(dt)
+        elif self.stage == "planet":
+            self._update_planet_pace(dt)
         else:
             blend = min(1.0, dt * 6.0)
             self.player.speed += (target_speed - self.player.speed) * blend
@@ -3905,7 +4199,10 @@ class GameWorld:
         else:
             next_s = self.player.s + self.player.speed * dt
             end_s = max(self._start_s + 10.0, self.rail.total_length - END_MARGIN_S)
-            if next_s >= end_s:
+            if self.stage == "planet" and next_s >= end_s:
+                self.player.s = end_s
+                self.planet_cleared = True  # Inside the underground base
+            elif next_s >= end_s:
                 in_space_boss = self.stage == "space" and (
                     (self.active_boss is not None and self.active_boss.alive) or self.space_cleared
                 )
@@ -3968,8 +4265,21 @@ class GameWorld:
             self.player.section_name = f"BOSS: {self.active_boss.name}"
 
         # Move player strictly in the (u, v) plane
-        self.player.offset_u += inp.move_x * PLAYER_STRAFE_SPEED * dt
-        self.player.offset_v += inp.move_y * PLAYER_STRAFE_SPEED * dt
+        self._frame = frame
+        self.turbulence = entry_turbulence(frame.position.y) if self.stage == "planet" else 0.0
+        steer_u = inp.move_x * PLAYER_STRAFE_SPEED
+        steer_v = inp.move_y * PLAYER_STRAFE_SPEED
+        if self.turbulence > 0.0:
+            # Friction-heated air dulls the controls and pushes the craft around
+            steer_scale = 1.0 - ENTRY_STEER_LOSS * self.turbulence
+            answer = min(1.0, dt / max(dt, ENTRY_STEER_LAG * self.turbulence))
+            self._steer_u += (steer_u * steer_scale - self._steer_u) * answer
+            self._steer_v += (steer_v * steer_scale - self._steer_v) * answer
+            buffet_u, buffet_v = entry_buffet_velocity(self.elapsed, self.turbulence)
+            steer_u = self._steer_u + buffet_u
+            steer_v = self._steer_v + buffet_v
+        self.player.offset_u += steer_u * dt
+        self.player.offset_v += steer_v * dt
 
         if self.stage in ("space", "asteroid", "fleet"):
             max_offset = min(PLAYER_MAX_PLANAR_OFFSET, frame.u_half - PLAYER_RADIUS)
@@ -4006,6 +4316,11 @@ class GameWorld:
             target_aim_u = inp.move_x * AIM_MOVE_LEAD_X
             target_aim_v = inp.move_y * AIM_MOVE_LEAD_Y
 
+        if self.turbulence > 0.0:
+            shake = ENTRY_AIM_SHAKE * self.turbulence
+            target_aim_u += shake * math.sin(self.elapsed * 7.3) * math.sin(self.elapsed * 2.1 + 0.5)
+            target_aim_v += shake * math.sin(self.elapsed * 6.1 + 1.3) * math.sin(self.elapsed * 1.7)
+
         aim_blend = min(1.0, dt * 12.0)
         self.player.aim_u += (target_aim_u - self.player.aim_u) * aim_blend
         self.player.aim_v += (target_aim_v - self.player.aim_v) * aim_blend
@@ -4015,6 +4330,11 @@ class GameWorld:
         if self.stage == "asteroid" and self.asteroid_cleared and self.asteroid_evade_turn > 1e-4:  # noqa: PLR2004
             target_bank = -self.asteroid_evade_sign * 0.62 * self.asteroid_evade_turn
             target_pitch = 0.22 * self.asteroid_evade_turn
+        if self.turbulence > 0.0:
+            target_bank += self.turbulence * (
+                0.22 * math.sin(self.elapsed * 3.3) + 0.16 * math.sin(self.elapsed * 17.0)
+            )
+            target_pitch += self.turbulence * 0.10 * math.sin(self.elapsed * 19.0 + 0.8)
         att_blend = min(1.0, dt * 10.0)
         self.player.bank_angle += (target_bank - self.player.bank_angle) * att_blend
         self.player.pitch_angle += (target_pitch - self.player.pitch_angle) * att_blend
@@ -4038,6 +4358,7 @@ class GameWorld:
         self._update_fleet_boss(dt)
         self._update_fleet_guns(dt)
         self._update_moon_stage(dt)
+        self._update_siege_mortar(dt, frame)
         self._update_stronghold_stage(dt, frame)
         self._update_space_boss(dt, frame)
         self._update_asteroid_boss(dt, frame)
@@ -4064,6 +4385,7 @@ class GameWorld:
             self.player.fire_cooldown = PLAYER_FIRE_INTERVAL
 
         self._check_player_collisions(frame)
+        self._update_debrief(dt)
         self._update_wingman_fire(dt)
         self._update_projectiles(dt)
         self._update_missiles(dt)
@@ -4241,11 +4563,26 @@ class GameWorld:
                 wm_frame = self.rail.sample(wm_s)
             wm.base_u = self.player.u * 0.90 + wm.v_offset_u * spread
             wm.base_v = self.player.v * 0.90 + wm.v_offset_v
+            if self.stage == "stronghold":
+                # The basement leaves no room for the wide V: fly close behind the leader, each on its own course
+                wm.base_u = self.player.u * 0.35 + wm.v_offset_u * 0.24
+                wm.base_v = self.player.v * 0.60 + (1.4 if wm.slot_index % 2 == 0 else -0.6)
 
             # Subtle aerobatic hover micro-drift around each V-formation slot
             phase = wm.slot_index * 1.5
             target_ou = math.sin(self.elapsed * 1.5 + phase) * 0.55
             target_ov = math.cos(self.elapsed * 1.2 + phase) * 0.40
+
+            if self.turbulence > 0.0:
+                shake_t = self.elapsed + wm.slot_index * 2.7
+                buffet_u, buffet_v = entry_buffet_velocity(shake_t, self.turbulence)
+                target_ou += buffet_u * 0.35
+                target_ov += buffet_v * 0.35
+            if self.stage == "stronghold":
+                target_ou += (
+                    find_clear_offset(self.cover_pillars, wm_angle, self.stronghold_radius, wm.base_u, 2.2, 13.0)
+                    - wm.base_u
+                )
 
             # Wingmen dodge aside when the lunar tower's sweeping laser blade slices near them
             blade = self.moon_blade_laser
@@ -4508,6 +4845,10 @@ class GameWorld:
             )
             if p_hit is not None and p_hit.distance < nearest:
                 nearest = p_hit.distance
+        if self.cover_pillars:
+            cover_hit = raycast_cover(origin, direction, self.cover_pillars, nearest)
+            if cover_hit is not None:
+                nearest = cover_hit[0]
         if self.planet is not None:
             p_hit = self.planet.raycast(origin, direction, max_distance=nearest)
             if p_hit is not None and p_hit.distance < nearest:
@@ -4873,6 +5214,11 @@ class GameWorld:
                 )
                 if p_depth is not None:
                     candidates.append(LockedTarget("boss_pod", pod.pod_id, pod.position, p_depth))
+
+        if self.cover_pillars:
+            candidates = [
+                cand for cand in candidates if cover_between(p.world_pos, cand.position, self.cover_pillars) is None
+            ]
 
         # Preserve existing lock-on targets in acquisition order, then append newly acquired targets
         candidate_by_key: dict[tuple[TargetKind, int], LockedTarget] = {
@@ -5357,6 +5703,16 @@ class GameWorld:
         # Prefer the upper wingmen: those low on the ring fly below the screen, where a near miss goes unseen
         upper_wingmen = sorted(self.wingmen, key=lambda wm: wm.v, reverse=True)[: FLEET_GUN_COUNT - 1]
         aims = [player_aim, *(near_miss(wm.u, wm.v, 0.0) for wm in upper_wingmen)]
+        # Guns whose wingman was spent on repairs fire past the empty place on the ring
+        for gap_index in range(FLEET_GUN_COUNT - len(aims)):
+            slot_angle = math.pi * (0.5 + (gap_index + 1) / 3.0)
+            aims.append(
+                near_miss(
+                    self.ring_center_u + math.cos(slot_angle) * self.ring_radius,
+                    self.ring_center_v + math.sin(slot_angle) * self.ring_radius,
+                    0.0,
+                )
+            )
         # Give every gun its own fighter with the least total deflection, so the beams do not cross
         best = min(
             itertools.permutations(aims),
@@ -5697,7 +6053,7 @@ class GameWorld:
                     blade.trail_uv.clear()
                 dist_on_plane = (self.player.world_pos - blade_geom.plane_hit).length()
                 if dist_on_plane <= blade.radius + PLAYER_RADIUS:
-                    self._damage_player(1)
+                    self._damage_player("laser")
             else:
                 blade.trail_uv.clear()
             return
@@ -5748,7 +6104,7 @@ class GameWorld:
             if not self.player_in_crater_cover:
                 dist_on_plane = (self.player.world_pos - blade_geom.plane_hit).length()
                 if dist_on_plane <= blade.radius + PLAYER_RADIUS:
-                    self._damage_player(1)
+                    self._damage_player("laser")
         else:
             blade.trail_uv.clear()
 
@@ -6044,27 +6400,173 @@ class GameWorld:
                             )
                             if dist_to_zone <= strike.radius + PLAYER_RADIUS or beam_dist <= strike.radius * 0.55:
                                 strike.hit_player = True
-                                self._damage_player(1)
+                                self._damage_player("laser")
                     else:
                         dist_to_zone = (self.player.world_pos - strike.target_pos).length()
                         beam_dist = _point_to_segment_distance(self.player.world_pos, strike.origin, strike.target_pos)
                         if dist_to_zone <= strike.radius + PLAYER_RADIUS or beam_dist <= strike.radius * 0.55:
                             strike.hit_player = True
-                            self._damage_player(1)
+                            self._damage_player("laser")
 
             remaining.append(strike)
         self.tower_strikes = remaining
 
     def _spawn_layer_boss(self, layer_idx: int) -> None:
         layer = self.stronghold_layers[layer_idx]
-        boss_angle = self.stronghold_angle - STRONGHOLD_BOSS_ARC / layer.orbit_radius
+        boss_angle = self.stronghold_angle - layer.boss_arc / layer.orbit_radius
         b_frame = sample_stronghold_frame(boss_angle, layer.orbit_y, 0.0, layer.name, radius=layer.orbit_radius)
-        base_u = (STRONGHOLD_BOSS_ARC * STRONGHOLD_BOSS_ARC) / (2.0 * layer.orbit_radius) * 0.65
+        base_u = (layer.boss_arc * layer.boss_arc) / (2.0 * layer.orbit_radius) * 0.40
         anchor = b_frame.to_world(base_u, 2.0)
         self.active_boss = _build_dome_boss(layer, anchor, b_frame.right, b_frame.up)
+        self._boss_u = base_u
+        self.room_sweep = None
+        self._sweep_timer = SWEEP_COOLDOWNS[layer_idx]
+        self.cover_pillars = build_cover_pillars(
+            floor_y=layer.floor_y,
+            ceiling_height=STRONGHOLD_WALL_HEIGHT + STRONGHOLD_VAULT_HEIGHT,
+            orbit_radius=layer.orbit_radius,
+            start_angle=self.stronghold_angle,
+        )
+        self.enemies = self._build_sentries(layer)
+
+    def _build_sentries(self, layer: StrongholdLayer) -> list[Enemy]:
+        """Post provisional sentry drones behind the first pillars, spread around the room."""
+        hosts = [p for p in self.cover_pillars if p.kind == "pillar"]
+        sentries: list[Enemy] = []
+        for idx in range(layer.sentry_count):
+            host = hosts[idx * len(hosts) // layer.sentry_count]
+            sentries.append(
+                Enemy(
+                    enemy_id=1000 + layer.layer_index * 100 + idx,
+                    kind="sentry",
+                    trigger_s=0.0,
+                    base_s=0.0,
+                    s=0.0,
+                    u=host.u,
+                    v=0.0,
+                    spawn_u=host.u,
+                    spawn_v=0.0,
+                    target_u=host.u,
+                    target_v=0.0,
+                    close_speed=0.0,
+                    position=host.base + Vec3(0.0, STRONGHOLD_ORBIT_HEIGHT, 0.0),
+                    radius=1.3,
+                    hp=SENTRY_HP,
+                    max_hp=SENTRY_HP,
+                    fire_timer=0.8 + (idx % 3) * 0.4,
+                    phase=idx * 1.3,
+                    host_pillar_id=host.pillar_id,
+                )
+            )
+        return sentries
+
+    def _update_sentry(self, sentry: Enemy, dt: float) -> None:
+        """Slip in and out from behind the host pillar while the player approaches, firing when in the open."""
+        host = next((p for p in self.cover_pillars if p.pillar_id == sentry.host_pillar_id), None)
+        if host is None:
+            sentry.alive = False
+            return
+        orbit_r = self.stronghold_layers[self.stronghold_layer_idx].orbit_radius
+        ahead = arc_ahead(self.stronghold_angle, host, orbit_r)
+        sentry.active = host.rise >= 1.0 and -ENEMY_DESPAWN_BEHIND < ahead < SENTRY_RANGE[1] + 12.0
+        if not sentry.active:
+            return
+        sentry.age += dt
+        # Peek out on the side of the flight path, 2 m past the pillar as seen from the player
+        side = -1.0 if host.u > 0.0 else 1.0
+        peek = 0.5 + 0.5 * math.sin(sentry.age * 1.5 + sentry.phase)
+        sentry.u = host.u + side * (host.radius + 2.0) * peek
+        sentry.v = 1.0 + 1.2 * math.sin(sentry.age * 0.9 + sentry.phase)
+        angle = host.angle - (host.radius + 1.8) / orbit_r
+        frame = sample_stronghold_frame(angle, self.stronghold_y, 0.0, radius=orbit_r)
+        sentry.position = frame.to_world(sentry.u, sentry.v)
+        to_player = self.player.world_pos - sentry.position
+        dist = to_player.length()
+        if dist > 1e-3:  # noqa: PLR2004
+            sentry.facing = to_player * (1.0 / dist)
+        if not (SENTRY_RANGE[0] < ahead < SENTRY_RANGE[1]):
+            return
+        sentry.fire_timer -= dt
+        if sentry.fire_timer <= 0.0 and (
+            cover_between(sentry.position, self.player.world_pos, self.cover_pillars) is None
+        ):
+            self._spawn_enemy_shot(sentry)
+            sentry.fire_timer = SENTRY_FIRE_INTERVAL
+
+    def _find_sweep_shelter(self) -> CoverPillar | None:
+        """Return a pillar the player can hide behind if the boss starts charging its room sweep right now."""
+        boss = self.active_boss
+        if boss is None:
+            return None
+        orbit_r = self.stronghold_layers[self.stronghold_layer_idx].orbit_radius
+        # The squadron still glides a little while braking
+        glide = self.player.speed / 6.0
+        hold_angle = self.stronghold_angle - glide / orbit_r
+        frame = sample_stronghold_frame(hold_angle, self.stronghold_y, 0.0, radius=orbit_r)
+        boss_frame = sample_stronghold_frame(
+            hold_angle - STRONGHOLD_BOSS_ARC_RATIO, self.stronghold_y, 0.0, radius=orbit_r
+        )
+        boss_pos = boss_frame.to_world(self._boss_u, boss.position.y - self.stronghold_y)
+        reach = STRONGHOLD_CORRIDOR_U_HALF - PLAYER_RADIUS - 1.0
+        for pillar in self.cover_pillars:
+            if pillar.kind == "block" or not (
+                SWEEP_COVER_ARC[0] <= arc_ahead(self.stronghold_angle, pillar, orbit_r) <= SWEEP_COVER_ARC[1]
+            ):
+                continue
+            hidden = sum(
+                cover_between(boss_pos, frame.to_world(reach * step / 8.0, 0.0), (pillar,)) is not None
+                for step in range(-8, 9)
+            )
+            if hidden >= 2:  # Shadow at least about 2 m wide  # noqa: PLR2004
+                return pillar
+        return None
+
+    def _update_room_sweep(self, dt: float, boss: DomeBoss, frame: RailFrame) -> None:
+        """Charge and fire the attack that only a pillar between the boss and the player can stop."""
+        blocker = cover_between(boss.position, self.player.world_pos, self.cover_pillars)
+        self.sheltering_pillar_id = blocker.pillar_id if blocker is not None else 0
+        sweep = self.room_sweep
+        if sweep is None:
+            self._sweep_timer -= dt
+            if self._sweep_timer <= 0.0 and self._find_sweep_shelter() is not None:
+                self.room_sweep = RoomSweep()
+            return
+        sweep.age += dt
+        if sweep.is_done:
+            self.room_sweep = None
+            self._sweep_timer = SWEEP_COOLDOWNS[boss.layer_index]
+            return
+        if not sweep.is_firing:
+            return
+        # Beams fan out over the whole flight corridor and stop at the pillars
+        sweep.beams = []
+        swing = math.sin(sweep.age * 21.0) * 1.1
+        for row_v in (-4.0, 0.0, 4.0):
+            for col in range(-4, 5):
+                aim = frame.to_world(col * 2.6 + swing, row_v) - boss.position
+                direction = aim.normalize()
+                hit = raycast_cover(boss.position, direction, self.cover_pillars, SWEEP_BEAM_RANGE)
+                reach = hit[0] if hit is not None else SWEEP_BEAM_RANGE
+                sweep.beams.append((boss.position, boss.position + direction * reach))
+        if blocker is None and not sweep.hit_player:
+            sweep.hit_player = True
+            self._damage_player("room sweep")
 
     def _spawn_descent_gauntlet(self, next_layer_idx: int) -> None:
         """Spawn a short normal-stage descent gauntlet inside the R=14 central shaft between drums."""
+        # The room collapses behind the squadron
+        for pillar in self.cover_pillars:
+            if abs(arc_ahead(self.stronghold_angle, pillar, self.stronghold_radius)) < 60.0:  # noqa: PLR2004
+                self.bursts.append(
+                    BurstEffect(
+                        position=pillar.base + Vec3(0.0, STRONGHOLD_ORBIT_HEIGHT, 0.0),
+                        duration=0.6,
+                        color=(0.85, 0.62, 0.45, 1.0),
+                    )
+                )
+        self.cover_pillars = []
+        self.room_sweep = None
+        self.sheltering_pillar_id = 0
         self.obstacles = []
         self.enemies = []
         self.tower_strikes.clear()
@@ -6081,19 +6583,14 @@ class GameWorld:
 
         def shaft_r_at(frac: float) -> float:
             # Matches the smooth inward-then-outward spiral from upper orbit_radius through R=14 opening to lower layer
-            f = max(0.0, min(1.0, frac))
-            base_r = start_r + (end_r - start_r) * f
-            bell = math.sin(math.pi * f)
-            return base_r - (base_r - STRONGHOLD_SHAFT_RADIUS) * (bell**0.65)
+            return self._descent_radius(start_r, end_r, frac)
 
-        # 6 cavern rocks placed along the tighter central descent shaft
+        # Cavern rocks placed along the tighter central descent shaft
         rock_layouts = (
-            (0.24, -3.4, -1.2, 2.0),
-            (0.35, 3.6, 1.5, 2.1),
-            (0.46, -1.6, -2.5, 1.9),
-            (0.57, 3.2, -0.8, 2.1),
-            (0.68, -3.6, 1.8, 2.0),
-            (0.78, 1.5, 2.4, 2.0),
+            (0.30, -3.4, -1.2, 2.0),
+            (0.44, 3.6, 1.5, 2.1),
+            (0.58, -1.6, -2.5, 1.9),
+            (0.72, 3.2, 0.8, 2.1),
         )
         for idx, (frac, u_off, v_off, radius) in enumerate(rock_layouts):
             r_cur = shaft_r_at(frac)
@@ -6155,6 +6652,13 @@ class GameWorld:
                 )
             )
 
+    @staticmethod
+    def _descent_radius(start_r: float, end_r: float, progress: float) -> float:
+        """Return the helix radius of the dive, tight enough to clear both floor openings."""
+        f = max(0.0, min(1.0, progress))
+        base_r = start_r + (end_r - start_r) * f
+        return base_r - (base_r - STRONGHOLD_SHAFT_RADIUS) * (math.sin(math.pi * f) ** 0.40)
+
     def _advance_stronghold_path(self, dt: float) -> RailFrame:
         """Advance along the current drum's horizontal circle or central-shaft descent to the next drum."""
         cur_layer = self.stronghold_layers[self.stronghold_layer_idx]
@@ -6177,9 +6681,7 @@ class GameWorld:
                 target_pitch = STRONGHOLD_DESCENT_PITCH * max(0.22, flare)
                 self.stronghold_pitch += (target_pitch - self.stronghold_pitch) * min(1.0, dt * 4.5)
                 # Smoothly spiral inward through the R=14 open central pit & oculus, then out to lower layer's orbit_r
-                base_r = self._descent_start_radius + (layer_orbit_r - self._descent_start_radius) * progress
-                bell = math.sin(math.pi * progress)
-                target_r = base_r - (base_r - STRONGHOLD_SHAFT_RADIUS) * (bell**0.65)
+                target_r = self._descent_radius(self._descent_start_radius, layer_orbit_r, progress)
                 self.stronghold_radius += (target_r - self.stronghold_radius) * min(1.0, dt * 5.0)
         else:
             self.stronghold_pitch += (0.0 - self.stronghold_pitch) * min(1.0, dt * 5.0)
@@ -6199,7 +6701,7 @@ class GameWorld:
             if self.stronghold_phase == "descent"
             else ("SANCTUM CLEARED!" if self.stronghold_cleared else cur_layer.name)
         )
-        corridor_u_half = 6.8 if self.stronghold_phase == "descent" else 12.5
+        corridor_u_half = 6.8 if self.stronghold_phase == "descent" else STRONGHOLD_CORRIDOR_U_HALF
         return sample_stronghold_frame(
             self.stronghold_angle,
             self.stronghold_y,
@@ -6323,6 +6825,12 @@ class GameWorld:
                                 self.bursts.append(
                                     BurstEffect(position=rock.position, duration=0.42, color=(1.0, 0.64, 0.26, 1.0))
                                 )
+            elif boss is not None and boss.alive and boss.kind == "siege_mortar":
+                self.player.score += 300 if not from_wingman else 150
+                self.bursts.append(BurstEffect(position=pod.position, duration=0.55, color=(1.0, 0.62, 0.24, 1.0)))
+                if not boss.has_active_barrier:
+                    boss.barrier_broken = True
+                    self.bursts.append(BurstEffect(position=boss.position, duration=0.70, color=(1.0, 0.86, 0.5, 1.0)))
             elif boss is not None and boss.alive and boss.kind == "beacon_carrier":
                 self.player.score += 250 if not from_wingman else 120
                 self.bursts.append(BurstEffect(position=pod.position, duration=0.45, color=(0.45, 0.96, 1.0, 1.0)))
@@ -6355,7 +6863,9 @@ class GameWorld:
             boss.alive = False
             self.player.kills += 1
             self.player.score += (
-                1500 if boss.kind in ("beacon_carrier", "hull_parasite") else 1000 * (boss.layer_index + 1)
+                1500
+                if boss.kind in ("beacon_carrier", "hull_parasite", "siege_mortar")
+                else 1000 * (boss.layer_index + 1)
             )
             for pod in boss.pods:
                 if pod.alive:
@@ -6382,6 +6892,8 @@ class GameWorld:
                         )
             elif boss.kind == "hull_parasite":
                 self.fleet_cleared = True
+            elif boss.kind == "siege_mortar":
+                self.projectiles = [proj for proj in self.projectiles if proj.friendly]
             elif self.stronghold_layer_idx + 1 < len(self.stronghold_layers):
                 self.stronghold_layer_idx += 1
                 self.stronghold_phase = "descent"
@@ -6738,6 +7250,9 @@ class GameWorld:
         if self.stage != "stronghold":
             return
 
+        for pillar in self.cover_pillars:
+            pillar.rise = min(1.0, pillar.rise + dt / COVER_RISE_TIME)
+
         # Keep player safely above the current dome floor during orbit
         if self.stronghold_phase != "descent":
             floor_y = self.stronghold_layers[self.stronghold_layer_idx].floor_y
@@ -6777,37 +7292,55 @@ class GameWorld:
                     if not strike.hit_player:
                         dist_z = (self.player.world_pos - plane_hit).length()
                         beam_d = _point_to_segment_distance(self.player.world_pos, strike.origin, beam_end)
-                        if dist_z <= strike.radius + PLAYER_RADIUS or beam_d <= strike.radius * 0.55:
+                        shielded = cover_between(strike.origin, self.player.world_pos, self.cover_pillars) is not None
+                        if not shielded and (dist_z <= strike.radius + PLAYER_RADIUS or beam_d <= strike.radius * 0.55):
                             strike.hit_player = True
-                            self._damage_player(1)
+                            self._damage_player("laser")
                 rem_strikes.append(strike)
             self.tower_strikes = rem_strikes
 
         if self.active_boss is None or not self.active_boss.alive:
+            self.room_sweep = None
             return
 
         boss = self.active_boss
+        self._update_room_sweep(dt, boss, frame)
         layer = self.stronghold_layers[boss.layer_index]
         boss.spin += dt * (1.1 + boss.layer_index * 0.28)
 
         # Position boss centered straight ahead along the player's curving orbit sightline
-        boss_angle = self.stronghold_angle - STRONGHOLD_BOSS_ARC / layer.orbit_radius
+        boss_angle = self.stronghold_angle - layer.boss_arc / layer.orbit_radius
         b_frame = sample_stronghold_frame(boss_angle, layer.orbit_y, 0.0, layer.name, radius=layer.orbit_radius)
-        base_u = (STRONGHOLD_BOSS_ARC * STRONGHOLD_BOSS_ARC) / (2.0 * layer.orbit_radius) * 0.65
-        weave_u = base_u + math.sin(self.elapsed * (0.95 + boss.layer_index * 0.18)) * 3.8
-        weave_v = 1.6 + math.cos(self.elapsed * (0.75 + boss.layer_index * 0.15)) * 2.2
-        boss.position = b_frame.to_world(weave_u, weave_v)
+        base_u = (layer.boss_arc * layer.boss_arc) / (2.0 * layer.orbit_radius) * 0.40
+        if self.room_sweep is None:
+            weave_u = base_u + math.sin(self.elapsed * (0.95 + boss.layer_index * 0.18)) * 3.0
+            weave_u = find_clear_offset(
+                self.cover_pillars, boss_angle, layer.orbit_radius, weave_u, boss.radius + 1.6, 14.0
+            )
+            self._boss_u += (weave_u - self._boss_u) * min(1.0, dt * 3.2)
+        weave_v = 1.6 + math.cos(self.elapsed * (0.75 + boss.layer_index * 0.15)) * 1.6
+        boss.position = b_frame.to_world(self._boss_u, weave_v)
+        # Pull the pods in while the boss squeezes past a pillar
+        near_pillar = any(
+            abs(arc_ahead(boss_angle, p, layer.orbit_radius)) < p.radius + layer.pod_orbit_radius
+            for p in self.cover_pillars
+            if p.kind == "pillar"
+        )
+        pod_reach = boss.radius + 1.3 if near_pillar else layer.pod_orbit_radius
 
         # Orbit boss pods around the core in the plane facing the player so all are multi-lockable
         for pod in boss.pods:
             if not pod.alive:
                 continue
             p_ang = pod.angle_offset + boss.spin * 0.85
+            pod.orbit_radius += (pod_reach - pod.orbit_radius) * min(1.0, dt * 4.0)
             pod.position = (
                 boss.position
                 + b_frame.right * (math.cos(p_ang) * pod.orbit_radius)
                 + b_frame.up * (math.sin(p_ang) * pod.orbit_radius)
             )
+            if self.room_sweep is not None:
+                continue  # All power goes into the sweep
             pod.fire_timer -= dt
             if pod.fire_timer <= 0.0:
                 to_p = self.player.world_pos - pod.position
@@ -6817,15 +7350,18 @@ class GameWorld:
                     self.projectiles.append(
                         Projectile(
                             position=pod.position + d_vec * (pod.radius + 0.5),
-                            velocity=d_vec * ENEMY_SHOT_SPEED,
+                            velocity=d_vec * STRONGHOLD_SHOT_SPEED,
                             friendly=False,
                             ttl=3.6,
                             radius=0.45,
+                            source="pod shot",
                         )
                     )
-                pod.fire_timer = 2.4 - boss.layer_index * 0.22
+                pod.fire_timer = 3.4 - boss.layer_index * 0.15
 
         # Boss core burst fire
+        if self.room_sweep is not None:
+            return
         boss.fire_timer -= dt
         if boss.fire_timer <= 0.0:
             to_p = (self.player.world_pos + self.player.forward * 6.0) - boss.position
@@ -6838,13 +7374,14 @@ class GameWorld:
                     self.projectiles.append(
                         Projectile(
                             position=boss.position + shot_dir * (boss.radius + 0.6),
-                            velocity=shot_dir * ENEMY_SHOT_SPEED,
+                            velocity=shot_dir * STRONGHOLD_SHOT_SPEED,
                             friendly=False,
                             ttl=3.6,
                             radius=0.52,
+                            source="boss shot",
                         )
                     )
-            boss.fire_timer = 1.95 - boss.layer_index * 0.22
+            boss.fire_timer = 2.5 - boss.layer_index * 0.2
 
         # Final Boss (Layer 3): periodic telegraphed core laser strike projected onto player's plane
         if boss.layer_index == 2:  # noqa: PLR2004
@@ -7010,7 +7547,7 @@ class GameWorld:
             self.player.offset_u = self.player.u - self.player.base_u
             self.player.offset_v = self.player.v - self.player.base_v
             self._update_player_frame(frame)
-            self._damage_player(1)
+            self._damage_player_by_collision("obstacle")
 
         for beacon in self.beacons:
             if not beacon.alive:
@@ -7018,7 +7555,10 @@ class GameWorld:
             if (self.player.world_pos - beacon.position).length() <= beacon.radius + PLAYER_RADIUS:
                 beacon.alive = False
                 self.bursts.append(BurstEffect(position=beacon.position, color=(1.0, 0.55, 0.20, 1.0)))
-                self._damage_player(1)
+                if beacon.is_launched:
+                    self._damage_player("beacon")
+                else:
+                    self._damage_player_by_collision("beacon")
 
         for rock in self.boss_rocks:
             if not rock.alive:
@@ -7026,7 +7566,7 @@ class GameWorld:
             if (self.player.world_pos - rock.position).length() <= rock.radius + PLAYER_RADIUS:
                 rock.alive = False
                 self.bursts.append(BurstEffect(position=rock.position, color=(1.0, 0.58, 0.24, 1.0)))
-                self._damage_player(1)
+                self._damage_player("thrown rock")
 
         for enemy in self.enemies:
             if not enemy.alive or not enemy.active:
@@ -7036,7 +7576,7 @@ class GameWorld:
             if (self.player.world_pos - enemy.position).length() <= enemy.radius + PLAYER_RADIUS:
                 enemy.alive = False
                 self.bursts.append(BurstEffect(position=enemy.position, color=(1.0, 0.36, 0.16, 1.0)))
-                self._damage_player(1)
+                self._damage_player(f"{enemy.kind} ram")
 
         if self.stage == "moon":
             px, py, pz = self.player.world_pos.x, self.player.world_pos.y, self.player.world_pos.z
@@ -7048,7 +7588,7 @@ class GameWorld:
                 self.player.v = min(frame.v_half - PLAYER_RADIUS, self.player.v)
                 self.player.offset_v = self.player.v - self.player.base_v
                 self._update_player_frame(frame)
-                self._damage_player(1)
+                self._damage_player_by_collision("ridge")
             else:
                 # Prevent diving below the lunar basin floor
                 min_v = (terrain_y + MOON_FLOOR_CLEARANCE) - frame.position.y
@@ -7070,9 +7610,10 @@ class GameWorld:
                 self.player.offset_u = self.player.u - self.player.base_u
                 self.player.offset_v = self.player.v - self.player.base_v
                 self._update_player_frame(frame)
-                self._damage_player(1)
+                self._damage_player_by_collision("hull")
 
         self._check_repair_pillar_collisions(frame)
+        self._check_cover_collisions(frame)
 
         for meteor in self.meteors:
             if not meteor.active or meteor.passed:
@@ -7091,7 +7632,7 @@ class GameWorld:
                 self.player.offset_v = self.player.v - self.player.base_v
                 self._update_player_frame(frame)
                 self._apply_ship_jolt(push_dir, strength=0.85)
-                self._damage_player(1)
+                self._damage_player_by_collision("meteor")
 
     def _check_repair_pillar_collisions(self, frame: RailFrame) -> None:
         """Knock the player aside when a sweeping repair ship pillar strikes the craft."""
@@ -7121,8 +7662,34 @@ class GameWorld:
                 self.player.offset_v = self.player.v - self.player.base_v
                 self._update_player_frame(frame)
                 self._apply_ship_jolt(frame.right * nu + frame.up * nv, strength=0.85)
-                self._damage_player(1)
+                self._damage_player_by_collision("pillar")
                 return
+
+    def _check_cover_collisions(self, frame: RailFrame) -> None:
+        """Bounce the player sideways off the thick pillars, or upward off the low blocks."""
+        if self.stronghold_phase == "descent":
+            return
+        pillar = point_hits_cover(self.player.world_pos, PLAYER_RADIUS, self.cover_pillars)
+        if pillar is None:
+            return
+        reach = pillar.radius + PLAYER_RADIUS + 0.25
+        top_v = pillar.base.y + pillar.current_height + PLAYER_RADIUS + 0.2 - frame.position.y
+        side = self.player.u - pillar.u
+        if pillar.kind == "block" and top_v - self.player.v < reach - abs(side):
+            self.player.v = top_v
+            push = frame.up
+        else:
+            sign = 1.0 if side >= 0.0 else -1.0
+            along = arc_ahead(self.stronghold_angle, pillar, self.stronghold_radius)
+            half_width = math.sqrt(max(0.0, reach * reach - along * along))
+            self.player.u = pillar.u + sign * max(abs(side), half_width)
+            push = frame.right * sign
+        self.player.offset_u = self.player.u - self.player.base_u
+        self.player.offset_v = self.player.v - self.player.base_v
+        self._update_player_frame(frame)
+        if self.player.collision_timer <= 0.0:
+            self._apply_ship_jolt(push, strength=0.7)
+        self._damage_player_by_collision("pillar")
 
     def _repair_pillar_evasion(self, wm: Wingman) -> tuple[float, float]:
         """Return the planar shift that takes a wingman clear of pillars about to sweep through its slot."""
@@ -7171,18 +7738,31 @@ class GameWorld:
         )
         self.player.bank_angle = max(-0.85, min(0.85, self.player.bank_angle - du * 0.38 * strength))
         self.player.pitch_angle = max(-0.45, min(0.45, self.player.pitch_angle + dv * 0.24 * strength))
-        p_frame = self.rail.sample(self.player.s)
-        self._update_player_frame(p_frame)
+        self._update_player_frame(self._frame)
 
-    def _damage_player(self, amount: int) -> None:
-        if self.player.invuln_timer > 0.0:
+    def _damage_player(self, source: str) -> None:
+        """Take a heavy hit from an enemy attack."""
+        if self.player.invuln_timer > 0.0 or self.stage_cleared:
+            return
+        self.player.invuln_timer = ATTACK_INVULN_TIME
+        self._lose_hp(ATTACK_DAMAGE, "attack", source)
+
+    def _damage_player_by_collision(self, source: str) -> None:
+        """Take a light hit from flying into scenery."""
+        if self.player.invuln_timer > 0.0 or self.player.collision_timer > 0.0 or self.stage_cleared:
+            return
+        self.player.collision_timer = COLLISION_INVULN_TIME
+        self._lose_hp(COLLISION_DAMAGE, "collision", source)
+
+    def _lose_hp(self, amount: int, cause: DamageCause, source: str) -> None:
+        self.damage_log.append(DamageEvent(self.elapsed, cause, source, amount))
+        self.hit_flash_timer = 0.25 if cause == "attack" else 0.10
+        if self.invincible:
             return
         self.player.hp = max(0, self.player.hp - amount)
-        self.player.invuln_timer = INVULN_DURATION
-        self.hit_flash_timer = 0.25
         if self.player.hp == 0:
-            self.player.hp = self.player.max_hp
-            self.player.score = max(0, self.player.score - 200)
+            self.mission_failed = True
+            self.bursts.append(BurstEffect(position=self.player.world_pos, duration=1.2, color=(1.0, 0.55, 0.25, 1.0)))
 
     def _respawn_stage_entities(self) -> None:
         if self.stage == "moon":
@@ -7308,6 +7888,9 @@ class GameWorld:
             for enemy in self.enemies:
                 if not enemy.alive:
                     continue
+                if enemy.kind == "sentry":
+                    self._update_sentry(enemy, dt)
+                    continue
                 rel = enemy.position - self.player.world_pos
                 ahead = rel.dot(self.player.forward)
                 if ahead < -ENEMY_DESPAWN_BEHIND:
@@ -7348,6 +7931,12 @@ class GameWorld:
                     continue
 
             enemy.age += dt
+            if enemy.kind == "bomber":
+                self._update_bomber(enemy, dt)
+                continue
+            if enemy.kind == "howitzer":
+                self._update_howitzer(enemy, dt)
+                continue
             if enemy.kind == "spiral":
                 self._update_spiral_enemy(enemy, dt)
                 continue
@@ -7788,6 +8377,159 @@ class GameWorld:
                 self._spawn_enemy_shot(enemy)
                 enemy.fire_timer = 2.45
 
+    def _fire_ballistic(self, origin: Vec3, target: Vec3, flight_time: float, source: str) -> None:
+        """Launch a shell or bomb that gravity carries to a target in the given time."""
+        self.projectiles.append(
+            Projectile(
+                position=origin,
+                velocity=solve_ballistic_velocity(origin, target, flight_time),
+                friendly=False,
+                ttl=flight_time + BALLISTIC_EXTRA_TTL,
+                radius=SHELL_RADIUS,
+                is_ballistic=True,
+                impact_point=target,
+                source=source,
+            )
+        )
+
+    def _predict_player_position(self, flight_time: float, du: float = 0.0, dv: float = 0.0) -> Vec3:
+        """Return where the player will be after flight_time seconds if it holds its place on the screen."""
+        s = self.player.s + self.player.speed * flight_time
+        return self.rail.sample(s).to_world(self.player.u + du, self.player.v + dv)
+
+    def _update_bomber(self, enemy: Enemy, dt: float) -> None:
+        """Slide in above the flight path, drop bombs that fall into the player's way, then climb off."""
+        ahead = enemy.s - self.player.s
+        leaving = enemy.age > BOMBER_HOLD_TIME
+        target_ahead = 170.0 if leaving else BOMBER_HOLD_AHEAD
+        enemy.s = min(self.rail.total_length, enemy.s + self.player.speed * dt + (target_ahead - ahead) * dt * 0.9)
+        if leaving and ahead > 130.0:  # noqa: PLR2004
+            enemy.alive = False
+            return
+        enemy.entry_t = min(1.0, enemy.entry_t + dt * 0.5)
+        ease = 1.0 - (1.0 - enemy.entry_t) ** 3
+        climb = max(0.0, enemy.age - BOMBER_HOLD_TIME) * 6.0
+        enemy.u = enemy.target_u + math.sin(enemy.age * 0.8 + enemy.phase) * 3.0
+        enemy.v = enemy.spawn_v + (enemy.target_v - enemy.spawn_v) * ease + climb
+        frame = self.rail.sample(enemy.s)
+        enemy.position = frame.to_world(enemy.u, enemy.v)
+        enemy.facing = frame.forward
+        if leaving or enemy.entry_t < 0.8 or ahead > BOMBER_HOLD_AHEAD + 14.0:  # noqa: PLR2004
+            return
+        enemy.fire_timer -= dt
+        if enemy.fire_timer <= 0.0:
+            enemy.fire_timer = BOMBER_BOMB_INTERVAL
+            origin = enemy.position - frame.up * 1.8
+            fall_time = free_fall_time(origin.y - self.player.world_pos.y)
+            if fall_time > 0.6:  # noqa: PLR2004
+                self._fire_ballistic(origin, self._predict_player_position(fall_time), fall_time, "bomb")
+
+    def _update_howitzer(self, enemy: Enemy, dt: float) -> None:
+        """Lob shells in high arcs from the ground onto the player's predicted position."""
+        ahead = enemy.s - self.player.s
+        if ahead < -ENEMY_DESPAWN_BEHIND:
+            enemy.alive = False
+            return
+        to_player = self.player.world_pos - enemy.position
+        flat = Vec3(to_player.x, 0.0, to_player.z)
+        if flat.length() > 1e-3:  # noqa: PLR2004
+            enemy.facing = flat.normalize()
+        if not (HOWITZER_RANGE[0] < ahead < HOWITZER_RANGE[1]):
+            return
+        enemy.fire_timer -= dt
+        if enemy.fire_timer <= 0.0:
+            enemy.fire_timer = HOWITZER_INTERVAL
+            # Every second shell goes wide on the side the player might dodge to
+            shots = int(enemy.age / HOWITZER_INTERVAL)
+            du = 0.0 if (shots + enemy.enemy_id) % 2 == 0 else math.copysign(4.5, math.sin(enemy.phase + shots))
+            self._fire_ballistic(
+                enemy.position + Vec3(0.0, HOWITZER_MUZZLE_HEIGHT - 1.4, 0.0),
+                self._predict_player_position(HOWITZER_SHELL_TIME, du),
+                HOWITZER_SHELL_TIME,
+                "shell",
+            )
+
+    @property
+    def siege_engaged(self) -> bool:
+        """Return True while the squadron fights the mortar fortress in front of the shaft."""
+        boss = self.active_boss
+        return (
+            boss is not None
+            and boss.alive
+            and boss.kind == "siege_mortar"
+            and self.player.s >= self.siege_hold_s - SIEGE_ENGAGE_AHEAD
+        )
+
+    def _update_planet_pace(self, dt: float) -> None:
+        """Brake to a hover in front of the mortar fortress, and dive into the shaft once it is destroyed."""
+        p = self.player
+        p.speed += (BASE_SPEED - p.speed) * min(1.0, dt * 1.5)
+        if self.active_boss is not None and self.active_boss.alive:
+            p.speed = min(p.speed, max(0.0, self.siege_hold_s - p.s) * 0.9)
+        elif p.s >= self.rail.total_length - END_MARGIN_S:
+            p.speed = 0.0
+
+    def _update_siege_mortar(self, dt: float, frame: RailFrame) -> None:
+        """Run the provisional Stage 5 boss: four mortars first, then the core behind curtains of falling shells."""
+        boss = self.active_boss
+        if boss is None or boss.kind != "siege_mortar" or not boss.alive or not self.siege_engaged:
+            return
+        self.player.section_name = f"BOSS: {boss.name}"
+        boss.approach_ahead = 0.0
+        boss.approach_age += dt
+        boss.spin += dt * 0.6
+
+        for pod in boss.pods:
+            if not pod.alive:
+                continue
+            pod.fire_timer -= dt
+            if pod.fire_timer <= 0.0:
+                pod.fire_timer = SIEGE_MORTAR_INTERVAL
+                boss.volley_count += 1
+                du = (0.0, 4.0, 0.0, -4.0)[boss.volley_count % 4]
+                self._fire_ballistic(
+                    pod.position + Vec3(0.0, 2.2, 0.0),
+                    self._predict_player_position(SIEGE_SHELL_TIME, du),
+                    SIEGE_SHELL_TIME,
+                    "shell",
+                )
+
+        if not boss.has_active_barrier:
+            # A row of shells comes down across the corridor; the gap next to the player moves from side to side
+            self._siege_curtain_timer -= dt
+            if self._siege_curtain_timer <= 0.0:
+                self._siege_curtain_timer = SIEGE_CURTAIN_INTERVAL
+                self._siege_curtain_count += 1
+                gap_side = 1 if self._siege_curtain_count % 2 == 0 else -1
+                if abs(self.player.u) > frame.u_half * 0.4:
+                    gap_side = -1 if self.player.u > 0.0 else 1
+                for col in range(-2, 3):
+                    if col == gap_side:
+                        continue
+                    self._fire_ballistic(
+                        boss.position + Vec3(col * 1.5, 3.0, 2.0),
+                        self._predict_player_position(SIEGE_SHELL_TIME, col * SIEGE_CURTAIN_SPACING),
+                        SIEGE_SHELL_TIME,
+                        "shell",
+                    )
+
+        boss.fire_timer -= dt
+        if boss.fire_timer <= 0.0:
+            boss.fire_timer = SIEGE_CORE_INTERVAL
+            to_player = self.player.world_pos - boss.position
+            direction = to_player.normalize()
+            for speed in (ENEMY_SHOT_SPEED, ENEMY_SHOT_SPEED * 1.3):
+                self.projectiles.append(
+                    Projectile(
+                        position=boss.position + direction * (boss.radius + 0.6),
+                        velocity=direction * speed,
+                        friendly=False,
+                        ttl=4.0,
+                        radius=0.52,
+                        source="boss shot",
+                    )
+                )
+
     def _update_repair_bot(self, enemy: Enemy) -> None:
         """Carry an unarmed repair robot around with its pillar while it creeps up and down the shaft."""
         cyl = self._station_cyl_by_id.get(enemy.host_cylinder_id)
@@ -7952,10 +8694,11 @@ class GameWorld:
         self.projectiles.append(
             Projectile(
                 position=enemy.position + direction * (enemy.radius + 0.5),
-                velocity=direction * ENEMY_SHOT_SPEED,
+                velocity=direction * (STRONGHOLD_SHOT_SPEED if self.stage == "stronghold" else ENEMY_SHOT_SPEED),
                 friendly=False,
                 ttl=3.8,
                 radius=0.45,
+                source=f"{enemy.kind} shot",
             )
         )
 
@@ -7965,7 +8708,18 @@ class GameWorld:
             proj.ttl -= dt
             if proj.ttl <= 0.0:
                 continue
-            proj.position = proj.position + proj.velocity * dt
+            if proj.is_ballistic:
+                proj.position = proj.position + proj.velocity * dt + PLANET_GRAVITY * (0.5 * dt * dt)
+                proj.velocity = proj.velocity + PLANET_GRAVITY * dt
+                if self.planet is not None and proj.velocity.y < 0.0:
+                    ground_y = self.planet.height_at(proj.position.x, proj.position.z)
+                    if proj.position.y <= ground_y:
+                        self.bursts.append(
+                            BurstEffect(position=proj.position, duration=0.45, color=(1.0, 0.62, 0.28, 1.0))
+                        )
+                        continue
+            else:
+                proj.position = proj.position + proj.velocity * dt
 
             if self._hits_obstacle(proj.position, proj.radius):
                 continue
@@ -7982,7 +8736,7 @@ class GameWorld:
                     continue
             elif (proj.position - self.player.world_pos).length() <= PLAYER_RADIUS + proj.radius:
                 if proj.damage > 0:
-                    self._damage_player(proj.damage)
+                    self._damage_player(proj.source)
                 else:
                     # Weak autocannon round deals no HP damage but jolts the ship and disrupts shooting
                     vel_len = proj.velocity.length()
@@ -8094,6 +8848,8 @@ class GameWorld:
     def _hits_obstacle(self, point: Vec3, radius: float) -> bool:
         if any(point_hits_obstacle(point, radius, obs) for obs in self.obstacles):
             return True
+        if self.cover_pillars and point_hits_cover(point, radius, self.cover_pillars) is not None:
+            return True
         if self.stage == "moon" and point.y - radius <= moon_terrain_height(point.x, point.z, self.crater_ridges):
             return True
         for cyl in (*self.station_cylinders, *self.visible_fleet_formation()):
@@ -8159,8 +8915,9 @@ class GameWorld:
             pitch = self.stronghold_pitch
             cur_r = self.stronghold_radius
             eff_r = max(18.0, cur_r)
-            back_arc = CAMERA_BACK_DIST
-            look_arc = CAMERA_LOOK_AHEAD
+            # The small rooms need a shorter camera arm, or the curve would carry the player off the screen
+            back_arc = min(CAMERA_BACK_DIST, 0.40 * eff_r)
+            look_arc = min(CAMERA_LOOK_AHEAD, 0.55 * eff_r)
             cam_angle = self.stronghold_angle + (back_arc * math.cos(pitch)) / eff_r
             cam_y = self.stronghold_y - back_arc * math.sin(pitch)
             look_angle = self.stronghold_angle - (look_arc * math.cos(pitch)) / eff_r
@@ -8172,7 +8929,7 @@ class GameWorld:
                 self.camera.smooth_v * 0.36 + CAMERA_ABOVE_OFFSET,
             )
             self.camera.target = look_frame.to_world(
-                self.camera.smooth_u * 0.22,
+                self.camera.smooth_u * 0.22 + 0.12 * cur_r,  # Look into the curve less than the path bends
                 self.camera.smooth_v * 0.18 + CAMERA_LOOK_DOWN_OFFSET,
             )
             self.camera.up = cam_frame.up
@@ -8211,3 +8968,11 @@ class GameWorld:
             self.camera.smooth_v * 0.18 + CAMERA_LOOK_DOWN_OFFSET,
         )
         self.camera.up = cam_frame.up
+        if self.turbulence > 0.0:
+            shake = 0.34 * self.turbulence
+            offset = cam_frame.right * (shake * math.sin(self.elapsed * 31.0) * math.sin(self.elapsed * 5.3))
+            offset = offset + cam_frame.up * (
+                shake * math.sin(self.elapsed * 37.0 + 1.1) * math.sin(self.elapsed * 4.1)
+            )
+            self.camera.position = self.camera.position + offset
+            self.camera.target = self.camera.target + offset * 2.4

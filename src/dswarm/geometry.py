@@ -490,6 +490,12 @@ class PlanetSurface:
         self.edge_segments: list[tuple[Vec3, Vec3]] = []
         self._build_planet()
 
+    def height_at(self, x: float, z: float) -> float:
+        """Return the approximate ground elevation under a point without casting a ray."""
+        dx = x - self.center_x
+        dz = z - self.center_z
+        return _planet_elevation(math.hypot(dx, dz), math.atan2(dz, dx))
+
     def _build_planet(self) -> None:
         radii = [
             0.0,
@@ -617,30 +623,34 @@ class PlanetSurface:
 
 
 def build_prototype_obstacles(rail: RailPath) -> list[Obstacle]:
-    """Place atmosphere-entry debris, orbital gate pillars, vast-plains defense towers, and base entrance pylons."""
+    """Place atmospheric entry debris, plains defense towers, and pylons around the base entrance."""
     total = rail.total_length
     obstacles: list[Obstacle] = []
 
-    # 1) High-altitude atmosphere-entry debris & floating rocks
-    rock_specs: list[tuple[float, float, float, float, Vec3]] = [
-        (0.12, -0.44, 0.20, 2.8, Vec3(3.1, 2.5, 2.9)),
-        (0.16, 0.46, -0.22, 3.1, Vec3(3.4, 2.7, 3.0)),
-        (0.20, -0.10, -0.34, 2.7, Vec3(2.9, 2.4, 2.8)),
-        (0.24, 0.34, 0.30, 3.2, Vec3(3.5, 2.9, 3.1)),
-        (0.28, -0.46, -0.10, 2.9, Vec3(3.2, 2.6, 3.0)),
+    # 1) Falling debris throughout the turbulent entry; gaps are wide because the craft barely answers the stick
+    rock_specs: list[tuple[float, float, float, float]] = [
+        # (rail_frac, u_ratio, v_ratio, radius)
+        (0.085, -0.50, 0.25, 2.6),
+        (0.110, 0.48, -0.20, 2.8),
+        (0.135, -0.12, -0.45, 2.5),
+        (0.158, 0.40, 0.42, 2.9),
+        (0.180, -0.52, -0.05, 2.7),
+        (0.203, 0.10, 0.40, 2.6),
+        (0.226, 0.55, -0.25, 2.8),
+        (0.250, -0.35, 0.10, 2.7),
     ]
-    for idx, (frac, u_ratio, v_ratio, radius, scale) in enumerate(rock_specs):
+    for idx, (frac, u_ratio, v_ratio, radius) in enumerate(rock_specs):
         s = frac * total
         frame = rail.sample(s)
         u = u_ratio * frame.u_half
         v = v_ratio * frame.v_half
-        pos = frame.to_world(u, v)
+        scale = Vec3(radius * 1.10, radius * 0.90, radius * 1.03)
         obstacles.append(
             Obstacle(
                 s=s,
                 u=u,
                 v=v,
-                position=pos,
+                position=frame.to_world(u, v),
                 radius=radius,
                 half_extents=scale,
                 scale=scale,
@@ -650,60 +660,34 @@ def build_prototype_obstacles(rail: RailPath) -> list[Obstacle]:
             )
         )
 
-    # 2) Upper-atmosphere defense relay pillars (narrow choke gates before leveling over the plains)
-    gate_pillar_specs: list[tuple[float, float, float, float]] = [
-        (0.34, -5.6, -1.0, 28.0),
-        (0.34, 5.6, -1.0, 28.0),
-        (0.40, -4.4, -0.6, 26.0),
-        (0.40, 6.2, -0.6, 26.0),
-    ]
-    for frac, u_off, v_off, height in gate_pillar_specs:
-        s = frac * total
-        frame = rail.sample(s)
-        pos = frame.to_world(u_off, v_off)
-        half_ext = Vec3(1.8, height * 0.5, 1.8)
-        obstacles.append(
-            Obstacle(
-                s=s,
-                u=u_off,
-                v=v_off,
-                position=pos,
-                radius=half_ext.length(),
-                half_extents=half_ext,
-                scale=Vec3(half_ext.x * 2.0, height, half_ext.z * 2.0),
-                kind="tower",
-                color=(0.40, 0.49, 0.62, 1.0),
-            )
-        )
-
-    # 3) Rising defense towers across the vast near-flat plains leading toward the underground base
-    # (rail_frac, u_offset, top_y, has_turret) — roughly 1 in 3 towers carries a rooftop turret
+    # 2) Defense towers over the plains, closing in on the flight path along the ground defense line
+    # (rail_frac, u_offset, top_y, has_turret)
     plains_tower_specs: list[tuple[float, float, float, bool]] = [
-        (0.47, -14.5, 40.0, False),
-        (0.50, 13.5, 23.0, True),
-        (0.55, -13.0, 42.0, False),
-        (0.58, 14.0, 38.0, False),
-        (0.64, -12.5, 24.0, True),
-        (0.64, 13.5, 46.0, False),
-        (0.71, -11.5, 42.0, False),
-        (0.74, 11.5, 23.0, True),
-        (0.80, -10.5, 48.0, False),
-        (0.80, 10.5, 48.0, False),
+        (0.44, -17.0, 40.0, False),
+        (0.50, 17.0, 34.0, False),
+        (0.565, -15.0, 42.0, False),
+        (0.61, 13.5, 21.0, True),
+        (0.645, -13.0, 40.0, False),
+        (0.68, -12.5, 20.0, True),
+        (0.71, 13.0, 44.0, False),
+        (0.745, 11.5, 21.0, True),
+        (0.78, -11.5, 42.0, False),
+        (0.81, -12.0, 22.0, True),
+        (0.835, 11.5, 46.0, False),
     ]
     for frac, u_off, top_y, has_turret in plains_tower_specs:
         s = frac * total
         frame = rail.sample(s)
         base_pt = frame.to_world(u_off, 0.0)
-        base_y = -12.0
+        base_y = -34.0
         full_height = top_y - base_y
         half_ext = Vec3(2.4, full_height * 0.5, 2.4)
-        pos = Vec3(base_pt.x, base_y + full_height * 0.5, base_pt.z)
         obstacles.append(
             Obstacle(
                 s=s,
                 u=u_off,
                 v=0.0,
-                position=pos,
+                position=Vec3(base_pt.x, base_y + full_height * 0.5, base_pt.z),
                 radius=half_ext.length(),
                 half_extents=half_ext,
                 scale=Vec3(half_ext.x * 2.0, full_height, half_ext.z * 2.0),
@@ -713,30 +697,28 @@ def build_prototype_obstacles(rail: RailPath) -> list[Obstacle]:
             )
         )
 
-    # 4) Underground base shaft perimeter pylons framing the final dive entrance
-    # (world_x, world_z, base_y, top_y, rail_frac, has_turret)
-    entrance_specs: list[tuple[float, float, float, float, float, bool]] = [
-        (-13.5, PLANET_CENTER_Z + 34.0, -12.0, 23.0, 0.88, True),
-        (13.5, PLANET_CENTER_Z + 34.0, -12.0, 38.0, 0.88, False),
-        (-24.0, PLANET_CENTER_Z + 12.0, -12.0, 48.0, 0.92, False),
-        (24.0, PLANET_CENTER_Z + 12.0, -12.0, 26.0, 0.92, True),
+    # 3) Pylons framing the fortress that plugs the shaft, clear of the line of fire
+    # (world_x, world_z, base_y, top_y)
+    entrance_specs: list[tuple[float, float, float, float]] = [
+        (-36.0, PLANET_CENTER_Z + 34.0, -12.0, 36.0),
+        (36.0, PLANET_CENTER_Z + 34.0, -12.0, 36.0),
+        (-46.0, PLANET_CENTER_Z + 2.0, -12.0, 48.0),
+        (46.0, PLANET_CENTER_Z + 2.0, -12.0, 48.0),
     ]
-    for wx, wz, base_y, top_y, frac, has_turret in entrance_specs:
+    for wx, wz, base_y, top_y in entrance_specs:
         height = top_y - base_y
         half_ext = Vec3(2.8, height * 0.5, 2.8)
-        pos = Vec3(wx, base_y + height * 0.5, wz)
         obstacles.append(
             Obstacle(
-                s=total * frac,
+                s=total * 0.95,
                 u=0.0,
                 v=0.0,
-                position=pos,
+                position=Vec3(wx, base_y + height * 0.5, wz),
                 radius=half_ext.length(),
                 half_extents=half_ext,
                 scale=Vec3(half_ext.x * 2.0, height, half_ext.z * 2.0),
                 kind="tower",
                 color=(0.54, 0.28, 0.32, 1.0),
-                has_turret=has_turret,
             )
         )
 

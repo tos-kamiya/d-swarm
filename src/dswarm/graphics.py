@@ -3602,3 +3602,162 @@ def build_spacedust_mesh(rail_samples: tuple[Vec3, ...], count_per_sample: int =
             bright = 0.40 + 0.35 * ((idx * 7 + k) % 5) / 4.0
             colors.extend((bright * 0.75, bright * 0.88, bright, 0.85))
     return LineMeshData(positions=tuple(positions), colors=tuple(colors))
+
+
+Triangle = tuple[Vec3, Vec3, Vec3, tuple[float, float, float, float]]
+
+
+def _append_convex(
+    triangles: list[Triangle], faces: list[tuple[Vec3, ...]], color: tuple[float, float, float, float]
+) -> None:
+    """Append the polygons of a convex solid, winding each so that its normal points outward."""
+    corners = [v for face in faces for v in face]
+    center = sum(corners[1:], corners[0]) * (1.0 / len(corners))
+    for face in faces:
+        for i in range(1, len(face) - 1):
+            a, b, c = face[0], face[i], face[i + 1]
+            shade = 1.0 if (b - a).cross(c - a).length() < 1e-9 else 0.86 + 0.14 * abs(compute_face_normal(a, b, c).y)  # noqa: PLR2004
+            tinted = (color[0] * shade, color[1] * shade, color[2] * shade, color[3])
+            if compute_face_normal(a, b, c).dot(a - center) < 0.0:
+                b, c = c, b
+            triangles.append((a, b, c, tinted))
+
+
+def _append_frustum(
+    triangles: list[Triangle],
+    start: Vec3,
+    end: Vec3,
+    start_radius: float,
+    end_radius: float,
+    color: tuple[float, float, float, float],
+    sides: int = 8,
+) -> None:
+    """Append a capped frustum between two points."""
+    axis = (end - start).normalize()
+    ref = Vec3(0.0, 0.0, 1.0) if abs(axis.y) > 0.9 else Vec3(0.0, 1.0, 0.0)  # noqa: PLR2004
+    side_a = axis.cross(ref).normalize()
+    side_b = axis.cross(side_a).normalize()
+    dirs = [
+        side_a * math.cos(math.tau * (i + 0.5) / sides) + side_b * math.sin(math.tau * (i + 0.5) / sides)
+        for i in range(sides)
+    ]
+    lower = [start + d * start_radius for d in dirs]
+    upper = [end + d * end_radius for d in dirs]
+    faces: list[tuple[Vec3, ...]] = [
+        (lower[i], lower[(i + 1) % sides], upper[(i + 1) % sides], upper[i]) for i in range(sides)
+    ]
+    faces.extend((tuple(lower), tuple(upper)))
+    _append_convex(triangles, faces, color)
+
+
+def _pack_convex_parts(triangles: list[Triangle], edge_color: tuple[float, float, float, float]) -> FlatMeshData:
+    """Pack triangles, drawing edge lines only where the surface bends and not across flat faces."""
+    packed = _pack_flat_triangles(triangles, edge_color=edge_color)
+    normals_by_edge: dict[frozenset[tuple[float, float, float]], tuple[Vec3, Vec3, list[Vec3]]] = {}
+    for a, b, c, _color in triangles:
+        normal = compute_face_normal(a, b, c)
+        for p, q in ((a, b), (b, c), (c, a)):
+            key = frozenset(
+                ((round(p.x, 4), round(p.y, 4), round(p.z, 4)), (round(q.x, 4), round(q.y, 4), round(q.z, 4)))
+            )
+            normals_by_edge.setdefault(key, (p, q, []))[2].append(normal)
+    edge_positions: list[float] = []
+    for p, q, normals in normals_by_edge.values():
+        if len(normals) == 1 or any(n.dot(normals[0]) < 0.999 for n in normals[1:]):  # noqa: PLR2004
+            edge_positions.extend((p.x, p.y, p.z, q.x, q.y, q.z))
+    return FlatMeshData(
+        positions=packed.positions,
+        normals=packed.normals,
+        colors=packed.colors,
+        edge_positions=tuple(edge_positions),
+        edge_colors=edge_color * (len(edge_positions) // 3),
+    )
+
+
+def build_cover_pillar_mesh() -> FlatMeshData:
+    """Build a banded round column of unit radius standing on y=0 with unit height."""
+    triangles: list[Triangle] = []
+    bands = (
+        (0.0, 0.05, 1.0),
+        (0.05, 0.34, 0.92),
+        (0.34, 0.40, 1.0),
+        (0.40, 0.66, 0.92),
+        (0.66, 0.72, 1.0),
+        (0.72, 1.0, 0.92),
+    )
+    for y0, y1, radius in bands:
+        color = (0.98, 0.82, 0.74, 1.0) if radius >= 1.0 else (0.74, 0.66, 0.68, 1.0)
+        _append_frustum(triangles, Vec3(0.0, y0, 0.0), Vec3(0.0, y1, 0.0), radius, radius, color, sides=12)
+    return _pack_convex_parts(triangles, edge_color=(0.92, 0.72, 0.60, 1.0))
+
+
+def build_bomber_mesh() -> FlatMeshData:
+    """Build a broad flying-wing bomber with a bulging bomb bay, nose toward +Z."""
+    triangles: list[Triangle] = []
+    hull = (0.62, 0.36, 0.30, 1.0)
+    dark = (0.36, 0.22, 0.26, 1.0)
+    nose, tail = Vec3(0.0, 0.1, 2.6), Vec3(0.0, 0.2, -1.8)
+    top, belly = Vec3(0.0, 0.9, -0.2), Vec3(0.0, -0.9, 0.0)
+    for side in (-1.0, 1.0):
+        tip_front, tip_rear = Vec3(4.6 * side, 0.35, -1.2), Vec3(4.4 * side, 0.35, -2.2)
+        for apex in (top, belly):
+            _append_convex(
+                triangles,
+                [(nose, tip_front, apex), (tip_front, tip_rear, apex), (tip_rear, tail, apex), (nose, tail, apex)],
+                hull if apex is top else dark,
+            )
+    _append_frustum(triangles, Vec3(0.0, -0.7, 0.9), Vec3(0.0, -0.7, -1.3), 0.7, 0.55, (1.0, 0.66, 0.24, 1.0), sides=6)
+    return _pack_convex_parts(triangles, edge_color=(1.0, 0.68, 0.46, 1.0))
+
+
+def _append_mortar(triangles: list[Triangle], base_y: float, scale: float) -> None:
+    """Append a turret whose thick barrel points steeply up toward +Z."""
+    steel = (0.52, 0.46, 0.40, 1.0)
+    _append_frustum(
+        triangles, Vec3(0.0, base_y, 0.0), Vec3(0.0, base_y + 1.1 * scale, 0.0), 1.9 * scale, 1.5 * scale, steel
+    )
+    pivot = Vec3(0.0, base_y + 1.2 * scale, 0.0)
+    aim = Vec3(0.0, 0.80, 0.60)
+    _append_frustum(
+        triangles, pivot - aim * (0.7 * scale), pivot + aim * (1.0 * scale), 0.95 * scale, 0.75 * scale, steel
+    )
+    _append_frustum(
+        triangles,
+        pivot + aim * (1.0 * scale),
+        pivot + aim * (2.9 * scale),
+        0.50 * scale,
+        0.62 * scale,
+        (0.90, 0.46, 0.22, 1.0),
+    )
+
+
+def build_howitzer_mesh() -> FlatMeshData:
+    """Build a dug-in ground howitzer; its origin lies 1.4 above the ground."""
+    triangles: list[Triangle] = []
+    _append_frustum(triangles, Vec3(0.0, -2.4, 0.0), Vec3(0.0, -0.9, 0.0), 2.6, 2.2, (0.34, 0.36, 0.30, 1.0), sides=6)
+    _append_mortar(triangles, base_y=-0.9, scale=1.0)
+    return _pack_convex_parts(triangles, edge_color=(1.0, 0.76, 0.40, 1.0))
+
+
+def build_siege_mortar_mesh() -> FlatMeshData:
+    """Build one of the big mortars of the shaft fortress, centered on its hit sphere."""
+    triangles: list[Triangle] = []
+    _append_mortar(triangles, base_y=-2.4, scale=1.45)
+    return _pack_convex_parts(triangles, edge_color=(1.0, 0.80, 0.42, 1.0))
+
+
+def build_siege_fortress_mesh(
+    core_height: float, mortar_offsets: tuple[tuple[float, float, float], ...]
+) -> FlatMeshData:
+    """Build the fortress plugging the shaft: armored deck, mortar pedestals, and central tower with its core."""
+    triangles: list[Triangle] = []
+    armor = (0.36, 0.33, 0.38, 1.0)
+    plate = (0.48, 0.40, 0.42, 1.0)
+    _append_frustum(triangles, Vec3(0.0, 1.0, 0.0), Vec3(0.0, 8.0, 0.0), 44.0, 35.0, armor, sides=12)
+    _append_frustum(triangles, Vec3(0.0, 8.0, 0.0), Vec3(0.0, core_height - 3.6, 0.0), 13.0, 6.0, plate, sides=8)
+    for right, up, back in mortar_offsets:
+        _append_frustum(triangles, Vec3(right, 7.6, back), Vec3(right, up - 2.3, back), 4.2, 3.4, plate)
+    core = Vec3(0.0, core_height, 0.0)
+    _append_frustum(triangles, core - Vec3(0.0, 3.4, 0.0), core, 1.8, 3.9, (1.0, 0.44, 0.20, 1.0))
+    _append_frustum(triangles, core, core + Vec3(0.0, 3.4, 0.0), 3.9, 1.6, (1.0, 0.60, 0.26, 1.0))
+    return _pack_convex_parts(triangles, edge_color=(0.98, 0.70, 0.50, 1.0))
