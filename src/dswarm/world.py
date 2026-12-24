@@ -515,6 +515,10 @@ SWEEP_CHARGE_TIME = 2.4  # Time to get behind a pillar before the boss sweeps th
 SWEEP_FIRE_TIME = 0.9
 SWEEP_COVER_ARC = (9.0, 14.0)  # Distance to the sheltering pillar at which the boss starts charging
 SWEEP_COOLDOWNS = (7.0, 6.5, 6.0)
+# After the sweep, the squadron waits until the player has steered clear of the pillar ahead
+SWEEP_PAUSE_TIMES = (0.7, 3.0)  # Shortest and longest wait
+SWEEP_PAUSE_LOOK_AHEAD = 20.0
+SWEEP_PAUSE_MARGIN = 0.5  # Free space wanted between the player and the pillar
 SWEEP_BEAM_RANGE = 90.0
 # Places in the shadow of a pillar where wingmen hide: distance behind its surface and distance from its middle
 WINGMAN_HIDE_SLOTS = tuple((back, side) for back in (2.6, 5.8, 9.0, 12.2, 15.4) for side in (-1.6, 1.6))
@@ -4257,6 +4261,7 @@ class GameWorld:
         # Enemy Stronghold
         self.cover_pillars: list[CoverPillar] = []
         self.room_sweep: RoomSweep | None = None
+        self.sweep_pause: float | None = None  # Time since the end of a sweep while the squadron still waits
         self.sheltering_pillar_id = 0  # Pillar currently between the boss and the player, or 0
         self._sweep_timer = SWEEP_COOLDOWNS[0]
         self._cover_layer_idx = -1  # Room that the current obstacles belong to
@@ -4399,8 +4404,8 @@ class GameWorld:
         if self.stage == "asteroid" and self.asteroid_cleared:
             target_speed = BASE_SPEED + 12.0 * self.asteroid_evade_turn
         if self.stage == "stronghold":
-            if self.room_sweep is not None:
-                target_speed = 0.0  # Hover behind the pillar until the sweep is over
+            if self.room_sweep is not None or self.sweep_pause is not None:
+                target_speed = 0.0  # Hover behind the pillar until the sweep is over and the way is clear
             else:
                 target_speed = (
                     STRONGHOLD_DESCENT_SPEED
@@ -7126,6 +7131,7 @@ class GameWorld:
         usual_angle = self.stronghold_angle - layer.boss_arc / layer.orbit_radius
         self._boss_lag = math.remainder(self._boss_wait_angle - usual_angle, math.tau)
         self.room_sweep = None
+        self.sweep_pause = None
         self._sweep_timer = SWEEP_COOLDOWNS[layer_idx]
         if self._cover_layer_idx != layer_idx:
             self._build_room_cover(layer_idx, self.stronghold_angle)
@@ -7225,11 +7231,28 @@ class GameWorld:
                 return pillar
         return None
 
+    @property
+    def is_pillar_ahead(self) -> bool:
+        """Return True when the player would soon fly into a stronghold pillar without steering."""
+        return any(
+            -pillar.outer_radius
+            < arc_ahead(self.stronghold_angle, pillar, self.stronghold_radius)
+            < SWEEP_PAUSE_LOOK_AHEAD
+            and abs(self.player.u - pillar.u) < pillar.outer_radius + PLAYER_RADIUS + SWEEP_PAUSE_MARGIN
+            for pillar in self.cover_pillars
+        )
+
     def _update_room_sweep(self, dt: float, boss: DomeBoss, frame: RailFrame) -> None:
         """Charge and fire the attack that only a pillar between the boss and the player can stop."""
         blocker = cover_between(boss.position, self.player.world_pos, self.cover_pillars)
         self.sheltering_pillar_id = blocker.pillar_id if blocker is not None else 0
         sweep = self.room_sweep
+        if self.sweep_pause is not None:
+            self.sweep_pause += dt
+            shortest, longest = SWEEP_PAUSE_TIMES
+            if self.sweep_pause >= longest or (self.sweep_pause >= shortest and not self.is_pillar_ahead):
+                self.sweep_pause = None
+            return
         if sweep is None:
             self._sweep_timer -= dt
             if self._sweep_timer <= 0.0 and self._find_sweep_shelter() is not None:
@@ -7238,6 +7261,7 @@ class GameWorld:
         sweep.age += dt
         if sweep.is_done:
             self.room_sweep = None
+            self.sweep_pause = 0.0
             self._sweep_timer = SWEEP_COOLDOWNS[boss.layer_index]
             return
         if not sweep.is_firing:
@@ -7274,6 +7298,7 @@ class GameWorld:
         self._build_room_cover(next_layer_idx, arrival_angle)
         self._place_boss(next_layer_idx, arrival_angle)
         self.room_sweep = None
+        self.sweep_pause = None
         self.sheltering_pillar_id = 0
         self.obstacles = []
         self.enemies = []
@@ -8033,6 +8058,7 @@ class GameWorld:
 
         if self.active_boss is None or not self.active_boss.alive:
             self.room_sweep = None
+            self.sweep_pause = None
             return
 
         boss = self.active_boss
@@ -8078,7 +8104,7 @@ class GameWorld:
             )
             if boss.waiting:
                 continue
-            if self.room_sweep is not None:
+            if self.room_sweep is not None or self.sweep_pause is not None:
                 continue  # All power goes into the sweep
             pod.fire_timer -= dt
             if pod.fire_timer <= 0.0:
@@ -8099,7 +8125,7 @@ class GameWorld:
                 pod.fire_timer = 3.4 - boss.layer_index * 0.15
 
         # Boss core burst fire
-        if boss.waiting or self.room_sweep is not None:
+        if boss.waiting or self.room_sweep is not None or self.sweep_pause is not None:
             return
         boss.fire_timer -= dt
         if boss.fire_timer <= 0.0:
@@ -8528,7 +8554,8 @@ class GameWorld:
         self._update_player_frame(frame)
         if self.player.collision_timer <= 0.0:
             self._apply_ship_jolt(push, strength=0.7)
-        self._damage_player_by_collision("pillar")
+        if self.sweep_pause is None:  # Touching a pillar while looking for the way out is harmless
+            self._damage_player_by_collision("pillar")
 
     def _repair_pillar_evasion(self, wm: Wingman) -> tuple[float, float]:
         """Return the planar shift that takes a wingman clear of pillars about to sweep through its slot."""

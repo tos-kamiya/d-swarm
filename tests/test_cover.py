@@ -25,6 +25,7 @@ from dswarm.world import (
     PLAYER_STRAFE_SPEED,
     STRONGHOLD_CORRIDOR_U_HALF,
     SWEEP_CHARGE_TIME,
+    SWEEP_PAUSE_TIMES,
     GameWorld,
     Projectile,
 )
@@ -382,3 +383,67 @@ def test_gun_column_sinks_even_during_the_sweep_and_wingmen_look_for_another_shi
         before = [wm.position for wm in world.wingmen]
         world.update(STEP, InputState())
     assert column.rise < 0.1
+
+
+def _world_after_sweep_behind_pillar(layer_idx: int) -> GameWorld:
+    """Return a world at the end of a sweep, with the player straight behind the pillar that shielded it."""
+    world = _world_with_pillars_up(layer_idx)
+    world.invincible = True
+    boss = world.active_boss
+    assert boss is not None
+    while world.sweep_pause is None:
+        move = 0.0
+        if world.room_sweep is not None:
+            shield = min(
+                (p for p in world.cover_pillars if (p.base - world.player.world_pos).dot(world.player.forward) > 0.0),
+                key=lambda p: (p.base - world.player.world_pos).length(),
+            )
+            move = max(-1.0, min(1.0, shield.u - world.player.u))
+        world.update(STEP, InputState(move_x=move))
+        boss.hp = boss.max_hp
+        assert world.elapsed < 90.0
+    assert world.is_pillar_ahead
+    return world
+
+
+def test_squadron_waits_after_the_sweep_until_the_player_has_cleared_the_pillar() -> None:
+    for layer_idx in (0, 1):
+        for direction in (-1.0, 1.0):
+            world = _world_after_sweep_behind_pillar(layer_idx)
+            start = world.elapsed
+            hits = len(world.damage_log)
+            while world.elapsed - start < 3.5:
+                waited = world.elapsed - start
+                # A player who needs 1.5 s to react still gets away without a scratch
+                steer = direction if waited > 1.5 and world.is_pillar_ahead else 0.0
+                world.update(STEP, InputState(move_x=steer))
+                if world.sweep_pause is not None:
+                    assert world.player.speed < 1.0
+            assert world.sweep_pause is None
+            assert world.player.speed > 5.0
+            assert not any(e.source == "pillar" for e in world.damage_log[hits:])
+
+
+def test_touching_a_pillar_during_the_wait_is_harmless() -> None:
+    for waiting in (True, False):
+        world = _world_after_sweep_behind_pillar(0)
+        pillar = world.cover_pillars[0]
+        pillar.base = Vec3(world.player.world_pos.x, pillar.base.y, world.player.world_pos.z)
+        pillar.angle = world.stronghold_angle
+        pillar.u = world.player.u
+        world.player.collision_timer = world.player.invuln_timer = 0.0
+        if not waiting:
+            world.sweep_pause = None
+        hits = len(world.damage_log)
+        world.update(STEP, InputState())
+        assert any(e.source == "pillar" for e in world.damage_log[hits:]) != waiting
+        assert point_hits_cover(world.player.world_pos, 0.8, [pillar]) is None
+
+
+def test_squadron_does_not_wait_forever_after_the_sweep() -> None:
+    world = _world_after_sweep_behind_pillar(0)
+    start = world.elapsed
+    while world.sweep_pause is not None:
+        world.update(STEP, InputState())
+        assert world.elapsed - start < SWEEP_PAUSE_TIMES[1] + 0.2
+    assert world.elapsed - start > SWEEP_PAUSE_TIMES[1] - 0.2

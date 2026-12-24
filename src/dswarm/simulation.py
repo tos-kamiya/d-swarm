@@ -165,6 +165,8 @@ def _find_scenery(world: GameWorld) -> Iterator[Threat]:
             time = max(0.0, gap - meteor.radius * 0.6) / closing
             u, v = meteor.u + meteor.vel_u * time, meteor.v + meteor.vel_v * time
             yield Threat(30_000 + meteor.meteor_id, time, u, v, meteor.radius, 1.2 * meteor.radius / closing, 2.0)
+    if world.sweep_pause is not None:
+        speed = world.stronghold_layers[world.stronghold_layer_idx].flight_speed  # About to set off again
     for pillar in world.cover_pillars:
         ahead, _, _ = _planar(world, pillar.base)
         radius = pillar.outer_radius

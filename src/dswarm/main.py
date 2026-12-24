@@ -882,6 +882,8 @@ class GameWindow(pyglet.window.Window):
                 return "SHIELDED"
             is_square = world.stronghold_layers[world.stronghold_layer_idx].shape == "square"
             return f"TAKE COVER BEHIND A {'TOWER' if is_square else 'PILLAR'}!"
+        if world.sweep_pause is not None and world.is_pillar_ahead:
+            return "MOVE LEFT OR RIGHT TO CLEAR THE WAY!"
         if world.siege_reserves_rising:
             return "RESERVE MORTARS RISING!"
         if world.turbulence > 0.25:  # noqa: PLR2004
