@@ -312,7 +312,7 @@ def add_canards(col, front, *, drone):
     dihedral = math.tan(math.radians(15))
 
     def place(x, y, h):
-        return Vector((x, front + y, 0.035 + dihedral * (x - 0.15) + h))
+        return Vector((x, front + y, 0.060 + dihedral * (x - 0.15) + h))
 
     def lead(x):
         return -sweep * (x - 0.15)
@@ -347,10 +347,10 @@ def add_intake(col, engine_x, *, drone):
     """Extend the engine block forward as a plain tube of the same section, cut off at a slant for the air intake."""
     # The wingman has little more than the slanted opening itself
     front, rake = (0.115, 0.55) if drone else (0.235, 0.70)
-    center = Vector((engine_x, 0, 0.0475))
+    center = Vector((engine_x, 0, 0.0725))
 
     def ring(y, scale, slant=0.0):
-        corners = octagon(0, 0.085, 0.195, 0.135, 0.140, -0.050, 0.095, -0.100, engine_x)
+        corners = octagon(0, 0.085, 0.220, 0.135, 0.165, -0.025, 0.095, -0.075, engine_x)
         points = [center + (p - center) * scale for p in corners]
         return [p + Vector((0, y + slant * (p.z - center.z), 0)) for p in points]
 
@@ -371,8 +371,8 @@ def add_engines(col, *, drone):
     plated_hull(
         "engine",
         [
-            (0.02, 0.085, 0.195, 0.135, 0.140, -0.050, 0.095, -0.100, x),
-            (-0.90, 0.085, 0.175, 0.135, 0.125, -0.060, 0.095, -0.110, x),
+            (0.02, 0.085, 0.220, 0.135, 0.165, -0.025, 0.095, -0.075, x),
+            (-0.90, 0.085, 0.200, 0.135, 0.150, -0.035, 0.095, -0.085, x),
         ],
         {
             (0, 7): [
@@ -390,7 +390,7 @@ def add_engines(col, *, drone):
     for i in range(4):
         box(
             f"vent_{i}",
-            (x, -0.29 - i * 0.045, 0.188),
+            (x, -0.29 - i * 0.045, 0.213),
             (0.15, 0.016, 0.02),
             "metal",
             collection=col,
@@ -398,7 +398,7 @@ def add_engines(col, *, drone):
             bevel=0,
         )
     add_intake(col, x, drone=drone)
-    nozzle("nozzle", x, -0.88, 0.035, 0.135, 0.125, collection=col, mirror=True, bevel=0.004)
+    nozzle("nozzle", x, -0.88, 0.060, 0.135, 0.125, collection=col, mirror=True, bevel=0.004)
 
 
 def add_guns(col, y0, y1):
@@ -414,6 +414,67 @@ def add_guns(col, y0, y1):
 # --- Player ship ---
 
 GAPS = (0.03, 0.97)
+
+
+def add_cockpit(col):
+    """Armoured cockpit cover: the pilot sees through cameras, so that only a narrow slit runs around its front."""
+    outline = [(0.055, 1.17), (0.100, 0.93), (0.106, 0.50), (-0.106, 0.50), (-0.100, 0.93), (-0.055, 1.17)]
+
+    def level(inset, height):
+        """Shrink the outline and lift it above the sloping top of the hull."""
+        return [Vector((x, y, 0.215 - 0.118 * (y - 0.46) + height)) for x, y in offset_outline(outline, inset)]
+
+    slit = (0.026, 0.056)  # Heights of the lower and upper rim
+    skin(
+        "cockpit",
+        [
+            level(0, -0.02),
+            level(0.010, slit[0]),
+            level(0.020, slit[0]),
+            level(0.022, slit[1]),
+            level(0.046, slit[1] + 0.017),
+        ],
+        ["white", "dark", "glass"],
+        [0, 1, 2, 2],
+        bevel=0.002,
+        collection=col,
+    )
+
+    def roof(inset, height, inner, rear):
+        """Take the right half of the outline, but leave a groove along the middle back to the rear."""
+        front, side, back = level(inset, height)[:3]
+        at_rear = Vector((inner, rear, 0.215 - 0.118 * (rear - 0.46) + height))
+        return [
+            Vector((inner, front.y, front.z)),
+            front,
+            side,
+            back,
+            Vector((0, back.y, back.z)),
+            at_rear - Vector((inner, 0, 0)),
+            at_rear,
+        ]
+
+    # Two roof halves: the groove between them continues the slit from the front up and over the top
+    skin(
+        "cockpit_roof",
+        [roof(0.012, slit[1], 0.013, 0.70), roof(0.036, slit[1] + 0.026, 0.013, 0.70)],
+        ["white"],
+        [0],
+        bevel=0,
+        collection=col,
+        mirror=True,
+    )
+    skin(
+        "cockpit_back",
+        [
+            octagon(0.62, 0.074, 0.277, 0.114, 0.240, 0.150, 0.110, 0.140),
+            octagon(0.54, 0.078, 0.289, 0.118, 0.248, 0.150, 0.110, 0.140),
+            octagon(0.08, 0.055, 0.232, 0.100, 0.205, 0.190, 0.095, 0.180),
+        ],
+        ["white"],
+        [0, 0],
+        collection=col,
+    )
 
 
 def build_player(col):
@@ -437,6 +498,7 @@ def build_player(col):
             (0, 1): [((0.10, 0.97, 0.05, 0.95), "grey")],
             (0, 2): [(full, "white")],
             (0, 3): [(full, "grey")],
+            (1, 7): [((0.03, 0.97, 0.05, 0.95), "white")],
             (1, 0): [((0.03, 0.14, 0.05, 0.95), "orange"), ((0.17, 0.97, 0.05, 0.95), "white")],
             (1, 1): [((0.03, 0.55, 0.05, 0.95), "white"), ((0.58, 0.97, 0.05, 0.95), "grey")],
             (1, 2): [(full, "white")],
@@ -453,32 +515,10 @@ def build_player(col):
         },
         collection=col,
     )
-    # Low angular visor instead of a bubble canopy
-    skin(
-        "visor",
-        [
-            octagon(1.20, 0.045, 0.130, 0.070, 0.115, 0.090, 0.060, 0.080),
-            octagon(0.92, 0.065, 0.235, 0.112, 0.175, 0.120, 0.100, 0.110),
-            octagon(0.72, 0.075, 0.255, 0.125, 0.195, 0.150, 0.120, 0.140),
-        ],
-        ["glass"],
-        [0, 0],
-        collection=col,
-    )
-    skin(
-        "visor_back",
-        [
-            octagon(0.72, 0.080, 0.262, 0.135, 0.200, 0.150, 0.120, 0.140),
-            octagon(0.62, 0.085, 0.270, 0.140, 0.200, 0.150, 0.120, 0.140),
-            octagon(0.10, 0.060, 0.240, 0.110, 0.215, 0.190, 0.100, 0.180),
-        ],
-        ["white"],
-        [0, 0],
-        collection=col,
-    )
+    add_cockpit(col)
     add_engines(col, drone=False)
     add_wings(col, drone=False)
-    add_canards(col, 1.26, drone=False)
+    add_canards(col, 1.20, drone=False)
     add_guns(col, 0.20, 0.88)
     # Magazines under the wing roots, and their doors that slide open for the next missile
     skin(
@@ -650,6 +690,7 @@ VIEWS = {
     "rear_low": ((2.2, -3.9, 0.9), (0.0, -0.2, 0), 42, (640, 400)),
     "top": ((0, 0.45, 6.5), (0, 0.45, 0), 42, (640, 400)),
     "intake": ((-1.9, 2.6, 0.75), (-0.25, 0.25, 0), 80, (640, 400)),
+    "cockpit": ((-1.3, 3.2, 1.5), (0, 0.85, 0.18), 105, (640, 400)),
     "front": ((0, 6.0, 0.25), (0, 0, 0.03), 62, (640, 400)),
     "front_low": ((-2.3, 4.6, -1.0), (0, 0.35, 0), 46, (640, 400)),
     "under": ((-2.4, 1.6, -3.2), (0, 0.1, 0), 42, (640, 400)),
