@@ -218,6 +218,7 @@ PLAYER_MAX_PLANAR_OFFSET = 6.5  # Max shift from the 12 o'clock base point withi
 WINGMAN_MAX_PLANAR_OFFSET = 2.8  # Max autonomous shift from each wingman's base point in the circle plane
 METEOR_DODGE_SLIP_MAX = 5.5  # Subtle forward/back longitudinal dodge assist when steering away from giant meteors
 WINGMAN_ENGAGE_DIST = 105.0
+WINGMAN_GHOST_BEHIND = (0.6, 2.2)  # Distances behind the player between which a V-formation wingman turns see-through
 
 # Alien warship fleet parameters: cylindrical hulls (Wave 0 approach + 3 waves x 3 disjoint lanes with pauses between waves)
 STATION_RADIUS = 18.0
@@ -8494,6 +8495,14 @@ class GameWorld:
                 HOWITZER_SHELL_TIME,
                 "shell",
             )
+
+    def wingman_ghosting(self, wingman: Wingman) -> float:
+        """Return how see-through a wingman is drawn: 1 behind the player in V formation, 0 beside or ahead of it."""
+        if self.stage in ("space", "asteroid", "fleet"):
+            return 0.0  # Ring formation, in one plane with the player
+        behind = -(wingman.position - self.player.world_pos).dot(self.player.forward)
+        near, far = WINGMAN_GHOST_BEHIND
+        return max(0.0, min(1.0, (behind - near) / (far - near)))
 
     @property
     def siege_engaged(self) -> bool:

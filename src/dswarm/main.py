@@ -300,6 +300,10 @@ def _project_to_screen(
     return (screen_x, screen_y)
 
 
+GHOST_WINGMAN_EDGE_ALPHA = 0.6
+GHOST_WINGMAN_FILL_ALPHA = 0.22  # Only used while edge lines are switched off
+
+
 class _GpuMesh:
     """Uploaded flat-shaded triangle list + optional edge-highlight line list."""
 
@@ -1262,6 +1266,30 @@ class GameWindow(pyglet.window.Window):
         gl.glDepthMask(gl.GL_TRUE)
         gl.glDisable(gl.GL_BLEND)
 
+    def _draw_ghost_wingmen(self, ghosts: list[tuple[Mat4, float]]) -> None:
+        """Draw wingmen between the camera and the player as see-through frames that hide nothing ahead."""
+        gl.glEnable(gl.GL_BLEND)
+        gl.glBlendFunc(gl.GL_SRC_ALPHA, gl.GL_ONE_MINUS_SRC_ALPHA)
+        gl.glDepthMask(gl.GL_FALSE)
+        with self._lit_program:
+            self._configure_fog_uniforms(self._lit_program, fog_on=self.fog_enabled)
+            for model, ghost in ghosts:
+                # Without edge lines a faint body is all there is to see
+                fill = max(1.0 - ghost, 0.0 if self.edges_enabled else GHOST_WINGMAN_FILL_ALPHA)
+                if fill > 0.0:
+                    self._lit_program["model"] = model
+                    self._lit_program["tint_color"] = (0.68, 0.92, 0.88, fill)
+                    self._ship_gpu.triangles.draw(gl.GL_TRIANGLES)
+        if self.edges_enabled and self._ship_gpu.edges is not None:
+            with self._unlit_program:
+                self._configure_fog_uniforms(self._unlit_program, fog_on=self.fog_enabled)
+                for model, ghost in ghosts:
+                    self._unlit_program["model"] = model
+                    self._unlit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0 - (1.0 - GHOST_WINGMAN_EDGE_ALPHA) * ghost)
+                    self._ship_gpu.edges.draw(gl.GL_LINES)
+        gl.glDepthMask(gl.GL_TRUE)
+        gl.glDisable(gl.GL_BLEND)
+
     def _draw_room_sweep(self) -> None:
         """Draw the stronghold boss charging up, then its beams filling the room except behind the pillars."""
         sweep = self.world.room_sweep
@@ -1725,6 +1753,9 @@ class GameWindow(pyglet.window.Window):
         wingman_models = [
             self._wingman_model_matrix(wm.position, wm.outward_dir, wm.bank_angle) for wm in self.world.wingmen
         ]
+        wingman_ghosting = [self.world.wingman_ghosting(wm) for wm in self.world.wingmen]
+        solid_wingman_models = [m for m, ghost in zip(wingman_models, wingman_ghosting, strict=True) if ghost <= 0.0]
+        ghost_wingmen = [(m, ghost) for m, ghost in zip(wingman_models, wingman_ghosting, strict=True) if ghost > 0.0]
         obs_models = [self._obstacle_model_matrix(i) for i in range(len(self.world.obstacles))]
         alive_beacons = [b for b in self.world.beacons if b.alive]
         beacon_models = [self._beacon_model_matrix(b.position, b.spin) for b in alive_beacons]
@@ -2199,7 +2230,7 @@ class GameWindow(pyglet.window.Window):
                 self._lit_program["tint_color"] = enemy_tint_color(enemy, self.world.elapsed)
                 self._enemy_gpu_mesh(enemy.kind).triangles.draw(gl.GL_TRIANGLES)
 
-            for model in wingman_models:
+            for model in solid_wingman_models:
                 self._lit_program["model"] = model
                 self._lit_program["tint_color"] = (0.68, 0.92, 0.88, 1.0)
                 self._ship_gpu.triangles.draw(gl.GL_TRIANGLES)
@@ -2420,7 +2451,7 @@ class GameWindow(pyglet.window.Window):
                         e_gpu.edges.draw(gl.GL_LINES)
 
                 if self._ship_gpu.edges is not None:
-                    for model in wingman_models:
+                    for model in solid_wingman_models:
                         self._unlit_program["model"] = model
                         self._ship_gpu.edges.draw(gl.GL_LINES)
                     self._unlit_program["model"] = player_model
@@ -2795,6 +2826,9 @@ class GameWindow(pyglet.window.Window):
 
             gl.glDepthMask(gl.GL_TRUE)
             gl.glDisable(gl.GL_BLEND)
+
+        if ghost_wingmen:
+            self._draw_ghost_wingmen(ghost_wingmen)
 
         # Pass 5: Instant laser beams, homing missiles, and enemy/wingman projectiles
         if self.world.lasers:

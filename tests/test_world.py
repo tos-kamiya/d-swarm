@@ -41,6 +41,7 @@ from dswarm.world import (
     GameWorld,
     Missile,
     Projectile,
+    StageId,
     compute_beacon_carrier_horn_positions,
     compute_hatch_drone_pose,
     compute_lockon_frame,
@@ -2720,3 +2721,21 @@ def test_space_stage_chain_enemies_follow_same_path_and_allow_consecutive_laser_
 
     assert kill_world.player.kills == len(kill_fig8)
     assert all(not e.alive for e in kill_fig8)
+
+
+def test_v_formation_wingmen_turn_see_through_behind_the_player() -> None:
+    v_stages: tuple[StageId, ...] = ("moon", "planet", "stronghold")
+    for stage in v_stages:
+        world = GameWorld(stage=stage)
+        world.invincible = True
+        for _ in range(30):
+            world.update(1.0 / 30.0, InputState())
+        assert all(world.wingman_ghosting(wm) == 1.0 for wm in world.wingmen)
+        # Beside or ahead of the player, as around the lunar tower or while docking, they are solid
+        world.wingmen[0].position = world.player.world_pos + world.player.right * 3.0
+        assert world.wingman_ghosting(world.wingmen[0]) == 0.0
+    ring_stages: tuple[StageId, ...] = ("space", "asteroid", "fleet")
+    for stage in ring_stages:
+        ring = GameWorld(stage=stage)
+        ring.update(1.0 / 30.0, InputState())
+        assert all(ring.wingman_ghosting(wm) == 0.0 for wm in ring.wingmen)
