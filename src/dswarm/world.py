@@ -93,7 +93,15 @@ ChargerState = Literal["rush", "hold", "lunge"]
 CrabState = Literal["perched", "leaping"]
 BossKind = Literal["dome", "beacon_carrier", "asteroid_mining", "moon_tower", "hull_parasite", "siege_mortar"]
 PodKind = Literal[
-    "pod", "barrier_gen", "mining_robot", "mass_driver", "tower_panel", "tower_pillar", "laser_cannon", "mortar"
+    "pod",
+    "barrier_gen",
+    "mining_robot",
+    "mass_driver",
+    "tower_panel",
+    "tower_pillar",
+    "laser_cannon",
+    "mortar",
+    "reserve_mortar",
 ]
 
 START_S = 50.0
@@ -401,8 +409,21 @@ SIEGE_MORTAR_OFFSETS = (  # (right, up, toward the player) from the ground cente
     (9.0, 12.0, 25.0),
     (21.0, 12.5, 14.0),
 )
+SIEGE_RESERVE_OFFSETS = (  # Hidden below the deck until the first mortars are gone; left and right alternate
+    (-16.5, 12.0, 26.0),
+    (15.0, 16.5, 7.0),
+    (-29.0, 14.0, 4.0),
+    (16.5, 12.0, 26.0),
+    (-15.0, 16.5, 7.0),
+    (29.0, 14.0, 4.0),
+)
+SIEGE_RESERVE_HP = 8
+SIEGE_RESERVE_DEPTH = 14.0  # How far below its firing position a reserve mortar waits
+SIEGE_RESERVE_RISE_TIME = 2.0
+SIEGE_RESERVE_STAGGER = 0.3  # Delay between one reserve mortar and the next
+SIEGE_DECK_HEIGHT = 8.0
 SIEGE_SHELL_TIME = 2.3
-SIEGE_MORTAR_INTERVAL = 4.0  # Per mortar; the four take turns
+SIEGE_MORTAR_INTERVAL = 4.0  # Per mortar; they take turns
 SIEGE_CURTAIN_INTERVAL = 3.2
 SIEGE_CURTAIN_SPACING = 4.6
 SIEGE_CORE_INTERVAL = 2.8
@@ -790,6 +811,7 @@ class BossPod:
     vertex_index: int = -1
     barrier_xy: float = 0.0
     barrier_z: float = 0.0
+    rise: float = 1.0  # Below 1 while a reserve mortar is still coming up; negative while it waits for its turn
 
 
 @dataclass(slots=True)
@@ -824,6 +846,7 @@ class DomeBoss:
     surface_normal: Vec3 = field(default_factory=lambda: Vec3(0.0, 1.0, 0.0))
     surface_forward: Vec3 = field(default_factory=lambda: Vec3(0.0, 0.0, -1.0))
     volley_count: int = 0
+    reserve_pods: list[BossPod] = field(default_factory=list)  # Brought up once all pods are destroyed
 
     @property
     def has_active_barrier(self) -> bool:
@@ -831,13 +854,15 @@ class DomeBoss:
         if self.kind == "beacon_carrier":
             return any(pod.alive for pod in self.pods)
         if self.kind == "siege_mortar":
-            return any(pod.alive for pod in self.pods)
+            return bool(self.reserve_pods) or any(pod.alive for pod in self.pods)
         if self.kind in ("asteroid_mining", "moon_tower"):
             return any(pod.alive and pod.pod_kind == "barrier_gen" for pod in self.pods)
         return False
 
     def is_pod_shielded(self, pod: BossPod) -> bool:
         """Return True when a boss sub-unit is still protected by an active barrier or armor panel."""
+        if self.kind == "siege_mortar":
+            return pod.rise < 1.0
         if self.kind == "asteroid_mining" and pod.pod_kind in ("mining_robot", "mass_driver"):
             return any(
                 other.alive and other.pod_kind == "barrier_gen" and other.barrier_group == pod.barrier_group
@@ -3625,6 +3650,22 @@ def _build_siege_mortar_boss(planet: PlanetSurface) -> DomeBoss:
         )
         for idx, (right, up, back) in enumerate(SIEGE_MORTAR_OFFSETS)
     ]
+    reserve_pods = [
+        BossPod(
+            pod_id=len(pods) + idx + 1,
+            angle_offset=0.0,
+            orbit_radius=0.0,
+            position=center + Vec3(right, up - SIEGE_RESERVE_DEPTH, back),
+            local_offset=Vec3(right, up, back),
+            radius=2.6,
+            hp=SIEGE_RESERVE_HP,
+            max_hp=SIEGE_RESERVE_HP,
+            fire_timer=0.4 + idx * (SIEGE_MORTAR_INTERVAL / len(SIEGE_RESERVE_OFFSETS) - SIEGE_RESERVE_STAGGER),
+            pod_kind="reserve_mortar",
+            rise=-idx * SIEGE_RESERVE_STAGGER / SIEGE_RESERVE_RISE_TIME,
+        )
+        for idx, (right, up, back) in enumerate(SIEGE_RESERVE_OFFSETS)
+    ]
     return DomeBoss(
         boss_id=1,
         layer_index=0,
@@ -3636,6 +3677,7 @@ def _build_siege_mortar_boss(planet: PlanetSurface) -> DomeBoss:
         pods=pods,
         fire_timer=2.0,
         kind="siege_mortar",
+        reserve_pods=reserve_pods,
     )
 
 
@@ -8469,8 +8511,32 @@ class GameWorld:
         elif p.s >= self.rail.total_length - END_MARGIN_S:
             p.speed = 0.0
 
+    @property
+    def siege_reserves_rising(self) -> bool:
+        """Return True while the reserve mortars of the fortress are coming up."""
+        boss = self.active_boss
+        return self.siege_engaged and boss is not None and any(pod.rise < 1.0 for pod in boss.pods)
+
+    def _raise_siege_reserves(self, boss: DomeBoss, dt: float) -> None:
+        """Push the reserve mortars up through the deck once the first ones are destroyed."""
+        if boss.reserve_pods and not any(pod.alive for pod in boss.pods):
+            boss.pods.extend(boss.reserve_pods)
+            boss.reserve_pods = []
+        ground = boss.position - Vec3(0.0, SIEGE_BOSS_CORE_HEIGHT, 0.0)
+        for pod in boss.pods:
+            if pod.rise >= 1.0:
+                continue
+            was_waiting = pod.rise <= 0.0
+            pod.rise = min(1.0, pod.rise + dt / SIEGE_RESERVE_RISE_TIME)
+            t = max(0.0, pod.rise)
+            depth = SIEGE_RESERVE_DEPTH * (1.0 - t * t * (3.0 - 2.0 * t))
+            pod.position = ground + pod.local_offset - Vec3(0.0, depth, 0.0)
+            if was_waiting and pod.rise > 0.0:
+                hatch = ground + Vec3(pod.local_offset.x, SIEGE_DECK_HEIGHT, pod.local_offset.z)
+                self.bursts.append(BurstEffect(position=hatch, duration=0.7, color=(0.95, 0.78, 0.55, 1.0)))
+
     def _update_siege_mortar(self, dt: float, frame: RailFrame) -> None:
-        """Run the provisional Stage 5 boss: four mortars first, then the core behind curtains of falling shells."""
+        """Run the provisional Stage 5 boss: mortars, reserve mortars, then the core behind curtains of shells."""
         boss = self.active_boss
         if boss is None or boss.kind != "siege_mortar" or not boss.alive or not self.siege_engaged:
             return
@@ -8478,9 +8544,10 @@ class GameWorld:
         boss.approach_ahead = 0.0
         boss.approach_age += dt
         boss.spin += dt * 0.6
+        self._raise_siege_reserves(boss, dt)
 
         for pod in boss.pods:
-            if not pod.alive:
+            if not pod.alive or pod.rise < 1.0:
                 continue
             pod.fire_timer -= dt
             if pod.fire_timer <= 0.0:

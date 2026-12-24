@@ -3739,9 +3739,12 @@ def build_howitzer_mesh() -> FlatMeshData:
     return _pack_convex_parts(triangles, edge_color=(1.0, 0.76, 0.40, 1.0))
 
 
-def build_siege_mortar_mesh() -> FlatMeshData:
-    """Build one of the big mortars of the shaft fortress, centered on its hit sphere."""
+def build_siege_mortar_mesh(pedestal_height: float = 0.0) -> FlatMeshData:
+    """Build one of the big mortars of the shaft fortress, centered on its hit sphere, optionally on a lift."""
     triangles: list[Triangle] = []
+    if pedestal_height > 0.0:
+        top = Vec3(0.0, -2.3, 0.0)
+        _append_frustum(triangles, top - Vec3(0.0, pedestal_height, 0.0), top, 3.4, 3.4, (0.62, 0.42, 0.36, 1.0))
     _append_mortar(triangles, base_y=-2.4, scale=1.45)
     return _pack_convex_parts(triangles, edge_color=(1.0, 0.80, 0.42, 1.0))
 

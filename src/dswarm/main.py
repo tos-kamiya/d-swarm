@@ -103,6 +103,7 @@ from dswarm.world import (
     SHELL_RADIUS,
     SIEGE_BOSS_CORE_HEIGHT,
     SIEGE_MORTAR_OFFSETS,
+    SIEGE_RESERVE_DEPTH,
     STAGE_ORDER,
     STATION_HATCH_ARC_SPAN,
     STATION_HATCH_AXIAL_LEN,
@@ -431,6 +432,9 @@ class GameWindow(pyglet.window.Window):
         self._bomber_gpu = _GpuMesh(build_bomber_mesh(), self._lit_program, self._unlit_program)
         self._howitzer_gpu = _GpuMesh(build_howitzer_mesh(), self._lit_program, self._unlit_program)
         self._siege_mortar_gpu = _GpuMesh(build_siege_mortar_mesh(), self._lit_program, self._unlit_program)
+        self._siege_reserve_gpu = _GpuMesh(
+            build_siege_mortar_mesh(SIEGE_RESERVE_DEPTH), self._lit_program, self._unlit_program
+        )
         self._siege_fortress_gpu = _GpuMesh(
             build_siege_fortress_mesh(SIEGE_BOSS_CORE_HEIGHT, SIEGE_MORTAR_OFFSETS),
             self._lit_program,
@@ -778,6 +782,8 @@ class GameWindow(pyglet.window.Window):
             return "STAGE CLEARED"
         if world.room_sweep is not None:
             return "SHIELDED" if world.sheltering_pillar_id else "TAKE COVER BEHIND A PILLAR!"
+        if world.siege_reserves_rising:
+            return "RESERVE MORTARS RISING!"
         if world.turbulence > 0.25:  # noqa: PLR2004
             return "ATMOSPHERIC ENTRY - CONTROLS UNSTABLE"
         return ""
@@ -877,11 +883,8 @@ class GameWindow(pyglet.window.Window):
         elif self.world.siege_engaged and self.world.active_boss is not None:
             boss = self.world.active_boss
             mortars = sum(1 for pod in boss.pods if pod.alive)
-            stage_info = (
-                f"ARMORED, MORTARS {mortars}/{len(boss.pods)}"
-                if mortars
-                else f"CORE EXPOSED HP {boss.hp}/{boss.max_hp}"
-            )
+            wave = "MORTARS" if boss.reserve_pods else "RESERVE MORTARS"
+            stage_info = f"ARMORED, {wave} LEFT: {mortars}" if mortars else f"CORE EXPOSED HP {boss.hp}/{boss.max_hp}"
         else:
             below = self.world.below_distance
             below_text = f"{below:5.1f}m" if below is not None else "  OPEN"
@@ -1947,7 +1950,9 @@ class GameWindow(pyglet.window.Window):
                             boss_pod_draws.append(
                                 (
                                     Mat4.from_translation(pod.position),
-                                    self._siege_mortar_gpu,
+                                    self._siege_reserve_gpu
+                                    if pod.pod_kind == "reserve_mortar"
+                                    else self._siege_mortar_gpu,
                                     (1.0, 0.55 + 0.45 * wear, 0.45 + 0.55 * wear, 1.0),
                                 )
                             )
