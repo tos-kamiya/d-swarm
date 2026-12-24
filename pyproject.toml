@@ -34,9 +34,9 @@ dependencies = [
 dswarm = "dswarm.main:main"
 
 [project.urls]
-Documentation = "https://github.com/Toshihiro Kamiya/dswarm#readme"
-Issues = "https://github.com/Toshihiro Kamiya/dswarm/issues"
-Source = "https://github.com/Toshihiro Kamiya/dswarm"
+Documentation = "https://github.com/tos-kamiya/dswarm#readme"
+Issues = "https://github.com/tos-kamiya/dswarm/issues"
+Source = "https://github.com/tos-kamiya/dswarm"
 
 [tool.hatch.version]
 path = "src/dswarm/__about__.py"
