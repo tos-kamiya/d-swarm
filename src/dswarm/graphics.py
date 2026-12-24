@@ -293,7 +293,7 @@ void main()
     lit += (v_color * (1.0 - metallic) * sky + fresnel * surroundings(reflect(-v, n), roughness)) * openness * openness;
     lit += v_color * v_surface.z;
 
-    // Compress bright values, then encode for the display. The exposure keeps orange from turning yellow
+    // Compress bright values, then encode for the display. The exposure keeps the markings saturated
     lit *= 0.6;
     lit = clamp(lit * (2.51 * lit + 0.03) / (lit * (2.43 * lit + 0.59) + 0.14), 0.0, 1.0);
     vec3 shown = pow(lit, vec3(1.0 / 2.2));
