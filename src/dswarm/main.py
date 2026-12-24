@@ -310,6 +310,8 @@ CLOUD_VOXELS_ACROSS = 11  # Voxels along the longest side of an enemy's repair c
 SUPPLY_MARKER_DASHES = 14
 SUPPLY_MARKER_SCALE = 1.9  # Radius of the marker relative to the enemy
 SUPPLY_MARKER_MIN_ANGLE = 0.045  # Smallest radius relative to the distance from the camera
+CLOUD_VOXEL_SHARE = 0.25  # Part of the voxels that is left of an enemy
+CLOUD_ABSORB_SHRINK = 0.45  # Size of the voxels and of their spread while streaming into the player
 CLOUD_TINT = (0.42, 1.0, 0.70)  # Marks a cloud as helpful, unlike the red and orange enemies
 CLOUD_MESH_BUILDERS: dict[str, Callable[[], FlatMeshData]] = {
     "fighter": build_enemy_mesh,
@@ -1360,7 +1362,10 @@ class GameWindow(pyglet.window.Window):
         mesh = CLOUD_MESH_BUILDERS[kind]()
         extent = max(max(mesh.positions[axis::3]) - min(mesh.positions[axis::3]) for axis in range(3))
         size = extent / CLOUD_VOXELS_ACROSS
-        return size, build_mesh_voxels(mesh, size)
+        voxels = build_mesh_voxels(mesh, size)
+        # Scattered picks, as every n-th voxel would leave stripes
+        picked = sorted(range(len(voxels)), key=lambda idx: (idx * 0.618034) % 1.0)
+        return size, [voxels[idx] for idx in picked[: math.ceil(len(voxels) * CLOUD_VOXEL_SHARE)]]
 
     def _draw_repair_cloud(self, cloud: RepairCloud) -> None:
         """Draw a destroyed enemy as loose voxels that hover in place, or stream into the player that got there."""
@@ -1371,6 +1376,8 @@ class GameWindow(pyglet.window.Window):
         right = fwd.cross(Vec3(0.0, 1.0, 0.0) if abs(fwd.y) < 0.9 else Vec3(1.0, 0.0, 0.0)).normalize()  # noqa: PLR2004
         attitude = build_basis_matrix(cloud.position, right, right.cross(fwd), fwd * -1.0)
         spread = min(1.0, cloud.age / 0.5)
+        # Being absorbed right in front of the camera, the voxels shrink at once to keep the view clear
+        shrink = 1.0 - (1.0 - CLOUD_ABSORB_SHRINK) * min(1.0, cloud.absorb_progress / 0.25)
         placed: list[tuple[Mat4, tuple[float, float, float, float]]] = []
         for idx, (center, color) in enumerate(voxels):
             noise = (idx * 0.618034) % 1.0
@@ -1381,12 +1388,12 @@ class GameWindow(pyglet.window.Window):
             if travel >= 1.0 or scale <= 0.0:
                 continue
             swirl = idx * 2.39996
-            local = center * (1.0 + 0.45 * spread)
+            local = center * ((1.0 + 0.45 * spread) * shrink)
             spot = attitude @ Vec4(local.x, local.y, local.z, 1.0)
             bob = math.sin(cloud.age * 2.2 + swirl) * 0.14 * spread
             start = Vec3(spot.x, spot.y + bob, spot.z)
             position = start + (p.world_pos - start) * travel
-            voxel_size = size * 0.8 * scale
+            voxel_size = size * 0.8 * scale * shrink
             model = (
                 Mat4.from_translation(position)
                 @ Mat4.from_rotation(

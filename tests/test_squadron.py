@@ -172,7 +172,7 @@ def test_only_enemies_within_reach_leave_repair_clouds() -> None:
 
 
 def test_flying_through_a_repair_cloud_restores_some_hp_gradually() -> None:
-    assert CLOUD_HEAL_SMALL < CLOUD_HEAL <= PLAYER_MAX_HP * 0.2
+    assert CLOUD_HEAL_SMALL < CLOUD_HEAL <= PLAYER_MAX_HP * 0.1
     for start_hp, max_hp, expected in ((50, 2, 50 + CLOUD_HEAL), (50, 1, 50 + CLOUD_HEAL_SMALL), (95, 2, 100)):
         world = _quiet_world()
         world.player.hp = start_hp

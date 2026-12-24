@@ -22,10 +22,10 @@ REPAIR_DOCK_TIME = 2.0  # Seconds the repairing wingman takes to come alongside 
 REPAIR_ABSORB_TIME = 2.4  # Seconds it then takes to fall apart into voxels that the player absorbs
 CLOUD_FIRST_KILLS = (1, 3)  # Reachable kills until the first enemy of a stage is marked as a supply carrier
 CLOUD_KILLS = (15, 23)  # Reachable kills from a destroyed carrier until the next one is marked
-CLOUD_HEAL = 20  # HP restored by the cloud of a regular enemy
-CLOUD_HEAL_SMALL = 10  # HP restored by the cloud of an enemy with a single hit point
+CLOUD_HEAL = 10  # HP restored by the cloud of a regular enemy
+CLOUD_HEAL_SMALL = 5  # HP restored by the cloud of an enemy with a single hit point
 CLOUD_PICKUP_RADIUS = 3.0
-CLOUD_ABSORB_TIME = 1.1
+CLOUD_ABSORB_TIME = 0.55  # Short, as it happens in the middle of the action
 CLOUD_LIFETIME = 14.0
 DEBRIEF_TIME = 5.0  # Seconds after the clear until the next stage can be started
 
