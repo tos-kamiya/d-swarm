@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import math
 import sys
+from itertools import pairwise
 from pathlib import Path
 
 import bpy
@@ -20,6 +21,7 @@ from mathutils import Vector
 OUT = Path(sys.argv[sys.argv.index("--") + 1])
 OUT.mkdir(parents=True, exist_ok=True)
 
+TWIST_STEPS = 6  # Pieces along the hull for facets that are not flat
 RAIL_X = (0.56, 0.78, 1.00)  # Three missile rails under each wing, six in all like the lock-on limit
 
 
@@ -116,8 +118,16 @@ def armour(name, quad, area, slot, height=0.014, **kw):
     outward.y = 0
     if normal.dot(outward) < 0:
         normal.negate()
-    rings = [[p - normal * 0.02 for p in base], [p + normal * height for p in base]]
-    return skin(name, rings, [slot], [0], bevel=0.004, **kw)
+    if abs((c - a).dot(normal)) < 0.002 and abs((b - a).dot(normal)) < 0.002:
+        rings = [[p - normal * 0.02 for p in base], [p + normal * height for p in base]]
+        return skin(name, rings, [slot], [0], bevel=0.004, **kw)
+    # Follow a twisted facet in short steps, so that the hull below does not poke through
+    rings = []
+    for step in range(TWIST_STEPS + 1):
+        u = u0 + (u1 - u0) * step / TWIST_STEPS
+        p, q = at(u, v0), at(u, v1)
+        rings.append([p - normal * 0.02, q - normal * 0.02, q + normal * height, p + normal * height])
+    return skin(name, rings, [slot], [0] * TWIST_STEPS, bevel=0.004, **kw)
 
 
 def plated_hull(name, sections, plan, *, collection, mirror=False, axis_x=0.0):
@@ -127,7 +137,12 @@ def plated_hull(name, sections, plan, *, collection, mirror=False, axis_x=0.0):
     1 the right side, 2 the lower right slope, and 3 the bottom. Slopes and sides are repeated on the left.
     """
     rings = [octagon(*s) for s in sections]
-    skin(name, rings, ["dark"], [0] * (len(rings) - 1), collection=collection, mirror=mirror)
+    fine = [
+        [p.lerp(q, step / TWIST_STEPS) for p, q in zip(a, b, strict=True)]
+        for a, b in pairwise(rings)
+        for step in range(TWIST_STEPS)
+    ] + [rings[-1]]
+    skin(name, fine, ["dark"], [0] * (len(fine) - 1), collection=collection, mirror=mirror)
     for (gap, facet), plates in plan.items():
         for side in {facet, 6 - facet if facet < 3 else facet}:
             a, b = rings[gap], rings[gap + 1]
@@ -307,7 +322,7 @@ def add_canards(col, front, *, drone):
     def strip(x0, x1, margin):
         return [(x0, lead(x0) - margin), (x1, lead(x1) - margin), (x1, trail(x1) + margin), (x0, trail(x0) + margin)]
 
-    slab("canard", strip(0.15, span, 0), place, 0.050, 0.022, "dark", **kw)
+    slab("canard", strip(0.09, span, 0), place, 0.050, 0.022, "dark", **kw)
     for sign in (1, -1):
 
         def on_face(x, y, h, sign=sign):
@@ -327,25 +342,45 @@ def add_canards(col, front, *, drone):
         slab("canard_stripe", strip(edge, span - 0.02, 0.025), on_face, 0.018, 0.006, "orange", bevel=0, **kw)
 
 
-def add_engines(col):
+def add_intake(col, engine_x, *, drone):
+    """Extend the engine block forward as a plain tube of the same section, cut off at a slant for the air intake."""
+    # The wingman has little more than the slanted opening itself
+    front, rake = (0.115, 0.55) if drone else (0.235, 0.70)
+    center = Vector((engine_x, 0, 0.0475))
+
+    def ring(y, scale, slant=0.0):
+        corners = octagon(0, 0.085, 0.195, 0.135, 0.140, -0.050, 0.095, -0.100, engine_x)
+        points = [center + (p - center) * scale for p in corners]
+        return [p + Vector((0, y + slant * (p.z - center.z), 0)) for p in points]
+
+    skin(
+        "intake",
+        [ring(0.021, 0.88), ring(front, 0.94, rake), ring(front, 1.08, rake), ring(0.012, 1.08)],
+        ["dark", "grey", "white"],
+        [0, 1, 2],
+        bevel=0.003,
+        collection=col,
+        mirror=True,
+    )
+
+
+def add_engines(col, *, drone):
     """Twin engine blocks at the shoulders with rectangular nozzles."""
     x = 0.285
     plated_hull(
         "engine",
         [
-            (0.22, 0.040, 0.120, 0.070, 0.090, -0.020, 0.050, -0.050, x),
             (0.02, 0.085, 0.195, 0.135, 0.140, -0.050, 0.095, -0.100, x),
             (-0.90, 0.085, 0.175, 0.135, 0.125, -0.060, 0.095, -0.110, x),
         ],
         {
-            (0, 7): [((0.05, 0.95, 0.05, 0.95), "grey")],
-            (1, 7): [
+            (0, 7): [
                 ((0.02, 0.28, 0.04, 0.96), "white"),
                 ((0.52, 0.80, 0.04, 0.96), "white"),
                 ((0.83, 0.90, 0.04, 0.96), "orange"),
             ],
-            (1, 0): [((0.02, 0.50, 0.05, 0.95), "white"), ((0.53, 0.97, 0.05, 0.95), "grey")],
-            (1, 1): [((0.02, 0.97, 0.05, 0.40), "white")],
+            (0, 0): [((0.02, 0.50, 0.05, 0.95), "white"), ((0.53, 0.97, 0.05, 0.95), "grey")],
+            (0, 1): [((0.02, 0.97, 0.05, 0.40), "white")],
         },
         collection=col,
         mirror=True,
@@ -361,12 +396,13 @@ def add_engines(col):
             mirror=True,
             bevel=0,
         )
+    add_intake(col, x, drone=drone)
     nozzle("nozzle", x, -0.88, 0.035, 0.135, 0.125, collection=col, mirror=True, bevel=0.004)
 
 
 def add_guns(col, y0, y1):
     """Rail guns slung low beside the hull, so that they fire below the canards."""
-    x, z = 0.31, -0.125
+    x, z = 0.31, -0.170
     kw = {"collection": col, "mirror": True}
     box("gun_breech", (x, y0, z), (0.095, 0.26, 0.095), "grey", **kw)
     for dz in (-0.026, 0.026):
@@ -386,9 +422,9 @@ def build_player(col):
         [
             (1.94, 0.065, 0.025, 0.120, -0.005, -0.045, 0.075, -0.065),
             (1.22, 0.110, 0.125, 0.210, 0.020, -0.070, 0.130, -0.125),
-            (0.50, 0.130, 0.215, 0.270, 0.050, -0.080, 0.170, -0.160),
-            (-0.32, 0.150, 0.225, 0.290, 0.060, -0.080, 0.180, -0.170),
-            (-0.84, 0.110, 0.160, 0.250, 0.050, -0.060, 0.150, -0.130),
+            (0.46, 0.110, 0.215, 0.136, 0.050, -0.080, 0.115, -0.160),
+            (-0.32, 0.115, 0.225, 0.145, 0.060, -0.080, 0.120, -0.170),
+            (-0.84, 0.110, 0.160, 0.150, 0.050, -0.060, 0.120, -0.130),
         ],
         {
             (0, 7): [((0.07, 0.17, 0.06, 0.94), "orange"), ((0.21, 0.97, 0.06, 0.94), "white")],
@@ -439,18 +475,18 @@ def build_player(col):
         [0, 0],
         collection=col,
     )
-    add_engines(col)
+    add_engines(col, drone=False)
     add_wings(col, drone=False)
     add_canards(col, 1.10, drone=False)
-    add_guns(col, 0.36, 0.98)
+    add_guns(col, 0.20, 0.88)
     # Magazines under the wing roots, and their doors that slide open for the next missile
     skin(
         "magazine",
         [
-            octagon(0.34, 0.040, -0.040, 0.060, -0.060, -0.080, 0.040, -0.090, 0.31),
-            octagon(0.16, 0.090, -0.030, 0.120, -0.060, -0.140, 0.080, -0.175, 0.31),
-            octagon(-0.62, 0.090, -0.030, 0.120, -0.060, -0.140, 0.080, -0.175, 0.31),
-            octagon(-0.76, 0.060, -0.030, 0.080, -0.060, -0.100, 0.060, -0.120, 0.31),
+            octagon(0.12, 0.070, -0.110, 0.095, -0.130, -0.190, 0.070, -0.215, 0.31),
+            octagon(0.02, 0.090, -0.075, 0.120, -0.100, -0.180, 0.080, -0.215, 0.31),
+            octagon(-0.62, 0.090, -0.075, 0.120, -0.100, -0.180, 0.080, -0.215, 0.31),
+            octagon(-0.76, 0.060, -0.060, 0.080, -0.090, -0.120, 0.060, -0.140, 0.31),
         ],
         ["grey"],
         [0, 0, 0],
@@ -458,7 +494,13 @@ def build_player(col):
         mirror=True,
     )
     box(
-        "magazine_door", (0.434, -0.23, -0.10), (0.014, 0.66, 0.075), "orange", collection=col, mirror=True, bevel=0.003
+        "magazine_door",
+        (0.434, -0.30, -0.140),
+        (0.014, 0.58, 0.070),
+        "orange",
+        collection=col,
+        mirror=True,
+        bevel=0.003,
     )
     for i, rail_x in enumerate(RAIL_X):
         y0, y1 = leading_edge(rail_x) - 0.08, trailing_edge(rail_x) - 0.06
@@ -507,9 +549,9 @@ def build_drone(col):
         "hull",
         [
             (1.02, 0.080, 0.045, 0.145, 0.005, -0.045, 0.090, -0.070),
-            (0.42, 0.130, 0.200, 0.260, 0.045, -0.080, 0.165, -0.155),
-            (-0.32, 0.150, 0.225, 0.290, 0.060, -0.080, 0.180, -0.170),
-            (-0.84, 0.110, 0.160, 0.250, 0.050, -0.060, 0.150, -0.130),
+            (0.36, 0.110, 0.205, 0.136, 0.045, -0.080, 0.115, -0.155),
+            (-0.32, 0.115, 0.225, 0.145, 0.060, -0.080, 0.120, -0.170),
+            (-0.84, 0.110, 0.160, 0.150, 0.050, -0.060, 0.120, -0.130),
         ],
         {
             (0, 7): [((0.07, 0.97, 0.05, 0.95), "white")],
@@ -534,16 +576,16 @@ def build_drone(col):
     box("sensor_slit", (0, 1.056, -0.012), (0.22, 0.012, 0.022), "lamp", collection=col, bevel=0)
     box("spine", (0, 0.06, 0.222), (0.080, 0.62, 0.050), "dark", collection=col)
     box("spine_lamp", (0, 0.06, 0.249), (0.018, 0.48, 0.008), "lamp", collection=col, bevel=0)
-    add_engines(col)
+    add_engines(col, drone=True)
     add_wings(col, drone=True)
     add_canards(col, 0.82, drone=True)
-    add_guns(col, 0.32, 0.72)
+    add_guns(col, 0.14, 0.62)
     skin(
         "gun_housing",
         [
-            octagon(0.26, 0.050, -0.040, 0.070, -0.060, -0.140, 0.050, -0.165, 0.31),
-            octagon(-0.20, 0.050, -0.030, 0.070, -0.060, -0.140, 0.050, -0.165, 0.31),
-            octagon(-0.42, 0.030, -0.030, 0.045, -0.045, -0.070, 0.030, -0.085, 0.31),
+            octagon(0.06, 0.050, -0.090, 0.070, -0.110, -0.190, 0.050, -0.215, 0.31),
+            octagon(-0.26, 0.050, -0.090, 0.070, -0.110, -0.190, 0.050, -0.215, 0.31),
+            octagon(-0.46, 0.030, -0.070, 0.045, -0.085, -0.110, 0.030, -0.125, 0.31),
         ],
         ["grey"],
         [0, 0],
@@ -606,6 +648,7 @@ VIEWS = {
     "chase": ((0.0, -4.3, 2.5), (0, 0.15, 0), 46, (640, 400)),
     "rear_low": ((2.2, -3.9, 0.9), (0.0, -0.2, 0), 42, (640, 400)),
     "top": ((0, 0.45, 6.5), (0, 0.45, 0), 42, (640, 400)),
+    "intake": ((-1.9, 2.6, 0.75), (-0.25, 0.25, 0), 80, (640, 400)),
     "front_low": ((-2.3, 4.6, -1.0), (0, 0.35, 0), 46, (640, 400)),
     "under": ((-2.4, 1.6, -3.2), (0, 0.1, 0), 42, (640, 400)),
 }
