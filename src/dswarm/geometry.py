@@ -1140,24 +1140,97 @@ def build_moon_plants(
     return plants
 
 
-ROCK_VERTICES: tuple[Vec3, ...] = (
-    Vec3(0.0, 1.05, 0.05),  # 0: top
-    Vec3(0.05, -0.95, -0.05),  # 1: bot
-    Vec3(0.05, 0.05, 1.0),  # 2: front
-    Vec3(-0.08, -0.05, -1.02),  # 3: back
-    Vec3(1.04, -0.06, 0.04),  # 4: right
-    Vec3(-0.98, 0.08, -0.06),  # 5: left
+# Flat cuts (direction, distance from the center) that give the rock its broad faces
+_ROCK_CUTS: tuple[tuple[Vec3, float], ...] = (
+    (Vec3(0.75, 0.55, 0.35), 0.74),
+    (Vec3(-0.60, 0.70, 0.40), 0.86),
+    (Vec3(-0.80, -0.35, 0.45), 0.72),
+    (Vec3(0.35, -0.80, 0.50), 0.82),
+    (Vec3(0.55, -0.20, -0.80), 0.76),
+    (Vec3(-0.45, 0.30, -0.85), 0.80),
 )
-ROCK_FACES: tuple[tuple[int, int, int], ...] = (
-    (0, 2, 4),
-    (0, 4, 3),
-    (0, 3, 5),
-    (0, 5, 2),
-    (1, 4, 2),
-    (1, 3, 4),
-    (1, 5, 3),
-    (1, 2, 5),
+# Hollows (direction, depth): each pushes in the nearest corner, whose neighbors stay as the rim
+_ROCK_HOLLOWS: tuple[tuple[Vec3, float], ...] = (
+    (Vec3(0.10, 0.25, 1.0), 0.20),
+    (Vec3(0.95, -0.30, 0.10), 0.17),
+    (Vec3(-0.10, 1.0, -0.30), 0.18),
+    (Vec3(-1.0, 0.10, -0.15), 0.16),
+    (Vec3(0.05, -0.75, -0.65), 0.18),
 )
+
+
+def _build_rock_shape() -> tuple[tuple[Vec3, ...], tuple[tuple[int, int, int], ...]]:
+    """Return corners and outward faces of a lumpy rock that stays within about the unit sphere."""
+    g = (1.0 + math.sqrt(5.0)) / 2.0
+    corners = [
+        Vec3(*p).normalize()
+        for p in (
+            *((-1, g, 0), (1, g, 0), (-1, -g, 0), (1, -g, 0), (0, -1, g), (0, 1, g)),
+            *((0, -1, -g), (0, 1, -g), (g, 0, -1), (g, 0, 1), (-g, 0, -1), (-g, 0, 1)),
+        )
+    ]
+    icosahedron = (
+        *((0, 11, 5), (0, 5, 1), (0, 1, 7), (0, 7, 10), (0, 10, 11), (1, 5, 9), (5, 11, 4), (11, 10, 2)),
+        *((10, 7, 6), (7, 1, 8), (3, 9, 4), (3, 4, 2), (3, 2, 6), (3, 6, 8), (3, 8, 9), (4, 9, 5)),
+        *((2, 4, 11), (6, 2, 10), (8, 6, 7), (9, 8, 1)),
+    )
+    middles: dict[tuple[int, int], int] = {}
+
+    def middle(i: int, j: int) -> int:
+        key = (min(i, j), max(i, j))
+        if key not in middles:
+            middles[key] = len(corners)
+            corners.append((corners[i] + corners[j]).normalize())
+        return middles[key]
+
+    faces: list[tuple[int, int, int]] = []
+    for i, j, k in icosahedron:
+        ij, jk, ki = middle(i, j), middle(j, k), middle(k, i)
+        faces += [(i, ij, ki), (j, jk, ij), (k, ki, jk), (ij, jk, ki)]
+
+    # Shift the corners sideways so that the facets differ in size like those of broken rock
+    corners = [
+        (d + Vec3(math.sin(i * 12.9), math.sin(i * 78.2 + 1.0), math.sin(i * 39.3 + 2.0)) * 0.15).normalize()
+        for i, d in enumerate(corners)
+    ]
+    lengths: list[float] = []
+    for d in corners:
+        length = 0.96 + 0.09 * math.sin(3.1 * d.x + 2.3 * d.y + 0.6) + 0.05 * math.cos(5.3 * d.z - 3.1 * d.y)
+        for direction, distance in _ROCK_CUTS:
+            facing = d.dot(direction.normalize())
+            if facing > EPSILON:
+                length = min(length, distance / facing)
+        lengths.append(length)
+    for direction, depth in _ROCK_HOLLOWS:
+        unit = direction.normalize()
+        lengths[max(range(len(corners)), key=lambda i, unit=unit: corners[i].dot(unit))] -= depth  # type: ignore[misc]
+    return tuple(d * length for d, length in zip(corners, lengths, strict=True)), tuple(faces)
+
+
+ROCK_VERTICES, ROCK_FACES = _build_rock_shape()
+
+# One direction per octant: crabs perch on the facets that these point at
+_ROCK_PERCH_DIRECTIONS: tuple[Vec3, ...] = (
+    Vec3(1.0, 1.0, 1.0),
+    Vec3(1.0, 1.0, -1.0),
+    Vec3(-1.0, 1.0, -1.0),
+    Vec3(-1.0, 1.0, 1.0),
+    Vec3(1.0, -1.0, 1.0),
+    Vec3(1.0, -1.0, -1.0),
+    Vec3(-1.0, -1.0, -1.0),
+    Vec3(-1.0, -1.0, 1.0),
+)
+
+
+def _facet_toward(direction: Vec3) -> tuple[int, int, int]:
+    def alignment(face: tuple[int, int, int]) -> float:
+        i, j, k = face
+        return (ROCK_VERTICES[i] + ROCK_VERTICES[j] + ROCK_VERTICES[k]).normalize().dot(direction)
+
+    return max(ROCK_FACES, key=alignment)
+
+
+ROCK_PERCHES: tuple[tuple[int, int, int], ...] = tuple(_facet_toward(d) for d in _ROCK_PERCH_DIRECTIONS)
 
 
 def rotate_euler_xy(vec: Vec3, rot_x: float, rot_y: float) -> Vec3:
@@ -1174,10 +1247,10 @@ def compute_rock_surface_pose(
     rot_x: float,
     rot_y: float,
     scale: Vec3,
-    face_index: int,
+    perch_index: int,
 ) -> tuple[Vec3, Vec3, Vec3]:
-    """Return (world_pos, outward_normal, face_tangent) at the centroid of a spinning rock facet."""
-    i0, i1, i2 = ROCK_FACES[face_index % len(ROCK_FACES)]
+    """Return (world_pos, outward_normal, face_tangent) at the centroid of a perch facet of a spinning rock."""
+    i0, i1, i2 = ROCK_PERCHES[perch_index % len(ROCK_PERCHES)]
     v0 = ROCK_VERTICES[i0]
     v1 = ROCK_VERTICES[i1]
     v2 = ROCK_VERTICES[i2]

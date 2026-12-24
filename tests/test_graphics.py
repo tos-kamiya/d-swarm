@@ -8,7 +8,16 @@ import math
 from pyglet.math import Mat4, Vec3, Vec4
 
 import dswarm
-from dswarm.geometry import PlanetSurface, build_moon_crater_ridges, rotate_euler_xy
+from dswarm.geometry import (
+    ROCK_FACES,
+    ROCK_PERCHES,
+    ROCK_VERTICES,
+    PlanetSurface,
+    build_moon_crater_ridges,
+    compute_face_normal,
+    compute_rock_surface_pose,
+    rotate_euler_xy,
+)
 from dswarm.graphics import (
     WarshipGunPorts,
     build_barrier_generator_mesh,
@@ -68,11 +77,31 @@ from dswarm.graphics import (
     build_warship_split_slice_mesh,
 )
 from dswarm.rail import build_moon_rail
+from dswarm.world import METEOR_SOLID_CORE_RATIO
 
 
 def test_package_version() -> None:
     assert isinstance(dswarm.__version__, str)
     assert dswarm.__version__
+
+
+def test_rock_is_closed_and_crabs_perch_on_its_surface() -> None:
+    sides: dict[tuple[int, int], int] = {}
+    for i, j, k in ROCK_FACES:
+        a, b, c = ROCK_VERTICES[i], ROCK_VERTICES[j], ROCK_VERTICES[k]
+        assert compute_face_normal(a, b, c).dot(a + b + c) > 0.0
+        for edge in ((i, j), (j, k), (k, i)):
+            sides[edge] = sides.get(edge, 0) + 1
+    assert all(count == 1 and sides.get((q, p)) == 1 for (p, q), count in sides.items())
+    # The rock fills the sphere that the player bounces off, without sticking out of it noticeably
+    assert all(0.55 < v.length() < 1.1 for v in ROCK_VERTICES)
+
+    assert len(set(ROCK_PERCHES)) == 8
+    for perch in range(len(ROCK_PERCHES)):
+        pos, normal, tangent = compute_rock_surface_pose(Vec3(), 0.0, 0.0, Vec3(1.0, 1.0, 1.0), perch)
+        assert pos.length() > METEOR_SOLID_CORE_RATIO
+        assert normal.dot(pos) > 0.0
+        assert abs(normal.dot(tangent)) < 1e-5
 
 
 def test_low_poly_meshes_have_unit_normals_and_edges() -> None:

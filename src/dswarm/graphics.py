@@ -552,16 +552,48 @@ def build_mesh_voxels(mesh: FlatMeshData, size: float) -> list[tuple[Vec3, tuple
     return [(Vec3(x * size, y * size, z * size), color) for (x, y, z), color in voxels.items()]
 
 
-def build_rock_mesh() -> FlatMeshData:
-    """Build a low-poly faceted asteroid/rock (asymmetrical octahedron)."""
-    c1 = (0.88, 0.84, 0.80, 1.0)
-    c2 = (0.76, 0.72, 0.68, 1.0)
+def _pack_rock_triangles(
+    triangles: list[tuple[Vec3, Vec3, Vec3, tuple[float, float, float, float]]],
+) -> FlatMeshData:
+    """Pack rock facets with the guide lines of the pilot's display, in the tones of the lunar surface.
 
-    triangles = [
-        (ROCK_VERTICES[i0], ROCK_VERTICES[i1], ROCK_VERTICES[i2], c1 if idx % 2 == 0 else c2)
-        for idx, (i0, i1, i2) in enumerate(ROCK_FACES)
-    ]
-    return _pack_flat_triangles(triangles, edge_color=(0.82, 0.74, 0.66, 1.0))
+    Lines over sharp ridges and hollows are bright and those over nearly flat ground dim, so that they show the shape.
+    """
+    packed = _pack_flat_triangles(triangles, edge_color=(0.0, 0.0, 0.0, 1.0))
+    normals: dict[frozenset[tuple[float, float, float]], list[Vec3]] = {}
+
+    def key(p: Sequence[float]) -> tuple[float, float, float]:
+        return (round(p[0], 4), round(p[1], 4), round(p[2], 4))
+
+    for a, b, c, _color in triangles:
+        normal = compute_face_normal(a, b, c)
+        for p, q in ((a, b), (b, c), (c, a)):
+            normals.setdefault(frozenset((key(p), key(q))), []).append(normal)
+
+    edge_colors: list[float] = []
+    points = packed.edge_positions
+    for i in range(0, len(points), 6):
+        sides = normals[frozenset((key(points[i : i + 3]), key(points[i + 3 : i + 6])))]
+        t = min(1.0, (1.0 - sides[0].dot(sides[-1])) / 0.35)
+        edge_colors.extend((0.34 + 0.36 * t, 0.38 + 0.38 * t, 0.45 + 0.40 * t, 1.0) * 2)
+    return FlatMeshData(
+        positions=packed.positions,
+        normals=packed.normals,
+        colors=packed.colors,
+        edge_positions=packed.edge_positions,
+        edge_colors=tuple(edge_colors),
+    )
+
+
+def build_rock_mesh() -> FlatMeshData:
+    """Build a lumpy asteroid of flat facets, darker in its hollows."""
+    triangles = []
+    for idx, (i0, i1, i2) in enumerate(ROCK_FACES):
+        a, b, c = ROCK_VERTICES[i0], ROCK_VERTICES[i1], ROCK_VERTICES[i2]
+        depth = min(a.length(), b.length(), c.length())
+        shade = (0.62 + 0.30 * max(0.0, min(1.0, (depth - 0.62) / 0.30))) * (0.94 + 0.03 * ((idx * 7 + 3) % 5))
+        triangles.append((a, b, c, (shade, shade * 0.96, shade * 0.92, 1.0)))
+    return _pack_rock_triangles(triangles)
 
 
 def build_pillar_mesh() -> FlatMeshData:
@@ -3651,7 +3683,7 @@ def build_boss_asteroid_mesh(
         p1 = perimeter[(idx + 1) % len(perimeter)]
         triangles.append((rear_hub, p1, p0, back_col))
 
-    return _pack_flat_triangles(triangles, edge_color=(0.66, 0.56, 0.48, 1.0))
+    return _pack_rock_triangles(triangles)
 
 
 def build_boss_pyramid_mesh() -> FlatMeshData:
