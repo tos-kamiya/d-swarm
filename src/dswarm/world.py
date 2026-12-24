@@ -359,6 +359,7 @@ BOSS_SURROUND_PLANET = (36.0, (5.5, 11.5, 20.0))
 BOSS_SURROUND_STRONGHOLD = (20.5, (3.0, 6.0, 9.0))
 BOSS_SURROUND_DELAY = 1.5  # The squadron arrives in V formation before it fans out
 BOSS_SURROUND_MOVE_TIME = 2.6
+REPAIR_DOCK_OFFSET = 3.6  # Distance beside the player at which a wingman is taken apart for repairs
 MOON_BOSS_SEARCHLIGHT_SPEED = 0.72  # Constant 360-degree searchlight rotation rate (rad/s)
 MOON_BOSS_TANK_FIRE_RANGE = 152.0
 MOON_BOSS_TANK_BURST_COUNT = 9
@@ -4036,6 +4037,7 @@ class GameWorld:
         self.mission_failed = False
         self.mission_failed_age = 0.0
         self.debrief: StageDebrief | None = None
+        self.repair_wingman: Wingman | None = None  # The one falling apart next to the player
         self.wingmen_left = self.squadron.wingmen
         self.wingmen = self.wingmen[: self.wingmen_left]
         self.boss_surrounded = False  # Planet and stronghold; the lunar tower has its own surround
@@ -4098,18 +4100,27 @@ class GameWorld:
         debrief.age += dt
         if debrief.repairing_slot is None or debrief.repaired:
             return
+        docking = self.repair_wingman or next(wm for wm in self.wingmen if wm.slot_index == debrief.repairing_slot)
+        p = self.player
+        if debrief.dock_side == 0.0:
+            debrief.dock_side = 1.0 if (docking.position - p.world_pos).dot(p.right) >= 0.0 else -1.0
+        dock_pos = p.world_pos + p.right * (debrief.dock_side * REPAIR_DOCK_OFFSET) + p.up * 0.6 + p.forward * 0.8
         t = debrief.dock_progress
-        ease = t * t * (3.0 - 2.0 * t)
-        dock_pos = self.player.world_pos + self.player.up * 1.8
-        for wm in self.wingmen:
-            if wm.slot_index == debrief.repairing_slot:
-                wm.position = wm.position + (dock_pos - wm.position) * ease
-        if t >= 1.0:
-            debrief.repaired = True
-            self.wingmen = [wm for wm in self.wingmen if wm.slot_index != debrief.repairing_slot]
+        docking.position = docking.position + (dock_pos - docking.position) * (t * t * (3.0 - 2.0 * t))
+        if t < 1.0:
+            return
+        if self.repair_wingman is None:
+            # From here on the wingman is only a cloud of voxels that the player absorbs
+            self.repair_wingman = docking
+            self.wingmen = [wm for wm in self.wingmen if wm is not docking]
             self.wingmen_left -= 1
-            self.player.hp = self.player.max_hp
-            self.bursts.append(BurstEffect(position=dock_pos, duration=0.8, color=(0.45, 1.0, 0.72, 1.0)))
+        absorbed = debrief.absorb_progress
+        p.hp = debrief.hp_at_clear + int((p.max_hp - debrief.hp_at_clear) * max(0.0, absorbed - 0.3) / 0.7)
+        if absorbed >= 1.0:
+            debrief.repaired = True
+            self.repair_wingman = None
+            p.hp = p.max_hp
+            self.bursts.append(BurstEffect(position=p.world_pos, duration=0.8, color=(0.45, 1.0, 0.72, 1.0)))
 
     @property
     def aim_point(self) -> Vec3:

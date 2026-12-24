@@ -450,6 +450,21 @@ def build_player_ship_mesh() -> FlatMeshData:
     return _pack_flat_triangles(triangles, edge_color=(0.75, 0.92, 1.0, 1.0))
 
 
+def build_ship_voxels(size: float) -> list[tuple[Vec3, tuple[float, float, float, float]]]:
+    """Return (center, color) of the voxels covering the hull of the starfighter."""
+    mesh = build_player_ship_mesh()
+    voxels: dict[tuple[int, int, int], tuple[float, float, float, float]] = {}
+    steps = 14
+    for tri in range(mesh.vertex_count // 3):
+        a, b, c = (Vec3(*mesh.positions[(tri * 3 + k) * 3 : (tri * 3 + k) * 3 + 3]) for k in range(3))
+        r, g, bl, alpha = mesh.colors[tri * 12 : tri * 12 + 4]
+        for i in range(steps + 1):
+            for j in range(steps + 1 - i):
+                p = a + (b - a) * (i / steps) + (c - a) * (j / steps)
+                voxels.setdefault((round(p.x / size), round(p.y / size), round(p.z / size)), (r, g, bl, alpha))
+    return [(Vec3(x * size, y * size, z * size), color) for (x, y, z), color in voxels.items()]
+
+
 def build_rock_mesh() -> FlatMeshData:
     """Build a low-poly faceted asteroid/rock (asymmetrical octahedron)."""
     c1 = (0.88, 0.84, 0.80, 1.0)

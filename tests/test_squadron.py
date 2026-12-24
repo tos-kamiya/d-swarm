@@ -9,9 +9,12 @@ from dswarm.squadron import (
     COLLISION_DAMAGE,
     DEBRIEF_TIME,
     PLAYER_MAX_HP,
+    REPAIR_ABSORB_TIME,
+    REPAIR_DOCK_TIME,
     REPAIR_HP_LOSS,
     SquadronState,
     needs_wingman_repair,
+    repair_voxel_motion,
 )
 from dswarm.world import STAGE_ORDER, GameWorld
 
@@ -90,3 +93,34 @@ def test_every_stage_runs_without_wingmen() -> None:
     while not fleet.fleet_gun_beams and fleet.player.s < first.s_start:
         fleet.update(0.05, InputState())
     assert fleet.fleet_gun_beams
+
+
+def test_repairing_wingman_docks_alongside_then_dissolves_while_hp_returns() -> None:
+    assert REPAIR_DOCK_TIME + REPAIR_ABSORB_TIME < DEBRIEF_TIME
+    world = GameWorld(stage="space")
+    world.player.hp = 20
+    world.enemies.clear()
+    world.space_cleared = True
+    while world.repair_wingman is None:
+        assert len(world.wingmen) == 5
+        assert world.player.hp == 20
+        world.update(0.05, InputState())
+    # It stops beside the player instead of overlapping it, and no longer counts as a wingman
+    assert 2.5 < (world.repair_wingman.position - world.player.world_pos).length() < 5.0
+    assert len(world.wingmen) == world.wingmen_left == 4
+    hps = [world.player.hp]
+    while world.repair_wingman is not None:
+        world.update(0.05, InputState())
+        hps.append(world.player.hp)
+    assert hps == sorted(hps)
+    assert len(set(hps)) > 10
+    assert hps[-1] == PLAYER_MAX_HP
+
+
+def test_repair_voxels_come_loose_then_vanish_into_the_player_one_by_one() -> None:
+    assert repair_voxel_motion(0.0, 0.5) == (0.0, 0.0, 1.0)
+    first, last = repair_voxel_motion(0.5, 0.0), repair_voxel_motion(0.5, 1.0)
+    assert first[0] == last[0] == 1.0
+    assert first[1] > last[1] == 0.0
+    assert first[2] < last[2]
+    assert all(repair_voxel_motion(1.0, order)[1:] == (1.0, 0.0) for order in (0.0, 0.5, 1.0))

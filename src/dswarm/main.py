@@ -64,6 +64,7 @@ from dswarm.graphics import (
     build_ring_guide_mesh,
     build_rock_mesh,
     build_shadow_disc_mesh,
+    build_ship_voxels,
     build_shot_mesh,
     build_siege_fortress_mesh,
     build_siege_mortar_mesh,
@@ -83,7 +84,7 @@ from dswarm.graphics import (
 )
 from dswarm.input import InputManager
 from dswarm.planet import ballistic_position
-from dswarm.squadron import DEBRIEF_TIME, SquadronState
+from dswarm.squadron import DEBRIEF_TIME, SquadronState, repair_voxel_motion
 from dswarm.world import (
     AIM_AHEAD_DIST,
     BALLISTIC_EXTRA_TTL,
@@ -123,6 +124,7 @@ from dswarm.world import (
     StageId,
     StationCylinder,
     StationSplitPiece,
+    Wingman,
     compute_barrier_basis,
     compute_moon_beam_geometry,
     compute_outward_ship_frame,
@@ -301,6 +303,7 @@ def _project_to_screen(
 
 
 GHOST_WINGMAN_EDGE_ALPHA = 0.6
+REPAIR_VOXEL_SIZE = 0.24
 GHOST_WINGMAN_FILL_ALPHA = 0.22  # Only used while edge lines are switched off
 
 
@@ -362,6 +365,7 @@ class GameWindow(pyglet.window.Window):
 
         # Upload shared low-poly GPU meshes
         self._ship_gpu = _GpuMesh(build_player_ship_mesh(), self._lit_program, self._unlit_program)
+        self._ship_voxels = build_ship_voxels(REPAIR_VOXEL_SIZE)
         self._rock_gpu = _GpuMesh(build_rock_mesh(), self._lit_program, self._unlit_program)
         self._box_gpu = _GpuMesh(build_box_mesh(), self._lit_program, self._unlit_program)
         self._beacon_gpu = _GpuMesh(build_beacon_mesh(), self._lit_program, self._unlit_program)
@@ -780,7 +784,9 @@ class GameWindow(pyglet.window.Window):
             if world.next_stage is None:
                 return "ALL STAGES CLEARED!"
             if debrief.repairing_slot is not None and debrief.age < DEBRIEF_TIME:
-                return "WINGMAN SPENT - HULL REPAIRED" if debrief.repaired else "WINGMAN DOCKING FOR REPAIRS..."
+                if debrief.repaired:
+                    return "WINGMAN SPENT - HULL REPAIRED"
+                return "ABSORBING WINGMAN..." if world.repair_wingman is not None else "WINGMAN DOCKING FOR REPAIRS..."
             if debrief.is_ready_for_next_stage:
                 return "PRESS FIRE FOR NEXT STAGE"
             return "STAGE CLEARED"
@@ -1275,6 +1281,51 @@ class GameWindow(pyglet.window.Window):
         gl.glLineWidth(1.2)
         gl.glDepthMask(gl.GL_TRUE)
         gl.glDisable(gl.GL_BLEND)
+
+    def _repair_voxel_models(self, wingman: Wingman) -> list[tuple[Mat4, tuple[float, float, float, float]]]:
+        """Place the voxels of the dissolving wingman between their spot in its hull and the player."""
+        world = self.world
+        if world.debrief is None:
+            return []
+        progress = world.debrief.absorb_progress
+        ship = self._wingman_model_matrix(wingman.position, wingman.outward_dir, 0.0)
+        goal = world.player.world_pos
+        # Voxels on the player's side leave first
+        side = -world.debrief.dock_side
+        placed: list[tuple[Mat4, tuple[float, float, float, float]]] = []
+        for idx, (center, color) in enumerate(self._ship_voxels):
+            noise = (idx * 0.618034) % 1.0
+            order = max(0.0, min(1.0, 0.5 - 0.27 * side * center.x + 0.3 * (noise - 0.5)))
+            loosening, travel, scale = repair_voxel_motion(progress, order)
+            if travel >= 1.0:
+                continue
+            swirl = idx * 2.39996
+            drift = Vec3(math.cos(swirl), math.sin(swirl * 1.7), math.sin(swirl)) * (0.32 * noise)
+            local = center * (1.0 + 0.55 * loosening) + drift * loosening
+            start = ship @ Vec4(local.x, local.y, local.z, 1.0)
+            position = Vec3(start.x, start.y, start.z)
+            position = position + (goal - position) * travel
+            position = position + world.player.up * (math.sin(math.pi * travel) * (0.4 + 0.9 * noise))
+            size = REPAIR_VOXEL_SIZE * scale * (1.0 - 0.18 * loosening)
+            spin = loosening * (progress * 5.0 + noise * 2.0)
+            model = (
+                Mat4.from_translation(position)
+                @ Mat4.from_rotation(spin, Vec3(math.cos(swirl), 0.6, math.sin(swirl)).normalize())
+                @ Mat4.from_scale(Vec3(size, size, size))
+            )
+            placed.append((model, color))
+        return placed
+
+    def _draw_repair_voxels(self, wingman: Wingman) -> None:
+        """Draw the wingman falling apart into voxels that stream into the player."""
+        voxels = self._repair_voxel_models(wingman)
+        with self._lit_program:
+            self._lit_program["light_dir"] = LIGHT_DIR
+            self._configure_fog_uniforms(self._lit_program, fog_on=self.fog_enabled)
+            for model, color in voxels:
+                self._lit_program["model"] = model
+                self._lit_program["tint_color"] = (color[0] * 1.25, color[1] * 1.25, color[2] * 1.25, 1.0)
+                self._box_gpu.triangles.draw(gl.GL_TRIANGLES)
 
     def _draw_ghost_wingmen(self, ghosts: list[tuple[Mat4, float]]) -> None:
         """Draw wingmen between the camera and the player as see-through frames that hide nothing ahead."""
@@ -2837,6 +2888,9 @@ class GameWindow(pyglet.window.Window):
 
             gl.glDepthMask(gl.GL_TRUE)
             gl.glDisable(gl.GL_BLEND)
+
+        if self.world.repair_wingman is not None:
+            self._draw_repair_voxels(self.world.repair_wingman)
 
         if ghost_wingmen:
             self._draw_ghost_wingmen(ghost_wingmen)

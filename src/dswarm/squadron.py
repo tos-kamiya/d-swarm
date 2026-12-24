@@ -18,7 +18,8 @@ COLLISION_INVULN_TIME = 0.6  # Protects against further collisions only, never a
 
 SQUADRON_WINGMEN = 5
 REPAIR_HP_LOSS = 40  # HP missing at the end of a stage from which a wingman is spent on repairs
-REPAIR_DOCK_TIME = 2.6  # Seconds the repairing wingman takes to reach the player
+REPAIR_DOCK_TIME = 2.0  # Seconds the repairing wingman takes to come alongside the player
+REPAIR_ABSORB_TIME = 2.4  # Seconds it then takes to fall apart into voxels that the player absorbs
 DEBRIEF_TIME = 5.0  # Seconds after the clear until the next stage can be started
 
 
@@ -47,6 +48,7 @@ class StageDebrief:
     hp_at_clear: int
     repairing_slot: int | None = None  # Formation slot of the wingman spent on the repair
     repaired: bool = False
+    dock_side: float = 0.0  # Side of the player on which the wingman docks: -1 left, 1 right, 0 undecided
     age: float = 0.0
 
     @property
@@ -54,8 +56,30 @@ class StageDebrief:
         return min(1.0, self.age / REPAIR_DOCK_TIME)
 
     @property
+    def absorb_progress(self) -> float:
+        """Return how far the wingman has been taken apart: 0 while it is still whole, 1 when it is gone."""
+        return max(0.0, min(1.0, (self.age - REPAIR_DOCK_TIME) / REPAIR_ABSORB_TIME))
+
+    @property
     def is_ready_for_next_stage(self) -> bool:
         return self.age >= DEBRIEF_TIME
+
+
+def _smooth(t: float) -> float:
+    t = max(0.0, min(1.0, t))
+    return t * t * (3.0 - 2.0 * t)
+
+
+def repair_voxel_motion(progress: float, order: float) -> tuple[float, float, float]:
+    """Return (loosening, travel, scale) of one voxel of the dissolving wingman, each in [0, 1].
+
+    All voxels come loose together. Then they leave for the player one after another by their order in [0, 1],
+    shrinking on the way until they are absorbed at travel 1.
+    """
+    loosening = _smooth(progress / 0.22)
+    start = 0.18 + 0.52 * order
+    travel = max(0.0, min(1.0, (progress - start) / 0.30)) ** 1.8
+    return loosening, travel, (1.0 - travel) ** 0.6
 
 
 def needs_wingman_repair(hp: int, wingmen: int, max_hp: int = PLAYER_MAX_HP) -> bool:
