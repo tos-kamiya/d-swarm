@@ -1,0 +1,643 @@
+# SPDX-FileCopyrightText: 2026-present Toshihiro Kamiya <kamiya@mbj.nifty.com>
+#
+# SPDX-License-Identifier: MIT
+# ruff: noqa: INP001, PLR2004  (Blender script full of coordinates, not a package)
+"""Model the player ship and its unmanned wingman, and render previews.
+
+Usage: blender -b --factory-startup -P assets/ship/build_ship.py -- OUTPUT_DIR
+Axes: +Y is forward and +Z is up, which the glTF export turns into the game's -Z forward and +Y up.
+"""
+
+from __future__ import annotations
+
+import math
+import sys
+from pathlib import Path
+
+import bpy
+from mathutils import Vector
+
+OUT = Path(sys.argv[sys.argv.index("--") + 1])
+OUT.mkdir(parents=True, exist_ok=True)
+
+RAIL_X = (0.56, 0.78, 1.00)  # Three missile rails under each wing, six in all like the lock-on limit
+
+
+# --- Materials ---
+
+
+def make_material(name, color, *, metallic=0.25, rough=0.42, glow=0.0, coat=0.0):
+    mat = bpy.data.materials.new(name)
+    mat.use_nodes = True
+    bsdf = mat.node_tree.nodes["Principled BSDF"]
+    bsdf.inputs["Base Color"].default_value = (*color, 1)
+    bsdf.inputs["Metallic"].default_value = metallic
+    bsdf.inputs["Roughness"].default_value = rough
+    bsdf.inputs["Coat Weight"].default_value = coat
+    if glow:
+        bsdf.inputs["Emission Color"].default_value = (*color, 1)
+        bsdf.inputs["Emission Strength"].default_value = glow
+    return mat
+
+
+def make_palette():
+    return {
+        "white": make_material("white", (0.70, 0.73, 0.78), coat=0.2),
+        "grey": make_material("grey", (0.20, 0.22, 0.26), metallic=0.4),
+        "dark": make_material("dark", (0.035, 0.038, 0.045), metallic=0.6, rough=0.5),
+        "metal": make_material("metal", (0.30, 0.30, 0.32), metallic=1.0, rough=0.35),
+        "orange": make_material("orange", (0.95, 0.20, 0.01), rough=0.4, coat=0.2),
+        "glass": make_material("glass", (0.01, 0.015, 0.02), metallic=0.5, rough=0.08, coat=1.0),
+        "engine": make_material("engine", (0.35, 0.65, 1.0), glow=5),
+        "lamp": make_material("lamp", (1.0, 0.30, 0.03), glow=6),
+    }
+
+
+# --- Mesh helpers (flat faces and straight edges only) ---
+
+
+def make_object(name, verts, faces, slots, face_slots, *, collection, mirror=False, bevel=0.005):
+    mesh = bpy.data.meshes.new(name)
+    mesh.from_pydata([tuple(v) for v in verts], [], faces)
+    for slot in slots:
+        mesh.materials.append(M[slot])
+    for poly, index in zip(mesh.polygons, face_slots, strict=True):
+        poly.material_index = index
+    mesh.validate()
+    obj = bpy.data.objects.new(name, mesh)
+    collection.objects.link(obj)
+    bpy.context.view_layer.objects.active = obj
+    obj.select_set(True)
+    bpy.ops.object.mode_set(mode="EDIT")
+    bpy.ops.mesh.select_all(action="SELECT")
+    bpy.ops.mesh.normals_make_consistent(inside=False)
+    bpy.ops.object.mode_set(mode="OBJECT")
+    obj.select_set(False)
+    if bevel:
+        mod = obj.modifiers.new("bevel", "BEVEL")
+        mod.width, mod.segments, mod.angle_limit = bevel, 1, math.radians(25)
+    if mirror:
+        obj.modifiers.new("mirror", "MIRROR")
+    return obj
+
+
+def skin(name, rings, slots, picks, **kw):
+    """Join rings of corners with flat faces and cap both ends. Give one slot index per gap between the rings."""
+    k = len(rings[0])
+    verts = [v for ring in rings for v in ring]
+    faces, face_slots = [], []
+    for i in range(len(rings) - 1):
+        for j in range(k):
+            j2 = (j + 1) % k
+            faces.append((i * k + j, i * k + j2, (i + 1) * k + j2, (i + 1) * k + j))
+            face_slots.append(picks[i])
+    faces += [tuple(range(k)), tuple(range((len(rings) - 1) * k, len(rings) * k))]
+    face_slots += [picks[0], picks[-1]]
+    return make_object(name, verts, faces, slots, face_slots, **kw)
+
+
+def octagon(y, top_w, top_z, mid_w, upper_z, lower_z, bottom_w, bottom_z, x=0.0):
+    """Return the eight corners of a hull section, from the upper right one clockwise."""
+    half = [(top_w, top_z), (mid_w, upper_z), (mid_w, lower_z), (bottom_w, bottom_z)]
+    return [Vector((x + w, y, z)) for w, z in half] + [Vector((x - w, y, z)) for w, z in reversed(half)]
+
+
+def armour(name, quad, area, slot, height=0.014, **kw):
+    """Raise a plate over part of a quad: area is (u0, u1, v0, v1) along its first and second sides."""
+    a, b, c, d = quad
+    u0, u1, v0, v1 = area
+
+    def at(u, v):
+        return a.lerp(b, u).lerp(d.lerp(c, u), v)
+
+    base = [at(u0, v0), at(u1, v0), at(u1, v1), at(u0, v1)]
+    normal = (c - a).cross(d - b).normalized()
+    outward = sum(base, Vector()) / 4 - Vector((kw.pop("axis_x", 0.0), base[0].y, 0.0))
+    outward.y = 0
+    if normal.dot(outward) < 0:
+        normal.negate()
+    rings = [[p - normal * 0.02 for p in base], [p + normal * height for p in base]]
+    return skin(name, rings, [slot], [0], bevel=0.004, **kw)
+
+
+def plated_hull(name, sections, plan, *, collection, mirror=False, axis_x=0.0):
+    """Build a dark frame and cover its facets with armour that leaves straight gaps.
+
+    plan maps (section gap, facet) to plates given as (area, slot). Facet 7 is the top, 0 the upper right slope,
+    1 the right side, 2 the lower right slope, and 3 the bottom. Slopes and sides are repeated on the left.
+    """
+    rings = [octagon(*s) for s in sections]
+    skin(name, rings, ["dark"], [0] * (len(rings) - 1), collection=collection, mirror=mirror)
+    for (gap, facet), plates in plan.items():
+        for side in {facet, 6 - facet if facet < 3 else facet}:
+            a, b = rings[gap], rings[gap + 1]
+            j2 = (side + 1) % 8
+            quad = (a[side], b[side], b[j2], a[j2])
+            for n, ((u0, u1, v0, v1), slot) in enumerate(plates):
+                area = (u0, u1, v0, v1) if side == facet else (u0, u1, 1 - v1, 1 - v0)
+                armour(
+                    f"{name}_plate_{gap}_{side}_{n}",
+                    quad,
+                    area,
+                    slot,
+                    collection=collection,
+                    mirror=mirror,
+                    axis_x=axis_x,
+                )
+
+
+def offset_outline(points, distance):
+    """Move the edges of a flat outline inward by a distance."""
+    area = sum(p[0] * q[1] - q[0] * p[1] for p, q in zip(points, points[1:] + points[:1], strict=True))
+    sign = 1 if area > 0 else -1
+    result = []
+    for i, (px, py) in enumerate(points):
+        ax, ay = points[i - 1]
+        bx, by = points[(i + 1) % len(points)]
+        d1 = Vector((px - ax, py - ay)).normalized()
+        d2 = Vector((bx - px, by - py)).normalized()
+        n1, n2 = Vector((-d1.y, d1.x)) * sign, Vector((-d2.y, d2.x)) * sign
+        shift = (n1 + n2) * (distance / (1 + n1.dot(n2)))
+        result.append((px + shift.x, py + shift.y))
+    return result
+
+
+def slab(name, outline, place, thickness, chamfer, slot, **kw):
+    """Extrude a flat outline into a plate with chamfered rims. place maps (a, b, height) to a position."""
+    inner = offset_outline(outline, chamfer)
+    half = thickness / 2
+    rings = [
+        [place(a, b, h) for a, b in points]
+        for points, h in ((inner, -half), (outline, -half * 0.3), (outline, half * 0.3), (inner, half))
+    ]
+    return skin(name, rings, [slot], [0, 0, 0], **kw)
+
+
+def box(name, center, size, slot, **kw):
+    cx, cy, cz = center
+    sx, sy, sz = (s / 2 for s in size)
+    rings = [
+        [(cx + a * sx, cy + e * sy, cz + c * sz) for a, c in ((-1, -1), (1, -1), (1, 1), (-1, 1))] for e in (-1, 1)
+    ]
+    return skin(name, rings, [slot], [0], **kw)
+
+
+def nozzle(name, x, y, z, half_w, half_h, **kw):
+    """Build a chamfered rectangular exhaust with horizontal vanes in front of the glow."""
+
+    def ring(dy, scale):
+        w, h, c = half_w * scale, half_h * scale, min(half_w, half_h) * 0.35 * scale
+        corners = [(w, h - c), (w - c, h), (c - w, h), (-w, h - c), (-w, c - h), (c - w, -h), (w - c, -h), (w, c - h)]
+        return [(x + a, y + dy, z + b) for a, b in corners]
+
+    rings = [ring(0, 0.92), ring(-0.05, 1.0), ring(-0.19, 0.9), ring(-0.19, 0.78), ring(-0.08, 0.70), ring(-0.075, 0.5)]
+    skin(name, rings, ["metal", "dark", "engine"], [1, 0, 0, 1, 2], **kw)
+    for i in (-1, 0, 1):
+        box(
+            f"{name}_vane_{i}",
+            (x, y - 0.14, z + i * half_h * 0.4),
+            (half_w * 1.5, 0.05, 0.010),
+            "dark",
+            **{**kw, "bevel": 0},
+        )
+
+
+# --- Shared parts ---
+
+
+def wing_z(x):
+    return 0.01 + 0.05 * (x - 0.3)
+
+
+def on_wing(lift=0.0):
+    return lambda x, y, h: Vector((x, y, wing_z(x) + lift + h))
+
+
+def leading_edge(x):
+    return -0.02 + 0.40 * (x - 0.15)
+
+
+def trailing_edge(x):
+    return -0.80 + 0.67 * (x - 0.15)
+
+
+def add_wings(col, *, drone):
+    """Forward-swept slab wings with armour plates and a thruster pod at each tip."""
+    kw = {"collection": col, "mirror": True}
+
+    def strip(x0, x1, front, rear):
+        """Outline a plate between two spans and two fractions of the chord."""
+        corners = ((x0, front), (x1, front), (x1, rear), (x0, rear))
+        return [(x, leading_edge(x) + (trailing_edge(x) - leading_edge(x)) * f) for x, f in corners]
+
+    slab("wing", strip(0.15, 1.24, 0.0, 1.0), on_wing(), 0.075, 0.035, "dark", **kw)
+    for lift, side in ((0.040, "top"), (-0.040, "bottom")):
+        plates = {
+            "root_front": (strip(0.44, 0.62, 0.07, 0.50), "grey" if drone else "white"),
+            "root_rear": (strip(0.44, 0.62, 0.54, 0.94), "white" if drone else "grey"),
+            "front": (strip(0.64, 0.92, 0.07, 0.64), "white"),
+            "rear": (strip(0.64, 0.92, 0.68, 0.94), "grey"),
+            "stripe": (strip(0.94, 1.03, 0.07, 0.94), "orange"),
+            "tip": (strip(1.05, 1.18, 0.07, 0.94), "grey" if drone else "white"),
+        }
+        for name, (outline, slot) in plates.items():
+            slab(f"wing_{name}_{side}", outline, on_wing(lift), 0.024, 0.008, slot, bevel=0, **kw)
+
+    add_attitude_pod(col)
+
+
+def add_attitude_pod(col):
+    """Short block at the wing tip with small, normally unlit thrusters that point in every direction."""
+    kw = {"collection": col, "mirror": True}
+    x, z = 1.27, wing_z(1.27)
+    plated_hull(
+        "pod",
+        [
+            (0.46, 0.035, z + 0.045, 0.060, z + 0.025, z - 0.025, 0.035, z - 0.045, x),
+            (0.37, 0.050, z + 0.072, 0.085, z + 0.042, z - 0.042, 0.050, z - 0.072, x),
+            (-0.03, 0.050, z + 0.072, 0.085, z + 0.042, z - 0.042, 0.050, z - 0.072, x),
+            (-0.12, 0.035, z + 0.045, 0.060, z + 0.025, z - 0.025, 0.035, z - 0.045, x),
+        ],
+        {(1, f): [((0.05, 0.36, 0.06, 0.94), "white"), ((0.64, 0.95, 0.06, 0.94), "grey")] for f in (7, 0, 1, 2, 3)},
+        collection=col,
+        mirror=True,
+        axis_x=x,
+    )
+    y = 0.17
+    for name, origin, direction in (
+        ("fore", (x, 0.45, z), (0, 1, 0)),
+        ("aft", (x, -0.11, z), (0, -1, 0)),
+        ("up", (x, y, z + 0.065), (0, 0, 1)),
+        ("down", (x, y, z - 0.065), (0, 0, -1)),
+        ("side", (x + 0.078, y, z), (1, 0, 0)),
+    ):
+        attitude_thruster(f"attitude_{name}", Vector(origin), Vector(direction), **kw)
+
+
+def attitude_thruster(name, origin, direction, **kw):
+    """Build a small square bell that flares along a direction."""
+    side = Vector((0, 0, 1)) if abs(direction.z) < 0.5 else Vector((0, 1, 0))
+    other = direction.cross(side)
+
+    def ring(along, r):
+        return [
+            origin + direction * along + side * (a * r) + other * (b * r)
+            for a, b in ((1, 1), (1, -1), (-1, -1), (-1, 1))
+        ]
+
+    rings = [ring(0, 0.022), ring(0.045, 0.036), ring(0.045, 0.028), ring(0.012, 0.014)]
+    skin(name, rings, ["metal", "dark"], [0, 0, 1], bevel=0, **kw)
+
+
+def add_canards(col, front, *, drone):
+    """Foreplanes that together form a diamond with clipped tips, placed from the front of their roots."""
+    kw = {"collection": col, "mirror": True}
+    span = 0.58 if drone else 0.70
+    chord = 0.44 if drone else 0.56
+
+    def place(x, y, h):
+        return Vector((x, front + y, 0.035 + 0.12 * (x - 0.2) + h))
+
+    def lead(x):
+        return -0.42 * (x - 0.15)
+
+    def trail(x):
+        return -chord + 0.42 * (x - 0.15)
+
+    def strip(x0, x1, margin):
+        return [(x0, lead(x0) - margin), (x1, lead(x1) - margin), (x1, trail(x1) + margin), (x0, trail(x0) + margin)]
+
+    slab("canard", strip(0.15, span, 0), place, 0.050, 0.022, "dark", **kw)
+    for sign in (1, -1):
+
+        def on_face(x, y, h, sign=sign):
+            return place(x, y, h + sign * 0.026)
+
+        edge = span - 0.10
+        slab(
+            "canard_plate",
+            strip(0.25, edge - 0.015, 0.025),
+            on_face,
+            0.018,
+            0.006,
+            "grey" if drone else "white",
+            bevel=0,
+            **kw,
+        )
+        slab("canard_stripe", strip(edge, span - 0.02, 0.025), on_face, 0.018, 0.006, "orange", bevel=0, **kw)
+
+
+def add_engines(col):
+    """Twin engine blocks at the shoulders with rectangular nozzles."""
+    x = 0.285
+    plated_hull(
+        "engine",
+        [
+            (0.22, 0.040, 0.120, 0.070, 0.090, -0.020, 0.050, -0.050, x),
+            (0.02, 0.085, 0.195, 0.135, 0.140, -0.050, 0.095, -0.100, x),
+            (-0.90, 0.085, 0.175, 0.135, 0.125, -0.060, 0.095, -0.110, x),
+        ],
+        {
+            (0, 7): [((0.05, 0.95, 0.05, 0.95), "grey")],
+            (1, 7): [
+                ((0.02, 0.28, 0.04, 0.96), "white"),
+                ((0.52, 0.80, 0.04, 0.96), "white"),
+                ((0.83, 0.90, 0.04, 0.96), "orange"),
+            ],
+            (1, 0): [((0.02, 0.50, 0.05, 0.95), "white"), ((0.53, 0.97, 0.05, 0.95), "grey")],
+            (1, 1): [((0.02, 0.97, 0.05, 0.40), "white")],
+        },
+        collection=col,
+        mirror=True,
+        axis_x=x,
+    )
+    for i in range(4):
+        box(
+            f"vent_{i}",
+            (x, -0.29 - i * 0.045, 0.188),
+            (0.15, 0.016, 0.02),
+            "metal",
+            collection=col,
+            mirror=True,
+            bevel=0,
+        )
+    nozzle("nozzle", x, -0.88, 0.035, 0.135, 0.125, collection=col, mirror=True, bevel=0.004)
+
+
+def add_guns(col, y0, y1):
+    """Rail guns slung low beside the hull, so that they fire below the canards."""
+    x, z = 0.31, -0.125
+    kw = {"collection": col, "mirror": True}
+    box("gun_breech", (x, y0, z), (0.095, 0.26, 0.095), "grey", **kw)
+    for dz in (-0.026, 0.026):
+        box("gun_bar", (x, (y0 + y1) / 2, z + dz), (0.040, y1 - y0, 0.024), "dark", bevel=0.003, **kw)
+    box("gun_glow", (x, y0 + 0.15, z), (0.024, 0.06, 0.022), "lamp", bevel=0, **kw)
+
+
+# --- Player ship ---
+
+GAPS = (0.03, 0.97)
+
+
+def build_player(col):
+    full = (*GAPS, 0.04, 0.96)
+    plated_hull(
+        "hull",
+        [
+            (1.94, 0.065, 0.025, 0.120, -0.005, -0.045, 0.075, -0.065),
+            (1.22, 0.110, 0.125, 0.210, 0.020, -0.070, 0.130, -0.125),
+            (0.50, 0.130, 0.215, 0.270, 0.050, -0.080, 0.170, -0.160),
+            (-0.32, 0.150, 0.225, 0.290, 0.060, -0.080, 0.180, -0.170),
+            (-0.84, 0.110, 0.160, 0.250, 0.050, -0.060, 0.150, -0.130),
+        ],
+        {
+            (0, 7): [((0.07, 0.17, 0.06, 0.94), "orange"), ((0.21, 0.97, 0.06, 0.94), "white")],
+            (0, 0): [
+                ((0.07, 0.17, 0.05, 0.95), "orange"),
+                ((0.21, 0.60, 0.05, 0.95), "white"),
+                ((0.63, 0.97, 0.05, 0.95), "white"),
+            ],
+            (0, 1): [((0.10, 0.97, 0.05, 0.95), "grey")],
+            (0, 2): [(full, "white")],
+            (0, 3): [(full, "grey")],
+            (1, 0): [((0.03, 0.14, 0.05, 0.95), "orange"), ((0.17, 0.97, 0.05, 0.95), "white")],
+            (1, 1): [((0.03, 0.55, 0.05, 0.95), "white"), ((0.58, 0.97, 0.05, 0.95), "grey")],
+            (1, 2): [(full, "white")],
+            (1, 3): [(full, "grey")],
+            (2, 7): [
+                ((0.03, 0.42, 0.04, 0.96), "white"),
+                ((0.47, 0.97, 0.04, 0.30), "white"),
+                ((0.47, 0.97, 0.70, 0.96), "white"),
+            ],
+            (2, 0): [((0.03, 0.60, 0.05, 0.95), "white"), ((0.64, 0.97, 0.05, 0.95), "grey")],
+            (2, 3): [((0.03, 0.48, 0.04, 0.96), "white"), ((0.52, 0.97, 0.04, 0.96), "grey")],
+            (3, 7): [((0.03, 0.30, 0.04, 0.96), "orange"), ((0.36, 0.95, 0.04, 0.96), "white")],
+            (3, 3): [(full, "white")],
+        },
+        collection=col,
+    )
+    # Low angular visor instead of a bubble canopy
+    skin(
+        "visor",
+        [
+            octagon(1.20, 0.045, 0.130, 0.070, 0.115, 0.090, 0.060, 0.080),
+            octagon(0.92, 0.065, 0.235, 0.112, 0.175, 0.120, 0.100, 0.110),
+            octagon(0.72, 0.075, 0.255, 0.125, 0.195, 0.150, 0.120, 0.140),
+        ],
+        ["glass"],
+        [0, 0],
+        collection=col,
+    )
+    skin(
+        "visor_back",
+        [
+            octagon(0.72, 0.080, 0.262, 0.135, 0.200, 0.150, 0.120, 0.140),
+            octagon(0.62, 0.085, 0.270, 0.140, 0.200, 0.150, 0.120, 0.140),
+            octagon(0.10, 0.060, 0.240, 0.110, 0.215, 0.190, 0.100, 0.180),
+        ],
+        ["white"],
+        [0, 0],
+        collection=col,
+    )
+    add_engines(col)
+    add_wings(col, drone=False)
+    add_canards(col, 1.10, drone=False)
+    add_guns(col, 0.36, 0.98)
+    # Magazines under the wing roots, and their doors that slide open for the next missile
+    skin(
+        "magazine",
+        [
+            octagon(0.34, 0.040, -0.040, 0.060, -0.060, -0.080, 0.040, -0.090, 0.31),
+            octagon(0.16, 0.090, -0.030, 0.120, -0.060, -0.140, 0.080, -0.175, 0.31),
+            octagon(-0.62, 0.090, -0.030, 0.120, -0.060, -0.140, 0.080, -0.175, 0.31),
+            octagon(-0.76, 0.060, -0.030, 0.080, -0.060, -0.100, 0.060, -0.120, 0.31),
+        ],
+        ["grey"],
+        [0, 0, 0],
+        collection=col,
+        mirror=True,
+    )
+    box(
+        "magazine_door", (0.434, -0.23, -0.10), (0.014, 0.66, 0.075), "orange", collection=col, mirror=True, bevel=0.003
+    )
+    for i, rail_x in enumerate(RAIL_X):
+        y0, y1 = leading_edge(rail_x) - 0.08, trailing_edge(rail_x) - 0.06
+        z = wing_z(rail_x) - 0.070
+        kw = {"collection": col, "mirror": True}
+        box(f"rail_{i}", (rail_x, (y0 + y1) / 2, z), (0.034, y0 - y1, 0.045), "dark", bevel=0.003, **kw)
+        box(f"rail_lamp_{i}", (rail_x, y1 - 0.008, z + 0.004), (0.036, 0.016, 0.026), "lamp", bevel=0, **kw)
+        add_missile(col, rail_x, y1 - 0.26, z - 0.064, f"missile_{i}")
+
+
+def add_missile(col, x, y, z, name):
+    """Hang one hexagonal missile whose tail reaches past the wing, so that the chase camera sees it."""
+    kw = {"collection": col, "mirror": True, "bevel": 0}
+
+    def ring(dy, r):
+        return [(x + r * math.cos(math.tau * k / 6), y + dy, z + r * math.sin(math.tau * k / 6)) for k in range(6)]
+
+    profile = [(0.03, 0.024), (0.0, 0.032), (0.04, 0.044), (0.13, 0.044), (0.17, 0.044), (0.46, 0.044), (0.56, 0.018)]
+    skin(name, [ring(*p) for p in profile], ["white", "orange", "dark"], [2, 2, 0, 1, 0, 2], **kw)
+    for k in range(4):
+        a = math.pi / 4 + k * math.pi / 2
+        d, side = Vector((math.cos(a), 0, math.sin(a))), Vector((-math.sin(a), 0, math.cos(a)))
+        origin = Vector((x, y, z))
+
+        def on_fin(along, out, h, origin=origin, d=d, side=side):
+            return origin + Vector((0, along, 0)) + d * out + side * h
+
+        slab(
+            f"{name}_fin_{k}",
+            [(0.13, 0.03), (0.09, 0.085), (0.02, 0.085), (0.02, 0.03)],
+            on_fin,
+            0.010,
+            0.002,
+            "grey",
+            **kw,
+        )
+
+
+# --- Unmanned wingman ---
+
+
+def build_drone(col):
+    """Share the wings, engines, guns, and hull shape of the player ship, but keep the hull short and without a cockpit."""
+    full = (*GAPS, 0.04, 0.96)
+    plated_hull(
+        "hull",
+        [
+            (1.02, 0.080, 0.045, 0.145, 0.005, -0.045, 0.090, -0.070),
+            (0.42, 0.130, 0.200, 0.260, 0.045, -0.080, 0.165, -0.155),
+            (-0.32, 0.150, 0.225, 0.290, 0.060, -0.080, 0.180, -0.170),
+            (-0.84, 0.110, 0.160, 0.250, 0.050, -0.060, 0.150, -0.130),
+        ],
+        {
+            (0, 7): [((0.07, 0.97, 0.05, 0.95), "white")],
+            (0, 0): [
+                ((0.07, 0.20, 0.05, 0.95), "orange"),
+                ((0.24, 0.62, 0.05, 0.95), "white"),
+                ((0.66, 0.97, 0.05, 0.95), "grey"),
+            ],
+            (0, 1): [((0.07, 0.97, 0.05, 0.95), "grey")],
+            (0, 2): [(full, "white")],
+            (0, 3): [(full, "grey")],
+            (1, 7): [((0.03, 0.97, 0.04, 0.30), "grey"), ((0.03, 0.97, 0.70, 0.96), "grey")],
+            (1, 0): [((0.03, 0.60, 0.05, 0.95), "white"), ((0.64, 0.97, 0.05, 0.95), "grey")],
+            (1, 3): [(full, "white")],
+            (2, 7): [((0.03, 0.30, 0.04, 0.96), "orange"), ((0.36, 0.95, 0.04, 0.96), "white")],
+            (2, 3): [(full, "grey")],
+        },
+        collection=col,
+    )
+    # A sensor slit across the blunt nose and a lit data spine take the place of the cockpit
+    box("sensor_frame", (0, 1.025, -0.012), (0.27, 0.06, 0.070), "dark", collection=col)
+    box("sensor_slit", (0, 1.056, -0.012), (0.22, 0.012, 0.022), "lamp", collection=col, bevel=0)
+    box("spine", (0, 0.06, 0.222), (0.080, 0.62, 0.050), "dark", collection=col)
+    box("spine_lamp", (0, 0.06, 0.249), (0.018, 0.48, 0.008), "lamp", collection=col, bevel=0)
+    add_engines(col)
+    add_wings(col, drone=True)
+    add_canards(col, 0.82, drone=True)
+    add_guns(col, 0.32, 0.72)
+    skin(
+        "gun_housing",
+        [
+            octagon(0.26, 0.050, -0.040, 0.070, -0.060, -0.140, 0.050, -0.165, 0.31),
+            octagon(-0.20, 0.050, -0.030, 0.070, -0.060, -0.140, 0.050, -0.165, 0.31),
+            octagon(-0.42, 0.030, -0.030, 0.045, -0.045, -0.070, 0.030, -0.085, 0.31),
+        ],
+        ["grey"],
+        [0, 0],
+        collection=col,
+        mirror=True,
+    )
+
+
+# --- Preview renders ---
+
+
+def aim(obj, target):
+    obj.rotation_euler = (Vector(target) - obj.location).to_track_quat("-Z", "Y").to_euler()
+
+
+def setup_scene():
+    scene = bpy.context.scene
+    scene.render.engine = "CYCLES"
+    scene.cycles.samples = 32
+    scene.cycles.use_denoising = True
+    prefs = bpy.context.preferences.addons["cycles"].preferences
+    for kind in ("OPTIX", "CUDA"):
+        try:
+            prefs.compute_device_type = kind
+            prefs.get_devices()
+        except TypeError:
+            continue
+        if any(d.type == kind for d in prefs.devices):
+            for device in prefs.devices:
+                device.use = device.type == kind
+            scene.cycles.device = "GPU"
+            break
+    scene.view_settings.view_transform = "AgX"
+    scene.view_settings.look = "AgX - Medium High Contrast"
+    world = bpy.data.worlds.new("w")
+    scene.world = world
+    world.use_nodes = True
+    world.node_tree.nodes["Background"].inputs[0].default_value = (0.02, 0.028, 0.045, 1)
+    world.node_tree.nodes["Background"].inputs[1].default_value = 1.0
+    for pos, energy, color, size in (
+        ((-4, 3, 6), 700, (1, 0.93, 0.82), 2.5),
+        ((5, -4, 3), 330, (0.45, 0.65, 1), 4),
+        ((-2, 6, -3), 260, (0.6, 0.75, 1), 4),
+        ((-2, -6, 3), 200, (1, 0.95, 0.9), 3),
+    ):
+        light = bpy.data.lights.new("l", "AREA")
+        light.energy, light.color, light.size = energy, color, size
+        obj = bpy.data.objects.new("l", light)
+        scene.collection.objects.link(obj)
+        obj.location = pos
+        aim(obj, (0, 0, 0))
+    cam = bpy.data.objects.new("cam", bpy.data.cameras.new("cam"))
+    scene.collection.objects.link(cam)
+    scene.camera = cam
+    return scene, cam
+
+
+VIEWS = {
+    "hero": ((-3.0, 4.0, 1.9), (0, 0.35, 0), 46, (640, 400)),
+    "chase": ((0.0, -4.3, 2.5), (0, 0.15, 0), 46, (640, 400)),
+    "rear_low": ((2.2, -3.9, 0.9), (0.0, -0.2, 0), 42, (640, 400)),
+    "top": ((0, 0.45, 6.5), (0, 0.45, 0), 42, (640, 400)),
+    "front_low": ((-2.3, 4.6, -1.0), (0, 0.35, 0), 46, (640, 400)),
+    "under": ((-2.4, 1.6, -3.2), (0, 0.1, 0), 42, (640, 400)),
+}
+
+bpy.ops.wm.read_factory_settings(use_empty=True)
+bpy.context.preferences.addons.get("cycles") or bpy.ops.preferences.addon_enable(module="cycles")
+M = make_palette()
+SCENE, CAM = setup_scene()
+SHIPS = {}
+for ship_name, build in (("player", build_player), ("wingman", build_drone)):
+    collection = bpy.data.collections.new(ship_name)
+    SCENE.collection.children.link(collection)
+    build(collection)
+    SHIPS[ship_name] = collection
+bpy.ops.wm.save_as_mainfile(filepath=str(OUT / "ship.blend"))
+
+for ship_name, collection in SHIPS.items():
+    for other in SHIPS.values():
+        other.hide_render = other is not collection
+    depsgraph = bpy.context.evaluated_depsgraph_get()
+    tris = 0
+    for part in collection.objects:
+        mesh = part.evaluated_get(depsgraph).to_mesh()
+        mesh.calc_loop_triangles()
+        tris += len(mesh.loop_triangles)
+    sys.stdout.write(f"TRIS {ship_name} {tris}\n")
+    for view, (location, target, lens, size) in VIEWS.items():
+        CAM.location = location
+        CAM.data.lens = lens
+        aim(CAM, target)
+        if view == "top":
+            CAM.rotation_euler = (0, 0, 0)
+        SCENE.render.resolution_x, SCENE.render.resolution_y = size
+        SCENE.render.filepath = str(OUT / f"{ship_name}_{view}.png")
+        bpy.ops.render.render(write_still=True)
