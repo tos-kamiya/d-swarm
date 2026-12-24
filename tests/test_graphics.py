@@ -16,6 +16,7 @@ from dswarm.geometry import (
     build_moon_crater_ridges,
     compute_face_normal,
     compute_rock_surface_pose,
+    rock_surface_distance,
     rotate_euler_xy,
 )
 from dswarm.graphics import (
@@ -103,6 +104,16 @@ def test_rock_is_closed_and_crabs_perch_on_its_surface() -> None:
         assert pos.length() > METEOR_SOLID_CORE_RATIO
         assert normal.dot(pos) > 0.0
         assert abs(normal.dot(tangent)) < 1e-5
+
+
+def test_rock_surface_distance_follows_the_spinning_facets() -> None:
+    center, rot_x, rot_y, scale = Vec3(3.0, -2.0, 5.0), 0.7, 1.9, Vec3(11.2, 9.6, 10.6)
+    assert rock_surface_distance(center, center, rot_x, rot_y, scale) < -5.0
+    for perch in range(len(ROCK_PERCHES)):
+        pos, normal, _ = compute_rock_surface_pose(center, rot_x, rot_y, scale, perch)
+        for offset in (-0.4, 0.0, 0.4):
+            distance = rock_surface_distance(pos + normal * offset, center, rot_x, rot_y, scale)
+            assert abs(distance - offset) < 1e-4
 
 
 def test_boss_asteroid_is_level_where_its_units_stand() -> None:

@@ -1252,6 +1252,37 @@ def rotate_euler_xy(vec: Vec3, rot_x: float, rot_y: float) -> Vec3:
     return Vec3(vec.x * cy + z1 * sy, y1, -vec.x * sy + z1 * cy)
 
 
+def _closest_point_on_triangle(p: Vec3, a: Vec3, b: Vec3, c: Vec3) -> Vec3:
+    normal = (b - a).cross(c - a)
+    if all((v - u).cross(p - u).dot(normal) >= 0.0 for u, v in ((a, b), (b, c), (c, a))):
+        return p - normal * ((p - a).dot(normal) / normal.dot(normal))
+    on_edges = []
+    for u, v in ((a, b), (b, c), (c, a)):
+        edge = v - u
+        on_edges.append(u + edge * max(0.0, min(1.0, (p - u).dot(edge) / edge.dot(edge))))
+    return min(on_edges, key=lambda q: (p - q).length())
+
+
+def rock_surface_distance(point: Vec3, rock_pos: Vec3, rot_x: float, rot_y: float, scale: Vec3) -> float:
+    """Return the distance from a point to the drawn surface of a spinning rock, negative inside the rock."""
+    rel = point - rock_pos
+    cy, sy = math.cos(rot_y), math.sin(rot_y)
+    x, z = rel.x * cy - rel.z * sy, rel.x * sy + rel.z * cy
+    cx, sx = math.cos(rot_x), math.sin(rot_x)
+    local = Vec3(x, rel.y * cx + z * sx, -rel.y * sx + z * cx)
+
+    corners = [Vec3(v.x * scale.x, v.y * scale.y, v.z * scale.z) for v in ROCK_VERTICES]
+    nearest = math.inf
+    inside = False
+    for i, j, k in ROCK_FACES:
+        a, b, c = corners[i], corners[j], corners[k]
+        nearest = min(nearest, (local - _closest_point_on_triangle(local, a, b, c)).length())
+        # The rock is star-shaped: only the facet that the point lies under or over tells inside from outside
+        if all(u.cross(v).dot(local) >= 0.0 for u, v in ((a, b), (b, c), (c, a))):
+            inside = inside or (local - a).dot((b - a).cross(c - a)) < 0.0
+    return -nearest if inside else nearest
+
+
 def compute_rock_surface_pose(
     meteor_pos: Vec3,
     rot_x: float,

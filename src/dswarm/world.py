@@ -49,6 +49,7 @@ from dswarm.geometry import (
     ray_cylinder_intersect,
     ray_sphere_intersect,
     raycast_moon_terrain,
+    rock_surface_distance,
     warship_hull_radius,
 )
 from dswarm.planet import (
@@ -164,6 +165,7 @@ CRAB_LEAP_TTL = 5.5
 CRAB_ONSCREEN_NDC_X = 0.78
 CRAB_ONSCREEN_NDC_Y = 0.76
 METEOR_SOLID_CORE_RATIO = 0.58
+METEOR_CONTACT_RADIUS = 0.60  # Player size against meteors: between the half thickness and half span of the ship
 METEOR_CHAIN_DIAG_STEP = 2.75  # Tight 45-degree diagonal spacing behind lead chain drone (ahead + lateral)
 
 # Stage 2 Boss (Colossal Mining Asteroid with 2 Pyramid-Shielded Units: Mining Robot & Mass Driver)
@@ -8477,11 +8479,15 @@ class GameWorld:
             if not meteor.active or meteor.passed:
                 continue
             delta = self.player.world_pos - meteor.position
-            min_dist = meteor.radius + PLAYER_RADIUS
             dist = delta.length()
-            if dist < min_dist:
+            if dist > 1.2 * max(meteor.scale) + METEOR_CONTACT_RADIUS:
+                continue
+            gap = rock_surface_distance(
+                self.player.world_pos, meteor.position, meteor.rot_x, meteor.rot_y, meteor.scale
+            )
+            if gap < METEOR_CONTACT_RADIUS:
                 push_dir = delta * (1.0 / dist) if dist > 1e-4 else frame.up  # noqa: PLR2004
-                push = (min_dist - dist) + 0.5
+                push = (METEOR_CONTACT_RADIUS - gap) + 0.5
                 self.player.u += push_dir.dot(frame.right) * push
                 self.player.v += push_dir.dot(frame.up) * push
                 self.player.u = max(-frame.u_half + PLAYER_RADIUS, min(frame.u_half - PLAYER_RADIUS, self.player.u))

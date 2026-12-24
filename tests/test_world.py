@@ -21,6 +21,7 @@ from dswarm.world import (
     LOCKON_HALF_H,
     LOCKON_HALF_W,
     LOCKON_MAX_DIST,
+    METEOR_CONTACT_RADIUS,
     MOON_BOSS_SEARCHLIGHT_SPEED,
     MOON_BOSS_STANDOFF_S,
     MOON_BOSS_TRIGGER_S,
@@ -485,6 +486,21 @@ def test_asteroid_stage_crossing_meteors_and_edge_warnings() -> None:
     assert 60 <= large_off.color[3] <= 180
     # Left-side off-screen meteor places warning tip near the left border
     assert small_off.x1 < 50.0
+
+
+def test_player_touches_the_surface_of_a_meteor_instead_of_its_bounding_sphere() -> None:
+    for gap, hit in ((METEOR_CONTACT_RADIUS + 0.1, False), (METEOR_CONTACT_RADIUS - 0.1, True)):
+        world = GameWorld(stage="asteroid")
+        meteor = next(m for m in world.meteors if m.radius > 8.0)
+        for other in world.meteors:
+            other.active = other is meteor
+        surface, normal, _ = compute_rock_surface_pose(meteor.position, 0.0, 0.0, meteor.scale, 0)
+        meteor.rot_x = meteor.rot_y = 0.0
+        meteor.position = meteor.position + world.player.world_pos - (surface + normal * gap)
+        assert (world.player.world_pos - meteor.position).length() < meteor.radius + PLAYER_RADIUS
+        hp = world.player.hp
+        world._check_player_collisions(world.rail.sample(world.player.s))  # noqa: SLF001
+        assert (world.player.hp < hp) is hit
 
 
 def test_asteroid_stage_opening_pacing_small_meteors_solo_spiral_then_attacks() -> None:
