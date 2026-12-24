@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026-present Toshihiro Kamiya <kamiya@mbj.nifty.com>
 #
 # SPDX-License-Identifier: MIT
-"""Thick pillars and low blocks of the Enemy Stronghold: obstacles to dodge and shields to hide behind."""
+"""Towers, thick pillars and low blocks of the Enemy Stronghold: obstacles to dodge and shields to hide behind."""
 
 from __future__ import annotations
 
@@ -11,18 +11,27 @@ from typing import TYPE_CHECKING, Literal
 
 from pyglet.math import Vec3
 
-from dswarm.geometry import ray_cylinder_intersect
+from dswarm.geometry import ray_aabb_intersect, ray_cylinder_intersect
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
 
-CoverKind = Literal["pillar", "block"]
+CoverKind = Literal["pillar", "block", "tower"]
 
 COVER_RISE_TIME = 1.6  # Seconds for the pillars to rise out of the floor when the squadron arrives
 COVER_FIRST_ARC = 30.0  # Clear flight distance before the first pillar
 COVER_SPACING_ARC = 21.0  # Flight distance between neighboring rows
 COVER_BLOCK_HEIGHT = 14.0  # Low blocks end just below the flight level and can be flown over
 _WORLD_UP = Vec3(0.0, 1.0, 0.0)
+
+# Square towers of the first room, which hold up its ceiling
+TOWER_HALF_WIDTH = 2.4
+TOWER_SPACING_ARC = 33.0  # Flight distance between neighboring towers on the track
+TOWER_TRACK_OFFSETS = (-5.0, 6.0, 0.5, -9.0, 4.0, 9.5, -2.5)  # Repeating offsets from the flight path
+TOWER_GRID_STEP = 28.0  # Grid of the towers that stand away from the track
+TOWER_GRID_REACH = 3  # Grid steps from the center to the outermost towers
+TOWER_TRACK_CLEARANCE = 13.5  # Free space on both sides of the flight path, apart from the towers on the track
+TOWER_CENTER_CLEARANCE = 22.0  # Free space around the central shaft
 
 # Repeating rows of (kind, offset from the flight path, radius); every row leaves wide gaps to pass through
 COVER_ROWS: tuple[tuple[tuple[CoverKind, float, float], ...], ...] = (
@@ -39,12 +48,12 @@ COVER_ROWS: tuple[tuple[tuple[CoverKind, float, float], ...], ...] = (
 
 @dataclass(slots=True)
 class CoverPillar:
-    """Upright round obstacle standing in the flight path of a stronghold room."""
+    """Upright obstacle in a stronghold room: a round pillar or block, or a square tower aligned with the room."""
 
     pillar_id: int
     kind: CoverKind
     base: Vec3
-    radius: float
+    radius: float  # Half the side length of a tower
     height: float
     angle: float  # Position along the circular flight path (rad)
     u: float  # Offset from the flight path
@@ -53,6 +62,16 @@ class CoverPillar:
     @property
     def current_height(self) -> float:
         return self.height * self.rise
+
+    @property
+    def is_column(self) -> bool:
+        """Return True when it reaches the ceiling, so that it cannot be flown over."""
+        return self.kind != "block"
+
+    @property
+    def outer_radius(self) -> float:
+        """Radius of the circle around its cross-section."""
+        return self.radius * math.sqrt(2.0) if self.kind == "tower" else self.radius
 
 
 def build_cover_pillars(
@@ -85,14 +104,59 @@ def build_cover_pillars(
     return pillars
 
 
+def build_cover_towers(
+    *, floor_y: float, ceiling_height: float, orbit_radius: float, start_angle: float
+) -> list[CoverPillar]:
+    """Place square towers here and there in a square room, some of them on the circular flight path."""
+    free_arc = math.tau * orbit_radius - 2.0 * COVER_FIRST_ARC
+    count = int(free_arc / TOWER_SPACING_ARC) + 1
+    spots: list[tuple[float, float]] = []
+    for idx in range(count):
+        angle = start_angle - (COVER_FIRST_ARC + free_arc * idx / max(1, count - 1)) / orbit_radius
+        dist = orbit_radius + TOWER_TRACK_OFFSETS[idx % len(TOWER_TRACK_OFFSETS)]
+        spots.append((math.cos(angle) * dist, math.sin(angle) * dist))
+    track_gap = TOWER_TRACK_CLEARANCE + TOWER_HALF_WIDTH * math.sqrt(2.0)
+    grid = [step * TOWER_GRID_STEP for step in range(-TOWER_GRID_REACH, TOWER_GRID_REACH + 1)]
+    spots.extend(
+        (x, z)
+        for x in grid
+        for z in grid
+        if math.hypot(x, z) > TOWER_CENTER_CLEARANCE and abs(math.hypot(x, z) - orbit_radius) > track_gap
+    )
+    return [
+        CoverPillar(
+            pillar_id=idx,
+            kind="tower",
+            base=Vec3(x, floor_y, z),
+            radius=TOWER_HALF_WIDTH,
+            height=ceiling_height,
+            angle=math.atan2(z, x),
+            u=math.hypot(x, z) - orbit_radius,
+            rise=1.0,  # Part of the building
+        )
+        for idx, (x, z) in enumerate(spots, start=1)
+    ]
+
+
+def tower_exit_shift(tower: CoverPillar, point: Vec3, direction: Vec3, margin: float) -> float:
+    """Return how far a point inside a tower must move along a horizontal direction to be margin outside."""
+    reach = tower.radius + margin
+    shifts = [
+        (reach - math.copysign(1.0, d) * offset) / abs(d)
+        for d, offset in ((direction.x, point.x - tower.base.x), (direction.z, point.z - tower.base.z))
+        if abs(d) > 1e-6  # noqa: PLR2004
+    ]
+    return max(0.0, min(shifts, default=0.0))
+
+
 def find_clear_offset(
     pillars: Iterable[CoverPillar], angle: float, orbit_radius: float, wanted_u: float, margin: float, reach: float
 ) -> float:
     """Return the offset closest to wanted_u at which a craft clears all full-height pillars within reach ahead."""
     walls = [
-        (p.u, p.radius + margin)
+        (p.u, p.outer_radius + margin)
         for p in pillars
-        if p.kind == "pillar" and -(p.radius + margin) <= arc_ahead(angle, p, orbit_radius) < reach
+        if p.is_column and -(p.outer_radius + margin) <= arc_ahead(angle, p, orbit_radius) < reach
     ]
     options = [wanted_u, *(u + side * gap for u, gap in walls for side in (-1.0, 1.0))]
     clear = [u for u in options if all(abs(u - wall_u) >= gap - 1e-6 for wall_u, gap in walls)]
@@ -110,7 +174,11 @@ def point_hits_cover(point: Vec3, radius: float, pillars: Iterable[CoverPillar])
     for pillar in pillars:
         if point.y - radius > pillar.base.y + pillar.current_height or point.y + radius < pillar.base.y:
             continue
-        if math.hypot(point.x - pillar.base.x, point.z - pillar.base.z) <= pillar.radius + radius:
+        dx, dz = abs(point.x - pillar.base.x), abs(point.z - pillar.base.z)
+        if pillar.kind == "tower":
+            if math.hypot(max(0.0, dx - pillar.radius), max(0.0, dz - pillar.radius)) <= radius:
+                return pillar
+        elif math.hypot(dx, dz) <= pillar.radius + radius:
             return pillar
     return None
 
@@ -124,7 +192,14 @@ def raycast_cover(
     for pillar in pillars:
         if pillar.current_height <= 0.0:
             continue
-        hit = ray_cylinder_intersect(origin, direction, pillar.base, _WORLD_UP, pillar.radius, pillar.current_height)
+        if pillar.kind == "tower":
+            half_height = pillar.current_height * 0.5
+            center = pillar.base + Vec3(0.0, half_height, 0.0)
+            hit = ray_aabb_intersect(origin, direction, center, Vec3(pillar.radius, half_height, pillar.radius))
+        else:
+            hit = ray_cylinder_intersect(
+                origin, direction, pillar.base, _WORLD_UP, pillar.radius, pillar.current_height
+            )
         if hit is not None and hit.distance < limit:
             limit = hit.distance
             best = (hit.distance, pillar)

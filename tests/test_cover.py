@@ -4,24 +4,43 @@
 from __future__ import annotations
 
 import itertools
+import math
+
+from pyglet.math import Vec3
 
 from dswarm.cover import (
     COVER_ROWS,
+    TOWER_TRACK_CLEARANCE,
     arc_ahead,
     build_cover_pillars,
+    build_cover_towers,
     cover_between,
     find_clear_offset,
     point_hits_cover,
 )
 from dswarm.input import InputState
-from dswarm.world import PLAYER_RADIUS, STRONGHOLD_CORRIDOR_U_HALF, GameWorld, Projectile
+from dswarm.world import (
+    PLAYER_RADIUS,
+    PLAYER_STRAFE_SPEED,
+    STRONGHOLD_CORRIDOR_U_HALF,
+    SWEEP_CHARGE_TIME,
+    GameWorld,
+    Projectile,
+)
 
 STEP = 1.0 / 30.0
 
 
-def _world_with_pillars_up() -> GameWorld:
+def _world_with_pillars_up(layer_idx: int = 0) -> GameWorld:
     world = GameWorld(stage="stronghold")
     world.invincible = True
+    if layer_idx > 0:
+        layer = world.stronghold_layers[layer_idx]
+        world.stronghold_layer_idx = layer_idx
+        world.stronghold_y = layer.orbit_y
+        world.stronghold_radius = layer.orbit_radius
+        world._spawn_layer_boss(layer_idx)  # noqa: SLF001
+        world.update(STEP, InputState())
     for pillar in world.cover_pillars:
         pillar.rise = 1.0
     return world
@@ -42,55 +61,150 @@ def test_pillars_keep_the_arrival_point_clear_and_wrap_around_the_room() -> None
     assert abs(clear_u - pillars[0].u) >= pillars[0].radius + 2.0 - 1e-6
 
 
-def test_pillar_stops_shots_and_line_of_sight() -> None:
+def test_towers_reach_the_ceiling_and_leave_the_track_and_the_shaft_open() -> None:
+    towers = build_cover_towers(floor_y=5.0, ceiling_height=34.0, orbit_radius=74.0, start_angle=0.0)
+    on_track = [t for t in towers if abs(t.u) < STRONGHOLD_CORRIDOR_U_HALF]
+    assert len(on_track) >= 10
+    assert len(towers) - len(on_track) >= 10
+    assert all(t.kind == "tower" and t.base.y + t.current_height == 39.0 for t in towers)
+    for tower in towers:
+        assert math.hypot(tower.base.x, tower.base.z) > 20.0
+        assert max(abs(tower.base.x), abs(tower.base.z)) + tower.radius < 100.0
+        if tower not in on_track:
+            assert abs(tower.u) - tower.outer_radius >= TOWER_TRACK_CLEARANCE
+    # The squadron always has a wide way around a tower on the track
+    assert all(STRONGHOLD_CORRIDOR_U_HALF + abs(t.u) - t.outer_radius > 4.0 * PLAYER_RADIUS for t in on_track)
+
+
+def test_every_tower_carries_turrets_on_its_surface() -> None:
     world = _world_with_pillars_up()
-    pillar = next(p for p in world.cover_pillars if p.kind == "pillar")
-    center = pillar.base + world.player.up * 10.0
-    side = world.player.forward * (pillar.radius + 4.0)
-    assert cover_between(center - side, center + side, world.cover_pillars) is pillar
-    assert point_hits_cover(center, 0.1, world.cover_pillars) is pillar
-    world.projectiles = [
-        Projectile(position=center + side, velocity=world.player.forward * -30.0, friendly=False, ttl=5.0)
-    ]
-    shot = world.projectiles[0]
-    for _ in range(15):
-        world._update_projectiles(STEP)  # noqa: SLF001
-    assert all(p is not shot for p in world.projectiles)
+    for tower in world.cover_pillars:
+        mounted = [
+            t
+            for t in world.turrets
+            if math.isclose(max(abs(t.position.x - tower.base.x), abs(t.position.z - tower.base.z)), 2.95)
+        ]
+        assert mounted
+        for turret in mounted:
+            behind = tower.base + turret.normal * -9.0
+            world.player.world_pos = Vec3(behind.x, turret.position.y, behind.z)
+            assert not world._is_turret_visible_to_player(turret)  # noqa: SLF001
+            world.player.world_pos = turret.position + turret.normal * 6.0
+            assert world._is_turret_visible_to_player(turret)  # noqa: SLF001
+
+
+def test_tower_turrets_fire_at_the_player_and_can_be_destroyed() -> None:
+    world = _world_with_pillars_up()
+    sources: set[str] = set()
+    for _ in range(240):
+        world.update(STEP, InputState())
+        sources |= {p.source for p in world.projectiles}
+    assert "turret shot" in sources
+    turret = world.turrets[0]
+    world._apply_damage_to_turret(turret, damage=turret.hp, from_wingman=False)  # noqa: SLF001
+    assert not turret.alive
+
+
+def test_pillar_stops_shots_and_line_of_sight() -> None:
+    for layer_idx, kind in ((0, "tower"), (1, "pillar")):
+        world = _world_with_pillars_up(layer_idx)
+        pillar = next(p for p in world.cover_pillars if p.kind == kind)
+        center = pillar.base + world.player.up * 10.0
+        side = world.player.forward * (pillar.radius + 4.0)
+        assert cover_between(center - side, center + side, world.cover_pillars) is pillar
+        assert point_hits_cover(center, 0.1, world.cover_pillars) is pillar
+        world.projectiles = [
+            Projectile(position=center + side, velocity=world.player.forward * -30.0, friendly=False, ttl=5.0)
+        ]
+        shot = world.projectiles[0]
+        for _ in range(15):
+            world._update_projectiles(STEP)  # noqa: SLF001
+        assert all(p is not shot for p in world.projectiles)
 
 
 def test_flying_into_a_pillar_costs_little_hp_and_pushes_the_craft_aside() -> None:
-    world = _world_with_pillars_up()
-    world.enemies.clear()
-    world.active_boss = None
-    for _ in range(300):
-        world.update(STEP, InputState())
-        assert point_hits_cover(world.player.world_pos, 0.0, world.cover_pillars) is None
-    assert world.damage_log
-    assert {e.cause for e in world.damage_log} == {"collision"}
+    for layer_idx in (0, 1):
+        world = _world_with_pillars_up(layer_idx)
+        world.enemies.clear()
+        world.turrets.clear()
+        world.active_boss = None
+        for _ in range(300):
+            world.update(STEP, InputState())
+            assert point_hits_cover(world.player.world_pos, 0.0, world.cover_pillars) is None
+        assert world.damage_log
+        assert {e.cause for e in world.damage_log} == {"collision"}
 
 
 def test_room_sweep_hits_in_the_open_but_not_behind_a_pillar() -> None:
-    outcomes: dict[bool, bool] = {}
-    for hide in (False, True):
-        world = _world_with_pillars_up()
-        world.enemies.clear()
-        while world.room_sweep is None:
-            world.update(STEP, InputState())
-            assert world.elapsed < 60.0
-        world.projectiles.clear()
-        world.damage_log.clear()
-        # Look for a place in the corridor that is or is not in the shadow of a pillar, and stay there
-        while world.room_sweep is not None:
+    for layer_idx in (0, 1):
+        outcomes: dict[bool, bool] = {}
+        for hide in (False, True):
+            world = _world_with_pillars_up(layer_idx)
+            world.enemies.clear()
+            world.turrets.clear()
+            while world.room_sweep is None:
+                world.update(STEP, InputState())
+                assert world.elapsed < 60.0
+            world.projectiles.clear()
+            world.damage_log.clear()
+            # Look for a place in the corridor that is or is not in the shadow of a pillar, and stay there
+            while world.room_sweep is not None:
+                boss = world.active_boss
+                assert boss is not None
+                for step in range(-24, 25):
+                    spot = world._frame.to_world(step * 0.5, 0.0)  # noqa: SLF001
+                    shaded = cover_between(boss.position, spot, world.cover_pillars) is not None
+                    if shaded == hide and point_hits_cover(spot, PLAYER_RADIUS, world.cover_pillars) is None:
+                        world.player.offset_u = step * 0.5
+                        world.player.offset_v = 0.0
+                        break
+                world.projectiles.clear()
+                world.update(STEP, InputState())
+            outcomes[hide] = any(e.source == "room sweep" for e in world.damage_log)
+        assert outcomes == {False: True, True: False}
+
+
+def _sheltered_offsets(world: GameWorld) -> set[float]:
+    """Return the offsets from the flight path that are safe from the sweep and clear of the pillars."""
+    boss = world.active_boss
+    assert boss is not None
+    steps = int((STRONGHOLD_CORRIDOR_U_HALF - PLAYER_RADIUS) / 0.25)
+    offsets: set[float] = set()
+    for step in range(-steps, steps + 1):
+        spot = world._frame.to_world(step * 0.25, world.player.v)  # noqa: SLF001
+        shaded = cover_between(boss.position, spot, world.cover_pillars) is not None
+        if shaded and point_hits_cover(spot, PLAYER_RADIUS, world.cover_pillars) is None:
+            offsets.add(step * 0.25)
+    return offsets
+
+
+def test_every_room_sweep_leaves_a_shelter_within_reach_all_around_the_room() -> None:
+    for layer_idx in range(3):
+        world = _world_with_pillars_up(layer_idx)
+        start_angle = world.stronghold_angle
+        sweeps = 0
+        while start_angle - world.stronghold_angle < math.tau:
+            assert world.elapsed < 200.0
+            # Sweep often, but move on to the next pillar in between
+            world._sweep_timer = min(world._sweep_timer, 1.0)  # noqa: SLF001
+            world.enemies.clear()
+            world.turrets.clear()
+            world.projectiles.clear()
+            world.update(STEP, InputState(move_x=math.sin(world.elapsed * 0.9)))
             boss = world.active_boss
             assert boss is not None
-            for step in range(-24, 25):
-                spot = world._frame.to_world(step * 0.5, 0.0)  # noqa: SLF001
-                shaded = cover_between(boss.position, spot, world.cover_pillars) is not None
-                if shaded == hide and point_hits_cover(spot, PLAYER_RADIUS, world.cover_pillars) is None:
-                    world.player.offset_u = step * 0.5
-                    world.player.offset_v = 0.0
-                    break
-            world.projectiles.clear()
-            world.update(STEP, InputState())
-        outcomes[hide] = any(e.source == "room sweep" for e in world.damage_log)
-    assert outcomes == {False: True, True: False}
+            boss.hp = boss.max_hp
+            if world.room_sweep is None:
+                continue
+            sweeps += 1
+            start_u = world.player.u
+            sheltered: set[float] | None = None
+            while world.room_sweep is not None:
+                if world.room_sweep.is_firing:
+                    offsets = _sheltered_offsets(world)
+                    sheltered = offsets if sheltered is None else sheltered & offsets
+                world.projectiles.clear()
+                world.update(STEP, InputState())
+            assert sheltered
+            assert min(abs(u - start_u) for u in sheltered) < PLAYER_STRAFE_SPEED * (SWEEP_CHARGE_TIME - 0.5)
+        assert sweeps >= 5

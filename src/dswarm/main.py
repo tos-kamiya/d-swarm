@@ -72,6 +72,7 @@ from dswarm.graphics import (
     build_spacedust_mesh,
     build_sphere_mesh,
     build_spiral_carrier_mesh,
+    build_square_room_mesh,
     build_starfield_mesh,
     build_station_hatch_bay_mesh,
     build_station_hatch_door_mesh,
@@ -140,6 +141,8 @@ if TYPE_CHECKING:
 FOG_COLOR = (0.02, 0.04, 0.08)
 PLANET_ATMO_FOG_COLOR = (0.05, 0.10, 0.18)
 STRONGHOLD_FOG_COLOR = (0.06, 0.025, 0.035)
+SHELTER_TINT = (0.62, 1.15, 1.25, 1.0)  # Pillar or tower that shields the player from the sweep
+TOWER_TINT = (0.62, 0.50, 0.58, 1.0)
 ENTRY_FOG_COLOR = (0.30, 0.11, 0.05)  # Glowing air at full atmospheric entry turbulence
 PLASMA_STREAKS = 34
 HP_BAR_WIDTH = 220
@@ -712,7 +715,13 @@ class GameWindow(pyglet.window.Window):
         elif stage == "stronghold":
             self._dome_gpus = [
                 _GpuMesh(
-                    build_dome_mesh(
+                    build_square_room_mesh(
+                        half_width=layer.dome_radius,
+                        height=STRONGHOLD_WALL_HEIGHT + STRONGHOLD_VAULT_HEIGHT,
+                        opening_radius=STRONGHOLD_OCULUS_RADIUS,
+                    )
+                    if layer.shape == "square"
+                    else build_dome_mesh(
                         radius=layer.dome_radius,
                         wall_height=STRONGHOLD_WALL_HEIGHT,
                         dome_height=STRONGHOLD_VAULT_HEIGHT,
@@ -723,7 +732,7 @@ class GameWindow(pyglet.window.Window):
                 )
                 for layer in self.world.stronghold_layers
             ]
-            self.set_caption("dswarm - Enemy Stronghold (Multi-Layer Subterranean Dome Boss Rush)")
+            self.set_caption("dswarm - Enemy Stronghold (Multi-Layer Subterranean Boss Rush)")
         else:
             if stage == "fleet":
                 self._station_gpu = _GpuMesh(
@@ -846,7 +855,10 @@ class GameWindow(pyglet.window.Window):
                 return "PRESS FIRE FOR NEXT STAGE"
             return "STAGE CLEARED"
         if world.room_sweep is not None:
-            return "SHIELDED" if world.sheltering_pillar_id else "TAKE COVER BEHIND A PILLAR!"
+            if world.sheltering_pillar_id:
+                return "SHIELDED"
+            is_square = world.stronghold_layers[world.stronghold_layer_idx].shape == "square"
+            return f"TAKE COVER BEHIND A {'TOWER' if is_square else 'PILLAR'}!"
         if world.siege_reserves_rising:
             return "RESERVE MORTARS RISING!"
         if world.turbulence > 0.25:  # noqa: PLR2004
@@ -2178,8 +2190,16 @@ class GameWindow(pyglet.window.Window):
         shelter_id = self.world.sheltering_pillar_id if self.world.room_sweep is not None else 0
         pillar_draws = [
             (
+                Mat4.from_translation(p.base + Vec3(0.0, p.current_height * 0.5, 0.0))
+                @ Mat4.from_scale(Vec3(p.radius * 2.0, p.current_height, p.radius * 2.0)),
+                SHELTER_TINT if p.pillar_id == shelter_id else TOWER_TINT,
+                self._box_gpu,
+            )
+            if p.kind == "tower"
+            else (
                 Mat4.from_translation(p.base) @ Mat4.from_scale(Vec3(p.radius, p.current_height, p.radius)),
-                (0.62, 1.15, 1.25, 1.0) if p.pillar_id == shelter_id else (1.0, 1.0, 1.0, 1.0),
+                SHELTER_TINT if p.pillar_id == shelter_id else (1.0, 1.0, 1.0, 1.0),
+                self._cover_pillar_gpu,
             )
             for p in self.world.cover_pillars
             if p.current_height > 0.0
@@ -2397,10 +2417,10 @@ class GameWindow(pyglet.window.Window):
                 self._configure_fog_uniforms(
                     self._lit_program, fog_on=self.fog_enabled, fog_max=0.78, fog_far=200.0, clip_mode=1.0
                 )
-                for model, tint in pillar_draws:
+                for model, tint, pillar_gpu in pillar_draws:
                     self._lit_program["model"] = model
                     self._lit_program["tint_color"] = tint
-                    self._cover_pillar_gpu.triangles.draw(gl.GL_TRIANGLES)
+                    pillar_gpu.triangles.draw(gl.GL_TRIANGLES)
                 self._configure_fog_uniforms(self._lit_program, fog_on=self.fog_enabled, fog_max=OBJECT_FOG_MAX)
 
             for enemy, model in zip(alive_enemies, enemy_models, strict=True):
@@ -2464,14 +2484,16 @@ class GameWindow(pyglet.window.Window):
                                 self._unlit_program["model"] = tp_model
                                 tp_gpu.edges.draw(gl.GL_LINES)
 
-                if pillar_draws and self._cover_pillar_gpu.edges is not None:
+                if pillar_draws:
                     self._configure_fog_uniforms(
                         self._unlit_program, fog_on=self.fog_enabled, fog_max=0.78, fog_far=200.0, clip_mode=1.0
                     )
-                    for model, tint in pillar_draws:
+                    for model, tint, pillar_gpu in pillar_draws:
+                        if pillar_gpu.edges is None:
+                            continue
                         self._unlit_program["model"] = model
                         self._unlit_program["tint_color"] = tint
-                        self._cover_pillar_gpu.edges.draw(gl.GL_LINES)
+                        pillar_gpu.edges.draw(gl.GL_LINES)
                     self._unlit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
 
                 if dome_models:
@@ -2954,10 +2976,10 @@ class GameWindow(pyglet.window.Window):
                         clip_mode=-1.0,
                         near_alpha=0.20,
                     )
-                    for model, tint in pillar_draws:
+                    for model, tint, pillar_gpu in pillar_draws:
                         self._lit_program["model"] = model
                         self._lit_program["tint_color"] = tint
-                        self._cover_pillar_gpu.triangles.draw(gl.GL_TRIANGLES)
+                        pillar_gpu.triangles.draw(gl.GL_TRIANGLES)
                 if split_piece_draws:
                     self._configure_fog_uniforms(
                         self._lit_program,

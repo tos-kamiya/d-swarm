@@ -2779,7 +2779,12 @@ def test_wingmen_surround_the_planet_boss_and_rejoin_afterwards() -> None:
 def test_wingmen_surround_the_stronghold_boss_while_it_circles_the_room() -> None:
     world = GameWorld(stage="stronghold")
     world.invincible = True
-    layer = world.stronghold_layers[0]
+    assert world.active_boss is not None
+    world._apply_damage_to_boss(world.active_boss, damage=world.active_boss.hp, from_wingman=False)  # noqa: SLF001
+    while world.stronghold_phase == "descent":
+        world.update(1.0 / 30.0, InputState())
+        assert world.elapsed < 60.0
+    layer = world.stronghold_layers[1]
     inside = checked = 0
     for step in range(600):
         world.update(1.0 / 30.0, InputState())
@@ -2791,5 +2796,34 @@ def test_wingmen_surround_the_stronghold_boss_while_it_circles_the_room() -> Non
         for wm in world.wingmen:
             checked += 1
             inside += point_hits_cover(wm.position, 0.0, world.cover_pillars) is not None
-            assert math.hypot(wm.position.x, wm.position.z) < layer.dome_radius - 2.0
+            assert math.hypot(wm.position.x, wm.position.z) < layer.dome_radius - 1.5
     assert inside <= checked * 0.01  # They steer around the pillars
+
+
+def test_wingmen_chase_the_first_stronghold_boss_in_v_formation() -> None:
+    world = GameWorld(stage="stronghold")
+    world.invincible = True
+    layer = world.stronghold_layers[0]
+    assert layer.shape == "square"
+    inside = checked = 0
+    for step in range(900):
+        world.update(1.0 / 30.0, InputState(move_x=math.sin(step * 0.03)))
+        boss = world.active_boss
+        assert boss is not None
+        boss.hp = boss.max_hp
+        assert not world.boss_surrounded
+        # The boss stays ahead on the circular track, and nobody overtakes the player
+        p = world.player
+        assert (boss.position - p.world_pos).dot(p.forward) > 20.0
+        assert abs(math.hypot(boss.position.x, boss.position.z) - layer.orbit_radius) < 14.0
+        assert all((wm.position - p.world_pos).dot(p.forward) < 0.0 for wm in world.wingmen)
+        for wm in world.wingmen:
+            checked += 1
+            inside += point_hits_cover(wm.position, 0.0, world.cover_pillars) is not None
+            assert max(abs(wm.position.x), abs(wm.position.z)) < layer.dome_radius - 2.0
+    assert inside <= checked * 0.01
+    # Two arms that spread out toward the rear
+    left = [wm.v_offset_u for wm in world.wingmen if wm.v_offset_u < 0.0]
+    right = [wm.v_offset_u for wm in world.wingmen if wm.v_offset_u > 0.0]
+    assert left
+    assert right

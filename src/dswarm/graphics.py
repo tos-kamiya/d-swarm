@@ -3112,6 +3112,84 @@ def build_dome_mesh(
     )
 
 
+def build_square_room_mesh(half_width: float, height: float, opening_radius: float) -> FlatMeshData:
+    """Build an inward-facing square hall with a flat ceiling and round shaft openings in the floor and ceiling."""
+    triangles: list[Triangle] = []
+    edge_positions: list[float] = []
+    edge_colors: list[float] = []
+    rib_edge = (0.82, 0.62, 0.56, 1.0)
+    floor_edge = (0.56, 0.50, 0.54, 1.0)
+    opening_edge = (1.0, 0.78, 0.56, 1.0)
+    wall_colors = ((0.30, 0.28, 0.34, 1.0), (0.24, 0.23, 0.28, 1.0))
+    floor_colors = ((0.22, 0.22, 0.26, 1.0), (0.18, 0.18, 0.22, 1.0))
+
+    def add_quad(
+        corners: tuple[Vec3, Vec3, Vec3, Vec3], inward: Vec3, color: tuple[float, float, float, float]
+    ) -> None:
+        a, b, c, d = corners
+        if (b - a).cross(c - a).dot(inward) < 0.0:
+            b, d = d, b
+        triangles.extend(((a, b, c, color), (a, c, d, color)))
+
+    def add_edge(a: Vec3, b: Vec3, color: tuple[float, float, float, float]) -> None:
+        edge_positions.extend((a.x, a.y, a.z, b.x, b.y, b.z))
+        edge_colors.extend(color * 2)
+
+    cells = 10
+    step = 2.0 * half_width / cells
+    lines = [-half_width + step * i for i in range(cells + 1)]
+    hub = step  # The four middle cells make way for the opening
+    for y, inward, colors, edge in (
+        (0.0, Vec3(0.0, 1.0, 0.0), floor_colors, floor_edge),
+        (height, Vec3(0.0, -1.0, 0.0), wall_colors, rib_edge),
+    ):
+        for i in range(cells):
+            for j in range(cells):
+                x0, x1, z0, z1 = lines[i], lines[i + 1], lines[j], lines[j + 1]
+                if max(abs(x0 + x1), abs(z0 + z1)) * 0.5 < hub:
+                    continue
+                corners = (Vec3(x0, y, z0), Vec3(x1, y, z0), Vec3(x1, y, z1), Vec3(x0, y, z1))
+                add_quad(corners, inward, colors[(i + j) % 2])
+                for k in range(4):
+                    add_edge(corners[k], corners[(k + 1) % 4], edge)
+        sides = 32  # A multiple of 8, so that the corners of the hub are hit
+        inner: list[Vec3] = []
+        outer: list[Vec3] = []
+        for k in range(sides):
+            ca, sa = math.cos(math.tau * k / sides), math.sin(math.tau * k / sides)
+            to_square = hub / max(abs(ca), abs(sa))
+            inner.append(Vec3(ca * opening_radius, y, sa * opening_radius))
+            outer.append(Vec3(ca * to_square, y, sa * to_square))
+        for k in range(sides):
+            n = (k + 1) % sides
+            add_quad((inner[k], outer[k], outer[n], inner[n]), inward, colors[0])
+            add_edge(inner[k], inner[n], opening_edge)
+
+    for side in (-1.0, 1.0):
+        for i in range(cells):
+            for level in range(2):
+                y0, y1 = height * 0.5 * level, height * 0.5 * (level + 1)
+                a0, a1 = lines[i], lines[i + 1]
+                w = side * half_width
+                color = wall_colors[(i + level) % 2]
+                for corners, inward in (
+                    ((Vec3(w, y0, a0), Vec3(w, y0, a1), Vec3(w, y1, a1), Vec3(w, y1, a0)), Vec3(-side, 0.0, 0.0)),
+                    ((Vec3(a0, y0, w), Vec3(a1, y0, w), Vec3(a1, y1, w), Vec3(a0, y1, w)), Vec3(0.0, 0.0, -side)),
+                ):
+                    add_quad(corners, inward, color)
+                    for k in range(4):
+                        add_edge(corners[k], corners[(k + 1) % 4], rib_edge)
+
+    packed = _pack_flat_triangles(triangles, edge_color=rib_edge)
+    return FlatMeshData(
+        positions=packed.positions,
+        normals=packed.normals,
+        colors=packed.colors,
+        edge_positions=tuple(edge_positions),
+        edge_colors=tuple(edge_colors),
+    )
+
+
 def build_boss_core_mesh() -> FlatMeshData:
     """Build an imposing multi-faceted armored boss core with glowing inner vents."""
     # Central armored octahedral core + 4 heavy angular armor fins

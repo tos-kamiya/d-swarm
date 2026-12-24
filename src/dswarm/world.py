@@ -16,10 +16,12 @@ from dswarm.cover import (
     CoverPillar,
     arc_ahead,
     build_cover_pillars,
+    build_cover_towers,
     cover_between,
     find_clear_offset,
     point_hits_cover,
     raycast_cover,
+    tower_exit_shift,
 )
 from dswarm.geometry import (
     MOON_RIDGE_WALL_THRESHOLD,
@@ -95,6 +97,7 @@ if TYPE_CHECKING:
 StageId = Literal["planet", "space", "asteroid", "moon", "fleet", "stronghold"]
 STAGE_ORDER: tuple[StageId, ...] = ("space", "asteroid", "moon", "fleet", "planet", "stronghold")
 TargetKind = Literal["enemy", "beacon", "turret", "boss", "boss_pod", "boss_rock", "moon_tank"]
+RoomShape = Literal["square", "dome"]
 StrongholdPhase = Literal["orbit", "descent", "cleared"]
 ChargerState = Literal["rush", "hold", "lunge"]
 CrabState = Literal["perched", "leaping"]
@@ -463,6 +466,12 @@ STRONGHOLD_FLOOR_CLEARANCE = 2.2
 STRONGHOLD_ORBIT_SPEED = 13.0  # Slow enough to weave between the pillars
 STRONGHOLD_DESCENT_SPEED = 20.0
 STRONGHOLD_SHOT_SPEED = 18.0  # Slow, as shots are fired from close range
+STRONGHOLD_CHASE_SPEED = 18.0  # After the boss of the square room, whose towers stand far apart
+STRONGHOLD_CHASE_V_SCALE = 0.44  # Size of the V formation in the square room, relative to that in the open
+STRONGHOLD_CHASE_U_LIMITS = (-14.0, 19.5)  # Keeps the wingmen off the towers beside the track and off the walls
+TOWER_TURRET_HEIGHTS = (12.0, 18.5)  # Above the floor, on the face toward the approaching squadron
+TOWER_TURRET_RANGE = (12.0, 58.0)  # Distances ahead between which a tower turret fires
+TOWER_TURRET_INTERVAL = 3.2
 SENTRY_HP = 2
 SENTRY_RANGE = (9.0, 44.0)
 SENTRY_FIRE_INTERVAL = 2.4
@@ -791,13 +800,13 @@ class CrossingMeteor:
 
 @dataclass(frozen=True, slots=True)
 class StrongholdLayer:
-    """Configuration for one subterranean drum/dome layer in Stage 6 (widest at top, narrower below)."""
+    """Configuration for one subterranean layer in Stage 6 (widest at top, narrower below)."""
 
     layer_index: int
     name: str
     floor_y: float
     orbit_y: float
-    dome_radius: float
+    dome_radius: float  # Half the side length of a square room
     orbit_radius: float
     dome_tint: tuple[float, float, float, float]
     boss_name: str
@@ -807,6 +816,8 @@ class StrongholdLayer:
     pod_hp: int
     pod_orbit_radius: float
     sentry_count: int
+    shape: RoomShape = "dome"
+    flight_speed: float = STRONGHOLD_ORBIT_SPEED
 
     @property
     def boss_arc(self) -> float:
@@ -2318,6 +2329,36 @@ def _build_planet_turrets(obstacles: list[Obstacle]) -> list[StationTurret]:
     return turrets
 
 
+def _build_tower_turrets(towers: list[CoverPillar], layer: StrongholdLayer) -> list[StationTurret]:
+    """Mount turrets on the tower faces that look toward the squadron as it comes along the track."""
+    turrets: list[StationTurret] = []
+    for tower in towers:
+        # Seen from 30 m before the tower on the flight path
+        approach = tower.angle + 30.0 / layer.orbit_radius
+        to_track = Vec3(math.cos(approach), 0.0, math.sin(approach)) * layer.orbit_radius - tower.base
+        if abs(to_track.x) > abs(to_track.z):
+            normal = Vec3(math.copysign(1.0, to_track.x), 0.0, 0.0)
+        else:
+            normal = Vec3(0.0, 0.0, math.copysign(1.0, to_track.z))
+        on_track = abs(tower.u) < STRONGHOLD_CORRIDOR_U_HALF
+        heights = TOWER_TURRET_HEIGHTS if on_track else TOWER_TURRET_HEIGHTS[tower.pillar_id % 2 :][:1]
+        for height in heights:
+            turret_id = len(turrets) + 1
+            turrets.append(
+                StationTurret(
+                    turret_id=turret_id,
+                    cylinder_id=0,
+                    s=0.0,
+                    base_angle=0.0,
+                    position=tower.base + normal * (tower.radius + STATION_TURRET_HEIGHT) + Vec3(0.0, height, 0.0),
+                    normal=normal,
+                    radius=1.9,
+                    fire_timer=0.6 + (turret_id % 4) * 0.7,
+                )
+            )
+    return turrets
+
+
 def _build_station_enemies(
     rail: RailPath,
     cylinders: list[StationCylinder],
@@ -2736,7 +2777,7 @@ def _build_station_enemies(
 
 
 def _build_stronghold_layers() -> tuple[StrongholdLayer, ...]:
-    """Build 3 stacked cramped basement rooms, narrowing toward the final boss core."""
+    """Build 3 stacked basement rooms, narrowing toward the final boss core: a square hall above two domes."""
     return (
         StrongholdLayer(
             layer_index=0,
@@ -2753,6 +2794,8 @@ def _build_stronghold_layers() -> tuple[StrongholdLayer, ...]:
             pod_hp=8,
             pod_orbit_radius=5.0,
             sentry_count=4,
+            shape="square",
+            flight_speed=STRONGHOLD_CHASE_SPEED,
         ),
         StrongholdLayer(
             layer_index=1,
@@ -4244,7 +4287,9 @@ class GameWorld:
                 target_speed = 0.0  # Hover behind the pillar until the sweep is over
             else:
                 target_speed = (
-                    STRONGHOLD_DESCENT_SPEED if self.stronghold_phase == "descent" else STRONGHOLD_ORBIT_SPEED
+                    STRONGHOLD_DESCENT_SPEED
+                    if self.stronghold_phase == "descent"
+                    else self.stronghold_layers[self.stronghold_layer_idx].flight_speed
                 )
         if self.stage == "fleet":
             self._update_fleet_pace(dt)
@@ -4645,7 +4690,10 @@ class GameWorld:
         boss = self.active_boss
         if boss is None or not boss.alive:
             return False
-        return self.siege_engaged if self.stage == "planet" else self.stronghold_phase == "orbit"
+        if self.stage == "planet":
+            return self.siege_engaged
+        # The boss of the square room is chased in V formation instead
+        return self.stronghold_phase == "orbit" and self.stronghold_layers[self.stronghold_layer_idx].shape == "dome"
 
     def _update_boss_surround(self, frame: RailFrame, dt: float, previous: list[Vec3]) -> None:
         """Fan the wingmen out of the V to encircle the boss with the player from 6 directions, and back again.
@@ -4708,10 +4756,15 @@ class GameWorld:
 
         # Gently tuck wingspan in narrow choke passages (e.g., orbital station pillar gates)
         spread = min(1.0, frame.u_half / 10.2)
+        chasing = (
+            self.stage == "stronghold"
+            and self.stronghold_phase != "descent"
+            and self.stronghold_layers[self.stronghold_layer_idx].shape == "square"
+        )
 
         for wm in self.wingmen:
             if self.stage == "stronghold":
-                ds_arc = wm.v_offset_s
+                ds_arc = wm.v_offset_s * (STRONGHOLD_CHASE_V_SCALE if chasing else 1.0)
                 cur_r = max(12.0, self.stronghold_radius)
                 wm_angle = self.stronghold_angle - (ds_arc * math.cos(self.stronghold_pitch)) / cur_r
                 wm_y = self.stronghold_y + ds_arc * math.sin(self.stronghold_pitch)
@@ -4721,7 +4774,11 @@ class GameWorld:
                 wm_frame = self.rail.sample(wm_s)
             wm.base_u = self.player.u * 0.90 + wm.v_offset_u * spread
             wm.base_v = self.player.v * 0.90 + wm.v_offset_v
-            if self.stage == "stronghold":
+            if chasing:
+                low, high = STRONGHOLD_CHASE_U_LIMITS
+                chase_u = self.player.u * 0.90 + wm.v_offset_u * STRONGHOLD_CHASE_V_SCALE
+                wm.base_u = max(low, min(high, chase_u))
+            elif self.stage == "stronghold":
                 # The basement leaves no room for the wide V: fly close behind the leader, each on its own course
                 wm.base_u = self.player.u * 0.35 + max(-7.2, min(7.2, wm.v_offset_u * 0.24))
                 wm.base_v = self.player.v * 0.60 + (1.4 if wm.slot_index % 2 == 0 else -0.6)
@@ -5015,6 +5072,12 @@ class GameWorld:
 
     def _is_turret_visible_to_player(self, turret: StationTurret) -> bool:
         """Return True when a hull or tower turret is in unobstructed line-of-sight of the player."""
+        if self.stage == "stronghold":
+            to_player = self.player.world_pos - turret.position
+            return (
+                turret.normal.dot(to_player) > 0.0
+                and cover_between(turret.position, self.player.world_pos, self.cover_pillars) is None
+            )
         if turret.cylinder_id == 0:
             return True
         cyl = self._station_cyl_by_id.get(turret.cylinder_id)
@@ -5695,9 +5758,38 @@ class GameWorld:
                 piece.center_v = clv + math.sin(mid) * r_disp
                 piece.axis_origin = start_frame.to_world(piece.center_u, piece.center_v)
 
+    def _update_tower_turrets(self, dt: float) -> None:
+        """Fire the turrets on the stronghold towers at the approaching player."""
+        for turret in self.turrets:
+            if not turret.alive:
+                continue
+            to_player = self.player.world_pos - turret.position
+            ahead = -to_player.dot(self.player.forward)
+            if not (TOWER_TURRET_RANGE[0] < ahead and to_player.length() < TOWER_TURRET_RANGE[1]):
+                continue
+            turret.fire_timer -= dt
+            if turret.fire_timer > 0.0 or not self._is_turret_visible_to_player(turret):
+                continue
+            muzzle = turret.position + turret.normal * 2.2
+            shot_dir = (self.player.world_pos + self.player.forward * 6.0 - muzzle).normalize()
+            self.projectiles.append(
+                Projectile(
+                    position=muzzle,
+                    velocity=shot_dir * STRONGHOLD_SHOT_SPEED,
+                    friendly=False,
+                    ttl=3.6,
+                    radius=0.45,
+                    source="turret shot",
+                )
+            )
+            turret.fire_timer = TOWER_TURRET_INTERVAL
+
     def _update_station_turrets(self, dt: float) -> None:
         """Rotate station cylinder drums and fire visible hull, heavy 3-shot, or rooftop tower turrets."""
         if not self.turrets and not self.station_cylinders:
+            return
+        if self.stage == "stronghold":
+            self._update_tower_turrets(dt)
             return
         for cyl in self.station_cylinders:
             if not cyl.split_triggered:
@@ -6594,17 +6686,19 @@ class GameWorld:
         self._boss_u = base_u
         self.room_sweep = None
         self._sweep_timer = SWEEP_COOLDOWNS[layer_idx]
-        self.cover_pillars = build_cover_pillars(
+        build_cover = build_cover_towers if layer.shape == "square" else build_cover_pillars
+        self.cover_pillars = build_cover(
             floor_y=layer.floor_y,
             ceiling_height=STRONGHOLD_WALL_HEIGHT + STRONGHOLD_VAULT_HEIGHT,
             orbit_radius=layer.orbit_radius,
             start_angle=self.stronghold_angle,
         )
+        self.turrets = _build_tower_turrets(self.cover_pillars, layer) if layer.shape == "square" else []
         self.enemies = self._build_sentries(layer)
 
     def _build_sentries(self, layer: StrongholdLayer) -> list[Enemy]:
         """Post provisional sentry drones behind the first pillars, spread around the room."""
-        hosts = [p for p in self.cover_pillars if p.kind == "pillar"]
+        hosts = [p for p in self.cover_pillars if p.is_column and abs(p.u) < STRONGHOLD_CORRIDOR_U_HALF]
         sentries: list[Enemy] = []
         for idx in range(layer.sentry_count):
             host = hosts[idx * len(hosts) // layer.sentry_count]
@@ -6648,9 +6742,9 @@ class GameWorld:
         # Peek out on the side of the flight path, 2 m past the pillar as seen from the player
         side = -1.0 if host.u > 0.0 else 1.0
         peek = 0.5 + 0.5 * math.sin(sentry.age * 1.5 + sentry.phase)
-        sentry.u = host.u + side * (host.radius + 2.0) * peek
+        sentry.u = host.u + side * (host.outer_radius + 2.0) * peek
         sentry.v = 1.0 + 1.2 * math.sin(sentry.age * 0.9 + sentry.phase)
-        angle = host.angle - (host.radius + 1.8) / orbit_r
+        angle = host.angle - (host.outer_radius + 1.8) / orbit_r
         frame = sample_stronghold_frame(angle, self.stronghold_y, 0.0, radius=orbit_r)
         sentry.position = frame.to_world(sentry.u, sentry.v)
         to_player = self.player.world_pos - sentry.position
@@ -6738,6 +6832,7 @@ class GameWorld:
                     )
                 )
         self.cover_pillars = []
+        self.turrets = []
         self.room_sweep = None
         self.sheltering_pillar_id = 0
         self.obstacles = []
@@ -7496,9 +7591,9 @@ class GameWorld:
         boss.position = b_frame.to_world(self._boss_u, weave_v)
         # Pull the pods in while the boss squeezes past a pillar
         near_pillar = any(
-            abs(arc_ahead(boss_angle, p, layer.orbit_radius)) < p.radius + layer.pod_orbit_radius
+            abs(arc_ahead(boss_angle, p, layer.orbit_radius)) < p.outer_radius + layer.pod_orbit_radius
             for p in self.cover_pillars
-            if p.kind == "pillar"
+            if p.is_column and abs(p.u) < STRONGHOLD_CORRIDOR_U_HALF
         )
         pod_reach = boss.radius + 1.3 if near_pillar else layer.pod_orbit_radius
 
@@ -7941,7 +8036,20 @@ class GameWorld:
         reach = pillar.radius + PLAYER_RADIUS + 0.25
         top_v = pillar.base.y + pillar.current_height + PLAYER_RADIUS + 0.2 - frame.position.y
         side = self.player.u - pillar.u
-        if pillar.kind == "block" and top_v - self.player.v < reach - abs(side):
+        if pillar.kind == "tower":
+            margin = PLAYER_RADIUS + 0.25
+            left, right = (
+                tower_exit_shift(pillar, self.player.world_pos, frame.right * d, margin) for d in (-1.0, 1.0)
+            )
+            limit = frame.u_half - PLAYER_RADIUS
+            go_right = right < left
+            if self.player.u + right > limit:
+                go_right = False
+            elif self.player.u - left < -limit:
+                go_right = True
+            self.player.u += right if go_right else -left
+            push = frame.right * (1.0 if go_right else -1.0)
+        elif pillar.kind == "block" and top_v - self.player.v < reach - abs(side):
             self.player.v = top_v
             push = frame.up
         else:
