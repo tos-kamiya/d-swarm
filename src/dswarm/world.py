@@ -15,7 +15,6 @@ from dswarm.cover import (
     COVER_RISE_TIME,
     CoverPillar,
     arc_ahead,
-    build_cover_pillars,
     build_cover_towers,
     build_first_columns,
     build_gun_column,
@@ -99,7 +98,7 @@ if TYPE_CHECKING:
 StageId = Literal["planet", "space", "asteroid", "moon", "fleet", "stronghold"]
 STAGE_ORDER: tuple[StageId, ...] = ("space", "asteroid", "moon", "fleet", "planet", "stronghold")
 TargetKind = Literal["enemy", "beacon", "turret", "boss", "boss_pod", "boss_rock", "moon_tank"]
-RoomShape = Literal["square", "dome"]
+RoomShape = Literal["square", "dome", "shaft"]
 StrongholdPhase = Literal["orbit", "descent", "cleared"]
 ChargerState = Literal["rush", "hold", "lunge"]
 CrabState = Literal["perched", "leaping"]
@@ -464,6 +463,7 @@ STRONGHOLD_WALL_HEIGHT = 21.0
 STRONGHOLD_VAULT_HEIGHT = 13.0
 STRONGHOLD_CORRIDOR_U_HALF = 13.0
 STRONGHOLD_DESCENT_PITCH = -0.58  # Smooth helical dive through the central shaft between dome layers
+STRONGHOLD_SPIRAL_DROP = 56.0  # Height over which a dive narrows and widens again
 STRONGHOLD_FLOOR_CLEARANCE = 2.2
 STRONGHOLD_ORBIT_SPEED = 13.0  # Slow enough to weave between the pillars
 STRONGHOLD_DESCENT_SPEED = 20.0
@@ -491,6 +491,22 @@ GUN_COLUMN_MIN_GAP_ARC = 14.0  # Between neighboring columns
 GUN_COLUMN_RETRACT_TIME = 1.8
 GUN_COLUMN_GUN_HP = 3
 GUN_COLUMN_GUN_SIDE = 1.35  # Sideways distance of both guns from the middle of the notch
+# Third room: a deep shaft, whose wall carries upright rows of laser guns that never run out
+SHAFT_HEIGHT = 288.0
+SHAFT_LASER_ROWS = 6
+SHAFT_LASER_SPACING = 10.0
+SHAFT_LASER_HEIGHTS = (-60.0, 50.0)  # Range covered by each row, relative to the flight level
+SHAFT_RAIL_DEPTH = 1.2  # How far the rails that carry the guns stand out from the wall
+SHAFT_LASER_BEARING = (0.95, 2.0)  # Angle ahead on the circular track between which a row fires
+SHAFT_LASER_INTERVAL = 3.4  # Between volleys
+SHAFT_LASER_VOLLEY = 3
+SHAFT_LASER_STAGGER = 0.28
+SHAFT_LASER_SPREAD = 5.0  # Distance of the other impact points from the player
+SHAFT_LASER_RADIUS = 1.3
+SHAFT_LASER_BEAM_SCALE = 0.4  # Thickness of the beam, relative to that of the lunar tower
+SHAFT_LASER_RESPAWN_TIME = 5.0
+SHAFT_LASER_EMERGE_TIME = 1.0
+FALLING_GUN_GRAVITY = 20.0
 SENTRY_HP = 2
 SENTRY_RANGE = (9.0, 44.0)
 SENTRY_FIRE_INTERVAL = 2.4
@@ -768,6 +784,19 @@ class StationTurret:
     cut_side: int = 0  # -1 (-half_arc wall) or +1 (+half_arc wall)
     cut_radial: float = 0.0  # Distance from wedge central spine along the flat cut face (m)
     host_pillar_id: int = 0  # Stronghold gun column that carries it
+    respawn_timer: float = 0.0  # Until a destroyed gun on the shaft wall is replaced
+    emerge: float = 1.0  # Below 1 while a new gun on the shaft wall still comes out
+
+
+@dataclass(slots=True)
+class FallingGun:
+    """Wreck of a laser gun dropping down the shaft."""
+
+    position: Vec3
+    normal: Vec3
+    velocity: Vec3
+    spin_rate: float
+    spin: float = 0.0
 
 
 @dataclass(slots=True)
@@ -838,6 +867,11 @@ class StrongholdLayer:
     sentry_count: int
     shape: RoomShape = "dome"
     flight_speed: float = STRONGHOLD_ORBIT_SPEED
+    room_height: float = STRONGHOLD_WALL_HEIGHT + STRONGHOLD_VAULT_HEIGHT
+
+    @property
+    def ceiling_y(self) -> float:
+        return self.floor_y + self.room_height
 
     @property
     def boss_arc(self) -> float:
@@ -1020,6 +1054,8 @@ class TowerLaserStrike:
     hit_player: bool = False
     burst_spawned: bool = False
     source_pod_id: int = 0
+    source_turret_id: int = 0  # Gun on the shaft wall that fires it, or 0
+    beam_scale: float = 1.0
 
     @property
     def is_firing(self) -> bool:
@@ -2379,6 +2415,33 @@ def _build_tower_turrets(towers: list[CoverPillar], layer: StrongholdLayer) -> l
     return turrets
 
 
+def _build_shaft_lasers(layer: StrongholdLayer) -> list[StationTurret]:
+    """Line the wall of the shaft with upright rows of laser guns that point inward."""
+    guns: list[StationTurret] = []
+    low, high = SHAFT_LASER_HEIGHTS
+    levels = int((high - low) / SHAFT_LASER_SPACING) + 1
+    mount_r = layer.dome_radius - SHAFT_RAIL_DEPTH - STATION_TURRET_HEIGHT
+    for row in range(SHAFT_LASER_ROWS):
+        angle = math.tau * row / SHAFT_LASER_ROWS
+        inward = Vec3(-math.cos(angle), 0.0, -math.sin(angle))
+        for level in range(levels):
+            y = layer.orbit_y + low + level * SHAFT_LASER_SPACING
+            position = inward * -mount_r + Vec3(0.0, y, 0.0)
+            guns.append(
+                StationTurret(
+                    turret_id=1 + row * levels + level,
+                    cylinder_id=0,
+                    s=0.0,
+                    base_angle=angle,
+                    position=position,
+                    normal=inward,
+                    radius=1.9,
+                    pillar_base=position,
+                )
+            )
+    return guns
+
+
 def _build_station_enemies(
     rail: RailPath,
     cylinders: list[StationCylinder],
@@ -2797,7 +2860,7 @@ def _build_station_enemies(
 
 
 def _build_stronghold_layers() -> tuple[StrongholdLayer, ...]:
-    """Build 3 stacked basement rooms, narrowing toward the final boss core: a square hall above two domes."""
+    """Build 3 stacked basement rooms, narrowing toward the final boss core: a square hall, a dome, and a deep shaft."""
     return (
         StrongholdLayer(
             layer_index=0,
@@ -2836,10 +2899,10 @@ def _build_stronghold_layers() -> tuple[StrongholdLayer, ...]:
         StrongholdLayer(
             layer_index=2,
             name="CORE SANCTUM [3/3]",
-            floor_y=0.0,
-            orbit_y=0.0 + STRONGHOLD_ORBIT_HEIGHT,
-            dome_radius=78.0,
-            orbit_radius=55.0,
+            floor_y=38.0 - SHAFT_HEIGHT,
+            orbit_y=-24.0,
+            dome_radius=70.0,
+            orbit_radius=50.0,
             dome_tint=(1.22, 0.52, 0.58, 1.0),
             boss_name="OVERMIND CORE",
             boss_hp=120,
@@ -2847,7 +2910,9 @@ def _build_stronghold_layers() -> tuple[StrongholdLayer, ...]:
             pod_count=5,
             pod_hp=10,
             pod_orbit_radius=5.8,
-            sentry_count=6,
+            sentry_count=0,
+            shape="shaft",
+            room_height=SHAFT_HEIGHT,
         ),
     )
 
@@ -4173,6 +4238,8 @@ class GameWorld:
         self.sheltering_pillar_id = 0  # Pillar currently between the boss and the player, or 0
         self._sweep_timer = SWEEP_COOLDOWNS[0]
         self._cover_layer_idx = -1  # Room that the current obstacles belong to
+        self.falling_guns: list[FallingGun] = []
+        self._shaft_laser_timer = 0.0
         self._gun_waves = 0
         self._gun_columns_built = 0
         self._room_age = 0.0  # Duration of the fight in the second room
@@ -5025,7 +5092,7 @@ class GameWorld:
         elif self.stage == "stronghold" and self.stronghold_layers:
             layer = self.stronghold_layers[self.stronghold_layer_idx]
             height_above = self.player.world_pos.y - layer.floor_y
-            if self.stronghold_phase != "descent" and height_above > 0.1:  # noqa: PLR2004
+            if self.stronghold_phase != "descent" and layer.shape != "shaft" and height_above > 0.1:  # noqa: PLR2004
                 self.player.shadow_hit = RayHit(
                     point=Vec3(self.player.world_pos.x, layer.floor_y, self.player.world_pos.z),
                     normal=Vec3(0.0, 1.0, 0.0),
@@ -5108,11 +5175,12 @@ class GameWorld:
         """Return True when a hull or tower turret is in unobstructed line-of-sight of the player."""
         if self.stage == "stronghold":
             to_player = self.player.world_pos - turret.position
-            ceiling_y = self.stronghold_layers[0].floor_y + STRONGHOLD_WALL_HEIGHT + STRONGHOLD_VAULT_HEIGHT
+            ceiling_y = self.stronghold_layers[self.stronghold_layer_idx].ceiling_y
             host = self._gun_column_by_id(turret.host_pillar_id)
             return (
                 self.player.world_pos.y < ceiling_y  # Not through the roof
                 and (host is None or host.rise >= 1.0)
+                and turret.emerge >= 1.0
                 and turret.normal.dot(to_player) > 0.0
                 and cover_between(turret.position, self.player.world_pos, self.cover_pillars) is None
             )
@@ -5798,8 +5866,8 @@ class GameWorld:
 
     def _update_tower_turrets(self, dt: float) -> None:
         """Fire the turrets on the stronghold towers at the approaching player."""
-        if self.stronghold_phase == "descent":
-            return
+        if self.stronghold_phase == "descent" or self._cover_layer_idx == 2:  # noqa: PLR2004
+            return  # The laser guns in the shaft fire on their own
         for turret in self.turrets:
             if not turret.alive:
                 continue
@@ -6719,27 +6787,33 @@ class GameWorld:
     def _begin_stronghold_entry(self) -> None:
         """Start above the roof of the first room, about to dive in through its round hatch."""
         layer = self.stronghold_layers[0]
-        ceiling_height = STRONGHOLD_WALL_HEIGHT + STRONGHOLD_VAULT_HEIGHT
         self.stronghold_phase = "descent"
         self.stronghold_angle = STRONGHOLD_ENTRY_ANGLE
         self.stronghold_radius = STRONGHOLD_ENTRY_RADIUS
-        self.stronghold_y = layer.floor_y + ceiling_height + STRONGHOLD_ENTRY_HEIGHT
+        self.stronghold_y = layer.ceiling_y + STRONGHOLD_ENTRY_HEIGHT
         self.stronghold_pitch = STRONGHOLD_DESCENT_PITCH
         self._descent_start_y = self.stronghold_y
         self._descent_start_radius = self.stronghold_radius
         self._build_room_cover(0, STRONGHOLD_ENTRY_ANGLE - STRONGHOLD_ENTRY_TURN)
 
     def _build_room_cover(self, layer_idx: int, arrival_angle: float) -> None:
-        """Set up the obstacles of a room; those of the first two rooms stand there before the squadron arrives."""
+        """Set up the obstacles and guns of a room, which are there before the squadron arrives."""
         layer = self.stronghold_layers[layer_idx]
-        build = (build_cover_towers, build_first_columns, build_cover_pillars)[layer_idx]
-        self.cover_pillars = build(
-            floor_y=layer.floor_y,
-            ceiling_height=STRONGHOLD_WALL_HEIGHT + STRONGHOLD_VAULT_HEIGHT,
-            orbit_radius=layer.orbit_radius,
-            start_angle=arrival_angle,
-        )
-        self.turrets = _build_tower_turrets(self.cover_pillars, layer) if layer_idx == 0 else []
+        self.cover_pillars = []
+        self.turrets = []
+        if layer.shape == "shaft":
+            self.turrets = _build_shaft_lasers(layer)
+            self._shaft_laser_timer = SHAFT_LASER_INTERVAL
+        else:
+            build = build_cover_towers if layer.shape == "square" else build_first_columns
+            self.cover_pillars = build(
+                floor_y=layer.floor_y,
+                ceiling_height=layer.room_height,
+                orbit_radius=layer.orbit_radius,
+                start_angle=arrival_angle,
+            )
+            if layer.shape == "square":
+                self.turrets = _build_tower_turrets(self.cover_pillars, layer)
         self._cover_layer_idx = layer_idx
         self._gun_waves = 0
         self._gun_columns_built = 0
@@ -6749,6 +6823,78 @@ class GameWorld:
         if pillar_id == 0:
             return None
         return next((p for p in self.cover_pillars if p.pillar_id == pillar_id), None)
+
+    def _update_shaft_guns(self, dt: float) -> None:
+        """Drop destroyed laser guns down the shaft and replace them without end."""
+        for wreck in self.falling_guns:
+            wreck.velocity = wreck.velocity + Vec3(0.0, -FALLING_GUN_GRAVITY * dt, 0.0)
+            wreck.position = wreck.position + wreck.velocity * dt
+            wreck.spin += wreck.spin_rate * dt
+        bottom = self.stronghold_layers[-1].floor_y
+        self.falling_guns = [w for w in self.falling_guns if w.position.y > bottom]
+        if self._cover_layer_idx != 2:  # noqa: PLR2004
+            return
+        for gun in self.turrets:
+            if gun.alive:
+                gun.emerge = min(1.0, gun.emerge + dt / SHAFT_LASER_EMERGE_TIME)
+            elif gun.respawn_timer <= 0.0:
+                gun.respawn_timer = SHAFT_LASER_RESPAWN_TIME
+                self.falling_guns.append(
+                    FallingGun(
+                        position=gun.position,
+                        normal=gun.normal,
+                        velocity=gun.normal * 3.0 + Vec3(0.0, 1.5, 0.0),
+                        spin_rate=2.2 + (gun.turret_id % 4) * 0.7,
+                    )
+                )
+                self.tower_strikes = [s for s in self.tower_strikes if s.source_turret_id != gun.turret_id]
+            else:
+                gun.respawn_timer -= dt
+                if gun.respawn_timer <= 0.0:
+                    gun.alive = True
+                    gun.hp = gun.max_hp
+                    gun.emerge = 0.0
+            gun.position = gun.pillar_base - gun.normal * (3.2 * (1.0 - gun.emerge))
+
+    def _fire_shaft_lasers(self, dt: float, frame: RailFrame) -> None:
+        """Let the row of guns ahead fire a volley of thin lasers, one at the player and the others around."""
+        self._shaft_laser_timer -= dt
+        if self._shaft_laser_timer > 0.0:
+            return
+        low, high = SHAFT_LASER_BEARING
+        ready = [
+            gun
+            for gun in self.turrets
+            if gun.alive
+            and gun.emerge >= 1.0
+            and low <= (self.stronghold_angle - gun.base_angle) % math.tau <= high
+            and abs(gun.position.y - self.player.world_pos.y) < 32.0  # noqa: PLR2004
+        ]
+        if not ready:
+            return
+        self._shaft_laser_timer = SHAFT_LASER_INTERVAL
+        guns = self._rng.sample(ready, min(SHAFT_LASER_VOLLEY, len(ready)))
+        turn = self._rng.uniform(0.0, math.pi)
+        for idx, gun in enumerate(guns):
+            spread = 0.0 if idx == 0 else SHAFT_LASER_SPREAD * (1.0 if idx % 2 else -1.0)
+            u = self.player.u + math.cos(turn) * spread
+            v = self.player.v + math.sin(turn) * spread
+            self.tower_strikes.append(
+                TowerLaserStrike(
+                    strike_id=self._next_strike_id,
+                    ridge_id=0,
+                    origin=gun.position + gun.normal * 2.2,
+                    target_pos=frame.to_world(u, v),
+                    s=0.0,
+                    u=u,
+                    v=v,
+                    radius=SHAFT_LASER_RADIUS,
+                    age=-SHAFT_LASER_STAGGER * idx,
+                    source_turret_id=gun.turret_id,
+                    beam_scale=SHAFT_LASER_BEAM_SCALE,
+                )
+            )
+            self._next_strike_id += 1
 
     def _update_gun_columns(self, dt: float, boss: DomeBoss) -> None:
         """Bring up columns with guns as the fight in the second room goes on, and lower those without guns left."""
@@ -6786,7 +6932,7 @@ class GameWorld:
             column = build_gun_column(
                 100 + self._gun_columns_built,
                 floor_y=layer.floor_y,
-                ceiling_height=STRONGHOLD_WALL_HEIGHT + STRONGHOLD_VAULT_HEIGHT,
+                ceiling_height=layer.room_height,
                 orbit_radius=layer.orbit_radius,
                 angle=self.stronghold_angle - arc / layer.orbit_radius,
                 u=GUN_COLUMN_OFFSETS[(self._gun_columns_built - 1) % len(GUN_COLUMN_OFFSETS)],
@@ -6828,7 +6974,7 @@ class GameWorld:
 
     def _build_sentries(self, layer: StrongholdLayer) -> list[Enemy]:
         """Post provisional sentry drones behind the first pillars, spread around the room."""
-        hosts = [p for p in self.cover_pillars if p.is_column and abs(p.u) < STRONGHOLD_CORRIDOR_U_HALF]
+        hosts = [p for p in self.cover_pillars if abs(p.u) < STRONGHOLD_CORRIDOR_U_HALF]
         sentries: list[Enemy] = []
         for idx in range(layer.sentry_count):
             host = hosts[idx * len(hosts) // layer.sentry_count]
@@ -6907,8 +7053,7 @@ class GameWorld:
         reach = STRONGHOLD_CORRIDOR_U_HALF - PLAYER_RADIUS - 1.0
         for pillar in self.cover_pillars:
             if (
-                pillar.kind == "block"
-                or pillar.rise < 1.0
+                pillar.rise < 1.0
                 or pillar.retracting
                 or not (SWEEP_COVER_ARC[0] <= arc_ahead(self.stronghold_angle, pillar, orbit_r) <= SWEEP_COVER_ARC[1])
             ):
@@ -6966,8 +7111,7 @@ class GameWorld:
                 )
         self.cover_pillars = []
         self.turrets = []
-        if next_layer_idx == 1:
-            self._build_room_cover(1, self.stronghold_angle - STRONGHOLD_DROP_TURN)
+        self._build_room_cover(next_layer_idx, self.stronghold_angle - STRONGHOLD_DROP_TURN)
         self.room_sweep = None
         self.sheltering_pillar_id = 0
         self.obstacles = []
@@ -6986,7 +7130,7 @@ class GameWorld:
 
         def shaft_r_at(frac: float) -> float:
             # Matches the smooth inward-then-outward spiral from upper orbit_radius through R=14 opening to lower layer
-            return self._descent_radius(start_r, end_r, frac)
+            return self._descent_radius(start_r, end_r, frac, dy_total)
 
         # Cavern rocks placed along the tighter central descent shaft
         rock_layouts = (
@@ -7056,9 +7200,17 @@ class GameWorld:
             )
 
     @staticmethod
-    def _descent_radius(start_r: float, end_r: float, progress: float) -> float:
+    def _descent_radius(start_r: float, end_r: float, progress: float, drop: float) -> float:
         """Return the helix radius of the dive, tight enough to clear both floor openings."""
         f = max(0.0, min(1.0, progress))
+        # A long dive falls straight through the middle instead of narrowing and widening more slowly
+        reach = min(1.0, STRONGHOLD_SPIRAL_DROP / drop)
+        if f < reach * 0.5:
+            f /= reach
+        elif f > 1.0 - reach * 0.5:
+            f = 1.0 - (1.0 - f) / reach
+        else:
+            f = 0.5
         base_r = start_r + (end_r - start_r) * f
         return base_r - (base_r - STRONGHOLD_SHAFT_RADIUS) * (math.sin(math.pi * f) ** 0.40)
 
@@ -7091,7 +7243,7 @@ class GameWorld:
                 target_pitch = STRONGHOLD_DESCENT_PITCH * max(0.22, flare)
                 self.stronghold_pitch += (target_pitch - self.stronghold_pitch) * min(1.0, dt * 4.5)
                 # Smoothly spiral inward through the R=14 open central pit & oculus, then out to lower layer's orbit_r
-                target_r = self._descent_radius(self._descent_start_radius, layer_orbit_r, progress)
+                target_r = self._descent_radius(self._descent_start_radius, layer_orbit_r, progress, total_dy)
                 self.stronghold_radius += (target_r - self.stronghold_radius) * min(1.0, dt * 5.0)
         else:
             self.stronghold_pitch += (0.0 - self.stronghold_pitch) * min(1.0, dt * 5.0)
@@ -7676,12 +7828,14 @@ class GameWorld:
                 self.player.offset_v = self.player.v - self.player.base_v
                 self._update_player_frame(frame)
 
-        # Advance any telegraphed final-boss laser strikes
+        self._update_shaft_guns(dt)
+
+        # Advance any telegraphed laser strikes of the final boss and the guns on the shaft wall
         if self.tower_strikes:
             rem_strikes: list[TowerLaserStrike] = []
             for strike in self.tower_strikes:
                 strike.age += dt
-                if self.active_boss is not None and self.active_boss.alive:
+                if strike.source_turret_id == 0 and self.active_boss is not None and self.active_boss.alive:
                     strike.origin = self.active_boss.position
                 strike.target_pos = frame.to_world(strike.u, strike.v)
                 if strike.is_done:
@@ -7709,7 +7863,7 @@ class GameWorld:
                         shielded = cover_between(strike.origin, self.player.world_pos, self.cover_pillars) is not None
                         if not shielded and (dist_z <= strike.radius + PLAYER_RADIUS or beam_d <= strike.radius * 0.55):
                             strike.hit_player = True
-                            self._damage_player("laser")
+                            self._damage_player("laser" if strike.source_turret_id == 0 else "wall laser")
                 rem_strikes.append(strike)
             self.tower_strikes = rem_strikes
 
@@ -7739,7 +7893,7 @@ class GameWorld:
         near_pillar = any(
             abs(arc_ahead(boss_angle, p, layer.orbit_radius)) < p.outer_radius + layer.pod_orbit_radius
             for p in self.cover_pillars
-            if p.is_column and abs(p.u) < STRONGHOLD_CORRIDOR_U_HALF
+            if abs(p.u) < STRONGHOLD_CORRIDOR_U_HALF
         )
         pod_reach = boss.radius + 1.3 if near_pillar else layer.pod_orbit_radius
 
@@ -7800,8 +7954,9 @@ class GameWorld:
 
         # Final Boss (Layer 3): periodic telegraphed core laser strike projected onto player's plane
         if boss.layer_index == 2:  # noqa: PLR2004
+            self._fire_shaft_lasers(dt, frame)
             boss.laser_timer -= dt
-            if boss.laser_timer <= 0.0 and not self.tower_strikes:
+            if boss.laser_timer <= 0.0 and all(s.source_turret_id != 0 for s in self.tower_strikes):
                 t_pos = frame.to_world(self.player.u, self.player.v)
                 self.tower_strikes.append(
                     TowerLaserStrike(
@@ -8173,12 +8328,11 @@ class GameWorld:
                 return
 
     def _check_cover_collisions(self, frame: RailFrame) -> None:
-        """Bounce the player sideways off the thick pillars, or upward off the low blocks."""
+        """Bounce the player sideways off the towers and columns."""
         pillar = point_hits_cover(self.player.world_pos, PLAYER_RADIUS, self.cover_pillars)
         if pillar is None:
             return
         reach = pillar.radius + PLAYER_RADIUS + 0.25
-        top_v = pillar.base.y + pillar.current_height + PLAYER_RADIUS + 0.2 - frame.position.y
         side = self.player.u - pillar.u
         if pillar.kind == "tower":
             margin = PLAYER_RADIUS + 0.25
@@ -8193,9 +8347,6 @@ class GameWorld:
                 go_right = True
             self.player.u += right if go_right else -left
             push = frame.right * (1.0 if go_right else -1.0)
-        elif pillar.kind == "block" and top_v - self.player.v < reach - abs(side):
-            self.player.v = top_v
-            push = frame.up
         else:
             sign = 1.0 if side >= 0.0 else -1.0
             along = arc_ahead(self.stronghold_angle, pillar, self.stronghold_radius)

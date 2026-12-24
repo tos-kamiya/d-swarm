@@ -170,16 +170,15 @@ def _find_scenery(world: GameWorld) -> Iterator[Threat]:
         radius = pillar.outer_radius
         if -radius < ahead < 30.0:  # noqa: PLR2004
             time = max(0.0, ahead - radius) / speed
-            top = pillar.base.y + pillar.current_height - p.world_pos.y + p.v
             yield Threat(
                 40_000 + pillar.pillar_id,
                 time,
                 pillar.u,
-                0.0 if pillar.is_column else top - radius,
+                0.0,
                 radius,
                 2.0 * radius / speed,
                 2.0,
-                pillar.is_column,
+                is_column=True,
             )
 
 
@@ -328,7 +327,7 @@ class SimulatedPilot:
         best: float | None = None
         for pillar in world.cover_pillars:
             ahead, pillar_u, _ = _planar(world, pillar.base)
-            if not pillar.is_column or not (pillar.radius < ahead < boss_ahead - 4.0):
+            if not (pillar.radius < ahead < boss_ahead - 4.0):
                 continue
             shadow_u = boss_u + (pillar_u - boss_u) * boss_ahead / (boss_ahead - ahead)
             if abs(shadow_u) < 12.0 and (best is None or abs(shadow_u - p.u) < abs(best - p.u)):  # noqa: PLR2004

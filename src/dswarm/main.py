@@ -38,7 +38,6 @@ from dswarm.graphics import (
     build_chain_drone_mesh,
     build_charger_mesh,
     build_column_mesh,
-    build_cover_pillar_mesh,
     build_crab_mesh,
     build_dashed_segment_positions,
     build_dome_mesh,
@@ -68,6 +67,7 @@ from dswarm.graphics import (
     build_ring_guide_mesh,
     build_rock_mesh,
     build_shadow_disc_mesh,
+    build_shaft_mesh,
     build_shot_mesh,
     build_siege_fortress_mesh,
     build_siege_mortar_mesh,
@@ -106,6 +106,8 @@ from dswarm.world import (
     OUTWARD_FLARE_RAD,
     PLANET_HOVER_FLARE_RAD,
     PLAYER_RADIUS,
+    SHAFT_LASER_ROWS,
+    SHAFT_RAIL_DEPTH,
     SHELL_RADIUS,
     SIEGE_BOSS_CORE_HEIGHT,
     SIEGE_MORTAR_OFFSETS,
@@ -129,6 +131,7 @@ from dswarm.world import (
     StageId,
     StationCylinder,
     StationSplitPiece,
+    StrongholdLayer,
     SupplyCarrier,
     VoxelBurst,
     Wingman,
@@ -475,7 +478,6 @@ class GameWindow(pyglet.window.Window):
             self._lit_program,
             self._unlit_program,
         )
-        self._cover_pillar_gpu = _GpuMesh(build_cover_pillar_mesh(), self._lit_program, self._unlit_program)
         self._column_gpu = _GpuMesh(build_column_mesh(), self._lit_program, self._unlit_program)
         self._gun_column_gpu = _GpuMesh(
             build_gun_column_mesh(
@@ -708,6 +710,29 @@ class GameWindow(pyglet.window.Window):
         else:
             self._moon_floor_gpu = None
 
+    @staticmethod
+    def _build_room_mesh(layer: StrongholdLayer) -> FlatMeshData:
+        if layer.shape == "square":
+            return build_square_room_mesh(
+                half_width=layer.dome_radius,
+                height=layer.room_height,
+                opening_radius=STRONGHOLD_OCULUS_RADIUS,
+            )
+        if layer.shape == "shaft":
+            return build_shaft_mesh(
+                radius=layer.dome_radius,
+                height=layer.room_height,
+                opening_radius=STRONGHOLD_OCULUS_RADIUS,
+                rows=SHAFT_LASER_ROWS,
+                rail_depth=SHAFT_RAIL_DEPTH,
+            )
+        return build_dome_mesh(
+            radius=layer.dome_radius,
+            wall_height=STRONGHOLD_WALL_HEIGHT,
+            dome_height=STRONGHOLD_VAULT_HEIGHT,
+            oculus_radius=STRONGHOLD_OCULUS_RADIUS,
+        )
+
     def _load_stage(self, stage: StageId, squadron: SquadronState | None = None) -> None:
         self.world = GameWorld(stage=stage, squadron=squadron)
         self._planet_gpu = None
@@ -727,22 +752,7 @@ class GameWindow(pyglet.window.Window):
             self.set_caption("dswarm - Moon Stage (Crater Cover & Laser Tower)")
         elif stage == "stronghold":
             self._dome_gpus = [
-                _GpuMesh(
-                    build_square_room_mesh(
-                        half_width=layer.dome_radius,
-                        height=STRONGHOLD_WALL_HEIGHT + STRONGHOLD_VAULT_HEIGHT,
-                        opening_radius=STRONGHOLD_OCULUS_RADIUS,
-                    )
-                    if layer.shape == "square"
-                    else build_dome_mesh(
-                        radius=layer.dome_radius,
-                        wall_height=STRONGHOLD_WALL_HEIGHT,
-                        dome_height=STRONGHOLD_VAULT_HEIGHT,
-                        oculus_radius=STRONGHOLD_OCULUS_RADIUS,
-                    ),
-                    self._lit_program,
-                    self._unlit_program,
-                )
+                _GpuMesh(self._build_room_mesh(layer), self._lit_program, self._unlit_program)
                 for layer in self.world.stronghold_layers
             ]
             self.set_caption("dswarm - Enemy Stronghold (Multi-Layer Subterranean Boss Rush)")
@@ -1053,9 +1063,8 @@ class GameWindow(pyglet.window.Window):
             up = Vec3(0.0, 1.0, 0.0)
             foot = Vec3(pillar.base.x, pillar.slide_y, pillar.base.z)
             return build_basis_matrix(foot, back.cross(up), up, back), tint, self._gun_column_gpu
-        gpu = self._column_gpu if pillar.kind == "column" else self._cover_pillar_gpu
         scale = Vec3(pillar.radius, height, pillar.radius)
-        return Mat4.from_translation(pillar.base) @ Mat4.from_scale(scale), tint, gpu
+        return Mat4.from_translation(pillar.base) @ Mat4.from_scale(scale), tint, self._column_gpu
 
     def _wingman_model_matrix(
         self, position: Vec3, outward_dir: Vec3, bank_angle: float, surround_weight: float = 0.0
@@ -1779,7 +1788,7 @@ class GameWindow(pyglet.window.Window):
                     radius=1.55,
                 )
 
-        # Beam 2: Intermittent telegraphed laser strike (moon tower & stronghold final boss)
+        # Beam 2: Intermittent telegraphed laser strike (moon tower, stronghold final boss and shaft wall)
         for strike in self.world.tower_strikes:
             if strike.age < 0.0:
                 continue
@@ -1804,6 +1813,8 @@ class GameWindow(pyglet.window.Window):
                 is_firing=strike.is_firing,
                 charge_progress=strike.charge_progress,
                 beam_basis=beam_basis,
+                outer_r=outer_beam_radius * strike.beam_scale,
+                core_r=core_beam_radius * strike.beam_scale,
                 clip_mode=1.0,
                 near_alpha=1.0,
             )
@@ -1841,7 +1852,7 @@ class GameWindow(pyglet.window.Window):
                         p_cur.right,
                         p_cur.up,
                         p_cur.forward,
-                        Vec3(pierce_ring_radius, pierce_ring_radius, 1.0),
+                        Vec3(pierce_ring_radius * strike.beam_scale, pierce_ring_radius * strike.beam_scale, 1.0),
                     )
                     self._unlit_program["tint_color"] = (1.0, 0.92, 0.75, 0.95)
                     gl.glLineWidth(2.2)
@@ -1854,6 +1865,8 @@ class GameWindow(pyglet.window.Window):
                     is_firing=strike.is_firing,
                     charge_progress=strike.charge_progress,
                     beam_basis=beam_basis,
+                    outer_r=outer_beam_radius * strike.beam_scale,
+                    core_r=core_beam_radius * strike.beam_scale,
                     clip_mode=-1.0,
                     near_alpha=near_beam_alpha,
                 )
@@ -2029,6 +2042,14 @@ class GameWindow(pyglet.window.Window):
             )
             for t in alive_turrets
         ]
+        turret_models.extend(
+            build_surface_matrix(
+                gun.position,
+                gun.normal * math.cos(gun.spin) + Vec3(0.0, 1.0, 0.0) * math.sin(gun.spin),
+                scale=1.65,
+            )
+            for gun in self.world.falling_guns
+        )
         small_cut_turret_draws: list[tuple[Mat4, tuple[float, float, float, float]]] = [
             (
                 build_surface_matrix(t.pillar_base, t.normal, scale=1.0),

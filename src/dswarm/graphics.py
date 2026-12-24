@@ -3112,6 +3112,82 @@ def build_dome_mesh(
     )
 
 
+def build_shaft_mesh(radius: float, height: float, opening_radius: float, rows: int, rail_depth: float) -> FlatMeshData:
+    """Build a deep inward-facing cylinder with a round opening in its ceiling and upright gun rails on its wall."""
+    triangles: list[Triangle] = []
+    edge_positions: list[float] = []
+    edge_colors: list[float] = []
+    rib_edge = (0.82, 0.50, 0.46, 1.0)
+    rail_edge = (1.0, 0.66, 0.40, 1.0)
+    segments = rows * 4
+    up = Vec3(0.0, 1.0, 0.0)
+
+    def add_quad(
+        corners: tuple[Vec3, Vec3, Vec3, Vec3], facing: Vec3, color: tuple[float, float, float, float]
+    ) -> None:
+        a, b, c, d = corners
+        if (b - a).cross(c - a).dot(facing) < 0.0:
+            b, d = d, b
+        triangles.extend(((a, b, c, color), (a, c, d, color)))
+
+    def add_edge(a: Vec3, b: Vec3, color: tuple[float, float, float, float]) -> None:
+        edge_positions.extend((a.x, a.y, a.z, b.x, b.y, b.z))
+        edge_colors.extend(color * 2)
+
+    ring = [Vec3(math.cos(math.tau * k / segments), 0.0, math.sin(math.tau * k / segments)) for k in range(segments)]
+    bands = max(2, round(height / 18.0))
+    for band in range(bands):
+        y0, y1 = height * band / bands, height * (band + 1) / bands
+        glow = 0.25 + 0.75 * min(1.0, (band + 1) / (bands * 0.6))  # Fades into the dark toward the bottom
+        for k in range(segments):
+            p, q = ring[k] * radius, ring[(k + 1) % segments] * radius
+            shade = glow * (1.0 if (band + k) % 2 else 0.82)
+            add_quad(
+                (p + up * y0, q + up * y0, q + up * y1, p + up * y1),
+                (p + q) * -1.0,
+                (0.30 * shade, 0.27 * shade, 0.33 * shade, 1.0),
+            )
+            dim = (rib_edge[0] * glow, rib_edge[1] * glow, rib_edge[2] * glow, 1.0)
+            add_edge(p + up * y1, q + up * y1, dim)
+            if k % 2:
+                add_edge(p + up * y0, p + up * y1, dim)
+        for row in range(rows):
+            out = ring[row * 4]
+            side = Vec3(-out.z, 0.0, out.x) * 1.7
+            front = out * (radius - rail_depth)
+            back = out * (radius + 0.5)
+            color = (0.52 * glow, 0.32 * glow, 0.30 * glow, 1.0)
+            add_quad(
+                (front - side + up * y0, front + side + up * y0, front + side + up * y1, front - side + up * y1),
+                out * -1.0,
+                color,
+            )
+            for sign in (-1.0, 1.0):
+                f, b = front + side * sign, back + side * sign
+                add_quad((f + up * y0, b + up * y0, b + up * y1, f + up * y1), side * sign, color)
+                add_edge(f + up * y0, f + up * y1, (rail_edge[0] * glow, rail_edge[1] * glow, rail_edge[2] * glow, 1.0))
+
+    top = up * height
+    for k in range(segments):
+        p, q = ring[k], ring[(k + 1) % segments]
+        add_quad(
+            (p * opening_radius + top, q * opening_radius + top, q * radius + top, p * radius + top),
+            up * -1.0,
+            (0.24, 0.21, 0.26, 1.0),
+        )
+        add_edge(p * opening_radius + top, q * opening_radius + top, (1.0, 0.78, 0.56, 1.0))
+        triangles.append((Vec3(0.0, 0.0, 0.0), q * radius, p * radius, (0.03, 0.015, 0.02, 1.0)))
+
+    packed = _pack_flat_triangles(triangles, edge_color=rib_edge)
+    return FlatMeshData(
+        positions=packed.positions,
+        normals=packed.normals,
+        colors=packed.colors,
+        edge_positions=tuple(edge_positions),
+        edge_colors=tuple(edge_colors),
+    )
+
+
 def build_square_room_mesh(
     half_width: float, height: float, opening_radius: float, roof_thickness: float = 2.0
 ) -> FlatMeshData:
@@ -3778,23 +3854,6 @@ def _pack_convex_parts(
         edge_positions=tuple(edge_positions),
         edge_colors=edge_color * (len(edge_positions) // 3),
     )
-
-
-def build_cover_pillar_mesh() -> FlatMeshData:
-    """Build a banded round column of unit radius standing on y=0 with unit height."""
-    triangles: list[Triangle] = []
-    bands = (
-        (0.0, 0.05, 1.0),
-        (0.05, 0.34, 0.92),
-        (0.34, 0.40, 1.0),
-        (0.40, 0.66, 0.92),
-        (0.66, 0.72, 1.0),
-        (0.72, 1.0, 0.92),
-    )
-    for y0, y1, radius in bands:
-        color = (0.98, 0.82, 0.74, 1.0) if radius >= 1.0 else (0.74, 0.66, 0.68, 1.0)
-        _append_frustum(triangles, Vec3(0.0, y0, 0.0), Vec3(0.0, y1, 0.0), radius, radius, color, sides=12)
-    return _pack_convex_parts(triangles, edge_color=(0.92, 0.72, 0.60, 1.0))
 
 
 def build_column_mesh() -> FlatMeshData:

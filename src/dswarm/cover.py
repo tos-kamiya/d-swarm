@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026-present Toshihiro Kamiya <kamiya@mbj.nifty.com>
 #
 # SPDX-License-Identifier: MIT
-"""Towers, thick pillars and low blocks of the Enemy Stronghold: obstacles to dodge and shields to hide behind."""
+"""Towers and round columns of the Enemy Stronghold: obstacles to dodge and shields to hide behind."""
 
 from __future__ import annotations
 
@@ -16,12 +16,10 @@ from dswarm.geometry import ray_aabb_intersect, ray_cylinder_intersect
 if TYPE_CHECKING:
     from collections.abc import Iterable
 
-CoverKind = Literal["pillar", "block", "tower", "column", "gun_column"]
+CoverKind = Literal["tower", "column", "gun_column"]
 
-COVER_RISE_TIME = 1.6  # Seconds for the pillars to rise out of the floor when the squadron arrives
-COVER_FIRST_ARC = 30.0  # Clear flight distance before the first pillar
-COVER_SPACING_ARC = 21.0  # Flight distance between neighboring rows
-COVER_BLOCK_HEIGHT = 14.0  # Low blocks end just below the flight level and can be flown over
+COVER_RISE_TIME = 1.6  # Seconds for a column to rise out of the floor
+COVER_FIRST_ARC = 30.0  # Clear flight distance before the first tower
 _WORLD_UP = Vec3(0.0, 1.0, 0.0)
 
 # Square towers of the first room, which hold up its ceiling
@@ -33,18 +31,6 @@ TOWER_GRID_REACH = 3  # Grid steps from the center to the outermost towers
 TOWER_TRACK_CLEARANCE = 13.5  # Free space on both sides of the flight path, apart from the towers on the track
 TOWER_CENTER_CLEARANCE = 22.0  # Free space around the central shaft
 
-# Repeating rows of (kind, offset from the flight path, radius); every row leaves wide gaps to pass through
-COVER_ROWS: tuple[tuple[tuple[CoverKind, float, float], ...], ...] = (
-    (("pillar", -4.6, 2.8), ("pillar", 11.0, 2.6)),
-    (("pillar", 4.4, 2.8), ("pillar", -11.5, 3.0)),
-    (("pillar", -0.4, 2.6),),
-    (("block", 4.6, 4.0), ("pillar", -8.5, 2.8)),
-    (("pillar", -5.4, 3.0), ("pillar", 10.5, 2.6)),
-    (("pillar", 5.4, 3.0), ("block", -6.0, 4.0)),
-    (("pillar", 0.8, 2.6), ("pillar", -12.0, 2.8)),
-    (("pillar", 8.0, 2.8), ("block", -3.0, 3.8)),
-)
-
 # Plain round columns of the second room: a few shields at first, joined by columns that bring up guns
 COLUMN_RADIUS = 3.0
 COLUMN_OFFSETS = (-4.5, 4.5, -0.5, 5.5, -5.5)  # From the flight path, evenly spread around the room
@@ -54,7 +40,7 @@ GUN_COLUMN_NOTCH = (11.0, 19.0)  # Heights between which the front half is cut a
 
 @dataclass(slots=True)
 class CoverPillar:
-    """Upright obstacle in a stronghold room: a round pillar or block, or a square tower aligned with the room."""
+    """Upright obstacle in a stronghold room: a round column, or a square tower aligned with the room."""
 
     pillar_id: int
     kind: CoverKind
@@ -82,44 +68,9 @@ class CoverPillar:
         return self.slide_y + GUN_COLUMN_NOTCH[0], self.slide_y + GUN_COLUMN_NOTCH[1]
 
     @property
-    def is_column(self) -> bool:
-        """Return True when it reaches the ceiling, so that it cannot be flown over."""
-        return self.kind != "block"
-
-    @property
     def outer_radius(self) -> float:
         """Radius of the circle around its cross-section."""
         return self.radius * math.sqrt(2.0) if self.kind == "tower" else self.radius
-
-
-def build_cover_pillars(
-    *,
-    floor_y: float,
-    ceiling_height: float,
-    orbit_radius: float,
-    start_angle: float,
-    first_id: int = 1,
-) -> list[CoverPillar]:
-    """Line the circular flight path of a room with cover, leaving the arrival point clear."""
-    free_arc = math.tau * orbit_radius - 2.0 * COVER_FIRST_ARC
-    count = int(free_arc / COVER_SPACING_ARC) + 1
-    pillars: list[CoverPillar] = []
-    for idx in range(count):
-        angle = start_angle - (COVER_FIRST_ARC + free_arc * idx / max(1, count - 1)) / orbit_radius
-        for kind, u, radius in COVER_ROWS[idx % len(COVER_ROWS)]:
-            dist = orbit_radius + u
-            pillars.append(
-                CoverPillar(
-                    pillar_id=first_id + len(pillars),
-                    kind=kind,
-                    base=Vec3(math.cos(angle) * dist, floor_y, math.sin(angle) * dist),
-                    radius=radius,
-                    height=ceiling_height if kind == "pillar" else COVER_BLOCK_HEIGHT,
-                    angle=angle,
-                    u=u,
-                )
-            )
-    return pillars
 
 
 def build_cover_towers(
@@ -247,7 +198,7 @@ def find_clear_offset(
     walls = [
         (p.u, p.outer_radius + margin)
         for p in pillars
-        if p.is_column and -(p.outer_radius + margin) <= arc_ahead(angle, p, orbit_radius) < reach
+        if -(p.outer_radius + margin) <= arc_ahead(angle, p, orbit_radius) < reach
     ]
     options = [wanted_u, *(u + side * gap for u, gap in walls for side in (-1.0, 1.0))]
     clear = [u for u in options if all(abs(u - wall_u) >= gap - 1e-6 for wall_u, gap in walls)]

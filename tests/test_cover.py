@@ -3,19 +3,17 @@
 # SPDX-License-Identifier: MIT
 from __future__ import annotations
 
-import itertools
 import math
 
 from pyglet.math import Vec3
 
 from dswarm.cover import (
     COLUMN_OFFSETS,
-    COVER_ROWS,
     GUN_COLUMN_NOTCH,
     TOWER_TRACK_CLEARANCE,
     arc_ahead,
-    build_cover_pillars,
     build_cover_towers,
+    build_first_columns,
     cover_between,
     find_clear_offset,
     point_hits_cover,
@@ -52,16 +50,8 @@ def _world_with_pillars_up(layer_idx: int = 0) -> GameWorld:
     return world
 
 
-def test_every_pillar_row_leaves_a_passage() -> None:
-    for row in COVER_ROWS:
-        walls = sorted((u - radius, u + radius) for kind, u, radius in row if kind == "pillar")
-        edges = [-STRONGHOLD_CORRIDOR_U_HALF, *itertools.chain(*walls), STRONGHOLD_CORRIDOR_U_HALF]
-        widest = max(edges[i + 1] - edges[i] for i in range(0, len(edges), 2))
-        assert widest > 4.0 * PLAYER_RADIUS
-
-
 def test_pillars_keep_the_arrival_point_clear_and_wrap_around_the_room() -> None:
-    pillars = build_cover_pillars(floor_y=0.0, ceiling_height=30.0, orbit_radius=60.0, start_angle=1.0)
+    pillars = build_first_columns(floor_y=0.0, ceiling_height=30.0, orbit_radius=60.0, start_angle=1.0)
     assert all(abs(arc_ahead(1.0, p, 60.0)) >= 25.0 for p in pillars)
     clear_u = find_clear_offset(pillars, pillars[0].angle, 60.0, pillars[0].u, 2.0, 5.0)
     assert abs(clear_u - pillars[0].u) >= pillars[0].radius + 2.0 - 1e-6
@@ -112,7 +102,7 @@ def test_tower_turrets_fire_at_the_player_and_can_be_destroyed() -> None:
 
 
 def test_pillar_stops_shots_and_line_of_sight() -> None:
-    for layer_idx, kind in ((0, "tower"), (1, "column"), (2, "pillar")):
+    for layer_idx, kind in ((0, "tower"), (1, "column")):
         world = _world_with_pillars_up(layer_idx)
         pillar = next(p for p in world.cover_pillars if p.kind == kind)
         center = pillar.base + world.player.up * 10.0
@@ -185,7 +175,7 @@ def _sheltered_offsets(world: GameWorld) -> set[float]:
 
 
 def test_every_room_sweep_leaves_a_shelter_within_reach_all_around_the_room() -> None:
-    for layer_idx in range(3):
+    for layer_idx in range(2):
         world = _world_with_pillars_up(layer_idx)
         start_angle = world.stronghold_angle
         sweeps = 0
