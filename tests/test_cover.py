@@ -39,7 +39,11 @@ def _world_with_pillars_up(layer_idx: int = 0) -> GameWorld:
         world.stronghold_layer_idx = layer_idx
         world.stronghold_y = layer.orbit_y
         world.stronghold_radius = layer.orbit_radius
+        world.stronghold_pitch = 0.0
+        world.stronghold_phase = "orbit"
         world._spawn_layer_boss(layer_idx)  # noqa: SLF001
+        world.update(STEP, InputState())
+    while world.stronghold_phase == "descent":
         world.update(STEP, InputState())
     for pillar in world.cover_pillars:
         pillar.rise = 1.0

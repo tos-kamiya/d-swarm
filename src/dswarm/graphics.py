@@ -3112,8 +3112,10 @@ def build_dome_mesh(
     )
 
 
-def build_square_room_mesh(half_width: float, height: float, opening_radius: float) -> FlatMeshData:
-    """Build an inward-facing square hall with a flat ceiling and round shaft openings in the floor and ceiling."""
+def build_square_room_mesh(
+    half_width: float, height: float, opening_radius: float, roof_thickness: float = 2.0
+) -> FlatMeshData:
+    """Build an inward-facing square hall with round openings in the floor and ceiling, and its roof seen from above."""
     triangles: list[Triangle] = []
     edge_positions: list[float] = []
     edge_colors: list[float] = []
@@ -3142,6 +3144,7 @@ def build_square_room_mesh(half_width: float, height: float, opening_radius: flo
     for y, inward, colors, edge in (
         (0.0, Vec3(0.0, 1.0, 0.0), floor_colors, floor_edge),
         (height, Vec3(0.0, -1.0, 0.0), wall_colors, rib_edge),
+        (height + roof_thickness, Vec3(0.0, 1.0, 0.0), wall_colors, floor_edge),
     ):
         for i in range(cells):
             for j in range(cells):
@@ -3164,6 +3167,10 @@ def build_square_room_mesh(half_width: float, height: float, opening_radius: flo
             n = (k + 1) % sides
             add_quad((inner[k], outer[k], outer[n], inner[n]), inward, colors[0])
             add_edge(inner[k], inner[n], opening_edge)
+            if y == height:
+                # Glowing rim through the thickness of the roof
+                up = Vec3(0.0, roof_thickness, 0.0)
+                add_quad((inner[k], inner[n], inner[n] + up, inner[k] + up), inner[k] * -1.0, (0.62, 0.36, 0.26, 1.0))
 
     for side in (-1.0, 1.0):
         for i in range(cells):

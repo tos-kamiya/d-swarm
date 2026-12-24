@@ -465,9 +465,15 @@ STRONGHOLD_DESCENT_PITCH = -0.58  # Smooth helical dive through the central shaf
 STRONGHOLD_FLOOR_CLEARANCE = 2.2
 STRONGHOLD_ORBIT_SPEED = 13.0  # Slow enough to weave between the pillars
 STRONGHOLD_DESCENT_SPEED = 20.0
+STRONGHOLD_JOIN_SPEED = 18.0  # Sideways, from the end of a dive out to the circular track
 STRONGHOLD_SHOT_SPEED = 18.0  # Slow, as shots are fired from close range
+STRONGHOLD_ENTRY_RADIUS = 45.0  # The stage starts above the roof, circling in toward the round hatch
+STRONGHOLD_ENTRY_HEIGHT = 26.0  # Above the ceiling of the first room
+STRONGHOLD_ENTRY_ANGLE = math.radians(78.0)  # Chosen so that the dive passes midway between the towers
+STRONGHOLD_ENTRY_TURN = 5.18  # Angle flown until the arrival on the track
 STRONGHOLD_CHASE_SPEED = 18.0  # After the boss of the square room, whose towers stand far apart
 STRONGHOLD_CHASE_V_SCALE = 0.44  # Size of the V formation in the square room, relative to that in the open
+STRONGHOLD_CHASE_FORM_TIME = 2.0  # Time to change between the narrow formation of a dive and the wide V
 STRONGHOLD_CHASE_U_LIMITS = (-14.0, 19.5)  # Keeps the wingmen off the towers beside the track and off the walls
 TOWER_TURRET_HEIGHTS = (12.0, 18.5)  # Above the floor, on the face toward the approaching squadron
 TOWER_TURRET_RANGE = (12.0, 58.0)  # Distances ahead between which a tower turret fires
@@ -3919,6 +3925,7 @@ class GameWorld:
         self._next_boss_rock_id: int = 1
 
         if stage == "stronghold":
+            self._begin_stronghold_entry()
             start_frame = sample_stronghold_frame(
                 self.stronghold_angle,
                 self.stronghold_y,
@@ -3926,7 +3933,6 @@ class GameWorld:
                 self.stronghold_layers[0].name,
                 radius=self.stronghold_radius,
             )
-            self._spawn_layer_boss(0)
 
         self.player = PlayerState(
             s=self._start_s,
@@ -4083,6 +4089,7 @@ class GameWorld:
         self.ring_center_v = start_player_v - self.ring_radius
 
         if self.stage == "stronghold":
+            self._begin_stronghold_entry()
             start_frame = sample_stronghold_frame(
                 self.stronghold_angle,
                 self.stronghold_y,
@@ -4090,7 +4097,6 @@ class GameWorld:
                 self.stronghold_layers[0].name,
                 radius=self.stronghold_radius,
             )
-            self._spawn_layer_boss(0)
 
         self.player = PlayerState(
             s=self._start_s,
@@ -4152,6 +4158,7 @@ class GameWorld:
         self.room_sweep: RoomSweep | None = None
         self.sheltering_pillar_id = 0  # Pillar currently between the boss and the player, or 0
         self._sweep_timer = SWEEP_COOLDOWNS[0]
+        self._chase_weight = 0.0  # 1 in the wide V of the first room, 0 in the narrow one of the dives
         self._boss_u = 0.0  # Smoothed offset of the stronghold boss, which slips past the pillars
 
     @property
@@ -4761,10 +4768,13 @@ class GameWorld:
             and self.stronghold_phase != "descent"
             and self.stronghold_layers[self.stronghold_layer_idx].shape == "square"
         )
+        form_step = dt / STRONGHOLD_CHASE_FORM_TIME
+        self._chase_weight = max(0.0, min(1.0, self._chase_weight + (form_step if chasing else -form_step)))
+        chase = self._chase_weight * self._chase_weight * (3.0 - 2.0 * self._chase_weight)
 
         for wm in self.wingmen:
             if self.stage == "stronghold":
-                ds_arc = wm.v_offset_s * (STRONGHOLD_CHASE_V_SCALE if chasing else 1.0)
+                ds_arc = wm.v_offset_s * (1.0 + (STRONGHOLD_CHASE_V_SCALE - 1.0) * chase)
                 cur_r = max(12.0, self.stronghold_radius)
                 wm_angle = self.stronghold_angle - (ds_arc * math.cos(self.stronghold_pitch)) / cur_r
                 wm_y = self.stronghold_y + ds_arc * math.sin(self.stronghold_pitch)
@@ -4774,14 +4784,16 @@ class GameWorld:
                 wm_frame = self.rail.sample(wm_s)
             wm.base_u = self.player.u * 0.90 + wm.v_offset_u * spread
             wm.base_v = self.player.v * 0.90 + wm.v_offset_v
-            if chasing:
-                low, high = STRONGHOLD_CHASE_U_LIMITS
-                chase_u = self.player.u * 0.90 + wm.v_offset_u * STRONGHOLD_CHASE_V_SCALE
-                wm.base_u = max(low, min(high, chase_u))
-            elif self.stage == "stronghold":
+            if self.stage == "stronghold":
                 # The basement leaves no room for the wide V: fly close behind the leader, each on its own course
                 wm.base_u = self.player.u * 0.35 + max(-7.2, min(7.2, wm.v_offset_u * 0.24))
                 wm.base_v = self.player.v * 0.60 + (1.4 if wm.slot_index % 2 == 0 else -0.6)
+                # In the wider square room, spread out into a full V
+                low, high = STRONGHOLD_CHASE_U_LIMITS
+                chase_u = max(low, min(high, self.player.u * 0.90 + wm.v_offset_u * STRONGHOLD_CHASE_V_SCALE))
+                chase_v = self.player.v * 0.90 + wm.v_offset_v
+                wm.base_u += (chase_u - wm.base_u) * chase
+                wm.base_v += (chase_v - wm.base_v) * chase
 
             # Subtle aerobatic hover micro-drift around each V-formation slot
             phase = wm.slot_index * 1.5
@@ -4794,9 +4806,13 @@ class GameWorld:
                 target_ou += buffet_u * 0.35
                 target_ov += buffet_v * 0.35
             if self.stage == "stronghold":
+                # Pillar offsets are relative to the track, which a dive only joins at its end
+                orbit_u = (
+                    wm.base_u + self.stronghold_radius - self.stronghold_layers[self.stronghold_layer_idx].orbit_radius
+                )
                 target_ou += (
-                    find_clear_offset(self.cover_pillars, wm_angle, self.stronghold_radius, wm.base_u, 2.2, 13.0)
-                    - wm.base_u
+                    find_clear_offset(self.cover_pillars, wm_angle, self.stronghold_radius, orbit_u, 2.2, 13.0)
+                    - orbit_u
                 )
 
             # Wingmen dodge aside when the lunar tower's sweeping laser blade slices near them
@@ -5074,8 +5090,10 @@ class GameWorld:
         """Return True when a hull or tower turret is in unobstructed line-of-sight of the player."""
         if self.stage == "stronghold":
             to_player = self.player.world_pos - turret.position
+            ceiling_y = self.stronghold_layers[0].floor_y + STRONGHOLD_WALL_HEIGHT + STRONGHOLD_VAULT_HEIGHT
             return (
-                turret.normal.dot(to_player) > 0.0
+                self.player.world_pos.y < ceiling_y  # Not through the roof
+                and turret.normal.dot(to_player) > 0.0
                 and cover_between(turret.position, self.player.world_pos, self.cover_pillars) is None
             )
         if turret.cylinder_id == 0:
@@ -5760,6 +5778,8 @@ class GameWorld:
 
     def _update_tower_turrets(self, dt: float) -> None:
         """Fire the turrets on the stronghold towers at the approaching player."""
+        if self.stronghold_phase == "descent":
+            return
         for turret in self.turrets:
             if not turret.alive:
                 continue
@@ -6676,6 +6696,26 @@ class GameWorld:
             remaining.append(strike)
         self.tower_strikes = remaining
 
+    def _begin_stronghold_entry(self) -> None:
+        """Start above the roof of the first room, about to dive in through its round hatch."""
+        layer = self.stronghold_layers[0]
+        ceiling_height = STRONGHOLD_WALL_HEIGHT + STRONGHOLD_VAULT_HEIGHT
+        self.stronghold_phase = "descent"
+        self.stronghold_angle = STRONGHOLD_ENTRY_ANGLE
+        self.stronghold_radius = STRONGHOLD_ENTRY_RADIUS
+        self.stronghold_y = layer.floor_y + ceiling_height + STRONGHOLD_ENTRY_HEIGHT
+        self.stronghold_pitch = STRONGHOLD_DESCENT_PITCH
+        self._descent_start_y = self.stronghold_y
+        self._descent_start_radius = self.stronghold_radius
+        # The towers hold up the roof, so they are there before the squadron arrives
+        self.cover_pillars = build_cover_towers(
+            floor_y=layer.floor_y,
+            ceiling_height=ceiling_height,
+            orbit_radius=layer.orbit_radius,
+            start_angle=STRONGHOLD_ENTRY_ANGLE - STRONGHOLD_ENTRY_TURN,
+        )
+        self.turrets = _build_tower_turrets(self.cover_pillars, layer)
+
     def _spawn_layer_boss(self, layer_idx: int) -> None:
         layer = self.stronghold_layers[layer_idx]
         boss_angle = self.stronghold_angle - layer.boss_arc / layer.orbit_radius
@@ -6686,14 +6726,14 @@ class GameWorld:
         self._boss_u = base_u
         self.room_sweep = None
         self._sweep_timer = SWEEP_COOLDOWNS[layer_idx]
-        build_cover = build_cover_towers if layer.shape == "square" else build_cover_pillars
-        self.cover_pillars = build_cover(
-            floor_y=layer.floor_y,
-            ceiling_height=STRONGHOLD_WALL_HEIGHT + STRONGHOLD_VAULT_HEIGHT,
-            orbit_radius=layer.orbit_radius,
-            start_angle=self.stronghold_angle,
-        )
-        self.turrets = _build_tower_turrets(self.cover_pillars, layer) if layer.shape == "square" else []
+        if layer.shape == "dome":
+            self.turrets = []
+            self.cover_pillars = build_cover_pillars(
+                floor_y=layer.floor_y,
+                ceiling_height=STRONGHOLD_WALL_HEIGHT + STRONGHOLD_VAULT_HEIGHT,
+                orbit_radius=layer.orbit_radius,
+                start_angle=self.stronghold_angle,
+            )
         self.enemies = self._build_sentries(layer)
 
     def _build_sentries(self, layer: StrongholdLayer) -> list[Enemy]:
@@ -6936,7 +6976,8 @@ class GameWorld:
             remaining_y = self.stronghold_y - target_y
             total_dy = max(1.0, self._descent_start_y - target_y)
             progress = max(0.0, min(1.0, (self._descent_start_y - self.stronghold_y) / total_dy))
-            if remaining_y <= 0.6:  # noqa: PLR2004
+            level = remaining_y <= 0.6  # noqa: PLR2004
+            if level and abs(layer_orbit_r - self.stronghold_radius) < 0.5:  # noqa: PLR2004
                 self.stronghold_y = target_y
                 self.stronghold_pitch = 0.0
                 self.stronghold_radius = layer_orbit_r
@@ -6944,6 +6985,12 @@ class GameWorld:
                 self.obstacles = []
                 self.enemies = []
                 self._spawn_layer_boss(self.stronghold_layer_idx)
+            elif level:
+                # Drift outward onto the track before the fight starts
+                self.stronghold_pitch += (0.0 - self.stronghold_pitch) * min(1.0, dt * 4.5)
+                drift = (layer_orbit_r - self.stronghold_radius) * min(1.0, dt * 4.0)
+                max_drift = STRONGHOLD_JOIN_SPEED * dt
+                self.stronghold_radius += max(-max_drift, min(max_drift, drift))
             else:
                 flare = min(1.0, remaining_y / 18.0)
                 target_pitch = STRONGHOLD_DESCENT_PITCH * max(0.22, flare)
@@ -8028,8 +8075,6 @@ class GameWorld:
 
     def _check_cover_collisions(self, frame: RailFrame) -> None:
         """Bounce the player sideways off the thick pillars, or upward off the low blocks."""
-        if self.stronghold_phase == "descent":
-            return
         pillar = point_hits_cover(self.player.world_pos, PLAYER_RADIUS, self.cover_pillars)
         if pillar is None:
             return

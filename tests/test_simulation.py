@@ -20,9 +20,9 @@ def test_careful_pilot_takes_less_damage_than_a_blind_one() -> None:
     expert = SKILLS["expert"]
     blind = replace(expert, miss_rate=1.0)
     careful_damage = sum(
-        simulate_stage("stronghold", expert, s, invincible=True, time_limit=25.0).total_damage for s in range(3)
+        simulate_stage("stronghold", expert, s, invincible=True, time_limit=32.0).total_damage for s in range(3)
     )
     blind_damage = sum(
-        simulate_stage("stronghold", blind, s, invincible=True, time_limit=25.0).total_damage for s in range(3)
+        simulate_stage("stronghold", blind, s, invincible=True, time_limit=32.0).total_damage for s in range(3)
     )
     assert careful_damage < blind_damage

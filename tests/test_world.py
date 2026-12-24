@@ -8,7 +8,7 @@ import math
 
 from pyglet.math import Mat4, Vec3
 
-from dswarm.cover import point_hits_cover
+from dswarm.cover import arc_ahead, point_hits_cover
 from dswarm.geometry import compute_rock_surface_pose, moon_terrain_height
 from dswarm.input import InputState
 from dswarm.main import compute_edge_warning, compute_ring_projection_segment, enemy_tint_color
@@ -36,7 +36,10 @@ from dswarm.world import (
     STATION_HULL_CLEARANCE,
     STATION_RADIUS,
     STATION_TURRET_HEIGHT,
+    STRONGHOLD_CORRIDOR_U_HALF,
     STRONGHOLD_OCULUS_RADIUS,
+    STRONGHOLD_VAULT_HEIGHT,
+    STRONGHOLD_WALL_HEIGHT,
     WINGMAN_MAX_PLANAR_OFFSET,
     GameWorld,
     Missile,
@@ -2345,8 +2348,52 @@ def test_moon_boss_destructible_top_and_nsew_ground_laser_cannons() -> None:
     assert boss.alive is True
 
 
-def test_stronghold_multi_layer_dome_boss_rush_and_descent() -> None:
+def _stronghold_on_track() -> GameWorld:
+    """Return the stronghold stage just after the dive into the first room."""
     world = GameWorld(stage="stronghold")
+    while world.stronghold_phase == "descent":
+        world.update(1.0 / 30.0, InputState())
+        assert world.elapsed < 15.0
+    return world
+
+
+def test_stronghold_starts_with_a_dive_through_the_roof_hatch() -> None:
+    world = GameWorld(stage="stronghold")
+    for _ in range(2):  # The second round checks a restart of the stage
+        layer = world.stronghold_layers[0]
+        ceiling_y = layer.floor_y + STRONGHOLD_WALL_HEIGHT + STRONGHOLD_VAULT_HEIGHT
+        assert world.stronghold_phase == "descent"
+        assert world.active_boss is None
+        assert world.player.world_pos.y > ceiling_y + 10.0
+        assert world.cover_pillars  # The towers stand before the squadron arrives
+        assert not any(world._is_turret_visible_to_player(t) for t in world.turrets)  # noqa: SLF001
+        turrets = world.turrets
+        passed_hatch = False
+        while world.stronghold_phase == "descent":
+            before = world.player.world_pos
+            world.update(1.0 / 30.0, InputState())
+            after = world.player.world_pos
+            assert (after - before).length() < 2.5  # No jump, not even on arrival
+            if before.y >= ceiling_y > after.y:
+                passed_hatch = True
+                assert math.hypot(after.x, after.z) < STRONGHOLD_OCULUS_RADIUS - PLAYER_RADIUS
+            assert point_hits_cover(after, PLAYER_RADIUS, world.cover_pillars) is None
+            assert world.elapsed < 15.0
+        assert passed_hatch
+        assert not world.damage_log
+        assert world.turrets is turrets
+        assert world.active_boss is not None
+        # The arrival point on the track is clear, whatever the exact angle flown
+        assert all(
+            abs(arc_ahead(world.stronghold_angle, p, layer.orbit_radius)) > 20.0
+            for p in world.cover_pillars
+            if abs(p.u) < STRONGHOLD_CORRIDOR_U_HALF
+        )
+        world.reset()
+
+
+def test_stronghold_multi_layer_dome_boss_rush_and_descent() -> None:
+    world = _stronghold_on_track()
     assert world.stage == "stronghold"
     assert len(world.stronghold_layers) == 3
     assert math.isclose(STRONGHOLD_OCULUS_RADIUS, 14.0)
@@ -2777,7 +2824,7 @@ def test_wingmen_surround_the_planet_boss_and_rejoin_afterwards() -> None:
 
 
 def test_wingmen_surround_the_stronghold_boss_while_it_circles_the_room() -> None:
-    world = GameWorld(stage="stronghold")
+    world = _stronghold_on_track()
     world.invincible = True
     assert world.active_boss is not None
     world._apply_damage_to_boss(world.active_boss, damage=world.active_boss.hp, from_wingman=False)  # noqa: SLF001
@@ -2801,7 +2848,7 @@ def test_wingmen_surround_the_stronghold_boss_while_it_circles_the_room() -> Non
 
 
 def test_wingmen_chase_the_first_stronghold_boss_in_v_formation() -> None:
-    world = GameWorld(stage="stronghold")
+    world = _stronghold_on_track()
     world.invincible = True
     layer = world.stronghold_layers[0]
     assert layer.shape == "square"
