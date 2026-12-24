@@ -1,0 +1,466 @@
+# SPDX-FileCopyrightText: 2026-present Toshihiro Kamiya <kamiya@mbj.nifty.com>
+#
+# SPDX-License-Identifier: MIT
+"""Simple simulated player for tuning difficulty: it sees threats late, misjudges some, and aims imprecisely."""
+
+from __future__ import annotations
+
+import math
+import random
+from collections import Counter, deque
+from dataclasses import dataclass
+from typing import TYPE_CHECKING
+
+from dswarm.input import InputState
+from dswarm.planet import ballistic_position
+from dswarm.world import (
+    AIM_STICK_DEFLECT_X,
+    AIM_STICK_DEFLECT_Y,
+    PLAYER_RADIUS,
+    PLAYER_STRAFE_SPEED,
+    STAGE_ORDER,
+    GameWorld,
+    StageId,
+)
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
+
+    from pyglet.math import Vec3
+
+    from dswarm.squadron import SquadronState
+
+TIME_STEP = 1.0 / 30.0
+STAGE_TIME_LIMIT = 420.0
+LOOK_AHEAD_TIMES = (0.15, 0.3, 0.45, 0.6, 0.8, 1.0, 1.25)
+RIDGE_CLIMB_DISTANCE = 32.0
+TRIGGER_HOLD_TIME = 0.9  # The trigger is released now and then, which also launches missiles
+TRIGGER_RELEASE_TIME = 0.1
+
+
+@dataclass(frozen=True, slots=True)
+class PilotSkill:
+    """Human limits of a simulated player."""
+
+    name: str
+    reaction_time: float  # Delay between seeing something and moving the stick (s)
+    decision_interval: float  # Time between two decisions (s)
+    miss_rate: float  # Share of the threats that go unnoticed
+    aim_error: float  # Standard deviation of the aim stick
+    danger_margin: float  # Extra distance kept from threats
+
+
+SKILLS: dict[str, PilotSkill] = {
+    "novice": PilotSkill("novice", 0.40, 0.30, 0.45, 0.16, 0.2),
+    "average": PilotSkill("average", 0.27, 0.18, 0.20, 0.08, 0.6),
+    "expert": PilotSkill("expert", 0.17, 0.10, 0.05, 0.03, 0.9),
+}
+
+
+@dataclass(frozen=True, slots=True)
+class Threat:
+    """Something about to pass through the player's plane, in screen-plane coordinates relative to the path."""
+
+    key: int
+    time: float  # Seconds until it reaches the player's plane
+    u: float
+    v: float
+    radius: float
+    duration: float  # Seconds it stays in the plane
+    weight: float
+    is_column: bool = False  # Blocks every height
+
+
+def _planar(world: GameWorld, position: Vec3) -> tuple[float, float, float]:
+    """Return (distance ahead, u, v) of a world position."""
+    p = world.player
+    rel = position - p.world_pos
+    return rel.dot(p.forward), p.u + rel.dot(p.right), p.v + rel.dot(p.up)
+
+
+def find_threats(world: GameWorld, enemy_motion: dict[int, tuple[float, float, float]]) -> Iterator[Threat]:
+    """Yield everything a player could see coming.
+
+    enemy_motion holds the observed velocity of each enemy relative to the player as (ahead, u, v) per second.
+    """
+    p = world.player
+    speed = p.speed
+    for proj in world.projectiles:
+        if proj.friendly:
+            continue
+        if proj.is_ballistic and proj.impact_point is not None:
+            ahead, u, v = _planar(world, proj.impact_point)
+            closing = -(proj.velocity - p.forward * speed).dot(p.forward)
+            time = ahead / max(1.0, speed)
+            if speed < 4.0:  # Hovering: follow the shell itself  # noqa: PLR2004
+                shell_ahead = _planar(world, proj.position)[0]
+                time = shell_ahead / closing if closing > 1.0 else -1.0
+                _, u, v = _planar(world, ballistic_position(proj.position, proj.velocity, max(0.0, time)))
+            if time > 0.0:
+                yield Threat(id(proj), time, u, v, proj.radius, 0.12, 4.0)
+            continue
+        ahead, u, v = _planar(world, proj.position)
+        rel_velocity = proj.velocity - p.forward * speed
+        closing = -rel_velocity.dot(p.forward)
+        if ahead <= 0.0 or closing <= 1.0:
+            continue
+        time = ahead / closing
+        yield Threat(
+            id(proj),
+            time,
+            u + rel_velocity.dot(p.right) * time,
+            v + rel_velocity.dot(p.up) * time,
+            proj.radius,
+            0.06,
+            4.0 if proj.damage > 0 else 0.5,
+        )
+    for enemy in world.enemies:
+        if enemy.alive and enemy.active and enemy.kind not in ("repair_bot", "howitzer", "bomber"):
+            ahead, u, v = _planar(world, enemy.position)
+            motion_ahead, motion_u, motion_v = enemy_motion.get(enemy.enemy_id, (-speed, 0.0, 0.0))
+            if ahead > 0.0 and motion_ahead < -1.0:
+                time = -ahead / motion_ahead
+                yield Threat(enemy.enemy_id, time, u + motion_u * time, v + motion_v * time, enemy.radius, 0.12, 3.0)
+    for rock in world.boss_rocks:
+        if rock.alive:
+            ahead, u, v = _planar(world, rock.position)
+            rel_velocity = rock.velocity - p.forward * speed
+            closing = -rel_velocity.dot(p.forward)
+            if ahead > 0.0 and closing > 1.0:
+                time = ahead / closing
+                yield Threat(
+                    10_000 + rock.rock_id,
+                    time,
+                    u + rel_velocity.dot(p.right) * time,
+                    v + rel_velocity.dot(p.up) * time,
+                    rock.radius,
+                    0.2,
+                    4.0,
+                )
+    yield from _find_scenery(world)
+    yield from _find_beams(world)
+
+
+def _find_scenery(world: GameWorld) -> Iterator[Threat]:
+    p = world.player
+    speed = max(1.0, p.speed)
+    for idx, obs in enumerate(world.obstacles):
+        ahead, u, v = _planar(world, obs.position)
+        half_width = obs.radius if obs.kind == "rock" else obs.half_extents.x * 1.3
+        if -half_width < ahead < 50.0:  # noqa: PLR2004
+            time = max(0.0, ahead - half_width) / speed
+            yield Threat(20_000 + idx, time, u, v, half_width, 2.0 * half_width / speed, 2.0, obs.kind != "rock")
+    for beacon in world.beacons:
+        ahead, u, v = _planar(world, beacon.position)
+        if beacon.alive and 0.0 < ahead < 50.0:  # noqa: PLR2004
+            closing = speed - beacon.velocity.dot(p.forward)
+            if closing > 1.0:
+                yield Threat(25_000 + beacon.beacon_id, ahead / closing, u, v, beacon.radius, 0.1, 3.0)
+    for meteor in world.meteors:
+        if not meteor.active or meteor.passed:
+            continue
+        gap = meteor.s - p.s
+        closing = max(1.0, speed - meteor.vel_s)
+        if -meteor.radius < gap < meteor.radius + 45.0:
+            time = max(0.0, gap - meteor.radius * 0.6) / closing
+            u, v = meteor.u + meteor.vel_u * time, meteor.v + meteor.vel_v * time
+            yield Threat(30_000 + meteor.meteor_id, time, u, v, meteor.radius, 1.2 * meteor.radius / closing, 2.0)
+    for pillar in world.cover_pillars:
+        ahead, _, _ = _planar(world, pillar.base)
+        if -pillar.radius < ahead < 30.0:  # noqa: PLR2004
+            time = max(0.0, ahead - pillar.radius) / speed
+            top = pillar.base.y + pillar.current_height - p.world_pos.y + p.v
+            is_column = pillar.kind == "pillar"
+            yield Threat(
+                40_000 + pillar.pillar_id,
+                time,
+                pillar.u,
+                0.0 if is_column else top - pillar.radius,
+                pillar.radius,
+                2.0 * pillar.radius / speed,
+                2.0,
+                is_column,
+            )
+
+
+def _find_beams(world: GameWorld) -> Iterator[Threat]:
+    for strike in world.tower_strikes:
+        if strike.age >= 0.0 and not strike.hit_player:
+            _, u, v = _planar(world, strike.target_pos)
+            time = max(0.0, strike.charge_duration - strike.age)
+            yield Threat(50_000 + strike.strike_id, time, u, v, strike.radius, strike.fire_duration, 4.0)
+    blade = world.moon_blade_laser
+    if blade is not None and not world.player_in_crater_cover and blade.trail_uv:
+        u, v = blade.trail_uv[-1]
+        prev_u, prev_v = blade.trail_uv[-2] if len(blade.trail_uv) > 1 else (u, v)
+        for lead in (0, 5, 10):
+            yield Threat(
+                60_000 + lead,
+                lead * TIME_STEP,
+                u + (u - prev_u) * lead,
+                v + (v - prev_v) * lead,
+                blade.radius,
+                0.2,
+                4.0,
+            )
+
+
+class SimulatedPilot:
+    """Chooses stick and trigger input from what is visible, within the limits of a skill level."""
+
+    def __init__(self, skill: PilotSkill, rng: random.Random) -> None:
+        self.skill = skill
+        self.rng = rng
+        self._noticed: dict[int, bool] = {}
+        self._moves: deque[tuple[float, float, float]] = deque()  # (time to act, move_x, move_y)
+        self._move = (0.0, 0.0)
+        self._next_decision = 0.0
+        self._aim_noise = (0.0, 0.0)
+        self._target_id: object = None
+        self._seen_enemies: dict[int, tuple[float, float, float]] = {}
+        self._enemy_motion: dict[int, tuple[float, float, float]] = {}
+
+    def _observe_enemies(self, world: GameWorld) -> None:
+        """Estimate how enemies move relative to the player from their last two positions."""
+        seen: dict[int, tuple[float, float, float]] = {}
+        self._enemy_motion = {}
+        for enemy in world.enemies:
+            if not (enemy.alive and enemy.active):
+                continue
+            now = _planar(world, enemy.position)
+            before = self._seen_enemies.get(enemy.enemy_id)
+            seen[enemy.enemy_id] = now
+            if before is not None:
+                # Offsets are measured from the flight path, so the player's own dodging does not count
+                self._enemy_motion[enemy.enemy_id] = (
+                    (now[0] - before[0]) / TIME_STEP,
+                    (now[1] - before[1]) / TIME_STEP,
+                    (now[2] - before[2]) / TIME_STEP,
+                )
+        self._seen_enemies = seen
+
+    def poll(self, world: GameWorld) -> InputState:
+        """Return the input for the next step."""
+        now = world.elapsed
+        self._observe_enemies(world)
+        if now >= self._next_decision:
+            self._next_decision = now + self.skill.decision_interval
+            move_x, move_y = self._choose_move(world)
+            self._moves.append((now + self.skill.reaction_time, move_x, move_y))
+            self._aim_noise = (self.rng.gauss(0.0, self.skill.aim_error), self.rng.gauss(0.0, self.skill.aim_error))
+        while self._moves and self._moves[0][0] <= now:
+            _, move_x, move_y = self._moves.popleft()
+            self._move = (move_x, move_y)
+        aim = self._choose_aim(world)
+        cycle = now % (TRIGGER_HOLD_TIME + TRIGGER_RELEASE_TIME)
+        return InputState(
+            move_x=self._move[0],
+            move_y=self._move[1],
+            aim_x=aim[0],
+            aim_y=aim[1],
+            fire=cycle < TRIGGER_HOLD_TIME,
+            device_name=self.skill.name,
+        )
+
+    def _notices(self, key: int) -> bool:
+        if key not in self._noticed:
+            self._noticed[key] = self.rng.random() >= self.skill.miss_rate
+        return self._noticed[key]
+
+    def _choose_move(self, world: GameWorld) -> tuple[float, float]:
+        """Pick the stick direction whose predicted course comes least close to the noticed threats."""
+        p = world.player
+        if world.room_sweep is not None:
+            return self._seek_cover(world)
+        threats = [
+            t
+            for t in find_threats(world, self._enemy_motion)
+            if t.time < LOOK_AHEAD_TIMES[-1] + 0.2 and self._notices(t.key)
+        ]
+        frame_u, frame_v = self._corridor(world)
+        home_v = 0.0
+        home_weight = 0.004
+        if world.stage == "moon" and not world.moon_boss_engaged:
+            # Stay low in the shadow of the crater rims, and climb only to clear the next one
+            wall = p.obstacle_ahead_hit
+            near_wall = wall is not None and wall.distance < RIDGE_CLIMB_DISTANCE
+            home_v = 4.5 if near_wall else -3.5
+            home_weight = 0.03 if near_wall or world.moon_tower_active else 0.008
+        best_cost = math.inf
+        best = (0.0, 0.0)
+        for dx, dy in ((0, 0), (1, 0), (-1, 0), (0, 1), (0, -1), (0.7, 0.7), (0.7, -0.7), (-0.7, 0.7), (-0.7, -0.7)):
+            cost = 0.02 * math.hypot(dx, dy)
+            for time in LOOK_AHEAD_TIMES:
+                # The stick currently held keeps acting until the reaction time has passed
+                held = min(time, self.skill.reaction_time)
+                steer = time - held
+                u = p.u + (self._move[0] * held + dx * steer) * PLAYER_STRAFE_SPEED
+                v = p.v + (self._move[1] * held + dy * steer) * PLAYER_STRAFE_SPEED
+                u = max(-frame_u, min(frame_u, u))
+                v = max(-frame_v, min(frame_v, v))
+                cost += home_weight * math.hypot(u, v - home_v)
+                for threat in threats:
+                    if not (threat.time - 0.12 <= time <= threat.time + threat.duration + 0.12):
+                        continue
+                    dist = abs(u - threat.u) if threat.is_column else math.hypot(u - threat.u, v - threat.v)
+                    clear = threat.radius + PLAYER_RADIUS + self.skill.danger_margin
+                    if dist < clear:
+                        cost += threat.weight * (1.2 - dist / clear)
+            if cost < best_cost:
+                best_cost = cost
+                best = (dx, dy)
+        return best
+
+    @staticmethod
+    def _corridor(world: GameWorld) -> tuple[float, float]:
+        """Return how far the player can move from the flight path."""
+        if world.stage in ("space", "asteroid", "fleet"):
+            return 7.0, 7.0
+        return (12.0 if world.stage == "stronghold" else 9.0), 5.2
+
+    def _seek_cover(self, world: GameWorld) -> tuple[float, float]:
+        """Move into the shadow that the nearest pillar ahead casts as seen from the boss."""
+        p = world.player
+        boss = world.active_boss
+        if boss is None or world.sheltering_pillar_id or not self._notices(70_000 + int(world.elapsed / 4.0)):
+            return (0.0, 0.0)
+        boss_ahead, boss_u, _ = _planar(world, boss.position)
+        best: float | None = None
+        for pillar in world.cover_pillars:
+            ahead, pillar_u, _ = _planar(world, pillar.base)
+            if pillar.kind != "pillar" or not (pillar.radius < ahead < boss_ahead - 4.0):
+                continue
+            shadow_u = boss_u + (pillar_u - boss_u) * boss_ahead / (boss_ahead - ahead)
+            if abs(shadow_u) < 12.0 and (best is None or abs(shadow_u - p.u) < abs(best - p.u)):  # noqa: PLR2004
+                best = shadow_u
+        if best is None:
+            return (0.0, 0.0)
+        return (max(-1.0, min(1.0, (best - p.u) * 0.5)), 0.0)
+
+    def _targets(self, world: GameWorld) -> Iterator[tuple[object, Vec3]]:
+        for enemy in world.enemies:
+            if enemy.alive and enemy.active and enemy.kind != "repair_bot":
+                yield ("enemy", enemy.enemy_id), enemy.position
+        for turret in world.turrets:
+            if turret.alive and world._is_turret_visible_to_player(turret):  # noqa: SLF001
+                yield ("turret", turret.turret_id), turret.position
+        for beacon in world.beacons:
+            if beacon.alive:
+                yield ("beacon", beacon.beacon_id), beacon.position
+        for rock in world.boss_rocks:
+            if rock.alive:
+                yield ("rock", rock.rock_id), rock.position
+        boss = world.active_boss
+        if boss is not None and boss.alive and not boss.is_approaching:
+            for pod in boss.pods:
+                if pod.alive and not boss.is_pod_shielded(pod):
+                    yield ("pod", pod.pod_id), pod.position
+            if world._is_boss_core_targetable(boss):  # noqa: SLF001
+                yield "boss", boss.position
+
+    def _choose_aim(self, world: GameWorld) -> tuple[float, float]:
+        """Point the aim stick at the easiest target, staying with the current one while possible."""
+        p = world.player
+        best_cost = math.inf
+        best = (0.0, 0.0)
+        best_id: object = None
+        for target_id, position in self._targets(world):
+            rel = position - p.world_pos
+            ahead = rel.dot(p.forward)
+            if not (6.0 < ahead < 120.0):  # noqa: PLR2004
+                continue
+            stick_x = rel.dot(p.right) / ahead / AIM_STICK_DEFLECT_X
+            stick_y = rel.dot(p.up) / ahead / AIM_STICK_DEFLECT_Y
+            if abs(stick_x) > 1.1 or abs(stick_y) > 1.1:  # noqa: PLR2004
+                continue
+            cost = ahead / 60.0 + math.hypot(stick_x, stick_y) - (0.6 if target_id == self._target_id else 0.0)
+            if cost < best_cost:
+                best_cost, best, best_id = cost, (stick_x, stick_y), target_id
+        self._target_id = best_id
+        if best_id is None:
+            return (0.0, 0.0)
+        return (
+            max(-1.0, min(1.0, best[0] + self._aim_noise[0])),
+            max(-1.0, min(1.0, best[1] + self._aim_noise[1])),
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class StageResult:
+    """Outcome of one simulated stage."""
+
+    stage: StageId
+    skill: str
+    seed: int
+    cleared: bool
+    time: float
+    hp_at_clear: int
+    wingmen_left: int
+    repaired: bool
+    score: int
+    kills: int
+    damage_by_source: dict[str, int]
+    collision_damage: int
+    attack_damage: int
+    squadron: SquadronState
+
+    @property
+    def total_damage(self) -> int:
+        return self.collision_damage + self.attack_damage
+
+
+def simulate_stage(
+    stage: StageId,
+    skill: PilotSkill,
+    seed: int,
+    *,
+    squadron: SquadronState | None = None,
+    invincible: bool = False,
+    time_limit: float = STAGE_TIME_LIMIT,
+) -> StageResult:
+    """Play one stage from its start until it is cleared and debriefed, failed, or out of time."""
+    world = GameWorld(stage=stage, squadron=squadron, seed=seed)
+    world.invincible = invincible
+    pilot = SimulatedPilot(skill, random.Random(f"{stage}-{skill.name}-{seed}"))  # noqa: S311
+    clear_time = time_limit
+    while world.elapsed < time_limit and not world.mission_failed:
+        world.update(TIME_STEP, pilot.poll(world))
+        if world.debrief is not None:
+            clear_time = min(clear_time, world.elapsed - world.debrief.age)
+            if world.debrief.is_ready_for_next_stage:
+                break
+    damage = Counter[str]()
+    by_cause = Counter[str]()
+    for event in world.damage_log:
+        damage[event.source] += event.amount
+        by_cause[event.cause] += event.amount
+    debrief = world.debrief
+    return StageResult(
+        stage=stage,
+        skill=skill.name,
+        seed=seed,
+        cleared=debrief is not None,
+        time=clear_time if debrief is not None else world.elapsed,
+        hp_at_clear=debrief.hp_at_clear if debrief is not None else 0,
+        wingmen_left=world.wingmen_left,
+        repaired=debrief is not None and debrief.repaired,
+        score=world.player.score,
+        kills=world.player.kills,
+        damage_by_source=dict(damage),
+        collision_damage=by_cause["collision"],
+        attack_damage=by_cause["attack"],
+        squadron=world.squadron_after_stage(),
+    )
+
+
+def simulate_campaign(skill: PilotSkill, seed: int) -> list[StageResult]:
+    """Play the stages in order with carried-over HP and wingmen until one is failed."""
+    results: list[StageResult] = []
+    squadron: SquadronState | None = None
+    for stage in STAGE_ORDER:
+        result = simulate_stage(stage, skill, seed, squadron=squadron)
+        results.append(result)
+        if not result.cleared:
+            break
+        squadron = result.squadron
+    return results
