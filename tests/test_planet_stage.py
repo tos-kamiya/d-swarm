@@ -127,6 +127,26 @@ def test_exposed_core_throws_growing_volleys() -> None:
     assert row_sizes[:11] == [4, 4, 2, 4, 4, 4, 4, 2, 4, 4, 4]
 
 
+def _is_hit_by_curtain_when_staying_at(u: float) -> bool:
+    world = _planet_world(0.90)
+    boss = world.active_boss
+    assert boss is not None
+    world.wingmen.clear()
+    boss.reserve_pods = []
+    for pod in boss.pods:
+        pod.alive = False
+    for _ in range(int(30 * 20.0)):
+        boss.fire_timer = 9.0  # No aimed shots
+        world.player.offset_u = u
+        world.update(1.0 / 30.0, InputState())
+    assert abs(world.player.u - u) < 0.5
+    return any(e.source == "shell" for e in world.damage_log)
+
+
+def test_no_place_is_safe_from_the_siege_curtain_without_moving() -> None:
+    assert all(_is_hit_by_curtain_when_staying_at(u) for u in (-8.3, -2.76, 0.0, 2.76, 8.3))
+
+
 def test_siege_mortar_blocks_the_shaft_until_destroyed() -> None:
     world = _planet_world(0.90)
     for _ in range(300):

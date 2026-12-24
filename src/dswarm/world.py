@@ -427,8 +427,8 @@ SIEGE_SHELL_TIME = 2.3
 SIEGE_MORTAR_INTERVAL = 4.0  # Per mortar; they take turns
 SIEGE_CURTAIN_FIRST_DELAY = 1.0  # From the exposure of the core to the first volley
 SIEGE_CURTAIN_PAUSE = 0.9  # Between the last row of a volley and the next volley
-SIEGE_CURTAIN_SPACING = 4.6
-SIEGE_CURTAIN_ROW_DELAY = 0.55  # Between the rows of one volley; long enough to move on to the next gap
+SIEGE_CURTAIN_SPACING = 5.52  # Wide enough to tell a gap from the space between two shells
+SIEGE_CURTAIN_ROW_DELAY = 0.66  # Between the rows of one volley; long enough to move on to the next gap
 SIEGE_CORE_INTERVAL = 2.8
 
 # Stronghold multi-layer underground boss rush parameters
@@ -4404,7 +4404,7 @@ class GameWorld:
         self._update_fleet_boss(dt)
         self._update_fleet_guns(dt)
         self._update_moon_stage(dt)
-        self._update_siege_mortar(dt, frame)
+        self._update_siege_mortar(dt)
         self._update_stronghold_stage(dt, frame)
         self._update_space_boss(dt, frame)
         self._update_asteroid_boss(dt, frame)
@@ -8539,14 +8539,14 @@ class GameWorld:
                 hatch = ground + Vec3(pod.local_offset.x, SIEGE_DECK_HEIGHT, pod.local_offset.z)
                 self.bursts.append(BurstEffect(position=hatch, duration=0.7, color=(0.95, 0.78, 0.55, 1.0)))
 
-    def _update_siege_curtain(self, dt: float, boss: DomeBoss, frame: RailFrame) -> None:
+    def _update_siege_curtain(self, dt: float, boss: DomeBoss) -> None:
         """Throw volleys of shells in rows across the corridor; every volley fills more of the pattern."""
         self._siege_curtain_timer -= dt
         if self._siege_curtain_timer <= 0.0:
             rows = siege_curtain_rows(self._siege_curtain_count)
             self._siege_curtain_timer = (len(rows) - 1) * SIEGE_CURTAIN_ROW_DELAY + SIEGE_CURTAIN_PAUSE
-            # Keep the outermost columns, and so every gap, within the player's reach
-            reach = max(0.0, frame.u_half - 2.0 * SIEGE_CURTAIN_SPACING)
+            # Follow the player by up to half a column: no spot between two columns stays safe, and the gaps stay in reach
+            reach = 0.5 * SIEGE_CURTAIN_SPACING
             shift = max(-reach, min(reach, self.player.u)) - self.player.u
             for idx, cols in enumerate(rows):
                 targets = [
@@ -8558,9 +8558,9 @@ class GameWorld:
         while self._siege_curtain_rows and self._siege_curtain_rows[0][0] <= self.elapsed:
             _, targets = self._siege_curtain_rows.pop(0)
             for col, target in targets:
-                self._fire_ballistic(boss.position + Vec3(col * 1.5, 3.0, 2.0), target, SIEGE_SHELL_TIME, "shell")
+                self._fire_ballistic(boss.position + Vec3(col * 1.8, 3.0, 2.0), target, SIEGE_SHELL_TIME, "shell")
 
-    def _update_siege_mortar(self, dt: float, frame: RailFrame) -> None:
+    def _update_siege_mortar(self, dt: float) -> None:
         """Run the provisional Stage 5 boss: mortars, reserve mortars, then the core behind curtains of shells."""
         boss = self.active_boss
         if boss is None or boss.kind != "siege_mortar" or not boss.alive or not self.siege_engaged:
@@ -8587,7 +8587,7 @@ class GameWorld:
                 )
 
         if not boss.has_active_barrier:
-            self._update_siege_curtain(dt, boss, frame)
+            self._update_siege_curtain(dt, boss)
 
         boss.fire_timer -= dt
         if boss.fire_timer <= 0.0:
