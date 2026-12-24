@@ -450,9 +450,8 @@ def build_player_ship_mesh() -> FlatMeshData:
     return _pack_flat_triangles(triangles, edge_color=(0.75, 0.92, 1.0, 1.0))
 
 
-def build_ship_voxels(size: float) -> list[tuple[Vec3, tuple[float, float, float, float]]]:
-    """Return (center, color) of the voxels covering the hull of the starfighter."""
-    mesh = build_player_ship_mesh()
+def build_mesh_voxels(mesh: FlatMeshData, size: float) -> list[tuple[Vec3, tuple[float, float, float, float]]]:
+    """Return (center, color) of the voxels covering the surface of a mesh."""
     voxels: dict[tuple[int, int, int], tuple[float, float, float, float]] = {}
     steps = 14
     for tri in range(mesh.vertex_count // 3):

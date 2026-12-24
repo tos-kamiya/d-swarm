@@ -3,9 +3,14 @@
 # SPDX-License-Identifier: MIT
 from __future__ import annotations
 
+import itertools
+
 from dswarm.input import InputState
 from dswarm.squadron import (
     ATTACK_DAMAGE,
+    CLOUD_HEAL,
+    CLOUD_HEAL_SMALL,
+    CLOUD_KILLS,
     COLLISION_DAMAGE,
     DEBRIEF_TIME,
     PLAYER_MAX_HP,
@@ -124,3 +129,67 @@ def test_repair_voxels_come_loose_then_vanish_into_the_player_one_by_one() -> No
     assert first[1] > last[1] == 0.0
     assert first[2] < last[2]
     assert all(repair_voxel_motion(1.0, order)[1:] == (1.0, 0.0) for order in (0.0, 0.5, 1.0))
+
+
+def _destroy_enemy_at(world: GameWorld, ahead: float, u: float, *, max_hp: int = 2) -> None:
+    enemy = world.enemies[0]
+    enemy.alive = True
+    enemy.hp = 1
+    enemy.max_hp = max_hp
+    enemy.position = world.player.world_pos + world.player.forward * ahead + world.player.right * u
+    world._apply_damage_to_enemy(enemy, damage=1, from_wingman=False)  # noqa: SLF001
+
+
+def _quiet_world() -> GameWorld:
+    world = GameWorld(stage="space")
+    world.update(0.05, InputState())
+    del world.enemies[1:]
+    world.beacons.clear()
+    world.wingmen.clear()
+    world._kills_until_cloud = 1  # noqa: SLF001
+    return world
+
+
+def test_only_enemies_within_reach_leave_repair_clouds() -> None:
+    world = _quiet_world()
+    for ahead, u in ((40.0, 30.0), (40.0, -30.0), (5.0, 0.0), (200.0, 0.0), (-10.0, 0.0)):
+        _destroy_enemy_at(world, ahead, u)
+    assert world.repair_clouds == []
+    _destroy_enemy_at(world, 40.0, 3.0)
+    assert len(world.repair_clouds) == 1
+    # The next one takes about 20 more
+    for _ in range(CLOUD_KILLS[0] - 1):
+        _destroy_enemy_at(world, 40.0, 3.0)
+    assert len(world.repair_clouds) == 1
+    for _ in range(CLOUD_KILLS[1] - CLOUD_KILLS[0] + 1):
+        _destroy_enemy_at(world, 40.0, 3.0)
+    assert len(world.repair_clouds) == 2
+
+
+def test_flying_through_a_repair_cloud_restores_some_hp_gradually() -> None:
+    assert CLOUD_HEAL_SMALL < CLOUD_HEAL <= PLAYER_MAX_HP * 0.2
+    for start_hp, max_hp, expected in ((50, 2, 50 + CLOUD_HEAL), (50, 1, 50 + CLOUD_HEAL_SMALL), (95, 2, 100)):
+        world = _quiet_world()
+        world.player.hp = start_hp
+        _destroy_enemy_at(world, 30.0, 0.0, max_hp=max_hp)
+        place = world.repair_clouds[0].position
+        hps = [world.player.hp]
+        while world.repair_clouds:
+            if world.repair_clouds[0].absorb_age is None:
+                assert world.repair_clouds[0].position == place  # Stays where the enemy was
+            world.update(0.05, InputState())
+            hps.append(world.player.hp)
+            assert world.elapsed < 10.0
+        assert hps == sorted(hps)
+        assert hps[-1] == expected
+        assert max(b - a for a, b in itertools.pairwise(hps)) < CLOUD_HEAL
+
+
+def test_missed_repair_cloud_is_lost() -> None:
+    world = _quiet_world()
+    world.player.hp = 50
+    _destroy_enemy_at(world, 30.0, 5.0)
+    for _ in range(60):
+        world.update(0.05, InputState())
+    assert world.repair_clouds == []
+    assert world.player.hp == 50

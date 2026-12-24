@@ -20,6 +20,13 @@ SQUADRON_WINGMEN = 5
 REPAIR_HP_LOSS = 40  # HP missing at the end of a stage from which a wingman is spent on repairs
 REPAIR_DOCK_TIME = 2.0  # Seconds the repairing wingman takes to come alongside the player
 REPAIR_ABSORB_TIME = 2.4  # Seconds it then takes to fall apart into voxels that the player absorbs
+CLOUD_FIRST_KILLS = (3, 5)  # Reachable kills until the first enemy of a stage leaves a repair cloud behind
+CLOUD_KILLS = (16, 24)  # Reachable kills between later repair clouds
+CLOUD_HEAL = 20  # HP restored by the cloud of a regular enemy
+CLOUD_HEAL_SMALL = 10  # HP restored by the cloud of an enemy with a single hit point
+CLOUD_PICKUP_RADIUS = 3.0
+CLOUD_ABSORB_TIME = 1.1
+CLOUD_LIFETIME = 14.0
 DEBRIEF_TIME = 5.0  # Seconds after the clear until the next stage can be started
 
 

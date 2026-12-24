@@ -47,6 +47,7 @@ from dswarm.graphics import (
     build_hull_parasite_mesh,
     build_lockon_rect_mesh,
     build_mass_driver_mesh,
+    build_mesh_voxels,
     build_mining_robot_mesh,
     build_missile_mesh,
     build_moon_collector_mesh,
@@ -64,7 +65,6 @@ from dswarm.graphics import (
     build_ring_guide_mesh,
     build_rock_mesh,
     build_shadow_disc_mesh,
-    build_ship_voxels,
     build_shot_mesh,
     build_siege_fortress_mesh,
     build_siege_mortar_mesh,
@@ -84,7 +84,7 @@ from dswarm.graphics import (
 )
 from dswarm.input import InputManager
 from dswarm.planet import ballistic_position
-from dswarm.squadron import DEBRIEF_TIME, SquadronState, repair_voxel_motion
+from dswarm.squadron import CLOUD_PICKUP_RADIUS, DEBRIEF_TIME, SquadronState, repair_voxel_motion
 from dswarm.world import (
     AIM_AHEAD_DIST,
     BALLISTIC_EXTRA_TTL,
@@ -121,6 +121,7 @@ from dswarm.world import (
     STRONGHOLD_WALL_HEIGHT,
     Enemy,
     GameWorld,
+    RepairCloud,
     StageId,
     StationCylinder,
     StationSplitPiece,
@@ -132,7 +133,7 @@ from dswarm.world import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Callable, Sequence
 
 FOG_COLOR = (0.02, 0.04, 0.08)
 PLANET_ATMO_FOG_COLOR = (0.05, 0.10, 0.18)
@@ -304,6 +305,24 @@ def _project_to_screen(
 
 GHOST_WINGMAN_EDGE_ALPHA = 0.6
 REPAIR_VOXEL_SIZE = 0.24
+CLOUD_VOXELS_ACROSS = 11  # Voxels along the longest side of an enemy's repair cloud
+CLOUD_TINT = (0.42, 1.0, 0.70)  # Marks a cloud as helpful, unlike the red and orange enemies
+CLOUD_MESH_BUILDERS: dict[str, Callable[[], FlatMeshData]] = {
+    "fighter": build_enemy_mesh,
+    "spiral": build_spiral_carrier_mesh,
+    "charger": build_charger_mesh,
+    "chain": build_chain_drone_mesh,
+    "crab": build_crab_mesh,
+    "repair_bot": build_repair_bot_mesh,
+    "hatch_drone": build_hatch_drone_mesh,
+    "sentry": build_hatch_drone_mesh,
+    "bomber": build_bomber_mesh,
+    "howitzer": build_howitzer_mesh,
+    "beacon": build_beacon_mesh,
+    "turret": build_turret_mesh,
+    "tank": build_moon_tank_mesh,
+    "pod": build_boss_pod_mesh,
+}
 GHOST_WINGMAN_FILL_ALPHA = 0.22  # Only used while edge lines are switched off
 
 
@@ -365,7 +384,8 @@ class GameWindow(pyglet.window.Window):
 
         # Upload shared low-poly GPU meshes
         self._ship_gpu = _GpuMesh(build_player_ship_mesh(), self._lit_program, self._unlit_program)
-        self._ship_voxels = build_ship_voxels(REPAIR_VOXEL_SIZE)
+        self._ship_voxels = build_mesh_voxels(build_player_ship_mesh(), REPAIR_VOXEL_SIZE)
+        self._cloud_voxels = {kind: self._build_cloud_voxels(kind) for kind in CLOUD_MESH_BUILDERS}
         self._rock_gpu = _GpuMesh(build_rock_mesh(), self._lit_program, self._unlit_program)
         self._box_gpu = _GpuMesh(build_box_mesh(), self._lit_program, self._unlit_program)
         self._beacon_gpu = _GpuMesh(build_beacon_mesh(), self._lit_program, self._unlit_program)
@@ -1318,7 +1338,72 @@ class GameWindow(pyglet.window.Window):
 
     def _draw_repair_voxels(self, wingman: Wingman) -> None:
         """Draw the wingman falling apart into voxels that stream into the player."""
-        voxels = self._repair_voxel_models(wingman)
+        self._draw_voxels(self._repair_voxel_models(wingman))
+
+    @staticmethod
+    def _build_cloud_voxels(kind: str) -> tuple[float, list[tuple[Vec3, tuple[float, float, float, float]]]]:
+        """Return the voxel size and the voxels of an enemy kind."""
+        mesh = CLOUD_MESH_BUILDERS[kind]()
+        extent = max(max(mesh.positions[axis::3]) - min(mesh.positions[axis::3]) for axis in range(3))
+        size = extent / CLOUD_VOXELS_ACROSS
+        return size, build_mesh_voxels(mesh, size)
+
+    def _draw_repair_cloud(self, cloud: RepairCloud) -> None:
+        """Draw a destroyed enemy as loose voxels that hover in place, or stream into the player that got there."""
+        world = self.world
+        p = world.player
+        size, voxels = self._cloud_voxels.get(cloud.kind, self._cloud_voxels["fighter"])
+        fwd = cloud.facing.normalize()
+        right = fwd.cross(Vec3(0.0, 1.0, 0.0) if abs(fwd.y) < 0.9 else Vec3(1.0, 0.0, 0.0)).normalize()  # noqa: PLR2004
+        attitude = build_basis_matrix(cloud.position, right, right.cross(fwd), fwd * -1.0)
+        spread = min(1.0, cloud.age / 0.5)
+        placed: list[tuple[Mat4, tuple[float, float, float, float]]] = []
+        for idx, (center, color) in enumerate(voxels):
+            noise = (idx * 0.618034) % 1.0
+            # The voxels are already loose, so absorbing starts with the first ones leaving
+            _, travel, scale = repair_voxel_motion(0.18 + 0.82 * cloud.absorb_progress, noise)
+            if cloud.absorb_age is None:
+                travel, scale = 0.0, cloud.fade
+            if travel >= 1.0 or scale <= 0.0:
+                continue
+            swirl = idx * 2.39996
+            local = center * (1.0 + 0.45 * spread)
+            spot = attitude @ Vec4(local.x, local.y, local.z, 1.0)
+            bob = math.sin(cloud.age * 2.2 + swirl) * 0.14 * spread
+            start = Vec3(spot.x, spot.y + bob, spot.z)
+            position = start + (p.world_pos - start) * travel
+            voxel_size = size * 0.8 * scale
+            model = (
+                Mat4.from_translation(position)
+                @ Mat4.from_rotation(
+                    cloud.age * 1.6 + noise * 6.0, Vec3(math.cos(swirl), 0.6, math.sin(swirl)).normalize()
+                )
+                @ Mat4.from_scale(Vec3(voxel_size, voxel_size, voxel_size))
+            )
+            tint = (
+                color[0] * 0.35 + CLOUD_TINT[0] * 0.75,
+                color[1] * 0.35 + CLOUD_TINT[1] * 0.75,
+                color[2] * 0.35 + CLOUD_TINT[2] * 0.75,
+                1.0,
+            )
+            placed.append((model, tint))
+        self._draw_voxels(placed)
+
+        if cloud.absorb_age is None:
+            # Ring of the size within which the player touches the cloud
+            pulse = 0.55 + 0.25 * math.sin(cloud.age * 5.0)
+            gl.glEnable(gl.GL_BLEND)
+            gl.glBlendFunc(gl.GL_SRC_ALPHA, gl.GL_ONE_MINUS_SRC_ALPHA)
+            with self._unlit_program:
+                self._configure_fog_uniforms(self._unlit_program, fog_on=False)
+                self._unlit_program["model"] = build_surface_matrix(
+                    cloud.position, p.forward * -1.0, scale=CLOUD_PICKUP_RADIUS
+                )
+                self._unlit_program["tint_color"] = (*CLOUD_TINT, pulse * cloud.fade)
+                self._shadow_ring_vlist.draw(gl.GL_LINES)
+            gl.glDisable(gl.GL_BLEND)
+
+    def _draw_voxels(self, voxels: list[tuple[Mat4, tuple[float, float, float, float]]]) -> None:
         with self._lit_program:
             self._lit_program["light_dir"] = LIGHT_DIR
             self._configure_fog_uniforms(self._lit_program, fog_on=self.fog_enabled)
@@ -2888,6 +2973,9 @@ class GameWindow(pyglet.window.Window):
 
             gl.glDepthMask(gl.GL_TRUE)
             gl.glDisable(gl.GL_BLEND)
+
+        for cloud in self.world.repair_clouds:
+            self._draw_repair_cloud(cloud)
 
         if self.world.repair_wingman is not None:
             self._draw_repair_voxels(self.world.repair_wingman)

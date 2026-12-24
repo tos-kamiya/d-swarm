@@ -71,6 +71,13 @@ from dswarm.rail import (
 from dswarm.squadron import (
     ATTACK_DAMAGE,
     ATTACK_INVULN_TIME,
+    CLOUD_ABSORB_TIME,
+    CLOUD_FIRST_KILLS,
+    CLOUD_HEAL,
+    CLOUD_HEAL_SMALL,
+    CLOUD_KILLS,
+    CLOUD_LIFETIME,
+    CLOUD_PICKUP_RADIUS,
     COLLISION_DAMAGE,
     COLLISION_INVULN_TIME,
     PLAYER_MAX_HP,
@@ -359,6 +366,10 @@ BOSS_SURROUND_PLANET = (36.0, (5.5, 11.5, 20.0))
 BOSS_SURROUND_STRONGHOLD = (20.5, (3.0, 6.0, 9.0))
 BOSS_SURROUND_DELAY = 1.5  # The squadron arrives in V formation before it fans out
 BOSS_SURROUND_MOVE_TIME = 2.6
+CLOUD_AHEAD = (14.0, 80.0)  # Distances ahead at which a destroyed enemy may leave a repair cloud
+CLOUD_GROUND_LIFT = 2.2
+CLOUD_MIN_SPEED = 8.0  # While hovering, the player never gets to a cloud
+CLOUD_PICKUP_DEPTH = 1.2  # Distance before or behind the player's plane at which it touches a cloud
 REPAIR_DOCK_OFFSET = 3.6  # Distance beside the player at which a wingman is taken apart for repairs
 MOON_BOSS_SEARCHLIGHT_SPEED = 0.72  # Constant 360-degree searchlight rotation rate (rad/s)
 MOON_BOSS_TANK_FIRE_RANGE = 152.0
@@ -546,6 +557,29 @@ class Wingman:
     move_age: float = BOSS_SURROUND_MOVE_TIME  # Time since the last change between V formation and boss surround
     cover_shift: float = 0.0  # Sideways shift around stronghold pillars while surrounding a boss
     surround_weight: float = 0.0  # 1 when facing the surrounded boss, 0 when facing along the flight path
+
+
+@dataclass(slots=True)
+class RepairCloud:
+    """Voxels of a destroyed enemy that stay where it was and repair the player flying through them."""
+
+    kind: str  # What was destroyed, for the shape: an Enemy.kind, "beacon", "turret", "tank", or "pod"
+    facing: Vec3
+    position: Vec3
+    heal: int
+    age: float = 0.0
+    absorb_age: float | None = None  # Set once the player has reached the cloud
+    absorb_offset: Vec3 = field(default_factory=lambda: Vec3(0.0, 0.0, 0.0))  # From the player when it got there
+    healed: int = 0
+
+    @property
+    def absorb_progress(self) -> float:
+        return 0.0 if self.absorb_age is None else min(1.0, self.absorb_age / CLOUD_ABSORB_TIME)
+
+    @property
+    def fade(self) -> float:
+        """Return the remaining size in [0, 1] of a cloud nobody picks up."""
+        return max(0.0, min(1.0, (CLOUD_LIFETIME - self.age) / 1.5))
 
 
 @dataclass(slots=True)
@@ -4037,6 +4071,9 @@ class GameWorld:
         self.mission_failed = False
         self.mission_failed_age = 0.0
         self.debrief: StageDebrief | None = None
+        self.repair_clouds: list[RepairCloud] = []
+        self.clouds_absorbed = 0
+        self._kills_until_cloud = self._rng.randint(*CLOUD_FIRST_KILLS)
         self.repair_wingman: Wingman | None = None  # The one falling apart next to the player
         self.wingmen_left = self.squadron.wingmen
         self.wingmen = self.wingmen[: self.wingmen_left]
@@ -4428,6 +4465,8 @@ class GameWorld:
             self.player.fire_cooldown = PLAYER_FIRE_INTERVAL
 
         self._check_player_collisions(frame)
+        if not self.mission_failed:
+            self._update_repair_clouds(dt)
         self._update_debrief(dt)
         self._update_wingman_fire(dt)
         self._update_projectiles(dt)
@@ -5540,6 +5579,7 @@ class GameWorld:
             pts = 340 if turret.is_heavy else 180
             self.player.score += pts if not from_wingman else pts // 2
             self.bursts.append(BurstEffect(position=turret.position, color=(1.0, 0.58, 0.22, 1.0)))
+            self._leave_repair_cloud("turret", turret.position, turret.normal, turret.max_hp)
         else:
             self.bursts.append(BurstEffect(position=turret.position, duration=0.18, color=(0.55, 0.95, 1.0, 1.0)))
 
@@ -6946,6 +6986,7 @@ class GameWorld:
             else:
                 self.player.score += 250 if not from_wingman else 120
                 self.bursts.append(BurstEffect(position=pod.position, duration=0.45, color=(1.0, 0.65, 0.22, 1.0)))
+                self._leave_repair_cloud("pod", pod.position, self.player.forward * -1.0, pod.max_hp)
                 if boss is not None and boss.alive:
                     # Destroying a Stronghold pod deals bonus stagger damage to the boss core
                     self._apply_damage_to_boss(boss, damage=2, from_wingman=from_wingman)
@@ -7523,8 +7564,87 @@ class GameWorld:
             self.player.beacons_destroyed += 1
             self.player.score += 200 if not from_wingman else 100
             self.bursts.append(BurstEffect(position=beacon.position, color=(1.0, 0.80, 0.30, 1.0)))
+            self._leave_repair_cloud("beacon", beacon.position, self.player.forward * -1.0, max_hp=2)
         else:
             self.bursts.append(BurstEffect(position=beacon.position, duration=0.20, color=(0.55, 0.95, 1.0, 1.0)))
+
+    def _leave_repair_cloud(self, kind: str, position: Vec3, facing: Vec3, max_hp: int) -> None:
+        """Let about one in 20 enemies destroyed within the player's reach leave a repair cloud on the spot."""
+        if self.stage_cleared or not self._can_player_reach(position):
+            return
+        self._kills_until_cloud -= 1
+        if self._kills_until_cloud > 0:
+            return
+        self._kills_until_cloud = self._rng.randint(*CLOUD_KILLS)
+        heal = CLOUD_HEAL_SMALL if max_hp <= 1 else CLOUD_HEAL
+        self.repair_clouds.append(RepairCloud(kind=kind, facing=facing, position=position, heal=heal))
+
+    def _can_player_reach(self, position: Vec3) -> bool:
+        """Return True if the player can still fly through a position ahead on its way."""
+        p = self.player
+        ahead = (position - p.world_pos).dot(p.forward)
+        if p.speed < CLOUD_MIN_SPEED or not (CLOUD_AHEAD[0] <= ahead <= CLOUD_AHEAD[1]):
+            return False
+        if self.stage == "stronghold":
+            if self.stronghold_phase != "orbit":
+                return False  # The descent spirals too tightly to foresee where the path leads
+            frame = sample_stronghold_frame(
+                math.atan2(position.z, position.x),
+                self.stronghold_y,
+                0.0,
+                radius=self.stronghold_radius,
+                u_half=STRONGHOLD_CORRIDOR_U_HALF,
+            )
+        else:
+            frame = self.rail.sample(p.s + ahead)
+        rel = position - frame.position
+        u, v = rel.dot(frame.right), rel.dot(frame.up)
+        if self.stage in ("space", "asteroid", "fleet"):
+            reach = min(PLAYER_MAX_PLANAR_OFFSET, frame.u_half - PLAYER_RADIUS)
+            missing = math.hypot(u - p.base_u, v - p.base_v) - reach
+        else:
+            missing = max(abs(u) - frame.u_half, abs(v) - frame.v_half) + PLAYER_RADIUS
+        if missing > CLOUD_PICKUP_RADIUS * 0.8:
+            return False
+        sideways = math.hypot(u - p.u, v - p.v) - CLOUD_PICKUP_RADIUS
+        if sideways > PLAYER_STRAFE_SPEED * 0.7 * ahead / p.speed:
+            return False
+        margin = PLAYER_RADIUS + 0.4
+        return (
+            point_hits_cover(position, margin, self.cover_pillars) is None
+            and not any(point_hits_obstacle(position, margin, obs) for obs in self.obstacles)
+            and not any(
+                math.hypot(u - cyl.center_u, v - cyl.center_v) < cyl.radius + margin
+                for cyl in self.station_cylinders
+                if not cyl.is_splittable and cyl.s_start - 2.0 <= p.s + ahead <= cyl.s_end + 2.0
+            )
+        )
+
+    def _update_repair_clouds(self, dt: float) -> None:
+        """Let the player absorb the clouds it flies through, and drop those left behind."""
+        p = self.player
+        kept: list[RepairCloud] = []
+        for cloud in self.repair_clouds:
+            cloud.age += dt
+            if cloud.absorb_age is None:
+                rel = cloud.position - p.world_pos
+                ahead = rel.dot(p.forward)
+                if abs(ahead) <= CLOUD_PICKUP_DEPTH and (rel - p.forward * ahead).length() <= CLOUD_PICKUP_RADIUS:
+                    cloud.absorb_age = 0.0
+                    cloud.absorb_offset = rel
+                    self.clouds_absorbed += 1
+                elif ahead < -CLOUD_PICKUP_DEPTH or cloud.fade <= 0.0:
+                    continue
+            else:
+                cloud.absorb_age += dt
+                cloud.position = p.world_pos + cloud.absorb_offset
+                due = int(cloud.heal * cloud.absorb_progress)
+                p.hp = min(p.max_hp, p.hp + due - cloud.healed)
+                cloud.healed = due
+                if cloud.absorb_progress >= 1.0:
+                    continue
+            kept.append(cloud)
+        self.repair_clouds = kept
 
     def _apply_damage_to_enemy(self, enemy: Enemy, *, damage: int, from_wingman: bool) -> None:
         enemy.hp -= damage
@@ -7548,6 +7668,7 @@ class GameWorld:
                 burst_col = (1.0, 0.45, 0.25, 1.0)
             self.player.score += bonus if not from_wingman else bonus // 2
             self.bursts.append(BurstEffect(position=enemy.position, color=burst_col))
+            self._leave_repair_cloud(enemy.kind, enemy.position, enemy.facing, enemy.max_hp)
         else:
             self.bursts.append(BurstEffect(position=enemy.position, duration=0.18, color=(0.55, 0.95, 1.0, 1.0)))
 
@@ -8916,6 +9037,8 @@ class GameWorld:
             tank.alive = False
             self.player.score += 50
             self.bursts.append(BurstEffect(position=tank.position + tank.normal * 0.55, duration=0.32))
+            # Its voxels float up a little, as the player cannot scrape along the ground
+            self._leave_repair_cloud("tank", tank.position + tank.normal * CLOUD_GROUND_LIFT, tank.facing, 1)
 
     def _try_hit_moon_tank(self, proj: Projectile) -> bool:
         for tank in self.moon_tanks:
