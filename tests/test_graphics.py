@@ -48,7 +48,6 @@ from dswarm.graphics import (
     build_moon_tower_pillar_mesh,
     build_pillar_mesh,
     build_planet_mesh,
-    build_player_ship_mesh,
     build_repair_bot_mesh,
     build_repair_pillars_mesh,
     build_ring_guide_mesh,
@@ -78,7 +77,6 @@ def test_package_version() -> None:
 
 def test_low_poly_meshes_have_unit_normals_and_edges() -> None:
     for mesh in (
-        build_player_ship_mesh(),
         build_beacon_mesh(),
         build_beam_cylinder_mesh(segments=8),
         build_rock_mesh(),

@@ -189,6 +189,128 @@ void main()
 """
 
 
+SOLID_VERTEX_SHADER = """#version 330 core
+in vec3 position;
+in vec3 normal;
+in vec3 color;
+in vec4 surface;  // Metallic, roughness, glow, openness
+
+out vec3 v_world_pos;
+out vec3 v_normal;
+out vec3 v_color;
+out vec4 v_surface;
+out float v_view_dist;
+
+uniform WindowBlock
+{
+    mat4 projection;
+    mat4 view;
+} window;
+
+uniform mat4 model;  // Rotation and translation only
+
+void main()
+{
+    vec4 world_pos = model * vec4(position, 1.0);
+    vec4 view_pos = window.view * world_pos;
+    gl_Position = window.projection * view_pos;
+    v_world_pos = world_pos.xyz;
+    v_normal = mat3(model) * normal;
+    v_color = color;
+    v_surface = surface;
+    v_view_dist = length(view_pos.xyz);
+}
+"""
+
+SOLID_FRAGMENT_SHADER = """#version 330 core
+in vec3 v_world_pos;
+in vec3 v_normal;
+in vec3 v_color;
+in vec4 v_surface;
+in float v_view_dist;
+
+out vec4 frag_color;
+
+uniform vec3 camera_pos;
+uniform vec3 light_dir;
+uniform float flash;  // 0 = normal, 1 = white-hot (blinking after a hit)
+uniform float ghost;  // 0 = solid, 1 = see-through with brighter rims
+uniform vec3 fog_color;
+uniform float fog_near;
+uniform float fog_far;
+uniform float fog_max;
+uniform float fog_enabled;
+
+const float PI = 3.14159265;
+
+// Light from a direction, reflected diffusely and as a highlight (GGX)
+vec3 shade(vec3 n, vec3 v, vec3 l, vec3 radiance, vec3 base, vec3 f0, float metallic, float roughness)
+{
+    float n_l = max(dot(n, l), 0.0);
+    if (n_l <= 0.0) {
+        return vec3(0.0);
+    }
+    vec3 h = normalize(v + l);
+    float n_v = max(dot(n, v), 0.05);
+    float n_h = max(dot(n, h), 0.0);
+    float a2 = pow(roughness, 4.0);
+    float d = n_h * n_h * (a2 - 1.0) + 1.0;
+    float k = (roughness + 1.0) * (roughness + 1.0) / 8.0;
+    vec3 fresnel = f0 + (1.0 - f0) * pow(1.0 - clamp(dot(h, v), 0.0, 1.0), 5.0);
+    float visible = 1.0 / ((n_v * (1.0 - k) + k) * (n_l * (1.0 - k) + k) * 4.0);
+    vec3 highlight = fresnel * (a2 / (PI * d * d)) * visible;
+    vec3 diffuse = (1.0 - fresnel) * (1.0 - metallic) * base / PI;
+    return (diffuse + highlight) * radiance * n_l;
+}
+
+// Stand-in for a reflected scene: dark below, a bright band at the horizon, and blue above
+vec3 surroundings(vec3 dir, float roughness)
+{
+    float blur = mix(0.12, 0.7, roughness);
+    vec3 result = mix(vec3(0.03, 0.035, 0.05), vec3(0.20, 0.27, 0.40), smoothstep(-blur, blur, dir.y));
+    float band = exp(-(dir.y - 0.12) * (dir.y - 0.12) / (blur * blur));
+    return result + vec3(0.42, 0.44, 0.48) * band * (1.0 - 0.6 * roughness);
+}
+
+void main()
+{
+    vec3 n = normalize(v_normal);
+    vec3 v = normalize(camera_pos - v_world_pos);
+    vec3 sun = normalize(light_dir);
+    float metallic = v_surface.x;
+    float roughness = max(v_surface.y, 0.12);
+    float openness = v_surface.w;
+    vec3 f0 = mix(vec3(0.04), v_color, metallic);
+
+    vec3 lit = shade(n, v, sun, vec3(3.6, 3.35, 3.0), v_color, f0, metallic, roughness) * mix(0.35, 1.0, openness);
+    // Cool light from the far side, and a weak one from the camera so that the ship never turns into a black shape
+    lit += shade(n, v, normalize(vec3(-sun.x, -0.25, -sun.z)), vec3(0.45, 0.62, 0.95), v_color, f0, metallic, roughness)
+        * openness;
+    lit += shade(n, v, v, vec3(0.55), v_color, f0, metallic, max(roughness, 0.5)) * openness;
+
+    vec3 sky = mix(vec3(0.10, 0.11, 0.14), vec3(0.24, 0.29, 0.38), n.y * 0.5 + 0.5);
+    vec3 fresnel = f0 + (max(vec3(1.0 - roughness), f0) - f0) * pow(1.0 - clamp(dot(n, v), 0.0, 1.0), 5.0);
+    lit += (v_color * (1.0 - metallic) * sky + fresnel * surroundings(reflect(-v, n), roughness)) * openness * openness;
+    lit += v_color * v_surface.z;
+
+    // Compress bright values, then encode for the display. The exposure keeps orange from turning yellow
+    lit *= 0.6;
+    lit = clamp(lit * (2.51 * lit + 0.03) / (lit * (2.43 * lit + 0.59) + 0.14), 0.0, 1.0);
+    vec3 shown = pow(lit, vec3(1.0 / 2.2));
+    shown = mix(shown, vec3(1.0, 0.93, 0.85), flash);
+
+    float rim = pow(1.0 - min(abs(dot(n, v)), 1.0), 2.0);
+    shown = mix(shown, vec3(0.62, 0.88, 1.0), ghost * 0.7);
+    // Fade the gaps between the armour plates out, which would only clutter the see-through shape
+    float alpha = mix(1.0, (0.14 + 0.22 * rim) * openness, ghost);
+
+    float fog_factor = clamp((v_view_dist - fog_near) / max(fog_far - fog_near, 0.001), 0.0, 1.0);
+    fog_factor = min(fog_factor * fog_factor, fog_max) * fog_enabled;
+    frag_color = vec4(mix(shown, fog_color, fog_factor), alpha);
+}
+"""
+
+
 @dataclass(frozen=True, slots=True)
 class FlatMeshData:
     """CPU-side flat-shaded triangle mesh plus optional crisp edge line segments."""
@@ -233,6 +355,14 @@ def create_unlit_fog_program() -> ShaderProgram:
     return ShaderProgram(
         Shader(UNLIT_FOG_VERTEX_SHADER, "vertex"),
         Shader(UNLIT_FOG_FRAGMENT_SHADER, "fragment"),
+    )
+
+
+def create_solid_program() -> ShaderProgram:
+    """Compile and link the shader program of the solid models with metallic surfaces and glowing parts."""
+    return ShaderProgram(
+        Shader(SOLID_VERTEX_SHADER, "vertex"),
+        Shader(SOLID_FRAGMENT_SHADER, "fragment"),
     )
 
 
@@ -406,48 +536,6 @@ def build_box_mesh() -> FlatMeshData:
         edge_positions=tuple(edge_positions),
         edge_colors=tuple(edge_colors),
     )
-
-
-def build_player_ship_mesh() -> FlatMeshData:
-    """Build a crisp low-poly delta-wing starfighter facing -Z."""
-    nose = Vec3(0.0, 0.0, -1.65)
-    top_mid = Vec3(0.0, 0.36, 0.15)
-    bot_mid = Vec3(0.0, -0.22, 0.25)
-    tail_top = Vec3(0.0, 0.68, 1.05)
-    tail_rear = Vec3(0.0, 0.06, 1.10)
-    wing_l = Vec3(-1.35, -0.06, 0.85)
-    wing_r = Vec3(1.35, -0.06, 0.85)
-    inner_l = Vec3(-0.34, 0.04, 0.85)
-    inner_r = Vec3(0.34, 0.04, 0.85)
-
-    hull = (0.86, 0.90, 0.96, 1.0)
-    wing = (0.28, 0.64, 0.95, 1.0)
-    belly = (0.45, 0.52, 0.62, 1.0)
-    accent = (0.98, 0.52, 0.22, 1.0)
-
-    triangles = [
-        # Upper fuselage & wings
-        (nose, wing_l, top_mid, wing),
-        (nose, top_mid, wing_r, wing),
-        (top_mid, wing_l, inner_l, hull),
-        (top_mid, inner_r, wing_r, hull),
-        (top_mid, inner_l, tail_rear, hull),
-        (top_mid, tail_rear, inner_r, hull),
-        # Lower hull
-        (nose, bot_mid, wing_l, belly),
-        (nose, wing_r, bot_mid, belly),
-        (bot_mid, inner_l, wing_l, belly),
-        (bot_mid, wing_r, inner_r, belly),
-        (bot_mid, tail_rear, inner_l, belly),
-        (bot_mid, inner_r, tail_rear, belly),
-        # Rear transom
-        (inner_l, tail_rear, bot_mid, accent),
-        (inner_r, bot_mid, tail_rear, accent),
-        # Dorsal fin (double-sided for clean visibility)
-        (top_mid, tail_rear, tail_top, accent),
-        (top_mid, tail_top, tail_rear, accent),
-    ]
-    return _pack_flat_triangles(triangles, edge_color=(0.75, 0.92, 1.0, 1.0))
 
 
 def build_mesh_voxels(mesh: FlatMeshData, size: float) -> list[tuple[Vec3, tuple[float, float, float, float]]]:

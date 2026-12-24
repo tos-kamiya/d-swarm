@@ -61,7 +61,6 @@ from dswarm.graphics import (
     build_moon_tower_panel_mesh,
     build_moon_tower_pillar_mesh,
     build_planet_mesh,
-    build_player_ship_mesh,
     build_repair_bot_mesh,
     build_repair_pillars_mesh,
     build_ring_guide_mesh,
@@ -84,9 +83,11 @@ from dswarm.graphics import (
     build_warship_hull_mesh,
     build_warship_split_slice_mesh,
     create_lit_fog_program,
+    create_solid_program,
     create_unlit_fog_program,
 )
 from dswarm.input import InputManager
+from dswarm.models import SolidModel, build_model_voxels, load_model
 from dswarm.planet import ballistic_position
 from dswarm.squadron import DEBRIEF_TIME, SquadronState, repair_voxel_motion
 from dswarm.world import (
@@ -321,7 +322,7 @@ def _project_to_screen(
     return (screen_x, screen_y)
 
 
-GHOST_WINGMAN_EDGE_ALPHA = 0.6
+INVULNERABLE_FLASH = 0.6  # Strength of the bright blinks after a hit
 REPAIR_VOXEL_SIZE = 0.24
 CARRIER_VOXELS_ACROSS = 11  # Voxels along the longest side of a destroyed supply carrier
 SUPPLY_MARKER_DASHES = 14
@@ -345,7 +346,6 @@ CARRIER_MESH_BUILDERS: dict[str, Callable[[], FlatMeshData]] = {
     "tank": build_moon_tank_mesh,
     "pod": build_boss_pod_mesh,
 }
-GHOST_WINGMAN_FILL_ALPHA = 0.22  # Only used while edge lines are switched off
 
 
 class _GpuMesh:
@@ -376,6 +376,21 @@ class _GpuMesh:
         )
 
 
+class _GpuModel:
+    """Uploaded solid model for the solid shader program."""
+
+    def __init__(self, model: SolidModel, program: pyglet.graphics.shader.ShaderProgram) -> None:
+        self.triangles = program.vertex_list_indexed(
+            model.vertex_count,
+            gl.GL_TRIANGLES,
+            model.indices,
+            position=("f", model.positions),
+            normal=("f", model.normals),
+            color=("f", model.vertex_colors()),
+            surface=("f", model.vertex_surfaces()),
+        )
+
+
 class GameWindow(pyglet.window.Window):
     """Low-poly 3D shooter prototype supporting Deep Space and Planet Descent stages."""
 
@@ -403,10 +418,13 @@ class GameWindow(pyglet.window.Window):
         # Shaders
         self._lit_program = create_lit_fog_program()
         self._unlit_program = create_unlit_fog_program()
+        self._solid_program = create_solid_program()
 
         # Upload shared low-poly GPU meshes
-        self._ship_gpu = _GpuMesh(build_player_ship_mesh(), self._lit_program, self._unlit_program)
-        self._ship_voxels = build_mesh_voxels(build_player_ship_mesh(), REPAIR_VOXEL_SIZE)
+        self._player_gpu = _GpuModel(load_model("player"), self._solid_program)
+        wingman_model = load_model("wingman")
+        self._wingman_gpu = _GpuModel(wingman_model, self._solid_program)
+        self._wingman_voxels = build_model_voxels(wingman_model, REPAIR_VOXEL_SIZE)
         self._carrier_voxels = {kind: self._build_carrier_voxels(kind) for kind in CARRIER_MESH_BUILDERS}
         self._rock_gpu = _GpuMesh(build_rock_mesh(), self._lit_program, self._unlit_program)
         self._box_gpu = _GpuMesh(build_box_mesh(), self._lit_program, self._unlit_program)
@@ -1413,7 +1431,7 @@ class GameWindow(pyglet.window.Window):
         # Voxels on the player's side leave first
         side = -world.debrief.dock_side
         placed: list[tuple[Mat4, tuple[float, float, float, float]]] = []
-        for idx, (center, color) in enumerate(self._ship_voxels):
+        for idx, (center, color) in enumerate(self._wingman_voxels):
             noise = (idx * 0.618034) % 1.0
             order = max(0.0, min(1.0, 0.5 - 0.27 * side * center.x + 0.3 * (noise - 0.5)))
             loosening, travel, scale = repair_voxel_motion(progress, order)
@@ -1502,27 +1520,44 @@ class GameWindow(pyglet.window.Window):
                 self._lit_program["tint_color"] = (color[0] * 1.25, color[1] * 1.25, color[2] * 1.25, 1.0)
                 self._box_gpu.triangles.draw(gl.GL_TRIANGLES)
 
+    def _configure_solid_program(self) -> None:
+        """Set the uniforms that all solid models of a frame share."""
+        program = self._solid_program
+        cam = self.world.camera.position
+        program["camera_pos"] = (cam.x, cam.y, cam.z)
+        program["light_dir"] = LIGHT_DIR
+        program["flash"] = 0.0
+        program["ghost"] = 0.0
+        program["fog_color"] = self._current_fog_color()
+        program["fog_near"] = FOG_NEAR
+        program["fog_far"] = FOG_FAR
+        program["fog_max"] = OBJECT_FOG_MAX
+        program["fog_enabled"] = 1.0 if self.fog_enabled else 0.0
+
+    def _draw_squadron(self, player_model: Mat4, wingman_models: list[Mat4]) -> None:
+        """Draw the player ship and the solid wingmen."""
+        with self._solid_program:
+            self._configure_solid_program()
+            for model in wingman_models:
+                self._solid_program["model"] = model
+                self._wingman_gpu.triangles.draw(gl.GL_TRIANGLES)
+            invuln = self.world.player.invuln_timer
+            blinking = invuln > 0.0 and int(invuln * 16.0) % 2 == 1
+            self._solid_program["flash"] = INVULNERABLE_FLASH if blinking else 0.0
+            self._solid_program["model"] = player_model
+            self._player_gpu.triangles.draw(gl.GL_TRIANGLES)
+
     def _draw_ghost_wingmen(self, ghosts: list[tuple[Mat4, float]]) -> None:
-        """Draw wingmen between the camera and the player as see-through frames that hide nothing ahead."""
+        """Draw wingmen between the camera and the player see-through, so that they hide nothing ahead."""
         gl.glEnable(gl.GL_BLEND)
         gl.glBlendFunc(gl.GL_SRC_ALPHA, gl.GL_ONE_MINUS_SRC_ALPHA)
         gl.glDepthMask(gl.GL_FALSE)
-        with self._lit_program:
-            self._configure_fog_uniforms(self._lit_program, fog_on=self.fog_enabled)
+        with self._solid_program:
+            self._configure_solid_program()
             for model, ghost in ghosts:
-                # Without edge lines a faint body is all there is to see
-                fill = max(1.0 - ghost, 0.0 if self.edges_enabled else GHOST_WINGMAN_FILL_ALPHA)
-                if fill > 0.0:
-                    self._lit_program["model"] = model
-                    self._lit_program["tint_color"] = (0.68, 0.92, 0.88, fill)
-                    self._ship_gpu.triangles.draw(gl.GL_TRIANGLES)
-        if self.edges_enabled and self._ship_gpu.edges is not None:
-            with self._unlit_program:
-                self._configure_fog_uniforms(self._unlit_program, fog_on=self.fog_enabled)
-                for model, ghost in ghosts:
-                    self._unlit_program["model"] = model
-                    self._unlit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0 - (1.0 - GHOST_WINGMAN_EDGE_ALPHA) * ghost)
-                    self._ship_gpu.edges.draw(gl.GL_LINES)
+                self._solid_program["model"] = model
+                self._solid_program["ghost"] = ghost
+                self._wingman_gpu.triangles.draw(gl.GL_TRIANGLES)
         gl.glDepthMask(gl.GL_TRUE)
         gl.glDisable(gl.GL_BLEND)
 
@@ -2476,19 +2511,9 @@ class GameWindow(pyglet.window.Window):
                 self._lit_program["tint_color"] = enemy_tint_color(enemy, self.world.elapsed)
                 self._enemy_gpu_mesh(enemy.kind).triangles.draw(gl.GL_TRIANGLES)
 
-            for model in solid_wingman_models:
-                self._lit_program["model"] = model
-                self._lit_program["tint_color"] = (0.68, 0.92, 0.88, 1.0)
-                self._ship_gpu.triangles.draw(gl.GL_TRIANGLES)
-
-            invuln = self.world.player.invuln_timer
-            blink_visible = invuln <= 0.0 or int(invuln * 16.0) % 2 == 0
-            if blink_visible:
-                self._lit_program["model"] = player_model
-                self._lit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
-                self._ship_gpu.triangles.draw(gl.GL_TRIANGLES)
-
         gl.glDisable(gl.GL_POLYGON_OFFSET_FILL)
+        # The ships have no edge lines, so that they need no offset
+        self._draw_squadron(player_model, solid_wingman_models)
 
         # Pass 3: Distance-fogged edge highlights
         if self.edges_enabled:
@@ -2697,13 +2722,6 @@ class GameWindow(pyglet.window.Window):
                     e_gpu = self._enemy_gpu_mesh(enemy.kind)
                     if e_gpu.edges is not None:
                         e_gpu.edges.draw(gl.GL_LINES)
-
-                if self._ship_gpu.edges is not None:
-                    for model in solid_wingman_models:
-                        self._unlit_program["model"] = model
-                        self._ship_gpu.edges.draw(gl.GL_LINES)
-                    self._unlit_program["model"] = player_model
-                    self._ship_gpu.edges.draw(gl.GL_LINES)
 
         # Pass 4: Formation ring guide, destruction bursts, and hover shadows
         gl.glEnable(gl.GL_BLEND)
