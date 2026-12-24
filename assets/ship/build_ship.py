@@ -216,7 +216,7 @@ def add_canards(col, *, drone):
     if drone:
         front, root_x, root_z, angle, length, chord, sweep, marking = 0.64, 0.085, 0.130, 55, 0.27, 0.40, 0.62, 0.08
     else:
-        front, root_x, root_z, angle, length, chord, sweep, marking = 1.20, 0.150, 0.060, 15, 0.46, 0.56, 0.507, 0.10
+        front, root_x, root_z, angle, length, chord, sweep, marking = 1.28, 0.150, 0.060, 22, 0.46, 0.56, 0.507, 0.10
     along = Vector((math.cos(math.radians(angle)), 0, math.sin(math.radians(angle))))
     across = Vector((-along.z, 0, along.x))
 
@@ -369,17 +369,17 @@ def build_player(col):
         **kw,
     )
     box("magazine_door", (0.430, -0.30, -0.140), (0.024, 0.58, 0.070), "a", **kw)
-    # Front, rear, and height of the rails. The pair under the hull shows its tails between the engines
-    rails = [(0.07, -0.40, -0.85, -0.200)]
-    rails += [(x, leading_edge(x) - 0.08, trailing_edge(x) - 0.06, wing_z(x) - 0.070) for x in WING_RAILS]
-    for i, (x, y0, y1, z) in enumerate(rails):
-        box(f"rail_{i}", (x, (y0 + y1) / 2, z), (0.034, y0 - y1, 0.050), "d", **kw)
-        box(f"rail_lamp_{i}", (x, y1 - 0.008, z + 0.004), (0.036, 0.016, 0.026), "l", **kw)
-        add_missile(col, x, y1 - 0.26, z - 0.064, f"missile_{i}")
+    # Place, missile tail, and height of the rails. Only the tails under the wings reach a little past the edge
+    rails = [(0.07, -0.62, -0.200)]
+    rails += [(x, trailing_edge(x) - 0.06, wing_z(x) - 0.070) for x in WING_RAILS]
+    for i, (x, tail, z) in enumerate(rails):
+        box(f"rail_{i}", (x, tail + 0.30, z), (0.034, 0.34, 0.050), "d", **kw)
+        box(f"rail_lamp_{i}", (x, tail + 0.122, z + 0.004), (0.036, 0.016, 0.026), "l", **kw)
+        add_missile(col, x, tail, z - 0.064, f"missile_{i}")
 
 
 def add_missile(col, x, y, z, name):
-    """Hang one hexagonal missile whose tail reaches past the wing, so that the chase camera sees it."""
+    """Hang one hexagonal missile with its tail at y."""
     kw = {"collection": col, "mirror": True}
 
     def ring(dy, r):
