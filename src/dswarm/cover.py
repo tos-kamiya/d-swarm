@@ -6,7 +6,7 @@
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Literal
 
 from pyglet.math import Vec3
@@ -16,7 +16,7 @@ from dswarm.geometry import ray_aabb_intersect, ray_cylinder_intersect
 if TYPE_CHECKING:
     from collections.abc import Iterable
 
-CoverKind = Literal["pillar", "block", "tower"]
+CoverKind = Literal["pillar", "block", "tower", "column", "gun_column"]
 
 COVER_RISE_TIME = 1.6  # Seconds for the pillars to rise out of the floor when the squadron arrives
 COVER_FIRST_ARC = 30.0  # Clear flight distance before the first pillar
@@ -45,6 +45,12 @@ COVER_ROWS: tuple[tuple[tuple[CoverKind, float, float], ...], ...] = (
     (("pillar", 8.0, 2.8), ("block", -3.0, 3.8)),
 )
 
+# Plain round columns of the second room: a few shields at first, joined by columns that bring up guns
+COLUMN_RADIUS = 3.0
+COLUMN_OFFSETS = (-4.5, 4.5, -0.5, 5.5, -5.5)  # From the flight path, evenly spread around the room
+GUN_COLUMN_RADIUS = 3.2
+GUN_COLUMN_NOTCH = (11.0, 19.0)  # Heights between which the front half is cut away to make room for guns
+
 
 @dataclass(slots=True)
 class CoverPillar:
@@ -58,10 +64,22 @@ class CoverPillar:
     angle: float  # Position along the circular flight path (rad)
     u: float  # Offset from the flight path
     rise: float = 0.0
+    facing: Vec3 = field(default_factory=lambda: Vec3(0.0, 0.0, 1.0))  # Horizontal direction the notch opens to
+    retracting: bool = False
 
     @property
     def current_height(self) -> float:
         return self.height * self.rise
+
+    @property
+    def slide_y(self) -> float:
+        """Height of the foot of a gun column, which slides up out of the floor as a whole."""
+        return self.base.y + self.height * (self.rise - 1.0)
+
+    @property
+    def notch_heights(self) -> tuple[float, float]:
+        """Current lower and upper end of the notch of a gun column."""
+        return self.slide_y + GUN_COLUMN_NOTCH[0], self.slide_y + GUN_COLUMN_NOTCH[1]
 
     @property
     def is_column(self) -> bool:
@@ -138,6 +156,79 @@ def build_cover_towers(
     ]
 
 
+def build_first_columns(
+    *, floor_y: float, ceiling_height: float, orbit_radius: float, start_angle: float
+) -> list[CoverPillar]:
+    """Place the few columns that shield from the boss, evenly around the flight path and off the arrival point."""
+    columns: list[CoverPillar] = []
+    for idx, u in enumerate(COLUMN_OFFSETS):
+        angle = start_angle - math.tau * (idx + 0.5) / len(COLUMN_OFFSETS)
+        dist = orbit_radius + u
+        columns.append(
+            CoverPillar(
+                pillar_id=idx + 1,
+                kind="column",
+                base=Vec3(math.cos(angle) * dist, floor_y, math.sin(angle) * dist),
+                radius=COLUMN_RADIUS,
+                height=ceiling_height,
+                angle=angle,
+                u=u,
+                rise=1.0,
+            )
+        )
+    return columns
+
+
+def build_gun_column(
+    pillar_id: int, *, floor_y: float, ceiling_height: float, orbit_radius: float, angle: float, u: float
+) -> CoverPillar:
+    """Create a column still below the floor, whose notch opens toward the approaching squadron."""
+    dist = orbit_radius + u
+    base = Vec3(math.cos(angle) * dist, floor_y, math.sin(angle) * dist)
+    approach = angle + 25.0 / orbit_radius
+    toward = Vec3(math.cos(approach) * orbit_radius - base.x, 0.0, math.sin(approach) * orbit_radius - base.z)
+    return CoverPillar(
+        pillar_id=pillar_id,
+        kind="gun_column",
+        base=base,
+        radius=GUN_COLUMN_RADIUS,
+        height=ceiling_height,
+        angle=angle,
+        u=u,
+        facing=toward.normalize(),
+    )
+
+
+def _is_in_notch(point: Vec3, radius: float, column: CoverPillar) -> bool:
+    low, high = column.notch_heights
+    return low < point.y - radius and point.y + radius < high and (point - column.base).dot(column.facing) > radius
+
+
+def _raycast_gun_column(origin: Vec3, direction: Vec3, column: CoverPillar) -> float | None:
+    """Return the distance to the first solid surface of a notched column along a unit ray."""
+    low, high = column.notch_heights
+    hits: list[float] = []
+    outer = ray_cylinder_intersect(origin, direction, column.base, _WORLD_UP, column.radius, column.current_height)
+    if outer is not None and not _is_in_notch(outer.point, 0.0, column):
+        hits.append(outer.distance)
+
+    def add_plane(offset: float, speed: float, *, is_wall: bool) -> None:
+        """Test the back wall, floor or ceiling of the notch, seen from its open side."""
+        if speed >= -1e-9 or offset <= 0.0:  # noqa: PLR2004
+            return
+        distance = -offset / speed
+        point = origin + direction * distance
+        rel = point - column.base
+        inside = low <= point.y <= high if is_wall else rel.dot(column.facing) >= 0.0
+        if inside and math.hypot(rel.x, rel.z) <= column.radius:
+            hits.append(distance)
+
+    add_plane((origin - column.base).dot(column.facing), direction.dot(column.facing), is_wall=True)
+    add_plane(origin.y - low, direction.y, is_wall=False)
+    add_plane(high - origin.y, -direction.y, is_wall=False)
+    return min(hits, default=None)
+
+
 def tower_exit_shift(tower: CoverPillar, point: Vec3, direction: Vec3, margin: float) -> float:
     """Return how far a point inside a tower must move along a horizontal direction to be margin outside."""
     reach = tower.radius + margin
@@ -169,8 +260,10 @@ def arc_ahead(player_angle: float, pillar: CoverPillar, orbit_radius: float) -> 
     return delta * orbit_radius
 
 
-def point_hits_cover(point: Vec3, radius: float, pillars: Iterable[CoverPillar]) -> CoverPillar | None:
-    """Return the pillar overlapped by a sphere, or None."""
+def point_hits_cover(
+    point: Vec3, radius: float, pillars: Iterable[CoverPillar], *, through_notch: bool = False
+) -> CoverPillar | None:
+    """Return the pillar overlapped by a sphere, or None. Shots may pass through a notch, but crafts may not."""
     for pillar in pillars:
         if point.y - radius > pillar.base.y + pillar.current_height or point.y + radius < pillar.base.y:
             continue
@@ -178,7 +271,9 @@ def point_hits_cover(point: Vec3, radius: float, pillars: Iterable[CoverPillar])
         if pillar.kind == "tower":
             if math.hypot(max(0.0, dx - pillar.radius), max(0.0, dz - pillar.radius)) <= radius:
                 return pillar
-        elif math.hypot(dx, dz) <= pillar.radius + radius:
+        elif math.hypot(dx, dz) <= pillar.radius + radius and not (
+            pillar.kind == "gun_column" and through_notch and _is_in_notch(point, radius, pillar)
+        ):
             return pillar
     return None
 
@@ -191,6 +286,12 @@ def raycast_cover(
     limit = max_distance
     for pillar in pillars:
         if pillar.current_height <= 0.0:
+            continue
+        if pillar.kind == "gun_column":
+            distance = _raycast_gun_column(origin, direction, pillar)
+            if distance is not None and distance < limit:
+                limit = distance
+                best = (distance, pillar)
             continue
         if pillar.kind == "tower":
             half_height = pillar.current_height * 0.5

@@ -3704,6 +3704,8 @@ def build_spacedust_mesh(rail_samples: tuple[Vec3, ...], count_per_sample: int =
 
 
 Triangle = tuple[Vec3, Vec3, Vec3, tuple[float, float, float, float]]
+COLUMN_SIDES = 16
+COLUMN_FLAT_COS = 0.9  # Hides the lines between the sides of the plain columns, so that they look round
 
 
 def _append_convex(
@@ -3749,8 +3751,13 @@ def _append_frustum(
     _append_convex(triangles, faces, color)
 
 
-def _pack_convex_parts(triangles: list[Triangle], edge_color: tuple[float, float, float, float]) -> FlatMeshData:
-    """Pack triangles, drawing edge lines only where the surface bends and not across flat faces."""
+def _pack_convex_parts(
+    triangles: list[Triangle], edge_color: tuple[float, float, float, float], flat_cos: float = 0.999
+) -> FlatMeshData:
+    """Pack triangles, drawing edge lines only where the surface bends and not across flat faces.
+
+    Faces count as flat where the cosine of the angle between their normals is at least flat_cos.
+    """
     packed = _pack_flat_triangles(triangles, edge_color=edge_color)
     normals_by_edge: dict[frozenset[tuple[float, float, float]], tuple[Vec3, Vec3, list[Vec3]]] = {}
     for a, b, c, _color in triangles:
@@ -3762,7 +3769,7 @@ def _pack_convex_parts(triangles: list[Triangle], edge_color: tuple[float, float
             normals_by_edge.setdefault(key, (p, q, []))[2].append(normal)
     edge_positions: list[float] = []
     for p, q, normals in normals_by_edge.values():
-        if len(normals) == 1 or any(n.dot(normals[0]) < 0.999 for n in normals[1:]):  # noqa: PLR2004
+        if len(normals) == 1 or any(n.dot(normals[0]) < flat_cos for n in normals[1:]):
             edge_positions.extend((p.x, p.y, p.z, q.x, q.y, q.z))
     return FlatMeshData(
         positions=packed.positions,
@@ -3788,6 +3795,33 @@ def build_cover_pillar_mesh() -> FlatMeshData:
         color = (0.98, 0.82, 0.74, 1.0) if radius >= 1.0 else (0.74, 0.66, 0.68, 1.0)
         _append_frustum(triangles, Vec3(0.0, y0, 0.0), Vec3(0.0, y1, 0.0), radius, radius, color, sides=12)
     return _pack_convex_parts(triangles, edge_color=(0.92, 0.72, 0.60, 1.0))
+
+
+def build_column_mesh() -> FlatMeshData:
+    """Build a plain round column of unit radius standing on y=0 with unit height."""
+    triangles: list[Triangle] = []
+    _append_frustum(
+        triangles, Vec3(0.0, 0.0, 0.0), Vec3(0.0, 1.0, 0.0), 1.0, 1.0, (0.80, 0.70, 0.70, 1.0), sides=COLUMN_SIDES
+    )
+    return _pack_convex_parts(triangles, edge_color=(0.92, 0.72, 0.60, 1.0), flat_cos=COLUMN_FLAT_COS)
+
+
+def build_gun_column_mesh(radius: float, height: float, notch: tuple[float, float]) -> FlatMeshData:
+    """Build a plain round column whose front half (+Z) is cut away between the notch heights."""
+    triangles: list[Triangle] = []
+    color = (0.80, 0.70, 0.70, 1.0)
+    low, high = notch
+    for y0, y1 in ((0.0, low), (high, height)):
+        _append_frustum(triangles, Vec3(0.0, y0, 0.0), Vec3(0.0, y1, 0.0), radius, radius, color, sides=COLUMN_SIDES)
+    half = [math.pi * (1.0 + 2.0 * i / COLUMN_SIDES) for i in range(COLUMN_SIDES // 2 + 1)]
+    lower = [Vec3(math.cos(a) * radius, low, math.sin(a) * radius) for a in half]
+    upper = [Vec3(p.x, high, p.z) for p in lower]
+    count = len(half)
+    faces: list[tuple[Vec3, ...]] = [
+        (lower[i], lower[(i + 1) % count], upper[(i + 1) % count], upper[i]) for i in range(count)
+    ]
+    _append_convex(triangles, faces, (0.58, 0.44, 0.46, 1.0))
+    return _pack_convex_parts(triangles, edge_color=(0.92, 0.72, 0.60, 1.0), flat_cos=COLUMN_FLAT_COS)
 
 
 def build_bomber_mesh() -> FlatMeshData:

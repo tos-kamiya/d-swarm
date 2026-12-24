@@ -13,6 +13,7 @@ from pyglet import gl
 from pyglet.math import Mat4, Vec3, Vec4
 from pyglet.window import key
 
+from dswarm.cover import GUN_COLUMN_NOTCH, GUN_COLUMN_RADIUS
 from dswarm.geometry import WARSHIP_FACETS
 from dswarm.graphics import (
     OCTAHEDRON_EDGES,
@@ -36,11 +37,13 @@ from dswarm.graphics import (
     build_box_mesh,
     build_chain_drone_mesh,
     build_charger_mesh,
+    build_column_mesh,
     build_cover_pillar_mesh,
     build_crab_mesh,
     build_dashed_segment_positions,
     build_dome_mesh,
     build_enemy_mesh,
+    build_gun_column_mesh,
     build_hatch_drone_mesh,
     build_heavy_turret_mesh,
     build_howitzer_mesh,
@@ -137,6 +140,8 @@ from dswarm.world import (
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
+
+    from dswarm.cover import CoverPillar
 
 FOG_COLOR = (0.02, 0.04, 0.08)
 PLANET_ATMO_FOG_COLOR = (0.05, 0.10, 0.18)
@@ -471,6 +476,14 @@ class GameWindow(pyglet.window.Window):
             self._unlit_program,
         )
         self._cover_pillar_gpu = _GpuMesh(build_cover_pillar_mesh(), self._lit_program, self._unlit_program)
+        self._column_gpu = _GpuMesh(build_column_mesh(), self._lit_program, self._unlit_program)
+        self._gun_column_gpu = _GpuMesh(
+            build_gun_column_mesh(
+                GUN_COLUMN_RADIUS, STRONGHOLD_WALL_HEIGHT + STRONGHOLD_VAULT_HEIGHT, GUN_COLUMN_NOTCH
+            ),
+            self._lit_program,
+            self._unlit_program,
+        )
         self._bomber_gpu = _GpuMesh(build_bomber_mesh(), self._lit_program, self._unlit_program)
         self._howitzer_gpu = _GpuMesh(build_howitzer_mesh(), self._lit_program, self._unlit_program)
         self._siege_mortar_gpu = _GpuMesh(build_siege_mortar_mesh(), self._lit_program, self._unlit_program)
@@ -1020,6 +1033,29 @@ class GameWindow(pyglet.window.Window):
             p.bank_angle, Vec3(0.0, 0.0, 1.0)
         )
         return basis @ attitude
+
+    def _cover_draw(
+        self, pillar: CoverPillar, *, is_shelter: bool
+    ) -> tuple[Mat4, tuple[float, float, float, float], _GpuMesh]:
+        """Return the model matrix, tint and mesh of a stronghold tower or pillar."""
+        tint = SHELTER_TINT if is_shelter else (1.0, 1.0, 1.0, 1.0)
+        height = pillar.current_height
+        if pillar.kind == "tower":
+            center = pillar.base + Vec3(0.0, height * 0.5, 0.0)
+            size = Vec3(pillar.radius * 2.0, height, pillar.radius * 2.0)
+            return (
+                Mat4.from_translation(center) @ Mat4.from_scale(size),
+                SHELTER_TINT if is_shelter else TOWER_TINT,
+                self._box_gpu,
+            )
+        if pillar.kind == "gun_column":
+            back = pillar.facing * -1.0
+            up = Vec3(0.0, 1.0, 0.0)
+            foot = Vec3(pillar.base.x, pillar.slide_y, pillar.base.z)
+            return build_basis_matrix(foot, back.cross(up), up, back), tint, self._gun_column_gpu
+        gpu = self._column_gpu if pillar.kind == "column" else self._cover_pillar_gpu
+        scale = Vec3(pillar.radius, height, pillar.radius)
+        return Mat4.from_translation(pillar.base) @ Mat4.from_scale(scale), tint, gpu
 
     def _wingman_model_matrix(
         self, position: Vec3, outward_dir: Vec3, bank_angle: float, surround_weight: float = 0.0
@@ -1989,7 +2025,7 @@ class GameWindow(pyglet.window.Window):
             build_surface_matrix(
                 t.position - t.normal * STATION_TURRET_HEIGHT,
                 t.normal,
-                scale=1.25 if t.cylinder_id != 0 else 1.65,
+                scale=1.25 if t.cylinder_id != 0 or t.host_pillar_id != 0 else 1.65,
             )
             for t in alive_turrets
         ]
@@ -2189,18 +2225,7 @@ class GameWindow(pyglet.window.Window):
                         )
         shelter_id = self.world.sheltering_pillar_id if self.world.room_sweep is not None else 0
         pillar_draws = [
-            (
-                Mat4.from_translation(p.base + Vec3(0.0, p.current_height * 0.5, 0.0))
-                @ Mat4.from_scale(Vec3(p.radius * 2.0, p.current_height, p.radius * 2.0)),
-                SHELTER_TINT if p.pillar_id == shelter_id else TOWER_TINT,
-                self._box_gpu,
-            )
-            if p.kind == "tower"
-            else (
-                Mat4.from_translation(p.base) @ Mat4.from_scale(Vec3(p.radius, p.current_height, p.radius)),
-                SHELTER_TINT if p.pillar_id == shelter_id else (1.0, 1.0, 1.0, 1.0),
-                self._cover_pillar_gpu,
-            )
+            self._cover_draw(p, is_shelter=p.pillar_id == shelter_id)
             for p in self.world.cover_pillars
             if p.current_height > 0.0
         ]

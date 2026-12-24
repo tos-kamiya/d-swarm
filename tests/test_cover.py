@@ -9,7 +9,9 @@ import math
 from pyglet.math import Vec3
 
 from dswarm.cover import (
+    COLUMN_OFFSETS,
     COVER_ROWS,
+    GUN_COLUMN_NOTCH,
     TOWER_TRACK_CLEARANCE,
     arc_ahead,
     build_cover_pillars,
@@ -110,7 +112,7 @@ def test_tower_turrets_fire_at_the_player_and_can_be_destroyed() -> None:
 
 
 def test_pillar_stops_shots_and_line_of_sight() -> None:
-    for layer_idx, kind in ((0, "tower"), (1, "pillar")):
+    for layer_idx, kind in ((0, "tower"), (1, "column"), (2, "pillar")):
         world = _world_with_pillars_up(layer_idx)
         pillar = next(p for p in world.cover_pillars if p.kind == kind)
         center = pillar.base + world.player.up * 10.0
@@ -132,7 +134,7 @@ def test_flying_into_a_pillar_costs_little_hp_and_pushes_the_craft_aside() -> No
         world.enemies.clear()
         world.turrets.clear()
         world.active_boss = None
-        for _ in range(300):
+        for _ in range(520):
             world.update(STEP, InputState())
             assert point_hits_cover(world.player.world_pos, 0.0, world.cover_pillars) is None
         assert world.damage_log
@@ -192,7 +194,6 @@ def test_every_room_sweep_leaves_a_shelter_within_reach_all_around_the_room() ->
             # Sweep often, but move on to the next pillar in between
             world._sweep_timer = min(world._sweep_timer, 1.0)  # noqa: SLF001
             world.enemies.clear()
-            world.turrets.clear()
             world.projectiles.clear()
             world.update(STEP, InputState(move_x=math.sin(world.elapsed * 0.9)))
             boss = world.active_boss
@@ -212,3 +213,94 @@ def test_every_room_sweep_leaves_a_shelter_within_reach_all_around_the_room() ->
             assert sheltered
             assert min(abs(u - start_u) for u in sheltered) < PLAYER_STRAFE_SPEED * (SWEEP_CHARGE_TIME - 0.5)
         assert sweeps >= 5
+
+
+def test_second_room_starts_with_a_few_plain_columns_already_standing() -> None:
+    world = _world_with_pillars_up()
+    boss = world.active_boss
+    assert boss is not None
+    world._apply_damage_to_boss(boss, damage=boss.hp, from_wingman=False)  # noqa: SLF001
+    columns = list(world.cover_pillars)
+    assert len(columns) == len(COLUMN_OFFSETS) <= 6
+    assert all(c.kind == "column" and c.rise == 1.0 for c in columns)
+    while world.stronghold_phase == "descent":
+        world.update(STEP, InputState())
+        assert point_hits_cover(world.player.world_pos, PLAYER_RADIUS, columns) is None
+    assert world.cover_pillars == columns
+    assert not world.turrets
+    radius = world.stronghold_layers[1].orbit_radius
+    assert all(abs(arc_ahead(world.stronghold_angle, c, radius)) > 25.0 for c in columns)
+
+
+def _world_with_gun_columns() -> GameWorld:
+    world = _world_with_pillars_up(1)
+    world._raise_gun_columns()  # noqa: SLF001
+    return world
+
+
+def test_gun_columns_rise_with_time_or_boss_damage() -> None:
+    for hurt in (False, True):
+        world = _world_with_pillars_up(1)
+        boss = world.active_boss
+        assert boss is not None
+        if hurt:
+            boss.hp = int(boss.max_hp * 0.8)
+        while not world.turrets:
+            world.update(STEP, InputState())
+            assert world.elapsed < 60.0
+        assert (world._room_age < 1.0) == hurt  # noqa: SLF001
+        guns = [p for p in world.cover_pillars if p.kind == "gun_column"]
+        assert len(guns) == 3
+        assert all(g.rise < 1.0 for g in guns)
+        assert not any(world._is_turret_visible_to_player(t) for t in world.turrets)  # noqa: SLF001
+
+
+def test_notch_opens_to_the_front_and_is_solid_from_behind() -> None:
+    world = _world_with_gun_columns()
+    column = next(p for p in world.cover_pillars if p.kind == "gun_column")
+    column.rise = 1.0
+    middle = column.base + Vec3(0.0, sum(GUN_COLUMN_NOTCH) / 2.0, 0.0)
+    inside = middle + column.facing * 1.5
+    front, back = middle + column.facing * 12.0, middle - column.facing * 12.0
+    assert cover_between(front, inside, [column]) is None
+    assert cover_between(inside, front, [column]) is None
+    assert cover_between(back, inside, [column]) is column
+    assert cover_between(front, back, [column]) is column
+    above = Vec3(0.0, 8.0, 0.0)
+    assert cover_between(front + above, inside + above, [column]) is column
+    assert point_hits_cover(inside, 0.4, [column], through_notch=True) is None
+    assert point_hits_cover(inside, 0.4, [column]) is column
+    assert point_hits_cover(middle - column.facing * 1.5, 0.4, [column], through_notch=True) is column
+
+
+def test_gun_column_sinks_once_all_its_guns_are_destroyed() -> None:
+    world = _world_with_gun_columns()
+    world.enemies.clear()
+    column = next(p for p in world.cover_pillars if p.kind == "gun_column")
+    column.rise = 1.0
+    guns = [t for t in world.turrets if t.host_pillar_id == column.pillar_id]
+    assert len(guns) == 2
+    for gun in guns:
+        assert not column.retracting
+        world._apply_damage_to_turret(gun, damage=gun.hp, from_wingman=False)  # noqa: SLF001
+        world.update(STEP, InputState())
+    assert column.retracting
+    for _ in range(75):
+        world.update(STEP, InputState())
+    assert column not in world.cover_pillars
+    assert any(p.kind == "gun_column" for p in world.cover_pillars)  # The others still have guns
+
+
+def test_squadron_can_shoot_the_guns_in_the_notch() -> None:
+    world = _world_with_gun_columns()
+    destroyed = world.player.turrets_destroyed
+    for _ in range(600):
+        guns = [t for t in world.turrets if world._is_turret_visible_to_player(t)]  # noqa: SLF001
+        if guns:
+            nearest = min(guns, key=lambda t: (t.position - world.player.world_pos).length())
+            shot_dir = (nearest.position - world.player.world_pos).normalize()
+            world.projectiles.append(
+                Projectile(position=world.player.world_pos, velocity=shot_dir * 60.0, friendly=True, ttl=2.0)
+            )
+        world.update(STEP, InputState())
+    assert world.player.turrets_destroyed > destroyed

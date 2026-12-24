@@ -17,6 +17,8 @@ from dswarm.cover import (
     arc_ahead,
     build_cover_pillars,
     build_cover_towers,
+    build_first_columns,
+    build_gun_column,
     cover_between,
     find_clear_offset,
     point_hits_cover,
@@ -478,6 +480,17 @@ STRONGHOLD_CHASE_U_LIMITS = (-14.0, 19.5)  # Keeps the wingmen off the towers be
 TOWER_TURRET_HEIGHTS = (12.0, 18.5)  # Above the floor, on the face toward the approaching squadron
 TOWER_TURRET_RANGE = (12.0, 58.0)  # Distances ahead between which a tower turret fires
 TOWER_TURRET_INTERVAL = 3.2
+STRONGHOLD_DROP_TURN = 5.83  # Angle flown from the end of the first fight until the arrival in the second room
+# Each wave of gun columns rises at this share of the boss HP, or after this many seconds in the second room
+GUN_COLUMN_WAVES = ((0.85, 10.0), (0.60, 28.0), (0.35, 46.0))
+GUN_COLUMN_WAVE_SIZE = 3
+GUN_COLUMN_OFFSETS = (-6.0, 5.5, -3.0, 7.0, 3.0, -7.0, 0.5)  # Repeating offsets from the flight path
+GUN_COLUMN_FIRST_ARC = 62.0  # Beyond the boss and the wingmen around it
+GUN_COLUMN_SPACING_ARC = 26.0
+GUN_COLUMN_MIN_GAP_ARC = 14.0  # Between neighboring columns
+GUN_COLUMN_RETRACT_TIME = 1.8
+GUN_COLUMN_GUN_HP = 3
+GUN_COLUMN_GUN_SIDE = 1.35  # Sideways distance of both guns from the middle of the notch
 SENTRY_HP = 2
 SENTRY_RANGE = (9.0, 44.0)
 SENTRY_FIRE_INTERVAL = 2.4
@@ -754,6 +767,7 @@ class StationTurret:
     cut_rel_slice: int = 0  # Slice offset relative to cyl.split_seam_index (0..3)
     cut_side: int = 0  # -1 (-half_arc wall) or +1 (+half_arc wall)
     cut_radial: float = 0.0  # Distance from wedge central spine along the flat cut face (m)
+    host_pillar_id: int = 0  # Stronghold gun column that carries it
 
 
 @dataclass(slots=True)
@@ -4158,6 +4172,10 @@ class GameWorld:
         self.room_sweep: RoomSweep | None = None
         self.sheltering_pillar_id = 0  # Pillar currently between the boss and the player, or 0
         self._sweep_timer = SWEEP_COOLDOWNS[0]
+        self._cover_layer_idx = -1  # Room that the current obstacles belong to
+        self._gun_waves = 0
+        self._gun_columns_built = 0
+        self._room_age = 0.0  # Duration of the fight in the second room
         self._chase_weight = 0.0  # 1 in the wide V of the first room, 0 in the narrow one of the dives
         self._boss_u = 0.0  # Smoothed offset of the stronghold boss, which slips past the pillars
 
@@ -5091,8 +5109,10 @@ class GameWorld:
         if self.stage == "stronghold":
             to_player = self.player.world_pos - turret.position
             ceiling_y = self.stronghold_layers[0].floor_y + STRONGHOLD_WALL_HEIGHT + STRONGHOLD_VAULT_HEIGHT
+            host = self._gun_column_by_id(turret.host_pillar_id)
             return (
                 self.player.world_pos.y < ceiling_y  # Not through the roof
+                and (host is None or host.rise >= 1.0)
                 and turret.normal.dot(to_player) > 0.0
                 and cover_between(turret.position, self.player.world_pos, self.cover_pillars) is None
             )
@@ -6707,14 +6727,90 @@ class GameWorld:
         self.stronghold_pitch = STRONGHOLD_DESCENT_PITCH
         self._descent_start_y = self.stronghold_y
         self._descent_start_radius = self.stronghold_radius
-        # The towers hold up the roof, so they are there before the squadron arrives
-        self.cover_pillars = build_cover_towers(
+        self._build_room_cover(0, STRONGHOLD_ENTRY_ANGLE - STRONGHOLD_ENTRY_TURN)
+
+    def _build_room_cover(self, layer_idx: int, arrival_angle: float) -> None:
+        """Set up the obstacles of a room; those of the first two rooms stand there before the squadron arrives."""
+        layer = self.stronghold_layers[layer_idx]
+        build = (build_cover_towers, build_first_columns, build_cover_pillars)[layer_idx]
+        self.cover_pillars = build(
             floor_y=layer.floor_y,
-            ceiling_height=ceiling_height,
+            ceiling_height=STRONGHOLD_WALL_HEIGHT + STRONGHOLD_VAULT_HEIGHT,
             orbit_radius=layer.orbit_radius,
-            start_angle=STRONGHOLD_ENTRY_ANGLE - STRONGHOLD_ENTRY_TURN,
+            start_angle=arrival_angle,
         )
-        self.turrets = _build_tower_turrets(self.cover_pillars, layer)
+        self.turrets = _build_tower_turrets(self.cover_pillars, layer) if layer_idx == 0 else []
+        self._cover_layer_idx = layer_idx
+        self._gun_waves = 0
+        self._gun_columns_built = 0
+        self._room_age = 0.0
+
+    def _gun_column_by_id(self, pillar_id: int) -> CoverPillar | None:
+        if pillar_id == 0:
+            return None
+        return next((p for p in self.cover_pillars if p.pillar_id == pillar_id), None)
+
+    def _update_gun_columns(self, dt: float, boss: DomeBoss) -> None:
+        """Bring up columns with guns as the fight in the second room goes on, and lower those without guns left."""
+        if boss.layer_index != 1:
+            return
+        self._room_age += dt
+        if self.room_sweep is None:  # The shields never change while the squadron needs them
+            if self._gun_waves < len(GUN_COLUMN_WAVES):
+                hp_share, age = GUN_COLUMN_WAVES[self._gun_waves]
+                if boss.hp <= boss.max_hp * hp_share or self._room_age >= age:
+                    self._gun_waves += 1
+                    self._raise_gun_columns()
+            armed = {t.host_pillar_id for t in self.turrets if t.alive}
+            for column in self.cover_pillars:
+                if column.kind == "gun_column" and column.pillar_id not in armed:
+                    column.retracting = True
+        self.cover_pillars = [p for p in self.cover_pillars if not (p.retracting and p.rise <= 0.0)]
+        for turret in self.turrets:
+            host = self._gun_column_by_id(turret.host_pillar_id)
+            if host is not None:
+                turret.position = Vec3(turret.position.x, sum(host.notch_heights) * 0.5, turret.position.z)
+        self.turrets = [t for t in self.turrets if t.alive]
+
+    def _raise_gun_columns(self) -> None:
+        layer = self.stronghold_layers[1]
+        arc = GUN_COLUMN_FIRST_ARC
+        for _ in range(GUN_COLUMN_WAVE_SIZE):
+            while any(
+                abs(arc_ahead(self.stronghold_angle - arc / layer.orbit_radius, p, layer.orbit_radius))
+                < GUN_COLUMN_MIN_GAP_ARC
+                for p in self.cover_pillars
+            ):
+                arc += 2.0
+            self._gun_columns_built += 1
+            column = build_gun_column(
+                100 + self._gun_columns_built,
+                floor_y=layer.floor_y,
+                ceiling_height=STRONGHOLD_WALL_HEIGHT + STRONGHOLD_VAULT_HEIGHT,
+                orbit_radius=layer.orbit_radius,
+                angle=self.stronghold_angle - arc / layer.orbit_radius,
+                u=GUN_COLUMN_OFFSETS[(self._gun_columns_built - 1) % len(GUN_COLUMN_OFFSETS)],
+            )
+            self.cover_pillars.append(column)
+            across = Vec3(column.facing.z, 0.0, -column.facing.x)
+            for idx, side in enumerate((-GUN_COLUMN_GUN_SIDE, GUN_COLUMN_GUN_SIDE)):
+                mount = column.base + across * side + column.facing * STATION_TURRET_HEIGHT
+                self.turrets.append(
+                    StationTurret(
+                        turret_id=column.pillar_id * 2 + idx,
+                        cylinder_id=0,
+                        s=0.0,
+                        base_angle=0.0,
+                        position=Vec3(mount.x, sum(column.notch_heights) * 0.5, mount.z),
+                        normal=column.facing,
+                        radius=1.4,
+                        hp=GUN_COLUMN_GUN_HP,
+                        max_hp=GUN_COLUMN_GUN_HP,
+                        fire_timer=0.8 + idx * 1.5,
+                        host_pillar_id=column.pillar_id,
+                    )
+                )
+            arc += GUN_COLUMN_SPACING_ARC
 
     def _spawn_layer_boss(self, layer_idx: int) -> None:
         layer = self.stronghold_layers[layer_idx]
@@ -6726,14 +6822,8 @@ class GameWorld:
         self._boss_u = base_u
         self.room_sweep = None
         self._sweep_timer = SWEEP_COOLDOWNS[layer_idx]
-        if layer.shape == "dome":
-            self.turrets = []
-            self.cover_pillars = build_cover_pillars(
-                floor_y=layer.floor_y,
-                ceiling_height=STRONGHOLD_WALL_HEIGHT + STRONGHOLD_VAULT_HEIGHT,
-                orbit_radius=layer.orbit_radius,
-                start_angle=self.stronghold_angle,
-            )
+        if self._cover_layer_idx != layer_idx:
+            self._build_room_cover(layer_idx, self.stronghold_angle)
         self.enemies = self._build_sentries(layer)
 
     def _build_sentries(self, layer: StrongholdLayer) -> list[Enemy]:
@@ -6816,8 +6906,11 @@ class GameWorld:
         boss_pos = boss_frame.to_world(self._boss_u, boss.position.y - self.stronghold_y)
         reach = STRONGHOLD_CORRIDOR_U_HALF - PLAYER_RADIUS - 1.0
         for pillar in self.cover_pillars:
-            if pillar.kind == "block" or not (
-                SWEEP_COVER_ARC[0] <= arc_ahead(self.stronghold_angle, pillar, orbit_r) <= SWEEP_COVER_ARC[1]
+            if (
+                pillar.kind == "block"
+                or pillar.rise < 1.0
+                or pillar.retracting
+                or not (SWEEP_COVER_ARC[0] <= arc_ahead(self.stronghold_angle, pillar, orbit_r) <= SWEEP_COVER_ARC[1])
             ):
                 continue
             hidden = sum(
@@ -6873,6 +6966,8 @@ class GameWorld:
                 )
         self.cover_pillars = []
         self.turrets = []
+        if next_layer_idx == 1:
+            self._build_room_cover(1, self.stronghold_angle - STRONGHOLD_DROP_TURN)
         self.room_sweep = None
         self.sheltering_pillar_id = 0
         self.obstacles = []
@@ -7567,7 +7662,10 @@ class GameWorld:
             return
 
         for pillar in self.cover_pillars:
-            pillar.rise = min(1.0, pillar.rise + dt / COVER_RISE_TIME)
+            if pillar.retracting:
+                pillar.rise = max(0.0, pillar.rise - dt / GUN_COLUMN_RETRACT_TIME)
+            else:
+                pillar.rise = min(1.0, pillar.rise + dt / COVER_RISE_TIME)
 
         # Keep player safely above the current dome floor during orbit
         if self.stronghold_phase != "descent":
@@ -7621,6 +7719,7 @@ class GameWorld:
 
         boss = self.active_boss
         self._update_room_sweep(dt, boss, frame)
+        self._update_gun_columns(dt, boss)
         layer = self.stronghold_layers[boss.layer_index]
         boss.spin += dt * (1.1 + boss.layer_index * 0.28)
 
@@ -9306,7 +9405,7 @@ class GameWorld:
     def _hits_obstacle(self, point: Vec3, radius: float) -> bool:
         if any(point_hits_obstacle(point, radius, obs) for obs in self.obstacles):
             return True
-        if self.cover_pillars and point_hits_cover(point, radius, self.cover_pillars) is not None:
+        if self.cover_pillars and point_hits_cover(point, radius, self.cover_pillars, through_notch=True):
             return True
         if self.stage == "moon" and point.y - radius <= moon_terrain_height(point.x, point.z, self.crater_ridges):
             return True
