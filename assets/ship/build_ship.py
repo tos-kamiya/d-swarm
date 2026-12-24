@@ -31,7 +31,7 @@ MODE, OUT_NAME = sys.argv[sys.argv.index("--") + 1 :]
 OUT = Path(OUT_NAME)
 OUT.mkdir(parents=True, exist_ok=True)
 
-RAIL_X = (0.56, 0.78, 1.00)  # Three missile rails under each wing, six in all like the lock-on limit
+WING_RAILS = (0.58, 0.78)  # Two missiles hang under each wing and one pair under the hull: six like the lock-on limit
 
 
 # --- Materials ---
@@ -164,11 +164,11 @@ def wing_z(x):
 
 
 def leading_edge(x):
-    return -0.02 + 0.40 * (x - 0.15)
+    return -0.02 + 0.535 * (x - 0.15)
 
 
 def trailing_edge(x):
-    return -0.80 + 0.67 * (x - 0.15)
+    return -0.80 + 0.896 * (x - 0.15)
 
 
 def add_wings(col, *, drone):
@@ -182,7 +182,7 @@ def add_wings(col, *, drone):
     main = "g" if drone else "w"
     skin(
         "wing",
-        [section(x) for x in (0.15, 0.92, 1.03, 1.22)],
+        [section(x) for x in (0.15, 0.70, 0.79, 0.95)],
         ["dwgddgd", "daaddad", f"d{main}gddgd"],
         collection=col,
         mirror=True,
@@ -193,7 +193,7 @@ def add_wings(col, *, drone):
 def add_attitude_pod(col):
     """Short block at the wing tip with small, normally unlit thrusters above, below, and outside."""
     kw = {"collection": col, "mirror": True}
-    x, z = 1.27, wing_z(1.27)
+    x, z = 1.0, wing_z(1.0)
     painted_hull(
         "pod",
         [
@@ -210,23 +210,28 @@ def add_attitude_pod(col):
     box("attitude_side", (x + 0.094, 0.17, z), (0.024, 0.12, 0.065), "d", **kw)
 
 
-def add_canards(col, front, *, drone):
-    """Foreplanes that together form a diamond with clipped tips, placed from the front of their roots."""
-    # Tip, root chord, sweep of both edges, and width of the tip marking
-    span, chord, sweep, marking = (0.36, 0.44, 0.84, 0.07) if drone else (0.594, 0.56, 0.525, 0.10)
-    dihedral = math.tan(math.radians(15))
+def add_canards(col, *, drone):
+    """Foreplanes that taper on both edges: a flat diamond on the player ship, upright ears on the wingman."""
+    # Front of the root, its place on the hull, angle above the horizon, length, root chord, sweep, and marking
+    if drone:
+        front, root_x, root_z, angle, length, chord, sweep, marking = 0.64, 0.085, 0.130, 55, 0.27, 0.40, 0.62, 0.08
+    else:
+        front, root_x, root_z, angle, length, chord, sweep, marking = 1.20, 0.150, 0.060, 15, 0.46, 0.56, 0.507, 0.10
+    along = Vector((math.cos(math.radians(angle)), 0, math.sin(math.radians(angle))))
+    across = Vector((-along.z, 0, along.x))
 
-    def section(x):
-        z = 0.060 + dihedral * (x - 0.15)
-        lead, trail = front - sweep * (x - 0.15), front - chord + sweep * (x - 0.15)
+    def section(t):
+        root = Vector((root_x, 0, root_z)) + along * t
+        lead, trail = front - sweep * t, front - chord + sweep * t
         middle = lead + (trail - lead) * 0.35
-        return [Vector((x, y, z + h)) for y, h in ((lead, 0), (middle, 0.028), (trail, 0), (middle, -0.028))]
+        return [
+            root + Vector((0, y, 0)) + across * h for y, h in ((lead, 0), (middle, 0.028), (trail, 0), (middle, -0.028))
+        ]
 
-    main = "g" if drone else "w"
     skin(
         "canard",
-        [section(x) for x in (0.09, span - marking, span)],
-        [main * 2 + "gg", "a"],
+        [section(t) for t in (-0.06, length - marking, length)],
+        ["gggg" if drone else "wwgg", "a"],
         "da",
         collection=col,
         mirror=True,
@@ -348,7 +353,7 @@ def build_player(col):
     add_cockpit(col)
     add_engines(col, drone=False)
     add_wings(col, drone=False)
-    add_canards(col, 1.20, drone=False)
+    add_canards(col, drone=False)
     add_guns(col, 0.20, 0.88)
     # Magazines under the wing roots, and their doors that slide open for the next missile
     kw = {"collection": col, "mirror": True}
@@ -364,12 +369,13 @@ def build_player(col):
         **kw,
     )
     box("magazine_door", (0.430, -0.30, -0.140), (0.024, 0.58, 0.070), "a", **kw)
-    for i, rail_x in enumerate(RAIL_X):
-        y0, y1 = leading_edge(rail_x) - 0.08, trailing_edge(rail_x) - 0.06
-        z = wing_z(rail_x) - 0.070
-        box(f"rail_{i}", (rail_x, (y0 + y1) / 2, z), (0.034, y0 - y1, 0.050), "d", **kw)
-        box(f"rail_lamp_{i}", (rail_x, y1 - 0.008, z + 0.004), (0.036, 0.016, 0.026), "l", **kw)
-        add_missile(col, rail_x, y1 - 0.26, z - 0.064, f"missile_{i}")
+    # Front, rear, and height of the rails. The pair under the hull shows its tails between the engines
+    rails = [(0.07, -0.40, -0.85, -0.200)]
+    rails += [(x, leading_edge(x) - 0.08, trailing_edge(x) - 0.06, wing_z(x) - 0.070) for x in WING_RAILS]
+    for i, (x, y0, y1, z) in enumerate(rails):
+        box(f"rail_{i}", (x, (y0 + y1) / 2, z), (0.034, y0 - y1, 0.050), "d", **kw)
+        box(f"rail_lamp_{i}", (x, y1 - 0.008, z + 0.004), (0.036, 0.016, 0.026), "l", **kw)
+        add_missile(col, x, y1 - 0.26, z - 0.064, f"missile_{i}")
 
 
 def add_missile(col, x, y, z, name):
@@ -420,7 +426,7 @@ def build_drone(col):
     box("spine_lamp", (0, 0.06, 0.255), (0.024, 0.48, 0.010), "l", collection=col)
     add_engines(col, drone=True)
     add_wings(col, drone=True)
-    add_canards(col, 0.94, drone=True)
+    add_canards(col, drone=True)
     add_guns(col, 0.14, 0.62)
     skin(
         "gun_housing",
