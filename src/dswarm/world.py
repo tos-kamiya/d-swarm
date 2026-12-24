@@ -7,7 +7,7 @@ import itertools
 import math
 import random
 from dataclasses import dataclass, field, replace
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Literal, TypeAlias
 
 from pyglet.math import Vec3
 
@@ -89,7 +89,7 @@ from dswarm.squadron import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Iterator, Sequence
 
     from dswarm.input import InputState
 
@@ -366,8 +366,11 @@ BOSS_SURROUND_PLANET = (36.0, (5.5, 11.5, 20.0))
 BOSS_SURROUND_STRONGHOLD = (20.5, (3.0, 6.0, 9.0))
 BOSS_SURROUND_DELAY = 1.5  # The squadron arrives in V formation before it fans out
 BOSS_SURROUND_MOVE_TIME = 2.6
-CLOUD_AHEAD = (14.0, 80.0)  # Distances ahead at which a destroyed enemy may leave a repair cloud
+CLOUD_AHEAD = (14.0, 120.0)  # Distances ahead at which an enemy may be a supply carrier
 CLOUD_GROUND_LIFT = 2.2
+SUPPLY_MARK_DELAY = 0.8  # Pause after losing a carrier, so that the next marker reads as a new one
+SUPPLY_MARK_DISTANCE = 160.0
+SUPPLY_MARK_ASIDE = 40.0  # Sideways distance from the player at which enemies are not marked anymore
 CLOUD_MIN_SPEED = 8.0  # While hovering, the player never gets to a cloud
 CLOUD_PICKUP_DEPTH = 1.2  # Distance before or behind the player's plane at which it touches a cloud
 REPAIR_DOCK_OFFSET = 3.6  # Distance beside the player at which a wingman is taken apart for repairs
@@ -3706,6 +3709,28 @@ def _build_siege_mortar_boss(planet: PlanetSurface) -> DomeBoss:
     )
 
 
+SupplyCarrier: TypeAlias = Enemy | Beacon | StationTurret | MoonTank | BossPod
+
+
+def _supply_kind(source: SupplyCarrier) -> str:
+    """Return the shape name of a repair cloud."""
+    if isinstance(source, Enemy):
+        return source.kind
+    if isinstance(source, Beacon):
+        return "beacon"
+    if isinstance(source, StationTurret):
+        return "turret"
+    return "tank" if isinstance(source, MoonTank) else "pod"
+
+
+def supply_position(source: SupplyCarrier) -> Vec3:
+    """Return where an enemy would leave its repair cloud."""
+    if isinstance(source, MoonTank):
+        # Its voxels float up a little, as the player cannot scrape along the ground
+        return source.position + source.normal * CLOUD_GROUND_LIFT
+    return source.position
+
+
 class GameWorld:
     """Headless 3D rail-shooter simulation supporting Space, Asteroid, Station, Moon, and Planet demos."""
 
@@ -4073,6 +4098,9 @@ class GameWorld:
         self.debrief: StageDebrief | None = None
         self.repair_clouds: list[RepairCloud] = []
         self.clouds_absorbed = 0
+        self.supply_carrier: SupplyCarrier | None = None  # The marked enemy that leaves the next repair cloud
+        self._supply_mark_delay = 0.0
+        self.supply_ready = False  # Whether the player could get to that cloud if the carrier were destroyed now
         self._kills_until_cloud = self._rng.randint(*CLOUD_FIRST_KILLS)
         self.repair_wingman: Wingman | None = None  # The one falling apart next to the player
         self.wingmen_left = self.squadron.wingmen
@@ -4446,6 +4474,7 @@ class GameWorld:
         self._update_beacons(dt)
         self._update_boss_rocks(dt)
         self._update_lockon_targets()
+        self._update_supply_carrier(dt)
 
         sight_origin = self.player.world_pos + self.player.aim_dir * 1.4
         sight_target = self._find_laser_sight_target(sight_origin, self.player.aim_dir)
@@ -5579,7 +5608,7 @@ class GameWorld:
             pts = 340 if turret.is_heavy else 180
             self.player.score += pts if not from_wingman else pts // 2
             self.bursts.append(BurstEffect(position=turret.position, color=(1.0, 0.58, 0.22, 1.0)))
-            self._leave_repair_cloud("turret", turret.position, turret.normal, turret.max_hp)
+            self._leave_repair_cloud(turret, turret.normal)
         else:
             self.bursts.append(BurstEffect(position=turret.position, duration=0.18, color=(0.55, 0.95, 1.0, 1.0)))
 
@@ -6986,7 +7015,7 @@ class GameWorld:
             else:
                 self.player.score += 250 if not from_wingman else 120
                 self.bursts.append(BurstEffect(position=pod.position, duration=0.45, color=(1.0, 0.65, 0.22, 1.0)))
-                self._leave_repair_cloud("pod", pod.position, self.player.forward * -1.0, pod.max_hp)
+                self._leave_repair_cloud(pod, self.player.forward * -1.0)
                 if boss is not None and boss.alive:
                     # Destroying a Stronghold pod deals bonus stagger damage to the boss core
                     self._apply_damage_to_boss(boss, damage=2, from_wingman=from_wingman)
@@ -7564,20 +7593,107 @@ class GameWorld:
             self.player.beacons_destroyed += 1
             self.player.score += 200 if not from_wingman else 100
             self.bursts.append(BurstEffect(position=beacon.position, color=(1.0, 0.80, 0.30, 1.0)))
-            self._leave_repair_cloud("beacon", beacon.position, self.player.forward * -1.0, max_hp=2)
+            self._leave_repair_cloud(beacon, self.player.forward * -1.0)
         else:
             self.bursts.append(BurstEffect(position=beacon.position, duration=0.20, color=(0.55, 0.95, 1.0, 1.0)))
 
-    def _leave_repair_cloud(self, kind: str, position: Vec3, facing: Vec3, max_hp: int) -> None:
-        """Let about one in 20 enemies destroyed within the player's reach leave a repair cloud on the spot."""
-        if self.stage_cleared or not self._can_player_reach(position):
+    def _leave_repair_cloud(self, source: SupplyCarrier, facing: Vec3) -> None:
+        """Count a destroyed enemy, and let it leave a repair cloud if it was the marked supply carrier."""
+        if self.stage_cleared:
             return
-        self._kills_until_cloud -= 1
-        if self._kills_until_cloud > 0:
+        position = supply_position(source)
+        if source is self.supply_carrier and self.supply_ready:
+            self.supply_carrier = None
+            self.supply_ready = False
+            self._kills_until_cloud = self._rng.randint(*CLOUD_KILLS)
+            max_hp = (
+                source.max_hp
+                if isinstance(source, (Enemy, StationTurret, BossPod))
+                else (1 if isinstance(source, MoonTank) else 2)
+            )
+            heal = CLOUD_HEAL_SMALL if max_hp <= 1 else CLOUD_HEAL
+            self.repair_clouds.append(
+                RepairCloud(kind=_supply_kind(source), facing=facing, position=position, heal=heal)
+            )
+        elif self._can_player_reach(position):
+            self._kills_until_cloud -= 1
+
+    def _update_supply_carrier(self, dt: float) -> None:
+        """Mark the enemy that leaves a repair cloud next, preferring one whose cloud the player could get to."""
+        if self._kills_until_cloud > 0 or self.stage_cleared:
+            self.supply_carrier = None
+            self.supply_ready = False
             return
-        self._kills_until_cloud = self._rng.randint(*CLOUD_KILLS)
-        heal = CLOUD_HEAL_SMALL if max_hp <= 1 else CLOUD_HEAL
-        self.repair_clouds.append(RepairCloud(kind=kind, facing=facing, position=position, heal=heal))
+        current = self.supply_carrier
+        if current is not None:
+            if current.alive and self._is_in_supply_range(supply_position(current)):
+                # The marker never moves to another enemy while this one is around, or it would hop along a chain
+                self.supply_ready = self._can_player_reach(supply_position(current))
+                return
+            self.supply_carrier = None
+            self.supply_ready = False
+            self._supply_mark_delay = SUPPLY_MARK_DELAY
+        self._supply_mark_delay = max(0.0, self._supply_mark_delay - dt)
+        if self._supply_mark_delay > 0.0:
+            return
+        p = self.player
+        best_rank = (False, -math.inf)
+        for source in self._supply_candidates():
+            position = supply_position(source)
+            if (
+                not self._is_in_supply_range(position)
+                or cover_between(p.world_pos, position, self.cover_pillars) is not None
+            ):
+                continue
+            rel = position - p.world_pos
+            ahead = rel.dot(p.forward)
+            ready = self._can_player_reach(position)
+            # Among those within reach, the farthest stays ahead longest. Of the others, one near the path may get there
+            rank = (ready, ahead if ready else -(rel - p.forward * ahead).length())
+            if rank > best_rank:
+                best_rank = rank
+                self.supply_carrier = source
+                self.supply_ready = ready
+
+    def _is_in_supply_range(self, position: Vec3) -> bool:
+        """Return True if an enemy is ahead and near enough to be, or stay, the supply carrier."""
+        p = self.player
+        rel = position - p.world_pos
+        ahead = rel.dot(p.forward)
+        return (
+            CLOUD_AHEAD[0] <= ahead <= SUPPLY_MARK_DISTANCE and (rel - p.forward * ahead).length() <= SUPPLY_MARK_ASIDE
+        )
+
+    def _supply_candidates(self) -> Iterator[SupplyCarrier]:
+        """Yield the enemies the player can see and shoot now, except those a missile is about to hit."""
+        chased = {(missile.target_kind, missile.target_id) for missile in self.missiles}
+        for enemy in self.enemies:
+            if (
+                enemy.alive
+                and enemy.active
+                and ("enemy", enemy.enemy_id) not in chased
+                and not self._is_enemy_occluded_by_station(enemy)
+                and not (enemy.host_meteor_id > 0 and self._is_enemy_occluded_by_meteor(enemy))
+            ):
+                yield enemy
+        for beacon in self.beacons:
+            if beacon.alive and ("beacon", beacon.beacon_id) not in chased:
+                yield beacon
+        for turret in self.turrets:
+            if (
+                turret.alive
+                and ("turret", turret.turret_id) not in chased
+                and self._is_turret_visible_to_player(turret)
+            ):
+                yield turret
+        for tank in self.moon_tanks:
+            if tank.alive and ("moon_tank", tank.tank_id) not in chased:
+                yield tank
+        boss = self.active_boss
+        if self.stage == "stronghold" and boss is not None and boss.alive and not boss.is_approaching:
+            for pod in boss.pods:
+                if pod.alive and ("boss_pod", pod.pod_id) not in chased and not boss.is_pod_shielded(pod):
+                    yield pod
 
     def _can_player_reach(self, position: Vec3) -> bool:
         """Return True if the player can still fly through a position ahead on its way."""
@@ -7668,7 +7784,7 @@ class GameWorld:
                 burst_col = (1.0, 0.45, 0.25, 1.0)
             self.player.score += bonus if not from_wingman else bonus // 2
             self.bursts.append(BurstEffect(position=enemy.position, color=burst_col))
-            self._leave_repair_cloud(enemy.kind, enemy.position, enemy.facing, enemy.max_hp)
+            self._leave_repair_cloud(enemy, enemy.facing)
         else:
             self.bursts.append(BurstEffect(position=enemy.position, duration=0.18, color=(0.55, 0.95, 1.0, 1.0)))
 
@@ -7725,12 +7841,15 @@ class GameWorld:
             and e.kind not in ("spiral", "chain", "repair_bot")
             and not (e.kind == "crab" and e.crab_state == "perched")
             and e.s > self.player.s + 10.0
+            and e is not self.supply_carrier  # Left to the player
         ]
         if self.active_boss is not None and self.active_boss.alive and not self.active_boss.is_approaching:
             if self._is_boss_core_targetable(self.active_boss):
                 targets.append(self.active_boss.position)
             targets.extend(
-                p.position for p in self.active_boss.pods if p.alive and not self.active_boss.is_pod_shielded(p)
+                p.position
+                for p in self.active_boss.pods
+                if p.alive and not self.active_boss.is_pod_shielded(p) and p is not self.supply_carrier
             )
         if not targets:
             return
@@ -9037,8 +9156,7 @@ class GameWorld:
             tank.alive = False
             self.player.score += 50
             self.bursts.append(BurstEffect(position=tank.position + tank.normal * 0.55, duration=0.32))
-            # Its voxels float up a little, as the player cannot scrape along the ground
-            self._leave_repair_cloud("tank", tank.position + tank.normal * CLOUD_GROUND_LIFT, tank.facing, 1)
+            self._leave_repair_cloud(tank, tank.facing)
 
     def _try_hit_moon_tank(self, proj: Projectile) -> bool:
         for tank in self.moon_tanks:

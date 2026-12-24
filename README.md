@@ -52,7 +52,7 @@ hatch run types:check
 
 - The ship has 100 HP. Flying into scenery costs 3 HP, being hit by an enemy attack costs 12.
 - If 40 HP or more are missing when a stage is cleared, one wingman is spent to repair the ship completely.
-- About one in 20 enemies destroyed within your reach leaves a green voxel cloud on the spot. Fly through it to regain 10 or 20 HP.
+- About one in 20 enemies carries supplies and is circled by a white dashed ring. Destroy it while the ring is bright, then fly through the green voxels it leaves to regain 10 or 20 HP.
 - HP and wingmen carry over to the next stage. At 0 HP the stage starts over.
 
 ## Controls

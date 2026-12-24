@@ -382,6 +382,9 @@ class SimulatedPilot:
             if abs(stick_x) > 1.1 or abs(stick_y) > 1.1:  # noqa: PLR2004
                 continue
             cost = ahead / 60.0 + math.hypot(stick_x, stick_y) - (0.6 if target_id == self._target_id else 0.0)
+            carrier = world.supply_carrier
+            if carrier is not None and p.hp < p.max_hp and (carrier.position - position).length() < 1.0:
+                cost += -1.0 if world.supply_ready else 1.0  # Shoot the supply carrier once its cloud is within reach
             if cost < best_cost:
                 best_cost, best, best_id = cost, (stick_x, stick_y), target_id
         self._target_id = best_id

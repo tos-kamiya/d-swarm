@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import itertools
+from dataclasses import replace
 
 from dswarm.input import InputState
 from dswarm.squadron import (
@@ -133,10 +134,13 @@ def test_repair_voxels_come_loose_then_vanish_into_the_player_one_by_one() -> No
 
 def _destroy_enemy_at(world: GameWorld, ahead: float, u: float, *, max_hp: int = 2) -> None:
     enemy = world.enemies[0]
-    enemy.alive = True
+    enemy.alive = enemy.active = True
     enemy.hp = 1
     enemy.max_hp = max_hp
     enemy.position = world.player.world_pos + world.player.forward * ahead + world.player.right * u
+    world.supply_carrier = None
+    world._supply_mark_delay = 0.0  # noqa: SLF001
+    world._update_supply_carrier(0.05)  # noqa: SLF001
     world._apply_damage_to_enemy(enemy, damage=1, from_wingman=False)  # noqa: SLF001
 
 
@@ -146,7 +150,8 @@ def _quiet_world() -> GameWorld:
     del world.enemies[1:]
     world.beacons.clear()
     world.wingmen.clear()
-    world._kills_until_cloud = 1  # noqa: SLF001
+    world.supply_carrier = None
+    world._kills_until_cloud = 0  # noqa: SLF001
     return world
 
 
@@ -158,7 +163,7 @@ def test_only_enemies_within_reach_leave_repair_clouds() -> None:
     _destroy_enemy_at(world, 40.0, 3.0)
     assert len(world.repair_clouds) == 1
     # The next one takes about 20 more
-    for _ in range(CLOUD_KILLS[0] - 1):
+    for _ in range(CLOUD_KILLS[0]):
         _destroy_enemy_at(world, 40.0, 3.0)
     assert len(world.repair_clouds) == 1
     for _ in range(CLOUD_KILLS[1] - CLOUD_KILLS[0] + 1):
@@ -193,3 +198,64 @@ def test_missed_repair_cloud_is_lost() -> None:
         world.update(0.05, InputState())
     assert world.repair_clouds == []
     assert world.player.hp == 50
+
+
+def test_supply_carrier_is_marked_before_it_is_destroyed() -> None:
+    world = _quiet_world()
+    enemy = world.enemies[0]
+    enemy.active = True
+    ahead = world.player.world_pos + world.player.forward * 60.0
+    enemy.position = ahead + world.player.right * 30.0
+    world._update_supply_carrier(0.05)  # noqa: SLF001
+    assert world.supply_carrier is enemy
+    assert not world.supply_ready  # Its cloud would be out of reach
+    enemy.position = ahead
+    world._update_supply_carrier(0.05)  # noqa: SLF001
+    assert world.supply_carrier is enemy
+    assert world.supply_ready
+    world._apply_damage_to_enemy(enemy, damage=enemy.hp, from_wingman=True)  # noqa: SLF001
+    assert world.supply_carrier is None
+    assert [cloud.position for cloud in world.repair_clouds] == [ahead]
+
+
+def test_wingmen_leave_the_supply_carrier_to_the_player() -> None:
+    world = GameWorld(stage="space")
+    world.update(0.05, InputState())
+    del world.enemies[1:]
+    enemy = world.enemies[0]
+    enemy.active = True
+    enemy.kind = "flank"
+    enemy.s = world.player.s + 40.0
+    enemy.position = world.player.world_pos + world.player.forward * 40.0
+    for wingman in world.wingmen:
+        wingman.fire_cooldown = 0.0
+    world.projectiles.clear()
+    world.supply_carrier = enemy
+    world._update_wingman_fire(0.05)  # noqa: SLF001
+    assert world.projectiles == []
+    world.supply_carrier = None
+    world._update_wingman_fire(0.05)  # noqa: SLF001
+    assert world.projectiles
+
+
+def test_supply_marker_does_not_hop_between_enemies() -> None:
+    world = _quiet_world()
+    first = world.enemies[0]
+    first.active = True
+    p = world.player
+    first.position = p.world_pos + p.forward * 60.0
+    world._update_supply_carrier(0.05)  # noqa: SLF001
+    second = replace(first, enemy_id=first.enemy_id + 1000)
+    world.enemies.append(second)
+    # The marked one leaves the player's reach while its neighbour is well within
+    first.position = p.world_pos + p.forward * 60.0 + p.right * 30.0
+    world._update_supply_carrier(0.05)  # noqa: SLF001
+    assert world.supply_carrier is first
+    assert not world.supply_ready
+    # Once it is gone, the next one is marked only after a pause
+    first.position = p.world_pos - p.forward * 10.0
+    world._update_supply_carrier(0.05)  # noqa: SLF001
+    assert world.supply_carrier is None
+    for _ in range(20):
+        world._update_supply_carrier(0.05)  # noqa: SLF001
+    assert world.supply_carrier is second

@@ -125,6 +125,7 @@ from dswarm.world import (
     StageId,
     StationCylinder,
     StationSplitPiece,
+    SupplyCarrier,
     Wingman,
     compute_barrier_basis,
     compute_moon_beam_geometry,
@@ -306,6 +307,9 @@ def _project_to_screen(
 GHOST_WINGMAN_EDGE_ALPHA = 0.6
 REPAIR_VOXEL_SIZE = 0.24
 CLOUD_VOXELS_ACROSS = 11  # Voxels along the longest side of an enemy's repair cloud
+SUPPLY_MARKER_DASHES = 14
+SUPPLY_MARKER_SCALE = 1.9  # Radius of the marker relative to the enemy
+SUPPLY_MARKER_MIN_ANGLE = 0.045  # Smallest radius relative to the distance from the camera
 CLOUD_TINT = (0.42, 1.0, 0.70)  # Marks a cloud as helpful, unlike the red and orange enemies
 CLOUD_MESH_BUILDERS: dict[str, Callable[[], FlatMeshData]] = {
     "fighter": build_enemy_mesh,
@@ -538,6 +542,16 @@ class GameWindow(pyglet.window.Window):
             gl.GL_LINES,
             position=("f", shadow_ring.positions),
             color=("f", shadow_ring.colors),
+        )
+        # Same white dashes as the formation ring
+        marker = build_ring_guide_mesh(
+            segments=SUPPLY_MARKER_DASHES * 3, color=(1.0, 1.0, 1.0, 1.0), dashes=SUPPLY_MARKER_DASHES, dash_ratio=0.55
+        )
+        self._supply_marker_vlist = self._unlit_program.vertex_list(
+            marker.vertex_count,
+            gl.GL_LINES,
+            position=("f", marker.positions),
+            color=("f", marker.colors),
         )
         self._depth_line_vlist = self._unlit_program.vertex_list(
             MAX_DEPTH_DASHES * 2,
@@ -1391,17 +1405,27 @@ class GameWindow(pyglet.window.Window):
 
         if cloud.absorb_age is None:
             # Ring of the size within which the player touches the cloud
-            pulse = 0.55 + 0.25 * math.sin(cloud.age * 5.0)
-            gl.glEnable(gl.GL_BLEND)
-            gl.glBlendFunc(gl.GL_SRC_ALPHA, gl.GL_ONE_MINUS_SRC_ALPHA)
-            with self._unlit_program:
-                self._configure_fog_uniforms(self._unlit_program, fog_on=False)
-                self._unlit_program["model"] = build_surface_matrix(
-                    cloud.position, p.forward * -1.0, scale=CLOUD_PICKUP_RADIUS
-                )
-                self._unlit_program["tint_color"] = (*CLOUD_TINT, pulse * cloud.fade)
-                self._shadow_ring_vlist.draw(gl.GL_LINES)
-            gl.glDisable(gl.GL_BLEND)
+            self._draw_dashed_circle(cloud.position, p.forward * -1.0, CLOUD_PICKUP_RADIUS, cloud.fade)
+
+    def _draw_supply_marker(self, carrier: SupplyCarrier) -> None:
+        """Circle the enemy that will leave a repair cloud, brightly once the player could get to the cloud."""
+        to_camera = self.world.camera.position - carrier.position
+        # Far away, the ring keeps a minimum size on the screen
+        radius = max(carrier.radius * SUPPLY_MARKER_SCALE, to_camera.length() * SUPPLY_MARKER_MIN_ANGLE)
+        self._draw_dashed_circle(carrier.position, to_camera, radius, 1.0 if self.world.supply_ready else 0.4)
+
+    def _draw_dashed_circle(self, center: Vec3, facing: Vec3, radius: float, alpha: float) -> None:
+        """Draw a circle in the style of the formation ring."""
+        gl.glEnable(gl.GL_BLEND)
+        gl.glBlendFunc(gl.GL_SRC_ALPHA, gl.GL_ONE_MINUS_SRC_ALPHA)
+        with self._unlit_program:
+            self._configure_fog_uniforms(self._unlit_program, fog_on=False)
+            self._unlit_program["model"] = build_surface_matrix(center, facing, scale=radius) @ Mat4.from_rotation(
+                math.pi / 2.0, Vec3(1.0, 0.0, 0.0)
+            )
+            self._unlit_program["tint_color"] = (1.0, 1.0, 1.0, alpha)
+            self._supply_marker_vlist.draw(gl.GL_LINES)
+        gl.glDisable(gl.GL_BLEND)
 
     def _draw_voxels(self, voxels: list[tuple[Mat4, tuple[float, float, float, float]]]) -> None:
         with self._lit_program:
@@ -2976,6 +3000,9 @@ class GameWindow(pyglet.window.Window):
 
         for cloud in self.world.repair_clouds:
             self._draw_repair_cloud(cloud)
+
+        if self.world.supply_carrier is not None:
+            self._draw_supply_marker(self.world.supply_carrier)
 
         if self.world.repair_wingman is not None:
             self._draw_repair_voxels(self.world.repair_wingman)
