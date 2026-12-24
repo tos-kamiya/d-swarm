@@ -14,7 +14,7 @@ PLAYER_MAX_HP = 100
 COLLISION_DAMAGE = 3  # Scraping walls, rocks, pillars, and other scenery
 ATTACK_DAMAGE = 12  # Enemy shots, lasers, thrown rocks, and ramming enemies
 ATTACK_INVULN_TIME = 1.1  # Full invulnerability after an enemy attack lands
-COLLISION_INVULN_TIME = 0.6  # Protects against further collisions only, never against attacks
+COLLISION_INVULN_TIME = 1.2  # Protects against further collisions only, never against attacks
 
 SQUADRON_WINGMEN = 5
 REPAIR_HP_LOSS = 40  # HP missing at the end of a stage from which a wingman is spent on repairs
