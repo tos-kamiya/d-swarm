@@ -601,7 +601,7 @@ class GameWindow(pyglet.window.Window):
             batch=self._hud_batch,
         )
         self._help_label = pyglet.text.Label(
-            "Move: L-Stick/WASD | Aim: R-Stick/Arrows | Fire (Hold:Auto-Laser / Press&Release:Missile): A/Space | Tab:Stage | 1:Fog 2:Shadow 3:Edges I:InvertY R:Reset Esc:Quit",
+            "Move: L-Stick/WASD | Aim: R-Stick/Arrows | Fire (Hold:Auto-Laser / Press&Release:Missile): L1/R1/A/Space | Tab:Stage | 1:Fog 2:Shadow 3:Edges I:InvertY R:Reset Esc:Quit",
             x=12,
             y=14,
             font_size=10,
@@ -623,7 +623,7 @@ class GameWindow(pyglet.window.Window):
             batch=self._hud_batch,
         )
         self._layout_hud(width, height)
-        self._prev_fire = False
+        self._prev_fire_buttons: frozenset[str] = frozenset()
         self._far_reticle_lines = [
             pyglet.shapes.Line(0, 0, 0, 0, thickness=2, color=(75, 165, 255, 215), batch=self._hud_batch)
             for _ in range(4)
@@ -842,8 +842,8 @@ class GameWindow(pyglet.window.Window):
         clamped_dt = min(dt, MAX_DT)
         inp = self.input_manager.poll()
         self.world.update(clamped_dt, inp)
-        self._handle_stage_flow(fire_pressed=inp.fire and not self._prev_fire)
-        self._prev_fire = inp.fire
+        self._handle_stage_flow(fire_pressed=bool(inp.fire_buttons - self._prev_fire_buttons))
+        self._prev_fire_buttons = inp.fire_buttons
 
         player = self.world.player
         if self.world.stage == "space":

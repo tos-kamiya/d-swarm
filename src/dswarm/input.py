@@ -16,6 +16,8 @@ if TYPE_CHECKING:
     from pyglet.window import Window
 
 TRIGGER_FIRE_THRESHOLD = 0.25
+FIRE_KEYS = {"space": key.SPACE, "z": key.Z, "enter": key.ENTER}
+RAW_SHOULDER_BUTTONS = ("BTN_TL", "BTN_TR")  # Their numbers differ between raw joysticks, but not their names
 
 
 def clamp(value: float, low: float = -1.0, high: float = 1.0) -> float:
@@ -45,7 +47,8 @@ class InputState:
     move_y: float = 0.0  # Screen-plane up (+1) / down (-1)
     aim_x: float = 0.0  # Diagonal aim right (+1) / left (-1)
     aim_y: float = 0.0  # Diagonal aim up (+1) / down (-1)
-    fire: bool = False  # Hold: auto-laser on sighted targets / press or release: homing missile salvo
+    fire: bool = False  # Any fire button is held: auto-laser on sighted targets
+    fire_buttons: frozenset[str] = frozenset()  # The held ones: any change launches a homing missile salvo
     device_name: str = "Keyboard"
 
 
@@ -132,7 +135,7 @@ class InputManager:
         move_y = 0.0
         aim_x = 0.0
         aim_y = 0.0
-        fire = False
+        fire_buttons: set[str] = set()
 
         # Keyboard: WASD moves across screen plane, Arrow keys aim diagonally into depth
         if self._keys[key.D]:
@@ -151,8 +154,7 @@ class InputManager:
             aim_y += 1.0
         if self._keys[key.DOWN]:
             aim_y -= 1.0
-        if self._keys[key.SPACE] or self._keys[key.Z] or self._keys[key.ENTER]:
-            fire = True
+        fire_buttons.update(name for name, symbol in FIRE_KEYS.items() if self._keys[symbol])
 
         # Game controller (left stick = move, right stick = diagonal aim)
         # Note: pyglet Controller.lefty / righty follow raw SDL/evdev sign (down = +1, up = -1),
@@ -163,7 +165,9 @@ class InputManager:
             move_y += apply_deadzone(-ctrl.lefty, self.deadzone)
             aim_x += apply_deadzone(ctrl.rightx, self.deadzone)
             aim_y += apply_deadzone(-ctrl.righty, self.deadzone)
-            fire = fire or bool(ctrl.a or ctrl.righttrigger > TRIGGER_FIRE_THRESHOLD)
+            fire_buttons.update(name for name in ("a", "leftshoulder", "rightshoulder") if getattr(ctrl, name))
+            if ctrl.righttrigger > TRIGGER_FIRE_THRESHOLD:
+                fire_buttons.add("righttrigger")
         # Raw joystick fallback (x/y = move, rx/ry = diagonal aim)
         elif self._joystick is not None:
             joy: Any = self._joystick
@@ -172,8 +176,11 @@ class InputManager:
             aim_x += apply_deadzone(float(joy.rx), self.deadzone)
             aim_y += apply_deadzone(-float(joy.ry), self.deadzone)
             buttons = getattr(joy, "buttons", [])
-            if len(buttons) > 0:
-                fire = fire or bool(buttons[0])
+            if len(buttons) > 0 and buttons[0]:
+                fire_buttons.add("button0")
+            for control in getattr(joy, "button_controls", []):
+                if control.raw_name in RAW_SHOULDER_BUTTONS and control.value:
+                    fire_buttons.add(control.raw_name)
 
         if self.invert_y:
             move_y = -move_y
@@ -184,7 +191,8 @@ class InputManager:
             move_y=clamp(move_y),
             aim_x=clamp(aim_x),
             aim_y=clamp(aim_y),
-            fire=fire,
+            fire=bool(fire_buttons),
+            fire_buttons=frozenset(fire_buttons),
             device_name=self.active_device_name,
         )
 

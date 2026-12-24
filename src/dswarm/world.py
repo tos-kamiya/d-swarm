@@ -3878,7 +3878,7 @@ class GameWorld:
         self.boss_rocks: list[BossRock] = []
         self.elapsed: float = 0.0
         self.hit_flash_timer: float = 0.0
-        self._prev_fire: bool = False
+        self._prev_fire: tuple[bool, frozenset[str]] = (False, frozenset())
         self.laser_sight_locked: bool = False
         self.space_boss_spawned: bool = False
         self.space_cleared: bool = False
@@ -4045,7 +4045,7 @@ class GameWorld:
         self._frame = self.rail.sample(self._start_s)
         self.elapsed = 0.0
         self.hit_flash_timer = 0.0
-        self._prev_fire = False
+        self._prev_fire = (False, frozenset())
         self.laser_sight_locked = False
         start_frame = self.rail.sample(self._start_s)
         self.moon_tower_active = False
@@ -4480,8 +4480,9 @@ class GameWorld:
         sight_target = self._find_laser_sight_target(sight_origin, self.player.aim_dir)
         self.laser_sight_locked = sight_target is not None
 
-        fire_edge = inp.fire != self._prev_fire
-        self._prev_fire = inp.fire
+        # Pressing or releasing any one of the fire buttons counts, even while another is held
+        fire_edge = (inp.fire, inp.fire_buttons) != self._prev_fire
+        self._prev_fire = (inp.fire, inp.fire_buttons)
 
         fired_missile = False
         if fire_edge and self.player.missile_cooldown <= 0.0 and self.locked_targets:

@@ -8,6 +8,7 @@ from types import SimpleNamespace
 from typing import Any
 
 from dswarm.input import InputManager, InputState, apply_deadzone, clamp
+from dswarm.world import GameWorld
 
 
 def test_clamp() -> None:
@@ -51,6 +52,8 @@ def test_controller_stick_down_moves_down() -> None:
             rightx=0.0,
             righty=1.0,
             a=True,
+            leftshoulder=False,
+            rightshoulder=False,
             righttrigger=0.0,
             close=lambda: None,
         )
@@ -68,3 +71,81 @@ def test_controller_stick_down_moves_down() -> None:
         assert state_up.aim_y > 0.9
     finally:
         mgr.close()
+
+
+def test_each_shoulder_button_is_reported() -> None:
+    mgr = InputManager()
+    try:
+        pad: Any = SimpleNamespace(
+            name="FakePad",
+            leftx=0.0,
+            lefty=0.0,
+            rightx=0.0,
+            righty=0.0,
+            a=False,
+            leftshoulder=False,
+            rightshoulder=False,
+            righttrigger=0.0,
+            close=lambda: None,
+        )
+        mgr._close_devices()  # noqa: SLF001
+        mgr._controller = pad  # noqa: SLF001
+        fire = []
+        for left, right in ((False, False), (True, False), (True, True), (False, True), (False, False)):
+            pad.leftshoulder, pad.rightshoulder = left, right
+            state = mgr.poll()
+            assert state.fire == bool(left or right)
+            fire.append(len(state.fire_buttons))
+        assert fire == [0, 1, 2, 1, 0]
+    finally:
+        mgr.close()
+
+
+def test_raw_joystick_shoulder_buttons_are_found_by_name() -> None:
+    mgr = InputManager()
+    try:
+        controls = [SimpleNamespace(raw_name=name, value=False) for name in ("BTN_A", "BTN_X", "BTN_TL", "BTN_TR")]
+        joy: Any = SimpleNamespace(
+            device=SimpleNamespace(name="FakeStick"),
+            x=0.0,
+            y=0.0,
+            rx=0.0,
+            ry=0.0,
+            buttons=[False] * 4,
+            button_controls=controls,
+            close=lambda: None,
+        )
+        mgr._close_devices()  # noqa: SLF001
+        mgr._joystick = joy  # noqa: SLF001
+        fire = []
+        for control in controls[1:]:
+            control.value = True
+            fire.append(mgr.poll().fire)
+            control.value = False
+        assert fire == [False, True, True]
+    finally:
+        mgr.close()
+
+
+def test_missiles_follow_every_button_change_and_laser_any_held_button() -> None:
+    world = GameWorld(stage="space")
+    world.invincible = True
+    world.update(0.02, InputState())
+    target = world.beacons[0]  # Stays where it is put
+    del world.beacons[1:]
+    world.enemies.clear()
+    salvos = []
+    lasers = []
+    for buttons in ((), ("l",), ("l",), ("l", "r"), ("l", "r"), ("r",), ("r",), ("l",), (), ()):
+        target.alive = True
+        target.hp = 100
+        target.position = world.player.world_pos + world.player.forward * 40.0
+        world.player.missile_cooldown = world.player.fire_cooldown = 0.0
+        world.missiles.clear()
+        world.lasers.clear()
+        world.update(0.02, InputState(fire=bool(buttons), fire_buttons=frozenset(buttons)))
+        salvos.append(bool(world.missiles))
+        lasers.append(bool(world.lasers))
+    assert salvos == [False, True, False, True, False, True, False, True, True, False]
+    # The laser fires while anything is held, except in the very moment of a salvo
+    assert lasers == [False, False, True, False, True, False, True, False, False, False]
