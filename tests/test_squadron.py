@@ -3,21 +3,21 @@
 # SPDX-License-Identifier: MIT
 from __future__ import annotations
 
-import itertools
 from dataclasses import replace
 
 from dswarm.input import InputState
 from dswarm.squadron import (
     ATTACK_DAMAGE,
-    CLOUD_HEAL,
-    CLOUD_HEAL_SMALL,
-    CLOUD_KILLS,
     COLLISION_DAMAGE,
     DEBRIEF_TIME,
     PLAYER_MAX_HP,
     REPAIR_ABSORB_TIME,
     REPAIR_DOCK_TIME,
     REPAIR_HP_LOSS,
+    SUPPLY_HEAL,
+    SUPPLY_HEAL_SMALL,
+    SUPPLY_KILLS,
+    VOXEL_BURST_TIME,
     SquadronState,
     needs_wingman_repair,
     repair_voxel_motion,
@@ -151,71 +151,57 @@ def _quiet_world() -> GameWorld:
     world.beacons.clear()
     world.wingmen.clear()
     world.supply_carrier = None
-    world._kills_until_cloud = 0  # noqa: SLF001
+    world._kills_until_supply = 0  # noqa: SLF001
     return world
 
 
-def test_only_enemies_within_reach_leave_repair_clouds() -> None:
+def test_only_marked_enemies_repair_the_player() -> None:
     world = _quiet_world()
-    for ahead, u in ((40.0, 30.0), (40.0, -30.0), (5.0, 0.0), (200.0, 0.0), (-10.0, 0.0)):
+    world.player.hp = 10
+    for ahead, u in ((40.0, 60.0), (5.0, 0.0), (200.0, 0.0), (-10.0, 0.0)):
         _destroy_enemy_at(world, ahead, u)
-    assert world.repair_clouds == []
-    _destroy_enemy_at(world, 40.0, 3.0)
-    assert len(world.repair_clouds) == 1
+    assert world.supplies_taken == 0
+    assert world.player.hp == 10
+    _destroy_enemy_at(world, 40.0, 30.0)
+    assert world.supplies_taken == 1
     # The next one takes about 20 more
-    for _ in range(CLOUD_KILLS[0]):
+    for _ in range(SUPPLY_KILLS[0]):
         _destroy_enemy_at(world, 40.0, 3.0)
-    assert len(world.repair_clouds) == 1
-    for _ in range(CLOUD_KILLS[1] - CLOUD_KILLS[0] + 1):
+    assert world.supplies_taken == 1
+    for _ in range(SUPPLY_KILLS[1] - SUPPLY_KILLS[0] + 1):
         _destroy_enemy_at(world, 40.0, 3.0)
-    assert len(world.repair_clouds) == 2
+    assert world.supplies_taken == 2
 
 
-def test_flying_through_a_repair_cloud_restores_some_hp_gradually() -> None:
-    assert CLOUD_HEAL_SMALL < CLOUD_HEAL <= PLAYER_MAX_HP * 0.1
-    for start_hp, max_hp, expected in ((50, 2, 50 + CLOUD_HEAL), (50, 1, 50 + CLOUD_HEAL_SMALL), (95, 2, 100)):
+def test_destroying_a_supply_carrier_repairs_at_once() -> None:
+    assert SUPPLY_HEAL_SMALL < SUPPLY_HEAL <= PLAYER_MAX_HP * 0.1
+    for start_hp, max_hp, expected in ((50, 2, 50 + SUPPLY_HEAL), (50, 1, 50 + SUPPLY_HEAL_SMALL), (95, 2, 100)):
         world = _quiet_world()
         world.player.hp = start_hp
-        _destroy_enemy_at(world, 30.0, 0.0, max_hp=max_hp)
-        place = world.repair_clouds[0].position
-        hps = [world.player.hp]
-        while world.repair_clouds:
-            if world.repair_clouds[0].absorb_age is None:
-                assert world.repair_clouds[0].position == place  # Stays where the enemy was
+        _destroy_enemy_at(world, 60.0, 30.0, max_hp=max_hp)
+        assert world.player.hp == expected
+        assert len(world.voxel_bursts) == 1
+        for _ in range(int(VOXEL_BURST_TIME / 0.05) + 2):
             world.update(0.05, InputState())
-            hps.append(world.player.hp)
-            assert world.elapsed < 10.0
-        assert hps == sorted(hps)
-        assert hps[-1] == expected
-        assert max(b - a for a, b in itertools.pairwise(hps)) < CLOUD_HEAL
-
-
-def test_missed_repair_cloud_is_lost() -> None:
-    world = _quiet_world()
-    world.player.hp = 50
-    _destroy_enemy_at(world, 30.0, 5.0)
-    for _ in range(60):
-        world.update(0.05, InputState())
-    assert world.repair_clouds == []
-    assert world.player.hp == 50
+        assert world.voxel_bursts == []
+        assert world.player.hp == expected
 
 
 def test_supply_carrier_is_marked_before_it_is_destroyed() -> None:
     world = _quiet_world()
     enemy = world.enemies[0]
     enemy.active = True
-    ahead = world.player.world_pos + world.player.forward * 60.0
-    enemy.position = ahead + world.player.right * 30.0
+    enemy.position = world.player.world_pos + world.player.forward * 60.0 + world.player.right * 30.0
     world._update_supply_carrier(0.05)  # noqa: SLF001
     assert world.supply_carrier is enemy
-    assert not world.supply_ready  # Its cloud would be out of reach
-    enemy.position = ahead
-    world._update_supply_carrier(0.05)  # noqa: SLF001
-    assert world.supply_carrier is enemy
-    assert world.supply_ready
     world._apply_damage_to_enemy(enemy, damage=enemy.hp, from_wingman=True)  # noqa: SLF001
     assert world.supply_carrier is None
-    assert [cloud.position for cloud in world.repair_clouds] == [ahead]
+    assert [burst.position for burst in world.voxel_bursts] == [enemy.position]
+    # Even with plenty of kills, the next one is not marked right away
+    world._kills_until_supply = 0  # noqa: SLF001
+    enemy.alive = True
+    world._update_supply_carrier(1.0)  # noqa: SLF001
+    assert world.supply_carrier is None
 
 
 def test_wingmen_leave_the_supply_carrier_to_the_player() -> None:
@@ -247,11 +233,10 @@ def test_supply_marker_does_not_hop_between_enemies() -> None:
     world._update_supply_carrier(0.05)  # noqa: SLF001
     second = replace(first, enemy_id=first.enemy_id + 1000)
     world.enemies.append(second)
-    # The marked one leaves the player's reach while its neighbour is well within
+    # The marked one moves aside while its neighbour is straight ahead
     first.position = p.world_pos + p.forward * 60.0 + p.right * 30.0
     world._update_supply_carrier(0.05)  # noqa: SLF001
     assert world.supply_carrier is first
-    assert not world.supply_ready
     # Once it is gone, the next one is marked only after a pause
     first.position = p.world_pos - p.forward * 10.0
     world._update_supply_carrier(0.05)  # noqa: SLF001

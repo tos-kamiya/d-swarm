@@ -84,7 +84,7 @@ from dswarm.graphics import (
 )
 from dswarm.input import InputManager
 from dswarm.planet import ballistic_position
-from dswarm.squadron import CLOUD_PICKUP_RADIUS, DEBRIEF_TIME, SquadronState, repair_voxel_motion
+from dswarm.squadron import DEBRIEF_TIME, SquadronState, repair_voxel_motion
 from dswarm.world import (
     AIM_AHEAD_DIST,
     BALLISTIC_EXTRA_TTL,
@@ -122,11 +122,11 @@ from dswarm.world import (
     STRONGHOLD_WALL_HEIGHT,
     Enemy,
     GameWorld,
-    RepairCloud,
     StageId,
     StationCylinder,
     StationSplitPiece,
     SupplyCarrier,
+    VoxelBurst,
     Wingman,
     compute_barrier_basis,
     compute_moon_beam_geometry,
@@ -312,14 +312,13 @@ def _project_to_screen(
 
 GHOST_WINGMAN_EDGE_ALPHA = 0.6
 REPAIR_VOXEL_SIZE = 0.24
-CLOUD_VOXELS_ACROSS = 11  # Voxels along the longest side of an enemy's repair cloud
+CARRIER_VOXELS_ACROSS = 11  # Voxels along the longest side of a destroyed supply carrier
 SUPPLY_MARKER_DASHES = 14
 SUPPLY_MARKER_SCALE = 1.9  # Radius of the marker relative to the enemy
 SUPPLY_MARKER_MIN_ANGLE = 0.045  # Smallest radius relative to the distance from the camera
-CLOUD_VOXEL_SHARE = 0.25  # Part of the voxels that is left of an enemy
-CLOUD_ABSORB_SHRINK = 0.45  # Size of the voxels and of their spread while streaming into the player
-CLOUD_TINT = (0.42, 1.0, 0.70)  # Marks a cloud as helpful, unlike the red and orange enemies
-CLOUD_MESH_BUILDERS: dict[str, Callable[[], FlatMeshData]] = {
+CARRIER_VOXEL_SHARE = 0.25  # Part of the voxels that is left of an enemy
+SUPPLY_TINT = (0.42, 1.0, 0.70)  # Marks the voxels as helpful, unlike the red and orange enemies
+CARRIER_MESH_BUILDERS: dict[str, Callable[[], FlatMeshData]] = {
     "fighter": build_enemy_mesh,
     "spiral": build_spiral_carrier_mesh,
     "charger": build_charger_mesh,
@@ -397,7 +396,7 @@ class GameWindow(pyglet.window.Window):
         # Upload shared low-poly GPU meshes
         self._ship_gpu = _GpuMesh(build_player_ship_mesh(), self._lit_program, self._unlit_program)
         self._ship_voxels = build_mesh_voxels(build_player_ship_mesh(), REPAIR_VOXEL_SIZE)
-        self._cloud_voxels = {kind: self._build_cloud_voxels(kind) for kind in CLOUD_MESH_BUILDERS}
+        self._carrier_voxels = {kind: self._build_carrier_voxels(kind) for kind in CARRIER_MESH_BUILDERS}
         self._rock_gpu = _GpuMesh(build_rock_mesh(), self._lit_program, self._unlit_program)
         self._box_gpu = _GpuMesh(build_box_mesh(), self._lit_program, self._unlit_program)
         self._beacon_gpu = _GpuMesh(build_beacon_mesh(), self._lit_program, self._unlit_program)
@@ -1383,80 +1382,55 @@ class GameWindow(pyglet.window.Window):
         self._draw_voxels(self._repair_voxel_models(wingman))
 
     @staticmethod
-    def _build_cloud_voxels(kind: str) -> tuple[float, list[tuple[Vec3, tuple[float, float, float, float]]]]:
+    def _build_carrier_voxels(kind: str) -> tuple[float, list[tuple[Vec3, tuple[float, float, float, float]]]]:
         """Return the voxel size and the voxels of an enemy kind."""
-        mesh = CLOUD_MESH_BUILDERS[kind]()
+        mesh = CARRIER_MESH_BUILDERS[kind]()
         extent = max(max(mesh.positions[axis::3]) - min(mesh.positions[axis::3]) for axis in range(3))
-        size = extent / CLOUD_VOXELS_ACROSS
+        size = extent / CARRIER_VOXELS_ACROSS
         voxels = build_mesh_voxels(mesh, size)
         # Scattered picks, as every n-th voxel would leave stripes
         picked = sorted(range(len(voxels)), key=lambda idx: (idx * 0.618034) % 1.0)
-        return size, [voxels[idx] for idx in picked[: math.ceil(len(voxels) * CLOUD_VOXEL_SHARE)]]
+        return size, [voxels[idx] for idx in picked[: math.ceil(len(voxels) * CARRIER_VOXEL_SHARE)]]
 
-    def _draw_repair_cloud(self, cloud: RepairCloud) -> None:
-        """Draw a destroyed enemy as loose voxels that hover in place, or stream into the player that got there."""
-        world = self.world
-        p = world.player
-        size, voxels = self._cloud_voxels.get(cloud.kind, self._cloud_voxels["fighter"])
-        fwd = cloud.facing.normalize()
+    def _draw_voxel_burst(self, burst: VoxelBurst) -> None:
+        """Draw a destroyed supply carrier falling apart into voxels that shrink away on the spot."""
+        size, voxels = self._carrier_voxels.get(burst.kind, self._carrier_voxels["fighter"])
+        fwd = burst.facing.normalize()
         right = fwd.cross(Vec3(0.0, 1.0, 0.0) if abs(fwd.y) < 0.9 else Vec3(1.0, 0.0, 0.0)).normalize()  # noqa: PLR2004
-        attitude = build_basis_matrix(cloud.position, right, right.cross(fwd), fwd * -1.0)
-        spread = min(1.0, cloud.age / 0.5)
-        # Being absorbed right in front of the camera, the voxels shrink at once to keep the view clear
-        shrink = 1.0 - (1.0 - CLOUD_ABSORB_SHRINK) * min(1.0, cloud.absorb_progress / 0.25)
+        attitude = build_basis_matrix(burst.position, right, right.cross(fwd), fwd * -1.0)
+        spread = 1.0 + 1.4 * (1.0 - (1.0 - burst.progress) ** 2)
+        voxel_size = size * 0.8 * (1.0 - burst.progress**2)
         placed: list[tuple[Mat4, tuple[float, float, float, float]]] = []
         for idx, (center, color) in enumerate(voxels):
-            noise = (idx * 0.618034) % 1.0
-            # The voxels are already loose, so absorbing starts with the first ones leaving
-            _, travel, scale = repair_voxel_motion(0.18 + 0.82 * cloud.absorb_progress, noise)
-            if cloud.absorb_age is None:
-                travel, scale = 0.0, cloud.fade
-            if travel >= 1.0 or scale <= 0.0:
-                continue
             swirl = idx * 2.39996
-            local = center * ((1.0 + 0.45 * spread) * shrink)
-            spot = attitude @ Vec4(local.x, local.y, local.z, 1.0)
-            bob = math.sin(cloud.age * 2.2 + swirl) * 0.14 * spread
-            start = Vec3(spot.x, spot.y + bob, spot.z)
-            position = start + (p.world_pos - start) * travel
-            voxel_size = size * 0.8 * scale * shrink
+            spot = attitude @ Vec4(center.x * spread, center.y * spread, center.z * spread, 1.0)
             model = (
-                Mat4.from_translation(position)
-                @ Mat4.from_rotation(
-                    cloud.age * 1.6 + noise * 6.0, Vec3(math.cos(swirl), 0.6, math.sin(swirl)).normalize()
-                )
+                Mat4.from_translation(Vec3(spot.x, spot.y, spot.z))
+                @ Mat4.from_rotation(burst.age * 4.0 + swirl, Vec3(math.cos(swirl), 0.6, math.sin(swirl)).normalize())
                 @ Mat4.from_scale(Vec3(voxel_size, voxel_size, voxel_size))
             )
             tint = (
-                color[0] * 0.35 + CLOUD_TINT[0] * 0.75,
-                color[1] * 0.35 + CLOUD_TINT[1] * 0.75,
-                color[2] * 0.35 + CLOUD_TINT[2] * 0.75,
+                color[0] * 0.35 + SUPPLY_TINT[0] * 0.75,
+                color[1] * 0.35 + SUPPLY_TINT[1] * 0.75,
+                color[2] * 0.35 + SUPPLY_TINT[2] * 0.75,
                 1.0,
             )
             placed.append((model, tint))
         self._draw_voxels(placed)
 
-        if cloud.absorb_age is None:
-            # Ring of the size within which the player touches the cloud
-            self._draw_dashed_circle(cloud.position, p.forward * -1.0, CLOUD_PICKUP_RADIUS, cloud.fade)
-
     def _draw_supply_marker(self, carrier: SupplyCarrier) -> None:
-        """Circle the enemy that will leave a repair cloud, brightly once the player could get to the cloud."""
+        """Circle the enemy that repairs the player when destroyed, in the style of the formation ring."""
         to_camera = self.world.camera.position - carrier.position
         # Far away, the ring keeps a minimum size on the screen
         radius = max(carrier.radius * SUPPLY_MARKER_SCALE, to_camera.length() * SUPPLY_MARKER_MIN_ANGLE)
-        self._draw_dashed_circle(carrier.position, to_camera, radius, 1.0 if self.world.supply_ready else 0.4)
-
-    def _draw_dashed_circle(self, center: Vec3, facing: Vec3, radius: float, alpha: float) -> None:
-        """Draw a circle in the style of the formation ring."""
         gl.glEnable(gl.GL_BLEND)
         gl.glBlendFunc(gl.GL_SRC_ALPHA, gl.GL_ONE_MINUS_SRC_ALPHA)
         with self._unlit_program:
             self._configure_fog_uniforms(self._unlit_program, fog_on=False)
-            self._unlit_program["model"] = build_surface_matrix(center, facing, scale=radius) @ Mat4.from_rotation(
-                math.pi / 2.0, Vec3(1.0, 0.0, 0.0)
-            )
-            self._unlit_program["tint_color"] = (1.0, 1.0, 1.0, alpha)
+            self._unlit_program["model"] = build_surface_matrix(
+                carrier.position, to_camera, scale=radius
+            ) @ Mat4.from_rotation(math.pi / 2.0, Vec3(1.0, 0.0, 0.0))
+            self._unlit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
             self._supply_marker_vlist.draw(gl.GL_LINES)
         gl.glDisable(gl.GL_BLEND)
 
@@ -3031,8 +3005,8 @@ class GameWindow(pyglet.window.Window):
             gl.glDepthMask(gl.GL_TRUE)
             gl.glDisable(gl.GL_BLEND)
 
-        for cloud in self.world.repair_clouds:
-            self._draw_repair_cloud(cloud)
+        for voxel_burst in self.world.voxel_bursts:
+            self._draw_voxel_burst(voxel_burst)
 
         if self.world.supply_carrier is not None:
             self._draw_supply_marker(self.world.supply_carrier)

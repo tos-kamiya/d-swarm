@@ -34,7 +34,6 @@ TIME_STEP = 1.0 / 30.0
 STAGE_TIME_LIMIT = 420.0
 LOOK_AHEAD_TIMES = (0.15, 0.3, 0.45, 0.6, 0.8, 1.0, 1.25)
 RIDGE_CLIMB_DISTANCE = 32.0
-CLOUD_CHASE_DISTANCE = 70.0
 TRIGGER_HOLD_TIME = 0.9  # The trigger is released now and then, which also launches missiles
 TRIGGER_RELEASE_TIME = 0.1
 
@@ -279,7 +278,7 @@ class SimulatedPilot:
             if t.time < LOOK_AHEAD_TIMES[-1] + 0.2 and self._notices(t.key)
         ]
         frame_u, frame_v = self._corridor(world)
-        home_u, home_v = 0.0, 0.0
+        home_v = 0.0
         home_weight = 0.004
         if world.stage == "moon" and not world.moon_boss_engaged:
             # Stay low in the shadow of the crater rims, and climb only to clear the next one
@@ -287,13 +286,6 @@ class SimulatedPilot:
             near_wall = wall is not None and wall.distance < RIDGE_CLIMB_DISTANCE
             home_v = 4.5 if near_wall else -3.5
             home_weight = 0.03 if near_wall or world.moon_tower_active else 0.008
-        if p.hp < p.max_hp:
-            # Fly to the next repair cloud unless something dangerous is in the way
-            clouds = [_planar(world, c.position) for c in world.repair_clouds if c.absorb_age is None]
-            clouds = [c for c in clouds if 0.0 < c[0] < CLOUD_CHASE_DISTANCE]
-            if clouds:
-                _, home_u, home_v = min(clouds)
-                home_weight = 0.04
         best_cost = math.inf
         best = (0.0, 0.0)
         for dx, dy in ((0, 0), (1, 0), (-1, 0), (0, 1), (0, -1), (0.7, 0.7), (0.7, -0.7), (-0.7, 0.7), (-0.7, -0.7)):
@@ -306,7 +298,7 @@ class SimulatedPilot:
                 v = p.v + (self._move[1] * held + dy * steer) * PLAYER_STRAFE_SPEED
                 u = max(-frame_u, min(frame_u, u))
                 v = max(-frame_v, min(frame_v, v))
-                cost += home_weight * math.hypot(u - home_u, v - home_v)
+                cost += home_weight * math.hypot(u, v - home_v)
                 for threat in threats:
                     if not (threat.time - 0.12 <= time <= threat.time + threat.duration + 0.12):
                         continue
@@ -384,7 +376,7 @@ class SimulatedPilot:
             cost = ahead / 60.0 + math.hypot(stick_x, stick_y) - (0.6 if target_id == self._target_id else 0.0)
             carrier = world.supply_carrier
             if carrier is not None and p.hp < p.max_hp and (carrier.position - position).length() < 1.0:
-                cost += -1.0 if world.supply_ready else 1.0  # Shoot the supply carrier once its cloud is within reach
+                cost -= 1.0  # Shoot the supply carrier first
             if cost < best_cost:
                 best_cost, best, best_id = cost, (stick_x, stick_y), target_id
         self._target_id = best_id

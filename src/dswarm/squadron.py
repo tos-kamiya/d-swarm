@@ -20,13 +20,12 @@ SQUADRON_WINGMEN = 5
 REPAIR_HP_LOSS = 40  # HP missing at the end of a stage from which a wingman is spent on repairs
 REPAIR_DOCK_TIME = 2.0  # Seconds the repairing wingman takes to come alongside the player
 REPAIR_ABSORB_TIME = 2.4  # Seconds it then takes to fall apart into voxels that the player absorbs
-CLOUD_FIRST_KILLS = (1, 3)  # Reachable kills until the first enemy of a stage is marked as a supply carrier
-CLOUD_KILLS = (15, 23)  # Reachable kills from a destroyed carrier until the next one is marked
-CLOUD_HEAL = 10  # HP restored by the cloud of a regular enemy
-CLOUD_HEAL_SMALL = 5  # HP restored by the cloud of an enemy with a single hit point
-CLOUD_PICKUP_RADIUS = 3.0
-CLOUD_ABSORB_TIME = 0.55  # Short, as it happens in the middle of the action
-CLOUD_LIFETIME = 14.0
+SUPPLY_FIRST_KILLS = (1, 3)  # Kills until the first enemy of a stage is marked as a supply carrier
+SUPPLY_KILLS = (15, 23)  # Kills from a destroyed carrier until the next one is marked
+SUPPLY_INTERVAL = 25.0  # Least seconds between them, as some stages swarm with enemies
+SUPPLY_HEAL = 10  # HP restored at once by destroying a regular enemy that is marked
+SUPPLY_HEAL_SMALL = 5  # The same for an enemy with a single hit point
+VOXEL_BURST_TIME = 1.0  # How long the voxels of a destroyed carrier are seen
 DEBRIEF_TIME = 5.0  # Seconds after the clear until the next stage can be started
 
 
