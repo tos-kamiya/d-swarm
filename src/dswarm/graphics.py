@@ -19,6 +19,7 @@ from dswarm.geometry import (
     ROCK_VERTICES,
     WARSHIP_FACETS,
     WARSHIP_PLATES,
+    build_broken_sphere,
     compute_face_normal,
     moon_ridges_elevation,
     moon_terrain_height,
@@ -3620,69 +3621,55 @@ PYRAMID_BARRIER_EDGES: tuple[tuple[int, int], ...] = (
 )
 
 
+# Hollows of the boss asteroid: direction, angular radius, and depth relative to the size of the asteroid
+_BOSS_ASTEROID_HOLLOWS: tuple[tuple[Vec3, float, float], ...] = (
+    (Vec3(0.02, 0.42, 0.90), 0.34, 0.16),
+    (Vec3(-0.55, -0.35, 0.75), 0.36, 0.17),
+    (Vec3(0.62, 0.40, 0.68), 0.30, 0.15),
+    (Vec3(0.12, -0.62, 0.78), 0.28, 0.14),
+    (Vec3(-0.72, 0.45, 0.52), 0.32, 0.15),
+    (Vec3(0.85, -0.30, 0.42), 0.34, 0.15),
+    (Vec3(-0.98, -0.05, 0.15), 0.30, 0.12),
+    (Vec3(0.35, 0.93, 0.05), 0.34, 0.12),
+    (Vec3(-0.30, -0.95, 0.05), 0.34, 0.12),
+)
+# Level ground (x, y, z) under the mining robot and the mass driver
+BOSS_ASTEROID_TERRACES: tuple[Vec3, ...] = (Vec3(-18.0, 4.0, 33.6), Vec3(18.0, -4.0, 31.24))
+
+
 def build_boss_asteroid_mesh(
     half_width: float = 96.0,
     half_height: float = 64.0,
-    front_z: float = 34.0,
-    back_z: float = -34.0,
+    half_depth: float = 36.0,
 ) -> FlatMeshData:
-    """Build a screen-spanning craggy low-poly boss asteroid massif facing +Z toward the player."""
-    cols = 8
-    rows = 6
-    grid: list[list[Vec3]] = []
-    for r in range(rows + 1):
-        vy = -1.0 + (2.0 * r) / rows
-        row_pts: list[Vec3] = []
-        for c in range(cols + 1):
-            vx = -1.0 + (2.0 * c) / cols
-            rad = math.hypot(vx, vy)
-            # Craggy organic rocky silhouette while keeping the central front cliff plateau near front_z
-            jagged = 0.06 * math.sin(c * 2.1 + r * 1.7) + 0.04 * math.cos(c * 1.3 - r * 2.4)
-            x = vx * half_width * (1.0 + jagged * (0.4 + 0.6 * min(1.0, rad)))
-            y = vy * half_height * (1.0 - jagged * (0.3 + 0.5 * min(1.0, rad)))
-            if r in (0, rows) or c in (0, cols):
-                z = back_z * 0.45 + 6.0 * math.sin(c * 1.9 + r * 2.3)
-            else:
-                dome = max(0.0, 1.0 - (rad * 0.72) ** 2)
-                ridge = 3.2 * math.sin(c * 1.8 + r * 2.5) + 2.0 * math.cos(c * 2.7 - r * 1.4)
-                z = front_z * (0.68 + 0.34 * dome) + ridge
-            row_pts.append(Vec3(x, y, z))
-        grid.append(row_pts)
+    """Build a screen-spanning asteroid like the smaller rocks, whose broad front faces +Z toward the player."""
+    corners, faces = build_broken_sphere(3, 0.055)
+    points: list[Vec3] = []
+    shades: list[float] = []
+    for d in corners:
+        # A boxy ellipsoid keeps the front broad, and waves of two sizes make it lumpy
+        size = (abs(d.x) ** 2.5 + abs(d.y) ** 2.5 + abs(d.z) ** 2.5) ** (-1.0 / 2.5)
+        size *= 1.0 + 0.07 * math.sin(3.7 * d.x + 2.9 * d.y + 0.8) + 0.05 * math.cos(6.1 * d.y - 4.7 * d.x + d.z)
+        size += 0.022 * math.sin(17.0 * d.x + 3.0 * d.z) * math.cos(15.0 * d.y + 5.0 * d.x)
+        shade = 0.90
+        for direction, radius, depth in _BOSS_ASTEROID_HOLLOWS:
+            t = math.acos(max(-1.0, min(1.0, d.dot(direction.normalize())))) / radius
+            if t < 1.0:
+                size -= depth * (1.0 - t * t)
+                shade -= 0.28 * (1.0 - t * t)
+        point = Vec3(d.x * half_width * size, d.y * half_height * size, d.z * half_depth * size)
+        if point.z > 0.0:
+            for terrace in BOSS_ASTEROID_TERRACES:
+                away = math.hypot(point.x - terrace.x, point.y - terrace.y)
+                level = max(0.0, min(1.0, (30.0 - away) / 13.0))
+                point = Vec3(point.x, point.y, point.z + (terrace.z - point.z) * level)
+        points.append(point)
+        shades.append(shade)
 
-    triangles: list[tuple[Vec3, Vec3, Vec3, tuple[float, float, float, float]]] = []
-    palette = (
-        (0.42, 0.35, 0.30, 1.0),
-        (0.36, 0.30, 0.26, 1.0),
-        (0.48, 0.40, 0.34, 1.0),
-        (0.33, 0.28, 0.25, 1.0),
-    )
-
-    for r in range(rows):
-        for c in range(cols):
-            p00 = grid[r][c]
-            p10 = grid[r][c + 1]
-            p01 = grid[r + 1][c]
-            p11 = grid[r + 1][c + 1]
-            c1 = palette[(r * 3 + c) % len(palette)]
-            c2 = palette[(r * 3 + c + 1) % len(palette)]
-            # Front +Z outward CCW winding
-            triangles.append((p00, p10, p11, c1))
-            triangles.append((p00, p11, p01, c2))
-
-    # Close perimeter cleanly to rear hub (-Z)
-    rear_hub = Vec3(0.0, 0.0, back_z)
-    perimeter: list[Vec3] = [
-        *grid[0][:-1],
-        *(grid[r][-1] for r in range(rows)),
-        *reversed(grid[-1][1:]),
-        *(grid[r][0] for r in range(rows, 0, -1)),
-    ]
-    back_col = (0.26, 0.22, 0.20, 1.0)
-    for idx in range(len(perimeter)):
-        p0 = perimeter[idx]
-        p1 = perimeter[(idx + 1) % len(perimeter)]
-        triangles.append((rear_hub, p1, p0, back_col))
-
+    triangles = []
+    for idx, (i, j, k) in enumerate(faces):
+        shade = min(shades[i], shades[j], shades[k]) * (0.46 + 0.02 * ((idx * 7 + 3) % 5))
+        triangles.append((points[i], points[j], points[k], (shade, shade * 0.83, shade * 0.72, 1.0)))
     return _pack_rock_triangles(triangles)
 
 

@@ -1159,8 +1159,12 @@ _ROCK_HOLLOWS: tuple[tuple[Vec3, float], ...] = (
 )
 
 
-def _build_rock_shape() -> tuple[tuple[Vec3, ...], tuple[tuple[int, int, int], ...]]:
-    """Return corners and outward faces of a lumpy rock that stays within about the unit sphere."""
+def build_broken_sphere(subdivisions: int, shift: float) -> tuple[list[Vec3], list[tuple[int, int, int]]]:
+    """Return corners and outward faces of a unit sphere cut into irregular triangles.
+
+    It starts from an icosahedron, splits each face into four per subdivision, and then shifts the corners sideways so
+    that the facets differ in size like those of broken rock.
+    """
     g = (1.0 + math.sqrt(5.0)) / 2.0
     corners = [
         Vec3(*p).normalize()
@@ -1169,11 +1173,11 @@ def _build_rock_shape() -> tuple[tuple[Vec3, ...], tuple[tuple[int, int, int], .
             *((0, -1, -g), (0, 1, -g), (g, 0, -1), (g, 0, 1), (-g, 0, -1), (-g, 0, 1)),
         )
     ]
-    icosahedron = (
+    faces: list[tuple[int, int, int]] = [
         *((0, 11, 5), (0, 5, 1), (0, 1, 7), (0, 7, 10), (0, 10, 11), (1, 5, 9), (5, 11, 4), (11, 10, 2)),
         *((10, 7, 6), (7, 1, 8), (3, 9, 4), (3, 4, 2), (3, 2, 6), (3, 6, 8), (3, 8, 9), (4, 9, 5)),
         *((2, 4, 11), (6, 2, 10), (8, 6, 7), (9, 8, 1)),
-    )
+    ]
     middles: dict[tuple[int, int], int] = {}
 
     def middle(i: int, j: int) -> int:
@@ -1183,16 +1187,22 @@ def _build_rock_shape() -> tuple[tuple[Vec3, ...], tuple[tuple[int, int, int], .
             corners.append((corners[i] + corners[j]).normalize())
         return middles[key]
 
-    faces: list[tuple[int, int, int]] = []
-    for i, j, k in icosahedron:
-        ij, jk, ki = middle(i, j), middle(j, k), middle(k, i)
-        faces += [(i, ij, ki), (j, jk, ij), (k, ki, jk), (ij, jk, ki)]
-
-    # Shift the corners sideways so that the facets differ in size like those of broken rock
-    corners = [
-        (d + Vec3(math.sin(i * 12.9), math.sin(i * 78.2 + 1.0), math.sin(i * 39.3 + 2.0)) * 0.15).normalize()
+    for _ in range(subdivisions):
+        split: list[tuple[int, int, int]] = []
+        for i, j, k in faces:
+            ij, jk, ki = middle(i, j), middle(j, k), middle(k, i)
+            split += [(i, ij, ki), (j, jk, ij), (k, ki, jk), (ij, jk, ki)]
+        faces = split
+    shifted = [
+        (d + Vec3(math.sin(i * 12.9), math.sin(i * 78.2 + 1.0), math.sin(i * 39.3 + 2.0)) * shift).normalize()
         for i, d in enumerate(corners)
     ]
+    return shifted, faces
+
+
+def _build_rock_shape() -> tuple[tuple[Vec3, ...], tuple[tuple[int, int, int], ...]]:
+    """Return corners and outward faces of a lumpy rock that stays within about the unit sphere."""
+    corners, faces = build_broken_sphere(1, 0.15)
     lengths: list[float] = []
     for d in corners:
         length = 0.96 + 0.09 * math.sin(3.1 * d.x + 2.3 * d.y + 0.6) + 0.05 * math.cos(5.3 * d.z - 3.1 * d.y)

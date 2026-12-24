@@ -19,6 +19,7 @@ from dswarm.geometry import (
     rotate_euler_xy,
 )
 from dswarm.graphics import (
+    BOSS_ASTEROID_TERRACES,
     WarshipGunPorts,
     build_barrier_generator_mesh,
     build_basis_matrix,
@@ -77,7 +78,7 @@ from dswarm.graphics import (
     build_warship_split_slice_mesh,
 )
 from dswarm.rail import build_moon_rail
-from dswarm.world import METEOR_SOLID_CORE_RATIO
+from dswarm.world import ASTEROID_BOSS_DRIVER_OFFSET, ASTEROID_BOSS_ROBOT_OFFSET, METEOR_SOLID_CORE_RATIO
 
 
 def test_package_version() -> None:
@@ -102,6 +103,19 @@ def test_rock_is_closed_and_crabs_perch_on_its_surface() -> None:
         assert pos.length() > METEOR_SOLID_CORE_RATIO
         assert normal.dot(pos) > 0.0
         assert abs(normal.dot(tangent)) < 1e-5
+
+
+def test_boss_asteroid_is_level_where_its_units_stand() -> None:
+    mesh = build_boss_asteroid_mesh()
+    points = [Vec3(*mesh.positions[i : i + 3]) for i in range(0, len(mesh.positions), 3)]
+    for terrace, offset in zip(
+        BOSS_ASTEROID_TERRACES, (ASTEROID_BOSS_ROBOT_OFFSET, ASTEROID_BOSS_DRIVER_OFFSET), strict=True
+    ):
+        assert (terrace.x, terrace.y) == (offset.x, offset.y)
+        assert 0.0 < -offset.z - terrace.z < 4.0
+        near = [p for p in points if p.z > 0.0 and math.hypot(p.x - terrace.x, p.y - terrace.y) < 14.0]
+        assert near
+        assert all(abs(p.z - terrace.z) < 1.5 for p in near)
 
 
 def test_low_poly_meshes_have_unit_normals_and_edges() -> None:
