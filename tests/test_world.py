@@ -2348,12 +2348,16 @@ def test_moon_boss_destructible_top_and_nsew_ground_laser_cannons() -> None:
     assert boss.alive is True
 
 
-def _stronghold_on_track() -> GameWorld:
-    """Return the stronghold stage just after the dive into the first room."""
+def _stronghold_on_track(layer_idx: int = 0) -> GameWorld:
+    """Return the stronghold stage just after the dive into the given room."""
     world = GameWorld(stage="stronghold")
-    while world.stronghold_phase == "descent":
+    world.invincible = layer_idx > 0
+    while world.stronghold_phase == "descent" or world.stronghold_layer_idx < layer_idx:
+        boss = world.active_boss
+        if world.stronghold_phase == "orbit" and boss is not None:
+            world._apply_damage_to_boss(boss, damage=boss.hp, from_wingman=False)  # noqa: SLF001
         world.update(1.0 / 30.0, InputState())
-        assert world.elapsed < 15.0
+        assert world.elapsed < 40.0
     return world
 
 
@@ -2823,54 +2827,48 @@ def test_wingmen_surround_the_planet_boss_and_rejoin_afterwards() -> None:
     assert all((wm.position - world.player.world_pos).dot(world.player.forward) < -1.5 for wm in world.wingmen)
 
 
-def test_wingmen_surround_the_stronghold_boss_while_it_circles_the_room() -> None:
-    world = _stronghold_on_track()
-    world.invincible = True
-    assert world.active_boss is not None
-    world._apply_damage_to_boss(world.active_boss, damage=world.active_boss.hp, from_wingman=False)  # noqa: SLF001
-    while world.stronghold_phase == "descent":
-        world.update(1.0 / 30.0, InputState())
-        assert world.elapsed < 60.0
-    layer = world.stronghold_layers[1]
-    inside = checked = 0
+def test_wingmen_surround_the_last_stronghold_boss_while_it_circles_the_shaft() -> None:
+    world = _stronghold_on_track(2)
+    layer = world.stronghold_layers[2]
     for step in range(600):
         world.update(1.0 / 30.0, InputState())
         assert world.active_boss is not None
         world.active_boss.hp = world.active_boss.max_hp
         if step < 150:
             continue
+        assert world.boss_surrounded
         assert all(25.0 <= gap <= 100.0 for gap in _surround_gaps(world))
         for wm in world.wingmen:
-            checked += 1
-            inside += point_hits_cover(wm.position, 0.0, world.cover_pillars) is not None
             assert math.hypot(wm.position.x, wm.position.z) < layer.dome_radius - 1.5
-    assert inside <= checked * 0.01  # They steer around the pillars
 
 
-def test_wingmen_chase_the_first_stronghold_boss_in_v_formation() -> None:
-    world = _stronghold_on_track()
-    world.invincible = True
-    layer = world.stronghold_layers[0]
-    assert layer.shape == "square"
-    inside = checked = 0
-    for step in range(900):
-        world.update(1.0 / 30.0, InputState(move_x=math.sin(step * 0.03)))
-        boss = world.active_boss
-        assert boss is not None
-        boss.hp = boss.max_hp
-        assert not world.boss_surrounded
-        # The boss stays ahead on the circular track, and nobody overtakes the player
-        p = world.player
-        assert (boss.position - p.world_pos).dot(p.forward) > 20.0
-        assert abs(math.hypot(boss.position.x, boss.position.z) - layer.orbit_radius) < 14.0
-        assert all((wm.position - p.world_pos).dot(p.forward) < 0.0 for wm in world.wingmen)
-        for wm in world.wingmen:
-            checked += 1
-            inside += point_hits_cover(wm.position, 0.0, world.cover_pillars) is not None
-            assert max(abs(wm.position.x), abs(wm.position.z)) < layer.dome_radius - 2.0
-    assert inside <= checked * 0.01
-    # Two arms that spread out toward the rear
-    left = [wm.v_offset_u for wm in world.wingmen if wm.v_offset_u < 0.0]
-    right = [wm.v_offset_u for wm in world.wingmen if wm.v_offset_u > 0.0]
-    assert left
-    assert right
+def test_wingmen_chase_the_first_two_stronghold_bosses_in_v_formation() -> None:
+    for layer_idx in (0, 1):
+        world = _stronghold_on_track(layer_idx)
+        world.invincible = True
+        layer = world.stronghold_layers[layer_idx]
+        inside = checked = 0
+        for step in range(900):
+            world.update(1.0 / 30.0, InputState(move_x=math.sin(step * 0.03)))
+            boss = world.active_boss
+            assert boss is not None
+            boss.hp = boss.max_hp
+            assert not world.boss_surrounded
+            # The boss stays ahead on the circular track, and nobody overtakes the player
+            p = world.player
+            assert (boss.position - p.world_pos).dot(p.forward) > 20.0
+            assert abs(math.hypot(boss.position.x, boss.position.z) - layer.orbit_radius) < 14.0
+            assert all((wm.position - p.world_pos).dot(p.forward) < 0.0 for wm in world.wingmen)
+            for wm in world.wingmen:
+                checked += 1
+                inside += point_hits_cover(wm.position, 0.0, world.cover_pillars) is not None
+                if layer.shape == "square":
+                    assert max(abs(wm.position.x), abs(wm.position.z)) < layer.dome_radius - 2.0
+                else:
+                    assert math.hypot(wm.position.x, wm.position.z) < layer.dome_radius - 2.0
+        assert inside <= checked * 0.01
+        # Two arms that spread out toward the rear
+        rel = [wm.position - world.player.world_pos for wm in world.wingmen]
+        sides = [r.dot(world.player.right) for r in rel]
+        assert min(sides) < -4.0
+        assert max(sides) > 4.0

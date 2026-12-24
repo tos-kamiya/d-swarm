@@ -474,7 +474,7 @@ STRONGHOLD_ENTRY_HEIGHT = 26.0  # Above the ceiling of the first room
 STRONGHOLD_ENTRY_ANGLE = math.radians(78.0)  # Chosen so that the dive passes midway between the towers
 STRONGHOLD_ENTRY_TURN = 5.18  # Angle flown until the arrival on the track
 STRONGHOLD_CHASE_SPEED = 18.0  # After the boss of the square room, whose towers stand far apart
-STRONGHOLD_CHASE_V_SCALE = 0.44  # Size of the V formation in the square room, relative to that in the open
+STRONGHOLD_CHASE_V_SCALE = 0.44  # Size of the V formation of a chase, relative to that in the open
 STRONGHOLD_CHASE_FORM_TIME = 2.0  # Time to change between the narrow formation of a dive and the wide V
 STRONGHOLD_CHASE_U_LIMITS = (-14.0, 19.5)  # Keeps the wingmen off the towers beside the track and off the walls
 TOWER_TURRET_HEIGHTS = (12.0, 18.5)  # Above the floor, on the face toward the approaching squadron
@@ -485,7 +485,7 @@ STRONGHOLD_DROP_TURN = 5.83  # Angle flown from the end of the first fight until
 GUN_COLUMN_WAVES = ((0.85, 10.0), (0.60, 28.0), (0.35, 46.0))
 GUN_COLUMN_WAVE_SIZE = 3
 GUN_COLUMN_OFFSETS = (-6.0, 5.5, -3.0, 7.0, 3.0, -7.0, 0.5)  # Repeating offsets from the flight path
-GUN_COLUMN_FIRST_ARC = 62.0  # Beyond the boss and the wingmen around it
+GUN_COLUMN_FIRST_ARC = 62.0  # Well beyond the boss
 GUN_COLUMN_SPACING_ARC = 26.0
 GUN_COLUMN_MIN_GAP_ARC = 14.0  # Between neighboring columns
 GUN_COLUMN_RETRACT_TIME = 1.8
@@ -868,6 +868,11 @@ class StrongholdLayer:
     shape: RoomShape = "dome"
     flight_speed: float = STRONGHOLD_ORBIT_SPEED
     room_height: float = STRONGHOLD_WALL_HEIGHT + STRONGHOLD_VAULT_HEIGHT
+
+    @property
+    def is_chase(self) -> bool:
+        """Return True when the squadron pursues the boss in V formation instead of surrounding it."""
+        return self.shape != "shaft"
 
     @property
     def ceiling_y(self) -> float:
@@ -4243,7 +4248,7 @@ class GameWorld:
         self._gun_waves = 0
         self._gun_columns_built = 0
         self._room_age = 0.0  # Duration of the fight in the second room
-        self._chase_weight = 0.0  # 1 in the wide V of the first room, 0 in the narrow one of the dives
+        self._chase_weight = 0.0  # 1 in the wide V of a chase, 0 in the narrow one of the dives
         self._boss_u = 0.0  # Smoothed offset of the stronghold boss, which slips past the pillars
 
     @property
@@ -4784,8 +4789,7 @@ class GameWorld:
             return False
         if self.stage == "planet":
             return self.siege_engaged
-        # The boss of the square room is chased in V formation instead
-        return self.stronghold_phase == "orbit" and self.stronghold_layers[self.stronghold_layer_idx].shape == "dome"
+        return self.stronghold_phase == "orbit" and not self.stronghold_layers[self.stronghold_layer_idx].is_chase
 
     def _update_boss_surround(self, frame: RailFrame, dt: float, previous: list[Vec3]) -> None:
         """Fan the wingmen out of the V to encircle the boss with the player from 6 directions, and back again.
@@ -4851,7 +4855,7 @@ class GameWorld:
         chasing = (
             self.stage == "stronghold"
             and self.stronghold_phase != "descent"
-            and self.stronghold_layers[self.stronghold_layer_idx].shape == "square"
+            and self.stronghold_layers[self.stronghold_layer_idx].is_chase
         )
         form_step = dt / STRONGHOLD_CHASE_FORM_TIME
         self._chase_weight = max(0.0, min(1.0, self._chase_weight + (form_step if chasing else -form_step)))
@@ -4873,7 +4877,7 @@ class GameWorld:
                 # The basement leaves no room for the wide V: fly close behind the leader, each on its own course
                 wm.base_u = self.player.u * 0.35 + max(-7.2, min(7.2, wm.v_offset_u * 0.24))
                 wm.base_v = self.player.v * 0.60 + (1.4 if wm.slot_index % 2 == 0 else -0.6)
-                # In the wider square room, spread out into a full V
+                # While chasing a boss through a wide room, spread out into a full V
                 low, high = STRONGHOLD_CHASE_U_LIMITS
                 chase_u = max(low, min(high, self.player.u * 0.90 + wm.v_offset_u * STRONGHOLD_CHASE_V_SCALE))
                 chase_v = self.player.v * 0.90 + wm.v_offset_v
