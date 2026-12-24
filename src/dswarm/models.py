@@ -1,0 +1,135 @@
+# SPDX-FileCopyrightText: 2026-present Toshihiro Kamiya <kamiya@mbj.nifty.com>
+#
+# SPDX-License-Identifier: MIT
+"""Loader of the solid models that assets/ship/build_ship.py exports from Blender.
+
+A .model file is the magic line followed by zlib-compressed data: the length of a JSON header, the header with the
+palette and the parts, and the arrays of positions, normals, palette slots, openness, and triangle indices.
+Models face -Z with +Y up. Openness tells how little the nearby surfaces block the light at a vertex.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import struct
+import sys
+import zlib
+from array import array
+from dataclasses import dataclass
+from importlib.resources import files
+
+from pyglet.math import Vec3
+
+MODEL_MAGIC = b"DSWARM1\n"
+NORMAL_SCALE = 32767.0
+DISPLAY_GAMMA = 2.2
+
+
+@dataclass(frozen=True, slots=True)
+class Material:
+    """Surface properties of a palette entry. The color is linear, not display-encoded."""
+
+    name: str
+    color: tuple[float, float, float]
+    metallic: float
+    roughness: float
+    glow: float
+
+    @property
+    def display_color(self) -> tuple[float, float, float, float]:
+        r, g, b = (c ** (1.0 / DISPLAY_GAMMA) for c in self.color)
+        return (r, g, b, 1.0)
+
+
+@dataclass(frozen=True, slots=True)
+class SolidModel:
+    """CPU-side indexed triangle mesh whose vertices carry a material."""
+
+    positions: tuple[float, ...]
+    normals: tuple[float, ...]
+    slots: tuple[int, ...]
+    openness: tuple[float, ...]
+    indices: tuple[int, ...]
+    palette: tuple[Material, ...]
+    parts: dict[str, tuple[int, int]]  # First index and number of indices
+
+    @property
+    def vertex_count(self) -> int:
+        return len(self.slots)
+
+    def vertex_colors(self) -> list[float]:
+        """Return the linear RGB color of every vertex."""
+        return [c for slot in self.slots for c in self.palette[slot].color]
+
+    def vertex_surfaces(self) -> list[float]:
+        """Return metallic, roughness, glow, and openness of every vertex."""
+        return [
+            value
+            for slot, light in zip(self.slots, self.openness, strict=True)
+            for value in (self.palette[slot].metallic, self.palette[slot].roughness, self.palette[slot].glow, light)
+        ]
+
+
+def _read_array(typecode: str, data: bytes, offset: int, count: int) -> tuple[array[int] | array[float], int]:
+    values: array[int] | array[float] = array(typecode)
+    end = offset + count * values.itemsize
+    values.frombytes(data[offset:end])
+    if sys.byteorder == "big":
+        values.byteswap()
+    return values, end
+
+
+def parse_model(content: bytes) -> SolidModel:
+    """Decode the content of a .model file."""
+    if not content.startswith(MODEL_MAGIC):
+        message = "not a dswarm model file"
+        raise ValueError(message)
+    data = zlib.decompress(content[len(MODEL_MAGIC) :])
+    (header_size,) = struct.unpack_from("<I", data)
+    offset = 4 + header_size
+    header = json.loads(data[4:offset])
+    vertices, indices = header["vertices"], header["indices"]
+    positions, offset = _read_array("f", data, offset, vertices * 3)
+    normals, offset = _read_array("h", data, offset, vertices * 3)
+    slots, offset = _read_array("B", data, offset, vertices)
+    openness, offset = _read_array("B", data, offset, vertices)
+    triangles, offset = _read_array("H", data, offset, indices)
+    return SolidModel(
+        positions=tuple(positions),
+        normals=tuple(n / NORMAL_SCALE for n in normals),
+        slots=tuple(int(slot) for slot in slots),
+        openness=tuple(light / 255.0 for light in openness),
+        indices=tuple(int(i) for i in triangles),
+        palette=tuple(
+            Material(m["name"], (m["color"][0], m["color"][1], m["color"][2]), m["metallic"], m["roughness"], m["glow"])
+            for m in header["palette"]
+        ),
+        parts={part["name"]: (part["first"], part["count"]) for part in header["parts"]},
+    )
+
+
+def load_model(name: str) -> SolidModel:
+    """Load a model that is shipped with the game."""
+    return parse_model((files("dswarm") / "assets" / f"{name}.model").read_bytes())
+
+
+def build_model_voxels(model: SolidModel, size: float) -> list[tuple[Vec3, tuple[float, float, float, float]]]:
+    """Return (center, display color) of the voxels covering a model, colored by the material that fills most of each."""
+    areas: dict[tuple[int, int, int], dict[int, float]] = {}
+    for tri in range(0, len(model.indices), 3):
+        corners = model.indices[tri : tri + 3]
+        a, b, c = (Vec3(*model.positions[i * 3 : i * 3 + 3]) for i in corners)
+        ab, ac = b - a, c - a
+        steps = math.ceil(max(ab.length(), ac.length(), (c - b).length()) / (size * 0.5))
+        weight = ab.cross(ac).length() / ((steps + 1) * (steps + 2))
+        slot = model.slots[corners[0]]
+        for i in range(steps + 1):
+            for j in range(steps + 1 - i):
+                p = a + ab * (i / steps) + ac * (j / steps)
+                filled = areas.setdefault((round(p.x / size), round(p.y / size), round(p.z / size)), {})
+                filled[slot] = filled.get(slot, 0.0) + weight
+    return [
+        (Vec3(x * size, y * size, z * size), model.palette[max(filled, key=lambda s: filled[s])].display_color)
+        for (x, y, z), filled in areas.items()
+    ]

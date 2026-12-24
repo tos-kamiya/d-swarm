@@ -13,11 +13,13 @@ Guidelines for coding agents working on `dswarm`.
 - `src/dswarm/__about__.py` — Package version (`__version__`).
 - `src/dswarm/main.py` — `GameWindow`, main loop, 3D scene pass, and 2D HUD pass.
 - `src/dswarm/graphics.py` — OpenGL 3.3 Core shaders (`WindowBlock` UBO) and CPU-side mesh builders.
+- `src/dswarm/models.py` / `src/dswarm/assets/` — Loader of the solid ship models / the exported `.model` files.
 - `src/dswarm/world.py` — `GameWorld`: headless game state and rules of all stages.
 - `src/dswarm/squadron.py` — HP, damage, wingman repair, and stage carry-over rules.
 - `src/dswarm/planet.py` / `src/dswarm/cover.py` — Entry turbulence and ballistics / stronghold pillars and line of sight.
 - `src/dswarm/simulation.py` — Simulated player with skill levels, used by `tools/simulate_player.py`.
 - `src/dswarm/input.py` — `InputManager` (`ControllerManager` with hot-plug, raw `Joystick` fallback, keyboard fallback), deadzone math, and CLI joystick checker.
+- `assets/ship/build_ship.py` — Blender script that models the player ship and wingman. After changing it, export again: `blender -b --factory-startup -P assets/ship/build_ship.py -- export src/dswarm/assets`.
 - `tests/` — Headless unit tests (`pytest`).
 - `docs/specification.md` — Game specification (Japanese). Keep it in step with every gameplay change.
 - `tools/simulate_player.py` — Simulated play of all stages for difficulty tuning.

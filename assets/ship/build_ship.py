@@ -2,23 +2,33 @@
 #
 # SPDX-License-Identifier: MIT
 # ruff: noqa: INP001, PLR2004  (Blender script full of coordinates, not a package)
-"""Model the player ship and its unmanned wingman, and render previews.
+"""Model the player ship and its unmanned wingman, and render previews or export them for the game.
 
-Usage: blender -b --factory-startup -P assets/ship/build_ship.py -- OUTPUT_DIR
-Axes: +Y is forward and +Z is up, which the glTF export turns into the game's -Z forward and +Y up.
+Previews: blender -b --factory-startup -P assets/ship/build_ship.py -- preview OUTPUT_DIR
+Export:   blender -b --factory-startup -P assets/ship/build_ship.py -- export src/dswarm/assets
+
+Axes: +Y is forward and +Z is up. The export turns them into the game's -Z forward and +Y up.
+dswarm.models reads the exported files and describes their format.
 """
 
 from __future__ import annotations
 
+import json
 import math
+import re
+import struct
 import sys
+import zlib
+from array import array
 from itertools import pairwise
 from pathlib import Path
 
 import bpy
 from mathutils import Vector
+from mathutils.bvhtree import BVHTree
 
-OUT = Path(sys.argv[sys.argv.index("--") + 1])
+MODE, OUT_NAME = sys.argv[sys.argv.index("--") + 1 :]
+OUT = Path(OUT_NAME)
 OUT.mkdir(parents=True, exist_ok=True)
 
 TWIST_STEPS = 6  # Pieces along the hull for facets that are not flat
@@ -36,9 +46,8 @@ def make_material(name, color, *, metallic=0.25, rough=0.42, glow=0.0, coat=0.0)
     bsdf.inputs["Metallic"].default_value = metallic
     bsdf.inputs["Roughness"].default_value = rough
     bsdf.inputs["Coat Weight"].default_value = coat
-    if glow:
-        bsdf.inputs["Emission Color"].default_value = (*color, 1)
-        bsdf.inputs["Emission Strength"].default_value = glow
+    bsdf.inputs["Emission Color"].default_value = (*color, 1)
+    bsdf.inputs["Emission Strength"].default_value = glow
     return mat
 
 
@@ -696,34 +705,146 @@ VIEWS = {
     "under": ((-2.4, 1.6, -3.2), (0, 0.1, 0), 42, (640, 400)),
 }
 
+
+def render_previews(ships, scene, cam):
+    bpy.ops.wm.save_as_mainfile(filepath=str(OUT / "ship.blend"))
+    for ship_name, collection in ships.items():
+        for other in ships.values():
+            other.hide_render = other is not collection
+        for view, (location, target, lens, size) in VIEWS.items():
+            cam.location = location
+            cam.data.lens = lens
+            aim(cam, target)
+            if view == "top":
+                cam.rotation_euler = (0, 0, 0)
+            scene.render.resolution_x, scene.render.resolution_y = size
+            scene.render.filepath = str(OUT / f"{ship_name}_{view}.png")
+            bpy.ops.render.render(write_still=True)
+
+
+# --- Export for the game ---
+
+AO_RAYS = 32
+AO_DISTANCE = 0.45  # Surfaces further away than this do not darken a spot
+MOVING_PARTS = re.compile(r"(missile_\d|rail_lamp_\d|magazine_door)")  # Kept apart for the game to animate
+
+
+def part_name(object_name, center_x):
+    match = MOVING_PARTS.match(object_name)
+    return f"{match.group(1)}_{'right' if center_x > 0 else 'left'}" if match else "hull"
+
+
+def collect_triangles(collection):
+    """Return (part, material, corners, normal) of all triangles with their modifiers applied."""
+    depsgraph = bpy.context.evaluated_depsgraph_get()
+    triangles = []
+    for obj in collection.objects:
+        mesh = obj.evaluated_get(depsgraph).to_mesh()
+        mesh.calc_loop_triangles()
+        for tri in mesh.loop_triangles:
+            if tri.area > 1e-9:
+                corners = [mesh.vertices[v].co.copy() for v in tri.vertices]
+                part = part_name(obj.name, sum(c.x for c in corners))
+                triangles.append((part, mesh.materials[tri.material_index].name, corners, tri.normal.copy()))
+    return triangles
+
+
+def bake_openness(tree, point, normal):
+    """Return (share of the sky not blocked nearby, whether any ray leaves the ship)."""
+    side = normal.orthogonal().normalized()
+    other = normal.cross(side)
+    origin = point + normal * 0.0015
+    blocked, escaped = 0.0, False
+    for i in range(AO_RAYS):
+        radius = math.sqrt((i + 0.5) / AO_RAYS)
+        angle = i * 2.3999632
+        up = math.sqrt(1 - radius * radius)
+        hit = tree.ray_cast(
+            origin, side * (radius * math.cos(angle)) + other * (radius * math.sin(angle)) + normal * up
+        )
+        if hit[0] is None:
+            escaped = True
+        elif hit[3] < AO_DISTANCE:
+            blocked += 1 - hit[3] / AO_DISTANCE
+    return 1 - blocked / AO_RAYS, escaped
+
+
+def export_ship(name, collection):
+    """Write one ship as indexed triangles that are grouped by part."""
+    triangles = collect_triangles(collection)
+    tree = BVHTree.FromPolygons(
+        [c for t in triangles for c in t[2]], [(i * 3, i * 3 + 1, i * 3 + 2) for i in range(len(triangles))]
+    )
+    slots = list(M)
+    baked = {}
+    parts = {}
+    for part, material, corners, normal in triangles:
+        center = sum(corners, Vector()) / 3
+        openness, visible = [], False
+        for corner in corners:
+            key = (*(round(c, 3) for c in corner), *(round(c, 2) for c in normal))
+            if key not in baked:
+                baked[key] = bake_openness(tree, corner.lerp(center, 0.06), normal)
+            openness.append(baked[key][0])
+            visible = visible or baked[key][1]
+        if visible or bake_openness(tree, center, normal)[1]:
+            parts.setdefault(part, []).append((slots.index(material), corners, normal, openness))
+
+    positions, normals = array("f"), array("h")
+    materials, occlusion, indices = array("B"), array("B"), array("H")
+    known = {}
+    ranges = []
+    for part, faces in sorted(parts.items()):
+        first = len(indices)
+        for slot, corners, normal, openness in faces:
+            for corner, light in zip(corners, openness, strict=True):
+                position = tuple(round(c, 5) for c in (corner.x, corner.z, -corner.y))
+                direction = tuple(round(c * 32767) for c in (normal.x, normal.z, -normal.y))
+                shade = round(light * 255)
+                key = (part, position, direction, slot, shade)
+                if key not in known:
+                    known[key] = len(known)
+                    positions.extend(position)
+                    normals.extend(direction)
+                    materials.append(slot)
+                    occlusion.append(shade)
+                indices.append(known[key])
+        ranges.append({"name": part, "first": first, "count": len(indices) - first})
+
+    palette = []
+    for material in M.values():
+        inputs = material.node_tree.nodes["Principled BSDF"].inputs
+        palette.append(
+            {
+                "name": material.name,
+                "color": [round(c, 4) for c in inputs["Base Color"].default_value[:3]],
+                "metallic": round(inputs["Metallic"].default_value, 3),
+                "roughness": round(inputs["Roughness"].default_value, 3),
+                "glow": inputs["Emission Strength"].default_value,
+            }
+        )
+    header = json.dumps({"vertices": len(known), "indices": len(indices), "palette": palette, "parts": ranges}).encode()
+    buffers = (positions, normals, materials, occlusion, indices)
+    if sys.byteorder == "big":
+        for buffer in buffers:
+            buffer.byteswap()
+    payload = struct.pack("<I", len(header)) + header + b"".join(b.tobytes() for b in buffers)
+    (OUT / f"{name}.model").write_bytes(b"DSWARM1\n" + zlib.compress(payload, 9))
+    sys.stdout.write(f"EXPORT {name}: {len(indices) // 3} of {len(triangles)} triangles, {len(known)} vertices\n")
+
+
 bpy.ops.wm.read_factory_settings(use_empty=True)
 bpy.context.preferences.addons.get("cycles") or bpy.ops.preferences.addon_enable(module="cycles")
 M = make_palette()
 SCENE, CAM = setup_scene()
 SHIPS = {}
 for ship_name, build in (("player", build_player), ("wingman", build_drone)):
-    collection = bpy.data.collections.new(ship_name)
-    SCENE.collection.children.link(collection)
-    build(collection)
-    SHIPS[ship_name] = collection
-bpy.ops.wm.save_as_mainfile(filepath=str(OUT / "ship.blend"))
-
-for ship_name, collection in SHIPS.items():
-    for other in SHIPS.values():
-        other.hide_render = other is not collection
-    depsgraph = bpy.context.evaluated_depsgraph_get()
-    tris = 0
-    for part in collection.objects:
-        mesh = part.evaluated_get(depsgraph).to_mesh()
-        mesh.calc_loop_triangles()
-        tris += len(mesh.loop_triangles)
-    sys.stdout.write(f"TRIS {ship_name} {tris}\n")
-    for view, (location, target, lens, size) in VIEWS.items():
-        CAM.location = location
-        CAM.data.lens = lens
-        aim(CAM, target)
-        if view == "top":
-            CAM.rotation_euler = (0, 0, 0)
-        SCENE.render.resolution_x, SCENE.render.resolution_y = size
-        SCENE.render.filepath = str(OUT / f"{ship_name}_{view}.png")
-        bpy.ops.render.render(write_still=True)
+    ship_collection = bpy.data.collections.new(ship_name)
+    SCENE.collection.children.link(ship_collection)
+    build(ship_collection)
+    SHIPS[ship_name] = ship_collection
+if MODE == "export":
+    for ship_name, ship_collection in SHIPS.items():
+        export_ship(ship_name, ship_collection)
+else:
+    render_previews(SHIPS, SCENE, CAM)
