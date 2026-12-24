@@ -125,6 +125,8 @@ LASER_SIGHT_PADDING = 1.15
 LASER_SIGHT_CONE_TAN = 0.024
 LASER_SIGHT_MAX_PAD = 2.6
 MISSILE_COOLDOWN = 0.55
+MISSILE_CAPACITY = 20
+MISSILE_RELOAD_TIME = 1.0  # Seconds until one more missile is ready
 MISSILE_SPEED = 82.0 / 3.0
 MISSILE_DAMAGE = 3
 LOCKON_FRAME_DIST = 12.0  # Distance of the tilted 3D lock-on rectangle ahead of the player
@@ -526,6 +528,8 @@ class PlayerState:
     collision_timer: float = 0.0  # Protects against repeated collisions, but not against attacks
     fire_cooldown: float = 0.0
     missile_cooldown: float = 0.0
+    missiles_ready: int = MISSILE_CAPACITY
+    missile_reload: float = 0.0  # Progress in [0, 1) of the next missile
     score: int = 0
     kills: int = 0
     beacons_destroyed: int = 0
@@ -4252,6 +4256,7 @@ class GameWorld:
         self.player.collision_timer = max(0.0, self.player.collision_timer - dt)
         self.player.fire_cooldown = max(0.0, self.player.fire_cooldown - dt)
         self.player.missile_cooldown = max(0.0, self.player.missile_cooldown - dt)
+        self._reload_missiles(dt)
 
         target_speed = BASE_SPEED
         if self.stage == "asteroid" and self.asteroid_cleared:
@@ -4485,7 +4490,7 @@ class GameWorld:
         self._prev_fire = (inp.fire, inp.fire_buttons)
 
         fired_missile = False
-        if fire_edge and self.player.missile_cooldown <= 0.0 and self.locked_targets:
+        if fire_edge and self.player.missile_cooldown <= 0.0 and self.player.missiles_ready > 0 and self.locked_targets:
             self._fire_missile_salvo()
             self.player.missile_cooldown = MISSILE_COOLDOWN
             fired_missile = True
@@ -5411,11 +5416,25 @@ class GameWorld:
         newly_acquired.sort(key=lambda t: t.distance)
         self.locked_targets = (preserved + newly_acquired)[:MAX_LOCKONS]
 
-    def _fire_missile_salvo(self) -> None:
-        """Launch homing missiles toward all currently locked targets."""
+    def _reload_missiles(self, dt: float) -> None:
+        """Make missiles ready one at a time."""
         p = self.player
-        count = len(self.locked_targets)
-        for idx, locked in enumerate(self.locked_targets):
+        if p.missiles_ready < MISSILE_CAPACITY:
+            p.missile_reload += dt / MISSILE_RELOAD_TIME
+            loaded = int(p.missile_reload)
+            p.missiles_ready += loaded
+            p.missile_reload -= loaded
+        if p.missiles_ready >= MISSILE_CAPACITY:
+            p.missiles_ready = MISSILE_CAPACITY
+            p.missile_reload = 0.0
+
+    def _fire_missile_salvo(self) -> None:
+        """Launch homing missiles toward the locked targets, as many as are ready."""
+        p = self.player
+        targets = self.locked_targets[: p.missiles_ready]
+        count = len(targets)
+        p.missiles_ready -= count
+        for idx, locked in enumerate(targets):
             spread = (idx - (count - 1) * 0.5) * 0.42
             side_sign = 1.0 if idx % 2 == 0 else -1.0
             up_kick = 0.28 if idx % 2 == 0 else 0.08

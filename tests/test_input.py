@@ -8,7 +8,7 @@ from types import SimpleNamespace
 from typing import Any
 
 from dswarm.input import InputManager, InputState, apply_deadzone, clamp
-from dswarm.world import GameWorld
+from dswarm.world import MISSILE_CAPACITY, MISSILE_RELOAD_TIME, GameWorld, LockedTarget
 
 
 def test_clamp() -> None:
@@ -149,3 +149,39 @@ def test_missiles_follow_every_button_change_and_laser_any_held_button() -> None
     assert salvos == [False, True, False, True, False, True, False, True, True, False]
     # The laser fires while anything is held, except in the very moment of a salvo
     assert lasers == [False, False, True, False, True, False, True, False, False, False]
+
+
+def test_missiles_run_out_and_reload_one_at_a_time() -> None:
+    world = GameWorld(stage="space")
+    world.invincible = True
+    world.update(0.02, InputState())
+    p = world.player
+    assert p.missiles_ready == MISSILE_CAPACITY
+    world.locked_targets = [LockedTarget("beacon", idx, p.world_pos + p.forward * 40.0, 40.0) for idx in range(6)]
+    world._fire_missile_salvo()  # noqa: SLF001
+    assert p.missiles_ready == MISSILE_CAPACITY - 6
+    # Only as many as are left, to the targets locked first
+    p.missiles_ready = 2
+    world.missiles.clear()
+    world._fire_missile_salvo()  # noqa: SLF001
+    assert [missile.target_id for missile in world.missiles] == [0, 1]
+    assert p.missiles_ready == 0
+    world._reload_missiles(MISSILE_RELOAD_TIME * 0.6)  # noqa: SLF001
+    assert p.missiles_ready == 0
+    world._reload_missiles(MISSILE_RELOAD_TIME * 0.6)  # noqa: SLF001
+    assert p.missiles_ready == 1
+    world._reload_missiles(MISSILE_RELOAD_TIME * 100.0)  # noqa: SLF001
+    assert p.missiles_ready == MISSILE_CAPACITY
+
+
+def test_laser_still_fires_without_missiles() -> None:
+    world = GameWorld(stage="space")
+    world.invincible = True
+    world.update(0.02, InputState())
+    target = world.beacons[0]
+    target.hp = 100
+    target.position = world.player.world_pos + world.player.forward * 40.0
+    world.player.missiles_ready = 0
+    world.update(0.02, InputState(fire=True))
+    assert world.missiles == []
+    assert world.lasers

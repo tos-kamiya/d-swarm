@@ -98,6 +98,7 @@ from dswarm.world import (
     LOCKON_HALF_H,
     LOCKON_HALF_W,
     MAX_LOCKONS,
+    MISSILE_CAPACITY,
     OUTWARD_FLARE_RAD,
     PLANET_HOVER_FLARE_RAD,
     PLAYER_RADIUS,
@@ -142,6 +143,11 @@ STRONGHOLD_FOG_COLOR = (0.06, 0.025, 0.035)
 ENTRY_FOG_COLOR = (0.30, 0.11, 0.05)  # Glowing air at full atmospheric entry turbulence
 PLASMA_STREAKS = 34
 HP_BAR_WIDTH = 220
+MISSILE_TICK_GAP = 2  # Pixels between the ticks of the missile meter, one tick per missile
+MISSILE_COLOR = (120, 200, 255, 235)
+MISSILE_LOW_COLOR = (255, 196, 70, 235)  # Not enough left for a full salvo
+MISSILE_EMPTY_COLOR = (40, 46, 60, 190)
+MISSILE_RELOAD_COLOR = (84, 112, 146, 215)  # The one being reloaded
 RETRY_DELAY = 1.5  # Seconds after a failure until the fire button restarts the stage
 FOG_NEAR = 28.0
 FOG_FAR = 260.0
@@ -612,6 +618,18 @@ class GameWindow(pyglet.window.Window):
         self._hp_fill = pyglet.shapes.Rectangle(
             12, 0, HP_BAR_WIDTH, 12, color=(90, 225, 140, 235), batch=self._hud_batch, group=pyglet.graphics.Group(1)
         )
+        tick_pitch = HP_BAR_WIDTH / MISSILE_CAPACITY
+        self._missile_ticks = [
+            pyglet.shapes.Rectangle(
+                12 + idx * tick_pitch,
+                0,
+                tick_pitch - MISSILE_TICK_GAP,
+                8,
+                color=MISSILE_EMPTY_COLOR,
+                batch=self._hud_batch,
+            )
+            for idx in range(MISSILE_CAPACITY)
+        ]
         self._message_label = pyglet.text.Label(
             "",
             x=width // 2,
@@ -774,6 +792,8 @@ class GameWindow(pyglet.window.Window):
         self._status_label.y = height - 24
         self._visual_label.y = height - 46
         self._hp_back.y = self._hp_fill.y = height - 68
+        for tick in self._missile_ticks:
+            tick.y = height - 82
         self._message_label.x = width // 2
         self._message_label.y = height * 3 // 4
 
@@ -940,13 +960,19 @@ class GameWindow(pyglet.window.Window):
         self._status_label.text = (
             f"[{self.world.stage.upper()}] HP: {player.hp}/{player.max_hp} | Wingmen: {self.world.wingmen_left} | "
             f"Score: {player.score:5d} | "
-            f"Lock: {lock_count}/{MAX_LOCKONS} | {stage_info} | {player.section_name} | {inp.device_name}"
+            f"Lock: {lock_count}/{MAX_LOCKONS} | Missiles: {player.missiles_ready} | {stage_info} | {player.section_name} | {inp.device_name}"
         )
         hp_ratio = player.hp / player.max_hp
         self._hp_fill.width = max(1, round(HP_BAR_WIDTH * hp_ratio))
         self._hp_fill.color = (90, 225, 140, 235) if hp_ratio > 0.6 else (255, 196, 70, 235)  # noqa: PLR2004
         if hp_ratio <= 0.3:  # noqa: PLR2004
             self._hp_fill.color = (255, 84, 64, 235)
+        ready_color = MISSILE_COLOR if player.missiles_ready >= MAX_LOCKONS else MISSILE_LOW_COLOR
+        for idx, tick in enumerate(self._missile_ticks):
+            if idx < player.missiles_ready:
+                tick.color = ready_color
+            else:
+                tick.color = MISSILE_RELOAD_COLOR if idx == player.missiles_ready else MISSILE_EMPTY_COLOR
         self._message_label.text = self._hud_message()
         self._visual_label.text = (
             f"[Tab] Stage: {self.world.stage.upper()}  "
