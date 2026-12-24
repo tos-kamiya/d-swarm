@@ -480,7 +480,8 @@ STRONGHOLD_CHASE_U_LIMITS = (-14.0, 19.5)  # Keeps the wingmen off the towers be
 TOWER_TURRET_HEIGHTS = (12.0, 18.5)  # Above the floor, on the face toward the approaching squadron
 TOWER_TURRET_RANGE = (12.0, 58.0)  # Distances ahead between which a tower turret fires
 TOWER_TURRET_INTERVAL = 3.2
-STRONGHOLD_DROP_TURN = 5.83  # Angle flown from the end of the first fight until the arrival in the second room
+STRONGHOLD_DROP_TURNS = (5.83, 9.58)  # Angles flown from the end of a fight until the arrival in the next room
+STRONGHOLD_BOSS_START_TIME = 1.2  # For a waiting boss to settle at its usual distance ahead of the player
 # Each wave of gun columns rises at this share of the boss HP, or after this many seconds in the second room
 GUN_COLUMN_WAVES = ((0.85, 10.0), (0.60, 28.0), (0.35, 46.0))
 GUN_COLUMN_WAVE_SIZE = 3
@@ -946,6 +947,7 @@ class DomeBoss:
     barrier_broken: bool = False
     beacon_launch_timer: float = 1.4
     beacon_volley_count: int = 0
+    waiting: bool = False  # Stronghold bosses cannot be hurt until the squadron has dived into their room
     approach_ahead: float = SPACE_BOSS_AHEAD
     approach_age: float = 0.0
     horn_pair_idx: int = 0
@@ -996,7 +998,9 @@ class DomeBoss:
 
     @property
     def is_approaching(self) -> bool:
-        """Return True while the boss is still gliding into combat station."""
+        """Return True while the boss is still gliding into combat station, or waiting for the squadron."""
+        if self.waiting:
+            return True
         if self.kind == "beacon_carrier":
             return self.approach_ahead > SPACE_BOSS_AHEAD + 12.0
         if self.kind == "asteroid_mining":
@@ -4249,6 +4253,8 @@ class GameWorld:
         self._gun_columns_built = 0
         self._room_age = 0.0  # Duration of the fight in the second room
         self._chase_weight = 0.0  # 1 in the wide V of a chase, 0 in the narrow one of the dives
+        self._boss_wait_angle = 0.0  # Position of a waiting stronghold boss on the circular track
+        self._boss_lag = 0.0  # Remaining angle between a boss that has just started moving and its usual position
         self._boss_u = 0.0  # Smoothed offset of the stronghold boss, which slips past the pillars
 
     @property
@@ -6799,6 +6805,7 @@ class GameWorld:
         self._descent_start_y = self.stronghold_y
         self._descent_start_radius = self.stronghold_radius
         self._build_room_cover(0, STRONGHOLD_ENTRY_ANGLE - STRONGHOLD_ENTRY_TURN)
+        self._place_boss(0, STRONGHOLD_ENTRY_ANGLE - STRONGHOLD_ENTRY_TURN)
 
     def _build_room_cover(self, layer_idx: int, arrival_angle: float) -> None:
         """Set up the obstacles and guns of a room, which are there before the squadron arrives."""
@@ -6962,14 +6969,34 @@ class GameWorld:
                 )
             arc += GUN_COLUMN_SPACING_ARC
 
-    def _spawn_layer_boss(self, layer_idx: int) -> None:
+    def _boss_height(self, layer_idx: int) -> float:
+        """Return how far a stronghold boss currently bobs above the flight level."""
+        return 1.6 + math.cos(self.elapsed * (0.75 + layer_idx * 0.15)) * 1.6
+
+    def _place_boss(self, layer_idx: int, arrival_angle: float) -> None:
+        """Let the boss of a room wait where the fight starts, ahead of the arrival point of the squadron."""
         layer = self.stronghold_layers[layer_idx]
-        boss_angle = self.stronghold_angle - layer.boss_arc / layer.orbit_radius
+        boss_angle = arrival_angle - layer.boss_arc / layer.orbit_radius
         b_frame = sample_stronghold_frame(boss_angle, layer.orbit_y, 0.0, layer.name, radius=layer.orbit_radius)
         base_u = (layer.boss_arc * layer.boss_arc) / (2.0 * layer.orbit_radius) * 0.40
-        anchor = b_frame.to_world(base_u, 2.0)
+        anchor = b_frame.to_world(base_u, self._boss_height(layer_idx))
         self.active_boss = _build_dome_boss(layer, anchor, b_frame.right, b_frame.up)
+        self.active_boss.waiting = True
         self._boss_u = base_u
+        self._boss_wait_angle = boss_angle
+
+    def _spawn_layer_boss(self, layer_idx: int) -> None:
+        """Start the fight against the waiting boss of a room."""
+        layer = self.stronghold_layers[layer_idx]
+        boss = self.active_boss
+        if boss is None or not boss.waiting or boss.layer_index != layer_idx:
+            self._place_boss(layer_idx, self.stronghold_angle)
+            boss = self.active_boss
+        if boss is not None:
+            boss.waiting = False
+        # The arrival point differs a little from the expected one; the boss makes up for it smoothly
+        usual_angle = self.stronghold_angle - layer.boss_arc / layer.orbit_radius
+        self._boss_lag = math.remainder(self._boss_wait_angle - usual_angle, math.tau)
         self.room_sweep = None
         self._sweep_timer = SWEEP_COOLDOWNS[layer_idx]
         if self._cover_layer_idx != layer_idx:
@@ -7115,7 +7142,9 @@ class GameWorld:
                 )
         self.cover_pillars = []
         self.turrets = []
-        self._build_room_cover(next_layer_idx, self.stronghold_angle - STRONGHOLD_DROP_TURN)
+        arrival_angle = self.stronghold_angle - STRONGHOLD_DROP_TURNS[next_layer_idx - 1]
+        self._build_room_cover(next_layer_idx, arrival_angle)
+        self._place_boss(next_layer_idx, arrival_angle)
         self.room_sweep = None
         self.sheltering_pillar_id = 0
         self.obstacles = []
@@ -7279,7 +7308,7 @@ class GameWorld:
 
     def _apply_damage_to_boss_pod(self, pod: BossPod, *, damage: int, from_wingman: bool) -> None:
         boss = self.active_boss
-        if boss is not None and boss.alive and boss.is_pod_shielded(pod):
+        if boss is not None and boss.alive and (boss.waiting or boss.is_pod_shielded(pod)):
             self.bursts.append(BurstEffect(position=pod.position, duration=0.22, color=(0.42, 0.92, 1.0, 1.0)))
             return
         if boss is not None and boss.alive and boss.kind == "moon_tower":
@@ -7420,6 +7449,9 @@ class GameWorld:
 
     def _apply_damage_to_boss(self, boss: DomeBoss, *, damage: int, from_wingman: bool) -> None:
         if not boss.alive:
+            return
+        if boss.waiting:
+            self.bursts.append(BurstEffect(position=boss.position, duration=0.22, color=(0.42, 0.92, 1.0, 1.0)))
             return
         if boss.has_active_barrier:
             # Octahedral barrier absorbs hits to the core until all 6 vertex generators are destroyed
@@ -7876,13 +7908,18 @@ class GameWorld:
             return
 
         boss = self.active_boss
-        self._update_room_sweep(dt, boss, frame)
-        self._update_gun_columns(dt, boss)
+        if not boss.waiting:
+            self._update_room_sweep(dt, boss, frame)
+            self._update_gun_columns(dt, boss)
         layer = self.stronghold_layers[boss.layer_index]
         boss.spin += dt * (1.1 + boss.layer_index * 0.28)
 
         # Position boss centered straight ahead along the player's curving orbit sightline
-        boss_angle = self.stronghold_angle - layer.boss_arc / layer.orbit_radius
+        if boss.waiting:
+            boss_angle = self._boss_wait_angle
+        else:
+            self._boss_lag -= self._boss_lag * min(1.0, dt / STRONGHOLD_BOSS_START_TIME)
+            boss_angle = self.stronghold_angle - layer.boss_arc / layer.orbit_radius + self._boss_lag
         b_frame = sample_stronghold_frame(boss_angle, layer.orbit_y, 0.0, layer.name, radius=layer.orbit_radius)
         base_u = (layer.boss_arc * layer.boss_arc) / (2.0 * layer.orbit_radius) * 0.40
         if self.room_sweep is None:
@@ -7891,8 +7928,7 @@ class GameWorld:
                 self.cover_pillars, boss_angle, layer.orbit_radius, weave_u, boss.radius + 1.6, 14.0
             )
             self._boss_u += (weave_u - self._boss_u) * min(1.0, dt * 3.2)
-        weave_v = 1.6 + math.cos(self.elapsed * (0.75 + boss.layer_index * 0.15)) * 1.6
-        boss.position = b_frame.to_world(self._boss_u, weave_v)
+        boss.position = b_frame.to_world(self._boss_u, self._boss_height(boss.layer_index))
         # Pull the pods in while the boss squeezes past a pillar
         near_pillar = any(
             abs(arc_ahead(boss_angle, p, layer.orbit_radius)) < p.outer_radius + layer.pod_orbit_radius
@@ -7912,6 +7948,8 @@ class GameWorld:
                 + b_frame.right * (math.cos(p_ang) * pod.orbit_radius)
                 + b_frame.up * (math.sin(p_ang) * pod.orbit_radius)
             )
+            if boss.waiting:
+                continue
             if self.room_sweep is not None:
                 continue  # All power goes into the sweep
             pod.fire_timer -= dt
@@ -7933,7 +7971,7 @@ class GameWorld:
                 pod.fire_timer = 3.4 - boss.layer_index * 0.15
 
         # Boss core burst fire
-        if self.room_sweep is not None:
+        if boss.waiting or self.room_sweep is not None:
             return
         boss.fire_timer -= dt
         if boss.fire_timer <= 0.0:

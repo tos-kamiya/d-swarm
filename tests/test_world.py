@@ -2367,7 +2367,6 @@ def test_stronghold_starts_with_a_dive_through_the_roof_hatch() -> None:
         layer = world.stronghold_layers[0]
         ceiling_y = layer.floor_y + STRONGHOLD_WALL_HEIGHT + STRONGHOLD_VAULT_HEIGHT
         assert world.stronghold_phase == "descent"
-        assert world.active_boss is None
         assert world.player.world_pos.y > ceiling_y + 10.0
         assert world.cover_pillars  # The towers stand before the squadron arrives
         assert not any(world._is_turret_visible_to_player(t) for t in world.turrets)  # noqa: SLF001
@@ -2872,3 +2871,38 @@ def test_wingmen_chase_the_first_two_stronghold_bosses_in_v_formation() -> None:
         sides = [r.dot(world.player.right) for r in rel]
         assert min(sides) < -4.0
         assert max(sides) > 4.0
+
+
+def test_stronghold_bosses_wait_in_their_rooms_and_cannot_be_hurt_before_the_fight() -> None:
+    world = GameWorld(stage="stronghold")
+    world.invincible = True
+    for layer_idx in range(3):
+        # There from the first moment of the dive, and never replaced or moved abruptly
+        boss = world.active_boss
+        assert world.stronghold_phase == "descent"
+        assert boss is not None
+        assert boss.layer_index == layer_idx
+        assert boss.waiting
+        world._apply_damage_to_boss(boss, damage=50, from_wingman=False)  # noqa: SLF001
+        world._apply_damage_to_boss_pod(boss.pods[0], damage=50, from_wingman=False)  # noqa: SLF001
+        fight_steps = 0
+        while fight_steps < 90:
+            before = boss.position
+            diving = world.stronghold_phase == "descent"
+            world.update(1.0 / 30.0, InputState())
+            assert world.active_boss is boss
+            # Later on, it may move quickly to dodge a tower
+            assert (boss.position - before).length() < (1.2 if diving else 2.5)
+            if world.stronghold_phase == "descent":
+                assert boss.hp == boss.max_hp
+                assert all(pod.hp == pod.max_hp for pod in boss.pods)
+                assert all(t.target_kind not in ("boss", "boss_pod") for t in world.locked_targets)
+                assert not any(p.source in ("boss shot", "pod shot") for p in world.projectiles)
+            elif diving:
+                assert not boss.waiting
+                rel = boss.position - world.player.world_pos
+                assert 15.0 < rel.dot(world.player.forward) < 45.0
+            fight_steps += world.stronghold_phase == "orbit"
+        world._apply_damage_to_boss(boss, damage=boss.hp, from_wingman=False)  # noqa: SLF001
+        assert not boss.alive
+        world.projectiles.clear()  # The last shots of this boss are still in the air
