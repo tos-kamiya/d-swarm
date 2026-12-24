@@ -210,7 +210,6 @@ OCTAHEDRON_LOCAL_DIRS: tuple[Vec3, ...] = (
 
 # Formation geometry
 SPACE_WINGMAN_COUNT = 5
-PLANET_WINGMAN_COUNT = 4  # Player apex + 2 left + 2 right = 5-ship gentle V (chevron) formation
 OUTWARD_FLARE_RAD = math.radians(34.0)
 PLANET_HOVER_FLARE_RAD = math.radians(30.0)
 SPACE_RING_RADIUS = 19.25  # Fixed wide radius (1.1x of 17.5) for the deep-space circular formation
@@ -355,6 +354,11 @@ MOON_BOSS_SWAY_AMP = 6.5
 MOON_BOSS_SWAY_SPEED = 0.34
 MOON_BOSS_STRIKE_INTERVAL = 3.2
 MOON_BOSS_SURROUND_RADIUS = 30.0
+# Surround of the planet and stronghold bosses: radius, and heights above the boss of the front, rear, and far slots
+BOSS_SURROUND_PLANET = (36.0, (5.5, 11.5, 20.0))
+BOSS_SURROUND_STRONGHOLD = (20.5, (3.0, 6.0, 9.0))
+BOSS_SURROUND_DELAY = 1.5  # The squadron arrives in V formation before it fans out
+BOSS_SURROUND_MOVE_TIME = 2.6
 MOON_BOSS_SEARCHLIGHT_SPEED = 0.72  # Constant 360-degree searchlight rotation rate (rad/s)
 MOON_BOSS_TANK_FIRE_RANGE = 152.0
 MOON_BOSS_TANK_BURST_COUNT = 9
@@ -537,6 +541,10 @@ class Wingman:
     position: Vec3 = field(default_factory=lambda: Vec3(0.0, 0.0, 0.0))
     outward_dir: Vec3 = field(default_factory=lambda: Vec3(1.0, 0.0, 0.0))
     fire_cooldown: float = 0.6
+    move_offset: Vec3 = field(default_factory=lambda: Vec3(0.0, 0.0, 0.0))  # Left over from the previous formation
+    move_age: float = BOSS_SURROUND_MOVE_TIME  # Time since the last change between V formation and boss surround
+    cover_shift: float = 0.0  # Sideways shift around stronghold pillars while surrounding a boss
+    surround_weight: float = 0.0  # 1 when facing the surrounded boss, 0 when facing along the flight path
 
 
 @dataclass(slots=True)
@@ -1452,29 +1460,7 @@ def _build_space_wingmen() -> list[Wingman]:
     return wingmen
 
 
-def _build_planet_wingmen() -> list[Wingman]:
-    """Create 4 wingmen in a wide gentle Blue-Impulse-style V formation behind the player."""
-    # (slot_index, trail_s, lateral_u, vertical_v) — 0.85x of 4x spacing (~3.4x)
-    v_slots = (
-        (1, -8.5, -15.0, -0.51),  # Left inner wing
-        (2, -8.5, 15.0, -0.51),  # Right inner wing
-        (3, -17.7, -29.2, -1.53),  # Left outer wing
-        (4, -17.7, 29.2, -1.53),  # Right outer wing
-    )
-    return [
-        Wingman(
-            slot_index=slot,
-            angle_rad=math.pi * 0.5,
-            v_offset_s=ds,
-            v_offset_u=du,
-            v_offset_v=dv,
-            fire_cooldown=0.50 + slot * 0.20,
-        )
-        for slot, ds, du, dv in v_slots
-    ]
-
-
-def _build_moon_wingmen() -> list[Wingman]:
+def _build_v_wingmen() -> list[Wingman]:
     """Create 5 wingmen in a V-formation (2 left, 3 right) that fan into a 6-way boss surround."""
     # (slot_index, trail_s, lateral_u, vertical_v, boss_surround_deg around tower where player is 0 deg / +Z)
     moon_slots = (
@@ -3818,10 +3804,8 @@ class GameWorld:
             self.enemies = []
         elif self.planet is not None:
             self.enemies = _build_planet_enemies(self.rail, self.planet)
-        if stage == "moon":
-            self.wingmen: list[Wingman] = _build_moon_wingmen()
-        elif stage in ("planet", "stronghold"):
-            self.wingmen = _build_planet_wingmen()
+        if self.stage in ("planet", "moon", "stronghold"):
+            self.wingmen: list[Wingman] = _build_v_wingmen()
         else:
             self.wingmen = _build_space_wingmen()
         self._reset_mission_state()
@@ -3993,10 +3977,8 @@ class GameWorld:
             self.enemies = []
         elif self.planet is not None:
             self.enemies = _build_planet_enemies(self.rail, self.planet)
-        if self.stage == "moon":
-            self.wingmen = _build_moon_wingmen()
-        elif self.stage in ("planet", "stronghold"):
-            self.wingmen = _build_planet_wingmen()
+        if self.stage in ("planet", "moon", "stronghold"):
+            self.wingmen = _build_v_wingmen()
         else:
             self.wingmen = _build_space_wingmen()
         self._reset_mission_state()
@@ -4056,6 +4038,9 @@ class GameWorld:
         self.debrief: StageDebrief | None = None
         self.wingmen_left = self.squadron.wingmen
         self.wingmen = self.wingmen[: self.wingmen_left]
+        self.boss_surrounded = False  # Planet and stronghold; the lunar tower has its own surround
+        self.surround_center = Vec3(0.0, 0.0, 0.0)
+        self._surround_timer = 0.0
         # Target Planet
         self.turbulence = 0.0  # Atmospheric entry intensity in [0, 1]
         self._steer_u = 0.0  # Actual strafe velocity, which lags behind the stick during the entry
@@ -4503,7 +4488,10 @@ class GameWorld:
             self._update_moon_boss_surround_formation(frame, dt)
             return
         if self.stage in ("planet", "moon", "stronghold"):
+            previous = [wm.position for wm in self.wingmen]
             self._update_planet_v_formation(frame, dt)
+            if self.stage != "moon" and dt > 0.0:
+                self._update_boss_surround(frame, dt, previous)
             return
 
         self.ring_radius = SPACE_RING_RADIUS
@@ -4589,8 +4577,67 @@ class GameWorld:
             else:
                 wm.outward_dir = (frame.right * cos_a + frame.up * sin_a).normalize()
 
+    def _is_boss_surroundable(self) -> bool:
+        boss = self.active_boss
+        if boss is None or not boss.alive:
+            return False
+        return self.siege_engaged if self.stage == "planet" else self.stronghold_phase == "orbit"
+
+    def _update_boss_surround(self, frame: RailFrame, dt: float, previous: list[Vec3]) -> None:
+        """Fan the wingmen out of the V to encircle the boss with the player from 6 directions, and back again.
+
+        The surround travels with the boss. Expects the V-formation positions of this step in the wingmen.
+        """
+        self._surround_timer = self._surround_timer + dt if self._is_boss_surroundable() else 0.0
+        surrounding = self._surround_timer > BOSS_SURROUND_DELAY
+        changed = surrounding != self.boss_surrounded
+        self.boss_surrounded = surrounding
+        if surrounding and self.active_boss is not None:
+            self.surround_center = self.active_boss.position
+        for wm, old_position in zip(self.wingmen, previous, strict=True):
+            target = self._boss_surround_position(wm, frame) if surrounding else wm.position
+            if changed:
+                wm.move_offset = old_position - target
+                wm.move_age = 0.0
+            wm.move_age = min(BOSS_SURROUND_MOVE_TIME, wm.move_age + dt)
+            t = wm.move_age / BOSS_SURROUND_MOVE_TIME
+            left = 1.0 - t * t * (3.0 - 2.0 * t)
+            wm.surround_weight = 1.0 - left if surrounding else min(wm.surround_weight, left)
+            position = target + wm.move_offset * left
+            if self.stage == "stronghold":
+                position = self._steer_around_cover(wm, position, dt, surrounding=surrounding)
+            wm.position = position
+
+    def _boss_surround_position(self, wm: Wingman, frame: RailFrame) -> Vec3:
+        center = self.surround_center
+        radius, heights = BOSS_SURROUND_PLANET if self.stage == "planet" else BOSS_SURROUND_STRONGHOLD
+        abs_deg = abs(math.degrees(wm.angle_rad))
+        height = heights[2 if abs_deg >= 170.0 else 1 if abs_deg >= 100.0 else 0]  # noqa: PLR2004
+        height += math.sin(self.elapsed * 1.35 + wm.slot_index * 1.3) * 1.2
+        # Angles are measured from the side of the player's flight path
+        to_path = frame.position - center
+        toward = Vec3(to_path.x, 0.0, to_path.z).normalize()
+        side = Vec3(toward.z, 0.0, -toward.x)
+        angle = wm.angle_rad + math.sin(self.elapsed * 0.45 + wm.slot_index * 1.1) * 0.06
+        return center + toward * (math.cos(angle) * radius) + side * (math.sin(angle) * radius) + Vec3(0.0, height, 0.0)
+
+    def _steer_around_cover(self, wm: Wingman, position: Vec3, dt: float, *, surrounding: bool) -> Vec3:
+        """Shift a wingman sideways past the pillars of the room, and keep it inside the walls."""
+        layer = self.stronghold_layers[self.stronghold_layer_idx]
+        dist = math.hypot(position.x, position.z)
+        if dist < 1.0:
+            return position
+        wanted = 0.0
+        if surrounding:
+            u = min(dist, layer.dome_radius - 6.0) - layer.orbit_radius
+            angle = math.atan2(position.z, position.x)
+            wanted = find_clear_offset(self.cover_pillars, angle, layer.orbit_radius, u, 2.2, 12.0)
+            wanted += layer.orbit_radius - dist
+        wm.cover_shift += (wanted - wm.cover_shift) * min(1.0, dt * 5.0)
+        return position + Vec3(position.x, 0.0, position.z) * (wm.cover_shift / dist)
+
     def _update_planet_v_formation(self, frame: RailFrame, dt: float) -> None:
-        """Keep 4 wingmen in a gentle Blue-Impulse-style V (chevron) trailing behind the leading player."""
+        """Keep the wingmen in a gentle Blue-Impulse-style V (chevron) trailing behind the leading player."""
         self.ring_radius = 0.0
         self.player.base_u = 0.0
         self.player.base_v = 0.0
@@ -4612,7 +4659,7 @@ class GameWorld:
             wm.base_v = self.player.v * 0.90 + wm.v_offset_v
             if self.stage == "stronghold":
                 # The basement leaves no room for the wide V: fly close behind the leader, each on its own course
-                wm.base_u = self.player.u * 0.35 + wm.v_offset_u * 0.24
+                wm.base_u = self.player.u * 0.35 + max(-7.2, min(7.2, wm.v_offset_u * 0.24))
                 wm.base_v = self.player.v * 0.60 + (1.4 if wm.slot_index % 2 == 0 else -0.6)
 
             # Subtle aerobatic hover micro-drift around each V-formation slot

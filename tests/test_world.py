@@ -8,6 +8,7 @@ import math
 
 from pyglet.math import Mat4, Vec3
 
+from dswarm.cover import point_hits_cover
 from dswarm.geometry import compute_rock_surface_pose, moon_terrain_height
 from dswarm.input import InputState
 from dswarm.main import compute_edge_warning, compute_ring_projection_segment, enemy_tint_color
@@ -24,7 +25,6 @@ from dswarm.world import (
     MOON_BOSS_STANDOFF_S,
     MOON_BOSS_TRIGGER_S,
     MOON_WAVE2_TRIGGER_S,
-    PLANET_WINGMAN_COUNT,
     PLAYER_MAX_PLANAR_OFFSET,
     PLAYER_RADIUS,
     SPACE_BOSS_AHEAD,
@@ -313,13 +313,13 @@ def test_world_offscreen_enemies_activate_and_swoop_inward() -> None:
 
 def test_planet_stage_uses_v_chevron_formation_with_player_in_front() -> None:
     world = GameWorld(stage="planet")
-    assert len(world.wingmen) == PLANET_WINGMAN_COUNT
+    assert len(world.wingmen) == SPACE_WINGMAN_COUNT
     assert world.ring_radius == 0.0
 
     for _ in range(20):
         world.update(0.05, InputState(move_x=0.4))
 
-    # Every wingman trails behind the leading player in a gentle symmetric V (2 left, 2 right)
+    # Every wingman trails behind the leading player in a gentle V (2 left, 3 right)
     left_count = 0
     right_count = 0
     for wm in world.wingmen:
@@ -330,7 +330,7 @@ def test_planet_stage_uses_v_chevron_formation_with_player_in_front() -> None:
         else:
             right_count += 1
     assert left_count == 2
-    assert right_count == 2
+    assert right_count == 3
 
 
 def test_planet_stage_mounts_destructible_turrets_atop_selected_towers() -> None:
@@ -2739,3 +2739,57 @@ def test_v_formation_wingmen_turn_see_through_behind_the_player() -> None:
         ring = GameWorld(stage=stage)
         ring.update(1.0 / 30.0, InputState())
         assert all(ring.wingman_ghosting(wm) == 0.0 for wm in ring.wingmen)
+
+
+def _surround_gaps(world: GameWorld) -> list[float]:
+    """Return the angles between neighboring crafts as seen from the boss, in degrees."""
+    boss = world.active_boss
+    assert boss is not None
+    crafts = [world.player.world_pos, *(wm.position for wm in world.wingmen)]
+    angles = sorted(math.degrees(math.atan2(p.x - boss.position.x, p.z - boss.position.z)) % 360.0 for p in crafts)
+    return [(b - a) % 360.0 for a, b in zip(angles, [*angles[1:], angles[0]], strict=True)]
+
+
+def test_wingmen_surround_the_planet_boss_and_rejoin_afterwards() -> None:
+    world = GameWorld(stage="planet")
+    world.invincible = True
+    world.player.s = world.siege_hold_s - 70.0
+    previous = [wm.position for wm in world.wingmen]
+    largest_step = 0.0
+    for step in range(300):
+        world.update(1.0 / 30.0, InputState())
+        if step > 0:
+            steps = [(wm.position - old).length() for wm, old in zip(world.wingmen, previous, strict=True)]
+            largest_step = max(largest_step, *steps)
+        previous = [wm.position for wm in world.wingmen]
+    assert world.boss_surrounded
+    assert len(world.wingmen) == SPACE_WINGMAN_COUNT
+    assert all(45.0 <= gap <= 75.0 for gap in _surround_gaps(world))
+    assert largest_step < 4.0  # No jump when the formation changes
+
+    boss = world.active_boss
+    assert boss is not None
+    boss.alive = False
+    for _ in range(100):
+        world.update(1.0 / 30.0, InputState())
+    assert not world.boss_surrounded
+    assert all((wm.position - world.player.world_pos).dot(world.player.forward) < -1.5 for wm in world.wingmen)
+
+
+def test_wingmen_surround_the_stronghold_boss_while_it_circles_the_room() -> None:
+    world = GameWorld(stage="stronghold")
+    world.invincible = True
+    layer = world.stronghold_layers[0]
+    inside = checked = 0
+    for step in range(600):
+        world.update(1.0 / 30.0, InputState())
+        assert world.active_boss is not None
+        world.active_boss.hp = world.active_boss.max_hp
+        if step < 150:
+            continue
+        assert all(25.0 <= gap <= 100.0 for gap in _surround_gaps(world))
+        for wm in world.wingmen:
+            checked += 1
+            inside += point_hits_cover(wm.position, 0.0, world.cover_pillars) is not None
+            assert math.hypot(wm.position.x, wm.position.z) < layer.dome_radius - 2.0
+    assert inside <= checked * 0.01  # They steer around the pillars

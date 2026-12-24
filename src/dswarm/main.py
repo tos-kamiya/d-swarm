@@ -942,7 +942,9 @@ class GameWindow(pyglet.window.Window):
         )
         return basis @ attitude
 
-    def _wingman_model_matrix(self, position: Vec3, outward_dir: Vec3, bank_angle: float) -> Mat4:
+    def _wingman_model_matrix(
+        self, position: Vec3, outward_dir: Vec3, bank_angle: float, surround_weight: float = 0.0
+    ) -> Mat4:
         if self.world.stage == "moon" and self.world.moon_boss_engaged:
             aim_target = self.world.moon_tower_base + Vec3(0.0, 18.0, 0.0)
             to_boss = aim_target - position
@@ -963,6 +965,14 @@ class GameWindow(pyglet.window.Window):
             outward_dir,
             flare_rad=base_flare + 0.22 * evade_turn,
         )
+        if surround_weight > 0.0:
+            # Turn from the flight direction toward the surrounded boss
+            to_boss = (self.world.surround_center - position).normalize()
+            ship_f = (ship_f * (1.0 - surround_weight) + to_boss * surround_weight).normalize()
+            up = ship_u * (1.0 - surround_weight) + Vec3(0.0, 1.0, 0.0) * surround_weight
+            side = ship_f.cross(up)
+            ship_r = side.normalize() if side.length() > 1e-3 else ship_r  # noqa: PLR2004
+            ship_u = ship_r.cross(ship_f).normalize()
         basis = build_basis_matrix(position, ship_r, ship_u, ship_f)
         evade_yaw = -self.world.asteroid_evade_sign * 0.34 * evade_turn
         return (
@@ -1751,7 +1761,8 @@ class GameWindow(pyglet.window.Window):
 
         player_model = self._player_model_matrix()
         wingman_models = [
-            self._wingman_model_matrix(wm.position, wm.outward_dir, wm.bank_angle) for wm in self.world.wingmen
+            self._wingman_model_matrix(wm.position, wm.outward_dir, wm.bank_angle, wm.surround_weight)
+            for wm in self.world.wingmen
         ]
         wingman_ghosting = [self.world.wingman_ghosting(wm) for wm in self.world.wingmen]
         solid_wingman_models = [m for m, ghost in zip(wingman_models, wingman_ghosting, strict=True) if ghost <= 0.0]
