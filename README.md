@@ -20,8 +20,8 @@ hatch run space-demo       # Stage 1: Deep Space (fixed wide ring formation & en
 hatch run asteroid-demo    # Stage 2: Asteroid Belt (crossing meteors, edge warnings, plane-split translucency)
 hatch run moon-demo        # Stage 3: Moon (crater wall cover & distant laser tower impact markers)
 hatch run fleet-demo       # Stage 4: Alien Fleet (3 waves of 3 rotating cylindrical warships)
-hatch run planet-demo      # Stage 5: Planet Descent (V-chevron formation & crater/tower approach)
-hatch run stronghold-demo  # Stage 6: Enemy Stronghold (3-layer subterranean dome boss rush)
+hatch run planet-demo      # Stage 5: Planet Descent (shaky atmospheric entry, air & ground forces, gravity-curved shells)
+hatch run stronghold-demo  # Stage 6: Enemy Stronghold (3 basement rooms whose pillars are obstacles and shields)
 hatch run start            # Default launch (same as `hatch run dswarm`)
 ```
 
@@ -29,6 +29,14 @@ Inspect connected controllers and joysticks:
 
 ```console
 hatch run joystick-check
+```
+
+Let simulated players of three skill levels play without a window, for tuning the difficulty:
+
+```console
+hatch run simulate-player                                  # Damage per stage, broken down by source
+hatch run simulate-player stage --stage planet --runs 10
+hatch run simulate-player campaign --skill average         # All stages, carrying over HP and wingmen
 ```
 
 Run tests, linting/formatting, and type checks:
@@ -40,11 +48,18 @@ hatch check fmt
 hatch run types:check
 ```
 
+## Rules
+
+- The ship has 100 HP. Flying into scenery costs 3 HP, being hit by an enemy attack costs 12.
+- If 40 HP or more are missing when a stage is cleared, one wingman is spent to repair the ship completely.
+- HP and wingmen carry over to the next stage. At 0 HP the stage starts over.
+
 ## Controls
 
 - **Move (Screen Plane)**: Left Stick / `W` `A` `S` `D`
 - **Diagonal Aim**: Right Stick / Arrow keys
 - **Fire**: `A` / Right Trigger / `Space` / `Z` / `Enter` (hold: auto-laser on sighted targets; press or release: homing missiles at locked targets)
+- **Next Stage / Retry**: press Fire after a stage is cleared or failed
 - **Switch Demo Stage**: `Tab` (`space` → `asteroid` → `moon` → `fleet` → `planet` → `stronghold`)
 - **Visual Toggles**: `1` (Distance Fog) / `2` (Drop Shadow) / `3` (Edge Highlights) / `I` (Invert Y)
 - **Reset / Quit**: `R` / `Esc`

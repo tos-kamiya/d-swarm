@@ -13,8 +13,14 @@ Guidelines for coding agents working on `dswarm`.
 - `src/dswarm/__about__.py` — Package version (`__version__`).
 - `src/dswarm/main.py` — `GameWindow`, main loop, 3D scene pass, and 2D HUD pass.
 - `src/dswarm/graphics.py` — OpenGL 3.3 Core shaders (`WindowBlock` UBO) and CPU-side mesh builders.
+- `src/dswarm/world.py` — `GameWorld`: headless game state and rules of all stages.
+- `src/dswarm/squadron.py` — HP, damage, wingman repair, and stage carry-over rules.
+- `src/dswarm/planet.py` / `src/dswarm/cover.py` — Entry turbulence and ballistics / stronghold pillars and line of sight.
+- `src/dswarm/simulation.py` — Simulated player with skill levels, used by `tools/simulate_player.py`.
 - `src/dswarm/input.py` — `InputManager` (`ControllerManager` with hot-plug, raw `Joystick` fallback, keyboard fallback), deadzone math, and CLI joystick checker.
 - `tests/` — Headless unit tests (`pytest`).
+- `docs/specification.md` — Game specification (Japanese). Keep it in step with every gameplay change.
+- `tools/simulate_player.py` — Simulated play of all stages for difficulty tuning.
 - `tools/simulate_fleet_boss.py` — Headless player simulation of the Stage 4 boss fight for difficulty tuning (Stage 4 only).
 
 ## Hatch Commands
@@ -25,6 +31,7 @@ Always run commands and manage dependencies through Hatch (edit `pyproject.toml`
 hatch run start            # Launch the 3D application
 hatch run joystick-check   # Inspect connected controllers / joysticks
 hatch run simulate-fleet-boss  # Simulate the Stage 4 boss fight (args: fight | watch)
+hatch run simulate-player  # Simulate players on all stages (args: stage | campaign)
 hatch test                 # Run pytest unit tests
 hatch check code           # Run ruff linter (add --fix to auto-fix)
 hatch check fmt            # Check ruff formatting (add --fix to format)
