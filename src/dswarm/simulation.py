@@ -51,9 +51,9 @@ class PilotSkill:
 
 
 SKILLS: dict[str, PilotSkill] = {
-    "novice": PilotSkill("novice", 0.40, 0.30, 0.45, 0.16, 0.2),
-    "average": PilotSkill("average", 0.27, 0.18, 0.20, 0.08, 0.6),
-    "expert": PilotSkill("expert", 0.17, 0.10, 0.05, 0.03, 0.9),
+    "novice": PilotSkill("novice", 0.60, 0.30, 0.45, 0.16, 0.2),
+    "average": PilotSkill("average", 0.45, 0.18, 0.20, 0.08, 0.6),
+    "expert": PilotSkill("expert", 0.30, 0.10, 0.05, 0.03, 0.9),
 }
 
 
@@ -268,6 +268,17 @@ class SimulatedPilot:
             self._noticed[key] = self.rng.random() >= self.skill.miss_rate
         return self._noticed[key]
 
+    def _pending_shift(self, now: float, duration: float) -> tuple[float, float]:
+        """Return the stick deflection summed over a time to come, from the moves that were already decided on."""
+        move_x, move_y = self._move
+        u = v = begin = 0.0
+        for act_time, next_x, next_y in self._moves:
+            end = min(duration, max(begin, act_time - now))
+            u += move_x * (end - begin)
+            v += move_y * (end - begin)
+            begin, move_x, move_y = end, next_x, next_y
+        return u + move_x * (duration - begin), v + move_y * (duration - begin)
+
     def _choose_move(self, world: GameWorld) -> tuple[float, float]:
         """Pick the stick direction whose predicted course comes least close to the noticed threats."""
         p = world.player
@@ -287,16 +298,17 @@ class SimulatedPilot:
             near_wall = wall is not None and wall.distance < RIDGE_CLIMB_DISTANCE
             home_v = 4.5 if near_wall else -3.5
             home_weight = 0.03 if near_wall or world.moon_tower_active else 0.008
+        # The moves already decided on keep acting until the reaction time has passed
+        reaction = self.skill.reaction_time
+        shifts = [(t, *self._pending_shift(world.elapsed, min(t, reaction))) for t in LOOK_AHEAD_TIMES]
         best_cost = math.inf
         best = (0.0, 0.0)
         for dx, dy in ((0, 0), (1, 0), (-1, 0), (0, 1), (0, -1), (0.7, 0.7), (0.7, -0.7), (-0.7, 0.7), (-0.7, -0.7)):
             cost = 0.02 * math.hypot(dx, dy)
-            for time in LOOK_AHEAD_TIMES:
-                # The stick currently held keeps acting until the reaction time has passed
-                held = min(time, self.skill.reaction_time)
-                steer = time - held
-                u = p.u + (self._move[0] * held + dx * steer) * PLAYER_STRAFE_SPEED
-                v = p.v + (self._move[1] * held + dy * steer) * PLAYER_STRAFE_SPEED
+            for time, shift_u, shift_v in shifts:
+                steer = max(0.0, time - reaction)
+                u = p.u + (shift_u + dx * steer) * PLAYER_STRAFE_SPEED
+                v = p.v + (shift_v + dy * steer) * PLAYER_STRAFE_SPEED
                 u = max(-frame_u, min(frame_u, u))
                 v = max(-frame_v, min(frame_v, v))
                 cost += home_weight * math.hypot(u, v - home_v)
