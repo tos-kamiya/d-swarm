@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import math
+from collections import Counter
 
 from pyglet.math import Vec3
 
@@ -14,6 +15,7 @@ from dswarm.planet import (
     entry_buffet_velocity,
     entry_turbulence,
     free_fall_time,
+    siege_curtain_rows,
     solve_ballistic_velocity,
 )
 from dswarm.world import GameWorld
@@ -89,6 +91,40 @@ def test_howitzer_shell_curves_into_a_player_that_does_not_dodge() -> None:
     middle = len(path) // 2
     straight = path[0] + (path[-1] - path[0]) * (middle / (len(path) - 1))
     assert path[middle].y > straight.y + 2.0
+
+
+def test_siege_curtain_fills_up_row_by_row() -> None:
+    volleys = [siege_curtain_rows(i) for i in range(8)]
+    assert [sum(len(row) for row in rows) for rows in volleys] == [4, 6, 8, 10, 12, 12, 12, 12]
+    for rows in volleys:
+        assert all(len(row) <= 4 for row in rows)  # Never a closed row
+        assert all(len(row) == 4 for row in rows[:-1])
+    assert volleys[4] != volleys[5]
+
+
+def test_exposed_core_throws_growing_volleys() -> None:
+    world = _planet_world(0.90)
+    for _ in range(300):
+        world.update(1.0 / 30.0, InputState())
+    boss = world.active_boss
+    assert boss is not None
+    world.wingmen.clear()
+    world.projectiles.clear()
+    boss.reserve_pods = []
+    for pod in boss.pods:
+        pod.alive = False
+    seen: dict[int, float] = {}
+    alive_shells = []
+    for _ in range(int(30 * 12.0)):
+        boss.fire_timer = 9.0  # No aimed shots
+        world.update(1.0 / 30.0, InputState())
+        for shell in world.projectiles:
+            if shell.is_ballistic and id(shell) not in seen:
+                seen[id(shell)] = world.elapsed
+                alive_shells.append(shell)  # Keeps the ids unique
+    # Shells of one row are launched together
+    row_sizes = [count for _, count in sorted(Counter(seen.values()).items())]
+    assert row_sizes[:11] == [4, 4, 2, 4, 4, 4, 4, 2, 4, 4, 4]
 
 
 def test_siege_mortar_blocks_the_shaft_until_destroyed() -> None:

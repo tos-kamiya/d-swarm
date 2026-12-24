@@ -44,6 +44,26 @@ def entry_buffet_velocity(elapsed: float, intensity: float) -> tuple[float, floa
     )
 
 
+# Volleys of 4, 6, 8, 10, and 12 shells; "o" is a shell, and full rows leave one gap
+SIEGE_CURTAIN_PATTERNS: tuple[tuple[str, ...], ...] = (
+    ("ooo_o",),
+    ("oo_oo", "o__o_"),
+    ("oooo_", "oo_oo"),
+    ("o_ooo", "ooo_o", "_o__o"),
+    ("oo_oo", "oooo_", "oo_oo"),
+)
+
+
+def siege_curtain_rows(volley: int) -> list[list[int]]:
+    """Return the shell columns (-2 to 2) of each row of the given volley, counted from 0.
+
+    The last pattern repeats from then on; every other volley is mirrored so that the gaps change sides.
+    """
+    pattern = SIEGE_CURTAIN_PATTERNS[min(volley, len(SIEGE_CURTAIN_PATTERNS) - 1)]
+    side = -1 if volley % 2 else 1
+    return [[side * (idx - 2) for idx, mark in enumerate(row) if mark == "o"] for row in pattern]
+
+
 def solve_ballistic_velocity(origin: Vec3, target: Vec3, flight_time: float, gravity: Vec3 = PLANET_GRAVITY) -> Vec3:
     """Return the launch velocity that carries a projectile from origin to target in flight_time seconds."""
     return (target - origin) * (1.0 / flight_time) - gravity * (0.5 * flight_time)

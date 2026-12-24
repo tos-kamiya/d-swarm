@@ -56,6 +56,7 @@ from dswarm.planet import (
     entry_buffet_velocity,
     entry_turbulence,
     free_fall_time,
+    siege_curtain_rows,
     solve_ballistic_velocity,
 )
 from dswarm.rail import (
@@ -424,8 +425,10 @@ SIEGE_RESERVE_STAGGER = 0.3  # Delay between one reserve mortar and the next
 SIEGE_DECK_HEIGHT = 8.0
 SIEGE_SHELL_TIME = 2.3
 SIEGE_MORTAR_INTERVAL = 4.0  # Per mortar; they take turns
-SIEGE_CURTAIN_INTERVAL = 3.2
+SIEGE_CURTAIN_FIRST_DELAY = 1.0  # From the exposure of the core to the first volley
+SIEGE_CURTAIN_PAUSE = 0.9  # Between the last row of a volley and the next volley
 SIEGE_CURTAIN_SPACING = 4.6
+SIEGE_CURTAIN_ROW_DELAY = 0.55  # Between the rows of one volley; long enough to move on to the next gap
 SIEGE_CORE_INTERVAL = 2.8
 
 # Stronghold multi-layer underground boss rush parameters
@@ -4057,8 +4060,9 @@ class GameWorld:
         self._steer_u = 0.0  # Actual strafe velocity, which lags behind the stick during the entry
         self._steer_v = 0.0
         self.planet_cleared = False
-        self._siege_curtain_timer = 2.4
+        self._siege_curtain_timer = SIEGE_CURTAIN_FIRST_DELAY
         self._siege_curtain_count = 0
+        self._siege_curtain_rows: list[tuple[float, list[tuple[int, Vec3]]]] = []  # (launch time, (column, target))
         self.siege_hold_s = 0.0
         if self.planet is not None:
             self.active_boss = _build_siege_mortar_boss(self.planet)
@@ -8535,6 +8539,27 @@ class GameWorld:
                 hatch = ground + Vec3(pod.local_offset.x, SIEGE_DECK_HEIGHT, pod.local_offset.z)
                 self.bursts.append(BurstEffect(position=hatch, duration=0.7, color=(0.95, 0.78, 0.55, 1.0)))
 
+    def _update_siege_curtain(self, dt: float, boss: DomeBoss, frame: RailFrame) -> None:
+        """Throw volleys of shells in rows across the corridor; every volley fills more of the pattern."""
+        self._siege_curtain_timer -= dt
+        if self._siege_curtain_timer <= 0.0:
+            rows = siege_curtain_rows(self._siege_curtain_count)
+            self._siege_curtain_timer = (len(rows) - 1) * SIEGE_CURTAIN_ROW_DELAY + SIEGE_CURTAIN_PAUSE
+            # Keep the outermost columns, and so every gap, within the player's reach
+            reach = max(0.0, frame.u_half - 2.0 * SIEGE_CURTAIN_SPACING)
+            shift = max(-reach, min(reach, self.player.u)) - self.player.u
+            for idx, cols in enumerate(rows):
+                targets = [
+                    (col, self._predict_player_position(SIEGE_SHELL_TIME, shift + col * SIEGE_CURTAIN_SPACING))
+                    for col in cols
+                ]
+                self._siege_curtain_rows.append((self.elapsed + idx * SIEGE_CURTAIN_ROW_DELAY, targets))
+            self._siege_curtain_count += 1
+        while self._siege_curtain_rows and self._siege_curtain_rows[0][0] <= self.elapsed:
+            _, targets = self._siege_curtain_rows.pop(0)
+            for col, target in targets:
+                self._fire_ballistic(boss.position + Vec3(col * 1.5, 3.0, 2.0), target, SIEGE_SHELL_TIME, "shell")
+
     def _update_siege_mortar(self, dt: float, frame: RailFrame) -> None:
         """Run the provisional Stage 5 boss: mortars, reserve mortars, then the core behind curtains of shells."""
         boss = self.active_boss
@@ -8562,23 +8587,7 @@ class GameWorld:
                 )
 
         if not boss.has_active_barrier:
-            # A row of shells comes down across the corridor; the gap next to the player moves from side to side
-            self._siege_curtain_timer -= dt
-            if self._siege_curtain_timer <= 0.0:
-                self._siege_curtain_timer = SIEGE_CURTAIN_INTERVAL
-                self._siege_curtain_count += 1
-                gap_side = 1 if self._siege_curtain_count % 2 == 0 else -1
-                if abs(self.player.u) > frame.u_half * 0.4:
-                    gap_side = -1 if self.player.u > 0.0 else 1
-                for col in range(-2, 3):
-                    if col == gap_side:
-                        continue
-                    self._fire_ballistic(
-                        boss.position + Vec3(col * 1.5, 3.0, 2.0),
-                        self._predict_player_position(SIEGE_SHELL_TIME, col * SIEGE_CURTAIN_SPACING),
-                        SIEGE_SHELL_TIME,
-                        "shell",
-                    )
+            self._update_siege_curtain(dt, boss, frame)
 
         boss.fire_timer -= dt
         if boss.fire_timer <= 0.0:
