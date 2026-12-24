@@ -155,6 +155,18 @@ def _is_in_notch(point: Vec3, radius: float, column: CoverPillar) -> bool:
     return low < point.y - radius and point.y + radius < high and (point - column.base).dot(column.facing) > radius
 
 
+def _raycast_top(origin: Vec3, direction: Vec3, column: CoverPillar) -> float | None:
+    """Return the distance at which a unit ray enters a partly raised round column through its flat top."""
+    above = origin.y - (column.base.y + column.current_height)
+    if above <= 0.0 or direction.y >= -1e-9:  # noqa: PLR2004
+        return None
+    distance = -above / direction.y
+    point = origin + direction * distance
+    if math.hypot(point.x - column.base.x, point.z - column.base.z) > column.radius:
+        return None
+    return None if column.kind == "gun_column" and _is_in_notch(point, 0.0, column) else distance
+
+
 def _raycast_gun_column(origin: Vec3, direction: Vec3, column: CoverPillar) -> float | None:
     """Return the distance to the first solid surface of a notched column along a unit ray."""
     low, high = column.notch_heights
@@ -162,6 +174,9 @@ def _raycast_gun_column(origin: Vec3, direction: Vec3, column: CoverPillar) -> f
     outer = ray_cylinder_intersect(origin, direction, column.base, _WORLD_UP, column.radius, column.current_height)
     if outer is not None and not _is_in_notch(outer.point, 0.0, column):
         hits.append(outer.distance)
+    top = _raycast_top(origin, direction, column)
+    if top is not None:
+        hits.append(top)
 
     def add_plane(offset: float, speed: float, *, is_wall: bool) -> None:
         """Test the back wall, floor or ceiling of the notch, seen from its open side."""
@@ -252,6 +267,10 @@ def raycast_cover(
             hit = ray_cylinder_intersect(
                 origin, direction, pillar.base, _WORLD_UP, pillar.radius, pillar.current_height
             )
+            top = _raycast_top(origin, direction, pillar)
+            if top is not None and top < limit:
+                limit = top
+                best = (top, pillar)
         if hit is not None and hit.distance < limit:
             limit = hit.distance
             best = (hit.distance, pillar)

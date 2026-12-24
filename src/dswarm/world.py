@@ -4874,14 +4874,19 @@ class GameWorld:
         spot = pillar.base + away * (pillar.outer_radius + back) + across * side
         return Vec3(spot.x, height, spot.z)
 
-    def _assign_hiding_places(self) -> None:
-        """Send each wingman to the nearest free place behind a pillar, if there is one within its reach."""
+    def _assign_hiding_places(self, seekers: list[Wingman]) -> None:
+        """Send wingmen to the nearest free places behind pillars, as far as there are any within their reach."""
         boss = self.active_boss
         if boss is None:
             return
         p = self.player
-        taken: list[Vec3] = []
-        for wm in self.wingmen:
+        by_id = {c.pillar_id: c for c in self.cover_pillars}
+        taken = [
+            self._hiding_place(by_id[wm.hide_pillar_id], wm.hide_slot, wm.position.y)
+            for wm in self.wingmen
+            if wm not in seekers and wm.hide_pillar_id in by_id
+        ]
+        for wm in seekers:
             wm.hide_pillar_id = 0
             best_dist = WINGMAN_HIDE_REACH
             best_spot: Vec3 | None = None
@@ -4919,7 +4924,13 @@ class GameWorld:
         sweep = self.room_sweep
         if sweep is not None and not sweep.wingmen_sent:
             sweep.wingmen_sent = True
-            self._assign_hiding_places()
+            self._assign_hiding_places(self.wingmen)
+        elif sweep is not None:
+            # Look for another shield as soon as the current one starts to sink
+            sinking = {c.pillar_id for c in self.cover_pillars if c.retracting}
+            seekers = [wm for wm in self.wingmen if wm.hide_pillar_id in sinking]
+            if seekers:
+                self._assign_hiding_places(seekers)
         for wm, old_position in zip(self.wingmen, previous, strict=True):
             pillar = None
             if sweep is not None and wm.hide_pillar_id:
@@ -7029,16 +7040,16 @@ class GameWorld:
         if boss.layer_index != 1:
             return
         self._room_age += dt
-        if self.room_sweep is None:  # The shields never change while the squadron needs them
-            if self._gun_waves < len(GUN_COLUMN_WAVES):
-                hp_share, age = GUN_COLUMN_WAVES[self._gun_waves]
-                if boss.hp <= boss.max_hp * hp_share or self._room_age >= age:
-                    self._gun_waves += 1
-                    self._raise_gun_columns()
-            armed = {t.host_pillar_id for t in self.turrets if t.alive}
-            for column in self.cover_pillars:
-                if column.kind == "gun_column" and column.pillar_id not in armed:
-                    column.retracting = True
+        if self.room_sweep is None and self._gun_waves < len(GUN_COLUMN_WAVES):
+            hp_share, age = GUN_COLUMN_WAVES[self._gun_waves]
+            if boss.hp <= boss.max_hp * hp_share or self._room_age >= age:
+                self._gun_waves += 1
+                self._raise_gun_columns()
+        # Even while the boss sweeps the room: destroying the guns costs the squadron this shield
+        armed = {t.host_pillar_id for t in self.turrets if t.alive}
+        for column in self.cover_pillars:
+            if column.kind == "gun_column" and column.pillar_id not in armed:
+                column.retracting = True
         self.cover_pillars = [p for p in self.cover_pillars if not (p.retracting and p.rise <= 0.0)]
         for turret in self.turrets:
             host = self._gun_column_by_id(turret.host_pillar_id)

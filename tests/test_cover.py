@@ -14,6 +14,7 @@ from dswarm.cover import (
     arc_ahead,
     build_cover_towers,
     build_first_columns,
+    build_gun_column,
     cover_between,
     find_clear_offset,
     point_hits_cover,
@@ -325,3 +326,59 @@ def test_wingmen_hide_behind_pillars_during_the_sweep_and_return_smoothly() -> N
             world.update(1.0 / 30.0, InputState())
         assert world.room_sweep is None
         assert not any(wm.is_hiding for wm in world.wingmen)
+
+
+def test_shadow_of_a_sinking_column_matches_its_current_shape() -> None:
+    column = build_gun_column(1, floor_y=0.0, ceiling_height=34.0, orbit_radius=64.0, angle=0.3, u=4.5)
+    across = Vec3(column.facing.z, 0.0, -column.facing.x)
+    low, high = GUN_COLUMN_NOTCH
+
+    def is_solid(point: Vec3) -> bool:
+        rel = point - column.base
+        height = point.y - column.slide_y
+        if math.hypot(rel.x, rel.z) > column.radius or not (point.y >= 0.0 and height <= column.height):
+            return False
+        return not (low < height < high and rel.dot(column.facing) > 0.0)
+
+    checked = {True: 0, False: 0}
+    for rise in (1.0, 0.8, 0.6, 0.5, 0.4, 0.2, 0.0):
+        column.rise = rise
+        for side in (-2.0, 0.5, 2.5, 4.0):
+            for start_y in (9.3, 16.1, 20.7):
+                for end_y in (8.6, 14.9, 19.4):
+                    for sign in (-1.0, 1.0):
+                        offset = Vec3(column.base.x, 0.0, column.base.z) + across * side
+                        start = offset + column.facing * (12.0 * sign) + Vec3(0.0, start_y, 0.0)
+                        end = offset - column.facing * (12.0 * sign) + Vec3(0.0, end_y, 0.0)
+                        expected = any(is_solid(start + (end - start) * (k / 600.0)) for k in range(601))
+                        assert (cover_between(start, end, [column]) is not None) == expected
+                        checked[expected] += 1
+    assert min(checked.values()) > 50
+
+
+def test_gun_column_sinks_even_during_the_sweep_and_wingmen_look_for_another_shield() -> None:
+    world = _world_with_gun_columns()
+    world.invincible = True
+    boss = world.active_boss
+    assert boss is not None
+    column = None
+    while column is None:
+        world.update(STEP, InputState())
+        boss.hp = boss.max_hp
+        assert world.elapsed < 120.0
+        if world.room_sweep is not None:
+            used = {wm.hide_pillar_id for wm in world.wingmen}
+            column = next((p for p in world.cover_pillars if p.kind == "gun_column" and p.pillar_id in used), None)
+    for gun in [t for t in world.turrets if t.host_pillar_id == column.pillar_id]:
+        world._apply_damage_to_turret(gun, damage=gun.hp, from_wingman=False)  # noqa: SLF001
+    world.update(STEP, InputState())
+    before = [wm.position for wm in world.wingmen]
+    world.update(STEP, InputState())  # The wingmen notice it one step later
+    assert world.room_sweep is not None
+    assert column.retracting
+    for _ in range(50):
+        assert all(wm.hide_pillar_id != column.pillar_id for wm in world.wingmen)
+        assert all((wm.position - old).length() < 2.0 for wm, old in zip(world.wingmen, before, strict=True))
+        before = [wm.position for wm in world.wingmen]
+        world.update(STEP, InputState())
+    assert column.rise < 0.1
