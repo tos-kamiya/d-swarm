@@ -307,17 +307,18 @@ def attitude_thruster(name, origin, direction, **kw):
 def add_canards(col, front, *, drone):
     """Foreplanes that together form a diamond with clipped tips, placed from the front of their roots."""
     kw = {"collection": col, "mirror": True}
-    span = 0.58 if drone else 0.70
-    chord = 0.44 if drone else 0.56
+    # Tip, root chord, sweep of both edges, inner end of the plates, and width of the tip marking
+    span, chord, sweep, inner, marking = (0.36, 0.44, 0.84, 0.165, 0.055) if drone else (0.594, 0.56, 0.525, 0.21, 0.08)
+    dihedral = math.tan(math.radians(15))
 
     def place(x, y, h):
-        return Vector((x, front + y, 0.035 + 0.12 * (x - 0.2) + h))
+        return Vector((x, front + y, 0.035 + dihedral * (x - 0.15) + h))
 
     def lead(x):
-        return -0.42 * (x - 0.15)
+        return -sweep * (x - 0.15)
 
     def trail(x):
-        return -chord + 0.42 * (x - 0.15)
+        return -chord + sweep * (x - 0.15)
 
     def strip(x0, x1, margin):
         return [(x0, lead(x0) - margin), (x1, lead(x1) - margin), (x1, trail(x1) + margin), (x0, trail(x0) + margin)]
@@ -328,10 +329,10 @@ def add_canards(col, front, *, drone):
         def on_face(x, y, h, sign=sign):
             return place(x, y, h + sign * 0.026)
 
-        edge = span - 0.10
+        edge = span - 0.02 - marking
         slab(
             "canard_plate",
-            strip(0.25, edge - 0.015, 0.025),
+            strip(inner, edge - 0.015, 0.025),
             on_face,
             0.018,
             0.006,
@@ -477,7 +478,7 @@ def build_player(col):
     )
     add_engines(col, drone=False)
     add_wings(col, drone=False)
-    add_canards(col, 1.10, drone=False)
+    add_canards(col, 1.26, drone=False)
     add_guns(col, 0.20, 0.88)
     # Magazines under the wing roots, and their doors that slide open for the next missile
     skin(
@@ -578,7 +579,7 @@ def build_drone(col):
     box("spine_lamp", (0, 0.06, 0.249), (0.018, 0.48, 0.008), "lamp", collection=col, bevel=0)
     add_engines(col, drone=True)
     add_wings(col, drone=True)
-    add_canards(col, 0.82, drone=True)
+    add_canards(col, 0.94, drone=True)
     add_guns(col, 0.14, 0.62)
     skin(
         "gun_housing",
@@ -649,6 +650,7 @@ VIEWS = {
     "rear_low": ((2.2, -3.9, 0.9), (0.0, -0.2, 0), 42, (640, 400)),
     "top": ((0, 0.45, 6.5), (0, 0.45, 0), 42, (640, 400)),
     "intake": ((-1.9, 2.6, 0.75), (-0.25, 0.25, 0), 80, (640, 400)),
+    "front": ((0, 6.0, 0.25), (0, 0, 0.03), 62, (640, 400)),
     "front_low": ((-2.3, 4.6, -1.0), (0, 0.35, 0), 46, (640, 400)),
     "under": ((-2.4, 1.6, -3.2), (0, 0.1, 0), 42, (640, 400)),
 }
