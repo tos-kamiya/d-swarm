@@ -52,6 +52,7 @@ stronghold-demo = "python -m dswarm --stage stronghold {args}"
 joystick-check = "python -m dswarm.input {args}"
 simulate-fleet-boss = "python tools/simulate_fleet_boss.py {args}"
 simulate-player = "python tools/simulate_player.py {args}"
+capture = "python tools/capture.py {args}"
 
 [tool.hatch.envs.types]
 extra-dependencies = [

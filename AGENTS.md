@@ -29,6 +29,7 @@ Guidelines for coding agents working on `dswarm`.
 - `docs/specification.md` — Game specification (Japanese). Keep it in step with every gameplay change.
 - `tools/simulate_player.py` — Simulated play of all stages for difficulty tuning.
 - `tools/simulate_fleet_boss.py` — Headless player simulation of the Stage 4 boss fight for difficulty tuning (Stage 4 only).
+- `tools/capture.py` — Saves images of the game for checking its visuals (needs a display or `xvfb-run`).
 
 ## Hatch Commands
 
@@ -39,6 +40,7 @@ hatch run start            # Launch the 3D application
 hatch run joystick-check   # Inspect connected controllers / joysticks
 hatch run simulate-fleet-boss  # Simulate the Stage 4 boss fight (args: fight | watch)
 hatch run simulate-player  # Simulate players on all stages (args: stage | campaign)
+hatch run capture          # Save images of the game (args: times | closest | stages | siege | sheet)
 hatch test                 # Run pytest unit tests
 hatch check code           # Run ruff linter (add --fix to auto-fix)
 hatch check fmt            # Check ruff formatting (add --fix to format)
