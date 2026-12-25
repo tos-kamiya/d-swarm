@@ -240,12 +240,9 @@ def add_engines(col, *, drone):
     """Twin engine blocks at the shoulders: a slanted air intake, a plain tube, and a rectangular nozzle."""
     kw = {"collection": col, "mirror": True}
     x = 0.285
-    front_section = (0.095, 0.232, 0.146, 0.172, -0.032, 0.104, -0.086, x)
-    rear_section = (0.090, 0.205, 0.140, 0.154, -0.038, 0.100, -0.090, x)
-    if not drone:
-        # Narrow chamfers leave broad flat panels around the rectangular exhausts.
-        front_section = (0.125, 0.222, 0.146, 0.201, -0.065, 0.125, -0.086, x)
-        rear_section = (0.120, 0.205, 0.140, 0.185, -0.070, 0.120, -0.090, x)
+    # Narrow chamfers leave broad flat panels around the rectangular exhausts.
+    front_section = (0.125, 0.222, 0.146, 0.201, -0.065, 0.125, -0.086, x)
+    rear_section = (0.120, 0.205, 0.140, 0.185, -0.070, 0.120, -0.090, x)
     painted_hull(
         "engine",
         [(0.0, *front_section), (-0.90, *rear_section)],
