@@ -1057,7 +1057,7 @@ class StrongholdStage:
     def destroy_stronghold_pod(self, pod: BossPod, boss: DomeBoss | None, *, from_wingman: bool) -> None:
         """Count a destroyed pod, which also hurts the boss."""
         world = self.world
-        world.player.score += 250 if not from_wingman else 120
+        world.add_score(250 if not from_wingman else 120, pod.position, from_wingman=from_wingman)
         world.bursts.append(BurstEffect(position=pod.position, duration=0.45, color=(1.0, 0.65, 0.22, 1.0)))
         if pod is not world.supply_carrier or world.stage_cleared:  # That one falls apart into voxels on the spot
             self.add_stronghold_wreck(

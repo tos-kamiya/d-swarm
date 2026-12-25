@@ -72,6 +72,7 @@ from dswarm.tuning import (
     LAUNCHED_BEACON_TINT,
     LOCKON_RADIUS,
     MAX_LOCKONS,
+    MAX_SCORE_POPUPS,
     MISSILE_CAPACITY,
     OUTWARD_FLARE_RAD,
     PLANET_HOVER_FLARE_RAD,
@@ -321,6 +322,10 @@ def _project_to_screen(
     return (screen_x, screen_y)
 
 
+SCORE_POPUP_FONT_SIZE = 11
+SCORE_POPUP_COLOR = (255, 240, 190, 190)
+SCORE_POPUP_OFFSET = 14.0  # Pixels above the target
+SCORE_POPUP_RISE = 22.0
 INVULNERABLE_FLASH = 0.6  # Strength of the bright blinks after a hit
 REPAIR_VOXEL_SIZE = 0.24
 REPAIR_CLOUD_RADIUS = 2.7  # Distance at which the voxels of the wingman wrap the player
@@ -783,6 +788,18 @@ class GameWindow(pyglet.window.Window):
         for group in self._lockon_mark_lines:
             for line in group:
                 line.visible = False
+        # Points of the targets that the player has destroyed
+        self._score_popup_labels = [
+            pyglet.text.Label(
+                "",
+                anchor_x="center",
+                anchor_y="center",
+                font_size=SCORE_POPUP_FONT_SIZE,
+                color=SCORE_POPUP_COLOR,
+                batch=self._hud_batch,
+            )
+            for _ in range(MAX_SCORE_POPUPS)
+        ]
         # Translucent screen-edge warning triangles for incoming off-screen meteors
         self._warning_triangles = [
             pyglet.shapes.Triangle(0, 0, 0, 0, 0, 0, color=(255, 140, 45, 120), batch=self._hud_batch)
@@ -1335,6 +1352,23 @@ class GameWindow(pyglet.window.Window):
                 p1 = pts[(i + 1) % 4]
                 line.visible = True
                 line.x, line.y, line.x2, line.y2 = p0[0], p0[1], p1[0], p1[1]
+
+    def _update_score_popups(self, projection: Mat4) -> None:
+        """Let the points rise from the places of the destroyed targets and fade."""
+        popups = self.world.score_popups
+        for idx, label in enumerate(self._score_popup_labels):
+            popup = popups[idx] if idx < len(popups) else None
+            spot = _project_to_screen(popup.place, projection, Mat4(), self.width, self.height) if popup else None
+            if popup is None or spot is None:
+                label.visible = False
+                continue
+            text = f"+{popup.points}"
+            if label.text != text:
+                label.text = text
+            rise = SCORE_POPUP_OFFSET + SCORE_POPUP_RISE * popup.progress
+            label.position = (round(spot[0]), round(spot[1] + rise), 0.0)
+            label.opacity = round(SCORE_POPUP_COLOR[3] * min(1.0, 2.0 * (1.0 - popup.progress)))
+            label.visible = True
 
     def _load_solid(self, name: str) -> _GpuModel:
         return _GpuModel(load_model(name), self._solid_program, self._unlit_program)
@@ -3057,6 +3091,7 @@ class GameWindow(pyglet.window.Window):
         self._update_reticle(projection, view)
         self._update_lockon_marks(projection, view)
         self._update_meteor_warnings(projection, view)
+        self._update_score_popups(projection)
         gl.glDisable(gl.GL_DEPTH_TEST)
         gl.glDisable(gl.GL_CULL_FACE)
         self.projection = Mat4.orthogonal_projection(0, self.width, 0, self.height, -1, 1)

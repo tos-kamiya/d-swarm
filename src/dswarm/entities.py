@@ -27,6 +27,7 @@ from dswarm.tuning import (
     MISSILE_CAPACITY,
     MISSILE_DAMAGE,
     MOON_TANK_RADIUS,
+    SCORE_POPUP_TIME,
     SPACE_BOSS_AHEAD,
     START_S,
     STATION_HATCH_ARC_SPAN,
@@ -546,6 +547,19 @@ class MoonTank:
     def center(self) -> Vec3:
         """Return the middle of the hull, as the position is on the ground."""
         return self.position + self.normal * 0.55
+
+
+@dataclass(slots=True)
+class ScorePopup:
+    """Points of a target that the player has destroyed, shown for a moment at the place where it was seen."""
+
+    points: int
+    place: Vec3  # Relative to the camera (right, up, back), so that it does not rush past with the scenery
+    age: float = 0.0
+
+    @property
+    def progress(self) -> float:
+        return self.age / SCORE_POPUP_TIME
 
 
 @dataclass(slots=True)

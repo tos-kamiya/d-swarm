@@ -261,7 +261,9 @@ class AsteroidStage:
         rock.hp -= damage
         if rock.hp <= 0:
             rock.alive = False
-            world.player.score += (160 if rock.fast else 120) if not from_wingman else 60
+            world.add_score(
+                (160 if rock.fast else 120) if not from_wingman else 60, rock.position, from_wingman=from_wingman
+            )
             burst_col = (1.0, 0.78, 0.36, 1.0) if rock.fast else (0.78, 0.62, 0.46, 1.0)
             world.bursts.append(BurstEffect(position=rock.position, duration=0.38, color=burst_col))
         else:
@@ -324,7 +326,7 @@ class AsteroidStage:
         """Count a destroyed part of the mining asteroid, and end the fight with the last machine."""
         world = self.world
         if pod.pod_kind == "barrier_gen":
-            world.player.score += 150 if not from_wingman else 75
+            world.add_score(150 if not from_wingman else 75, pod.position, from_wingman=from_wingman)
             burst = BurstEffect(position=pod.position, duration=0.40, color=(0.45, 0.96, 1.0, 1.0))
             world.bursts.append(burst)
             self.add_mining_wreck(pod, boss, burst)
@@ -337,7 +339,7 @@ class AsteroidStage:
                         )
                         break
         else:
-            world.player.score += 650 if not from_wingman else 325
+            world.add_score(650 if not from_wingman else 325, pod.position, from_wingman=from_wingman)
             burst = BurstEffect(position=pod.position, duration=0.65, color=(1.0, 0.45, 0.20, 1.0))
             world.bursts.append(burst)
             self.add_mining_wreck(pod, boss, burst)
@@ -354,7 +356,7 @@ class AsteroidStage:
                 world.asteroid_evade_start_v = rel_ast.dot(cur_f.up)
                 # Veer away from whichever side the giant asteroid currently sits on
                 world.asteroid_evade_sign = -1.0 if world.asteroid_evade_start_u >= 0.0 else 1.0
-                world.player.score += 1500
+                world.add_score(1500, boss.position, from_wingman=from_wingman)
                 for rem in boss.pods:
                     if rem.alive:
                         rem.alive = False

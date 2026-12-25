@@ -28,7 +28,7 @@ from dswarm.squadron import (
     repair_voxel_motion,
     wrap_around,
 )
-from dswarm.tuning import END_MARGIN_S, STAGE_ORDER
+from dswarm.tuning import END_MARGIN_S, SCORE_POPUP_TIME, STAGE_ORDER
 from dswarm.world import GameWorld
 
 
@@ -79,6 +79,23 @@ def test_score_adds_up_over_the_stages_and_a_retry_takes_back_that_of_the_stage(
     next_world.reset()
     assert next_world.player.score == 500
     assert next_world.stage_score == 0
+
+
+def test_points_show_for_a_moment_where_the_player_destroys_a_target() -> None:
+    world = GameWorld(stage="space", seed=1)
+    own, shared = world.beacons[:2]
+    world.damage.damage_target(shared, damage=shared.hp, from_wingman=True)
+    assert world.player.score == 100
+    assert not world.score_popups  # The points of the wingmen only count
+    world.damage.damage_target(own, damage=own.hp, from_wingman=False)
+    assert world.player.score == 300
+    assert [popup.points for popup in world.score_popups] == [200]
+    assert world.score_popups[0].place.z < 0.0  # In front of the camera
+    distance = (own.position - world.camera.position).length()
+    assert abs(world.score_popups[0].place.length() - distance) < 1e-3
+    for _ in range(round(SCORE_POPUP_TIME / 0.05) + 1):
+        world.update(0.05, InputState())
+    assert not any(popup.points == 200 for popup in world.score_popups)
 
 
 def test_wingman_is_spent_on_repairs_after_heavy_damage() -> None:

@@ -745,12 +745,12 @@ class MoonStage:
             remaining.append(strike)
         world.tower_strikes = remaining
 
-    def apply_damage_to_moon_tank(self, tank: MoonTank, *, damage: int) -> None:
+    def apply_damage_to_moon_tank(self, tank: MoonTank, *, damage: int, from_wingman: bool) -> None:
         world = self.world
         tank.hp -= damage
         if tank.hp <= 0:
             tank.alive = False
-            world.player.score += 50
+            world.add_score(50, tank.center, from_wingman=from_wingman)
             world.bursts.append(BurstEffect(position=tank.center, duration=0.32))
             if tank is not world.supply_carrier or world.stage_cleared:  # That one falls apart into voxels on the spot
                 world.add_wreck(
@@ -772,7 +772,7 @@ class MoonStage:
                 world.moon_blade_laser = None
                 world.tower_strikes.clear()
                 world.player.kills += 1
-                world.player.score += 2000 if not from_wingman else 1000
+                world.add_score(2000 if not from_wingman else 1000, pod.position, from_wingman=from_wingman)
                 world.add_wreck("moon_tower", world.moon_tower_base, Mat4(), Vec3(0.0, 0.0, 0.0))
                 # Pillars behind armor cannot be seen
                 visible = [rem for rem in boss.pods if rem.alive and not boss.is_pod_shielded(rem)]
@@ -791,7 +791,7 @@ class MoonStage:
             world.player.kills += 1
             self._add_tower_part_wreck(pod, boss)
             if pod.pod_kind == "barrier_gen":
-                world.player.score += 180 if not from_wingman else 90
+                world.add_score(180 if not from_wingman else 90, pod.position, from_wingman=from_wingman)
                 world.bursts.append(BurstEffect(position=pod.position, duration=0.42, color=(0.45, 0.96, 1.0, 1.0)))
                 if boss.barrier_group_alive_count(0) == 0:
                     boss.barrier_broken = True
@@ -803,10 +803,10 @@ class MoonStage:
                         )
                     )
             elif pod.pod_kind == "tower_panel":
-                world.player.score += 320 if not from_wingman else 160
+                world.add_score(320 if not from_wingman else 160, pod.position, from_wingman=from_wingman)
                 world.bursts.append(BurstEffect(position=pod.position, duration=0.58, color=(1.0, 0.68, 0.28, 1.0)))
             elif pod.pod_kind == "laser_cannon":
-                world.player.score += 400 if not from_wingman else 200
+                world.add_score(400 if not from_wingman else 200, pod.position, from_wingman=from_wingman)
                 world.bursts.append(BurstEffect(position=pod.position, duration=0.64, color=(1.0, 0.30, 0.18, 1.0)))
                 world.tower_strikes = [s for s in world.tower_strikes if s.source_pod_id != pod.pod_id]
                 if pod.vertex_index == 0:

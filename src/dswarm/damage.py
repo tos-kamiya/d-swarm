@@ -64,7 +64,7 @@ class Damage:
         elif isinstance(target, BossRock):
             world.asteroid_stage.apply_damage_to_boss_rock(target, damage=damage, from_wingman=from_wingman)
         elif isinstance(target, MoonTank):
-            world.moon_stage.apply_damage_to_moon_tank(target, damage=damage)
+            world.moon_stage.apply_damage_to_moon_tank(target, damage=damage, from_wingman=from_wingman)
         elif isinstance(target, DomeBoss):
             self.apply_damage_to_boss(target, damage=damage, from_wingman=from_wingman)
         else:
@@ -91,7 +91,7 @@ class Damage:
             else:
                 bonus = 150 if enemy.kind in ("ambush", "choke") else 100
                 burst_col = (1.0, 0.45, 0.25, 1.0)
-            world.player.score += bonus if not from_wingman else bonus // 2
+            world.add_score(bonus if not from_wingman else bonus // 2, enemy.position, from_wingman=from_wingman)
             burst = BurstEffect(position=enemy.position, color=burst_col)
             world.bursts.append(burst)
             if enemy is not world.supply_carrier or world.stage_cleared:  # That one falls apart into voxels on the spot
@@ -107,7 +107,7 @@ class Damage:
         if beacon.hp <= 0:
             beacon.alive = False
             world.player.beacons_destroyed += 1
-            world.player.score += 200 if not from_wingman else 100
+            world.add_score(200 if not from_wingman else 100, beacon.position, from_wingman=from_wingman)
             # Large enough to show around the rock
             burst = BurstEffect(position=beacon.position, duration=0.6, color=(1.0, 0.80, 0.30, 1.0))
             world.bursts.append(burst)
@@ -125,7 +125,7 @@ class Damage:
             turret.alive = False
             world.player.turrets_destroyed += 1
             pts = 340 if turret.is_heavy else 180
-            world.player.score += pts if not from_wingman else pts // 2
+            world.add_score(pts if not from_wingman else pts // 2, turret.position, from_wingman=from_wingman)
             world.bursts.append(BurstEffect(position=turret.position, color=(1.0, 0.58, 0.22, 1.0)))
             # The supply carrier falls apart into voxels, and the guns of the shaft drop down it in one piece
             falls_down = world.stage == "stronghold" and world.cover_layer_idx == 2  # noqa: PLR2004
@@ -181,10 +181,9 @@ class Damage:
         if boss.hp <= 0:
             boss.alive = False
             world.player.kills += 1
-            world.player.score += (
-                1500
-                if boss.kind in ("beacon_carrier", "hull_parasite", "siege_mortar")
-                else 1000 * (boss.layer_index + 1)
+            is_dome = boss.kind == "dome"
+            world.add_score(
+                1000 * (boss.layer_index + 1) if is_dome else 1500, boss.position, from_wingman=from_wingman
             )
             for pod in boss.pods:
                 if pod.alive:

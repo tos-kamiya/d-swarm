@@ -210,7 +210,7 @@ class SpaceStage:
     def destroy_generator(self, pod: BossPod, boss: DomeBoss, *, from_wingman: bool) -> None:
         """Count a destroyed barrier generator of the mothership."""
         world = self.world
-        world.player.score += 250 if not from_wingman else 120
+        world.add_score(250 if not from_wingman else 120, pod.position, from_wingman=from_wingman)
         drift = world.player.forward * world.player.speed  # The boss keeps its distance from the squadron
         world.bursts.append(
             BurstEffect(position=pod.position, duration=0.45, color=(0.45, 0.96, 1.0, 1.0), velocity=drift)

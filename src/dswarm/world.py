@@ -36,6 +36,7 @@ from dswarm.entities import (
     PlayerState,
     Projectile,
     RoomSweep,
+    ScorePopup,
     StationTurret,
     TowerBladeLaser,
     TowerLaserStrike,
@@ -141,6 +142,7 @@ from dswarm.tuning import (
     CHOKE_WIDTH_THRESHOLD,
     END_MARGIN_S,
     LOCKON_FRAME_DIST,
+    MAX_SCORE_POPUPS,
     METEOR_CONTACT_RADIUS,
     MOON_BOSS_SWAY_AMP,
     MOON_BOSS_SWAY_SPEED,
@@ -320,6 +322,7 @@ class GameWorld:
         self.locked_targets: list[LockedTarget] = []
         self.bursts: list[BurstEffect] = []
         self.wrecks: list[Wreck] = []
+        self.score_popups: list[ScorePopup] = []
         self.boss_rocks: list[BossRock] = []
         self.tower_strikes: list[TowerLaserStrike] = []
         self.fleet_gun_beams: list[FleetGunBeam] = []
@@ -612,6 +615,7 @@ class GameWorld:
             self.mission_failed_age += dt
             self.hit_flash_timer = max(0.0, self.hit_flash_timer - dt)
             self._update_bursts(dt)
+            self._update_score_popups(dt)
             return
 
         self._update_timers(dt)
@@ -660,6 +664,7 @@ class GameWorld:
         self.weapons.update_missiles(dt)
         self.weapons.update_lasers(dt)
         self._update_bursts(dt)
+        self._update_score_popups(dt)
         for voxel_burst in self.voxel_bursts:
             voxel_burst.age += dt
         self.voxel_bursts = [voxel_burst for voxel_burst in self.voxel_bursts if voxel_burst.progress < 1.0]
@@ -1676,6 +1681,23 @@ class GameWorld:
         behind = -(wingman.position - self.player.world_pos).dot(self.player.forward)
         near, far = WINGMAN_GHOST_BEHIND
         return max(0.0, min(1.0, (behind - near) / (far - near)))
+
+    def add_score(self, points: int, position: Vec3, *, from_wingman: bool) -> None:
+        """Add the points of a target destroyed at the position, and show those that the player has earned."""
+        self.player.score += points
+        if from_wingman:
+            return
+        camera = self.camera
+        back = (camera.position - camera.target).normalize()
+        right = camera.up.cross(back).normalize()
+        offset = position - camera.position
+        place = Vec3(offset.dot(right), offset.dot(back.cross(right)), offset.dot(back))
+        self.score_popups = [*self.score_popups, ScorePopup(points, place)][-MAX_SCORE_POPUPS:]
+
+    def _update_score_popups(self, dt: float) -> None:
+        for popup in self.score_popups:
+            popup.age += dt
+        self.score_popups = [popup for popup in self.score_popups if popup.progress < 1.0]
 
     def _update_bursts(self, dt: float) -> None:
         self.fleet_stage.carry_effects_on_hulls()

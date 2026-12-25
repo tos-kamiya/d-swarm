@@ -530,3 +530,7 @@ SHOT_TARGET_ORDER: tuple[TargetKind, ...] = (
 )
 MISSILE_HIT_MARGINS: dict[TargetKind, float] = {"boss_rock": 0.70, "boss_pod": 0.70, "boss": 0.85}  # Others than usual
 BOSSES_WITHOUT_CORE: tuple[BossKind, ...] = ("asteroid_mining", "moon_tower")  # Only their pods can be hit by shots
+
+# Points shown where the player destroys a target
+SCORE_POPUP_TIME = 0.8
+MAX_SCORE_POPUPS = 12  # The oldest ones make room for new ones

@@ -260,7 +260,7 @@ class PlanetStage:
     def destroy_mortar(self, pod: BossPod, boss: DomeBoss, *, from_wingman: bool) -> None:
         """Count a destroyed mortar of the fortress, whose core opens after the last one."""
         world = self.world
-        world.player.score += 300 if not from_wingman else 150
+        world.add_score(300 if not from_wingman else 150, pod.position, from_wingman=from_wingman)
         shape = "siege_reserve" if pod.pod_kind == "reserve_mortar" else "siege_mortar"
         world.add_wreck(shape, pod.position, Mat4(), Vec3(0.0, 0.0, 0.0), tint=worn_tint(pod))
         world.bursts.append(BurstEffect(position=pod.position, duration=0.55, color=(1.0, 0.62, 0.24, 1.0)))
