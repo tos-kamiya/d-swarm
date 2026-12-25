@@ -12,6 +12,7 @@ from dswarm.entities import (
     Enemy,
     MoonTank,
     Projectile,
+    SpringTrap,
 )
 from dswarm.geometry import (
     compute_rock_surface_pose,
@@ -86,6 +87,9 @@ class EnemyMotion:
 
             if isinstance(enemy, MoonTank):
                 world.moon_stage.update_tank(enemy, dt)
+                continue
+            if isinstance(enemy, SpringTrap):
+                world.moon_stage.update_springer(enemy, dt)
                 continue
             if enemy.kind == "chain":
                 self._update_chain_enemy(enemy, dt)

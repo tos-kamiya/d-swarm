@@ -93,8 +93,8 @@ class Damage:
             else:
                 bonus = 150 if enemy.kind in ("ambush", "choke") else 100
                 burst_col = (1.0, 0.45, 0.25, 1.0)
-            world.add_score(bonus if not from_wingman else bonus // 2, enemy.position, from_wingman=from_wingman)
-            burst = BurstEffect(position=enemy.position, color=burst_col)
+            world.add_score(bonus if not from_wingman else bonus // 2, enemy.center, from_wingman=from_wingman)
+            burst = BurstEffect(position=enemy.center, color=burst_col)
             world.bursts.append(burst)
             if enemy is not world.supply_carrier or world.stage_cleared:  # That one falls apart into voxels on the spot
                 burst.velocity = _wreck_velocity(enemy)

@@ -37,6 +37,7 @@ from dswarm.entities import (
     Projectile,
     RoomSweep,
     ScorePopup,
+    SpringTrap,
     StationTurret,
     TowerBladeLaser,
     TowerLaserStrike,
@@ -74,6 +75,7 @@ from dswarm.placement import (
     build_space_beacons,
     build_space_enemies,
     build_space_wingmen,
+    build_spring_traps,
     build_station_cylinders,
     build_station_enemies,
     build_station_hatches,
@@ -415,7 +417,8 @@ class GameWorld:
             formations = build_moon_enemies(self.rail)
             first_id = max(e.enemy_id for e in formations) + 1
             tanks = build_moon_tanks(self.rail, self.moon_plants, self.crater_ridges, first_id)
-            self.enemies = [*tanks, *formations]
+            traps = build_spring_traps(self.rail, self.moon_plants, self.crater_ridges, first_id + len(tanks))
+            self.enemies = [*tanks, *traps, *formations]
             self.active_boss = build_moon_tower_boss(self.moon_tower_base, self.crater_ridges)
         elif stage == "fleet":
             self.enemies = build_station_enemies(self.rail, self.station_cylinders, self.station_hatches)
@@ -1412,9 +1415,9 @@ class GameWorld:
                 continue
             if enemy.kind in ("repair_bot", "tank"):
                 continue  # Harmless by themselves; only the pillar of the robot can hurt
-            if (self.player.world_pos - enemy.position).length() <= enemy.radius + PLAYER_RADIUS:
+            if (self.player.world_pos - enemy.center).length() <= enemy.radius + PLAYER_RADIUS:
                 enemy.alive = False
-                self.bursts.append(BurstEffect(position=enemy.position, color=(1.0, 0.36, 0.16, 1.0)))
+                self.bursts.append(BurstEffect(position=enemy.center, color=(1.0, 0.36, 0.16, 1.0)))
                 self.damage_player(f"{enemy.kind} ram")
 
         if self.stage == "moon":
@@ -1601,6 +1604,9 @@ class GameWorld:
                 enemy.hp = enemy.max_hp
                 enemy.burst_left = 0
                 enemy.burst_timer = 0.0
+                continue
+            if isinstance(enemy, SpringTrap):
+                enemy.rearm()
                 continue
             enemy.active = False
             enemy.entry_t = 0.0

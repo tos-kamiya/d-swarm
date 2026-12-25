@@ -9,12 +9,13 @@ import math
 from pyglet.math import Mat4, Vec3
 
 from dswarm.cover import arc_ahead, point_hits_cover
-from dswarm.entities import Missile, MoonTank, Projectile, StageId
+from dswarm.entities import Missile, MoonTank, Projectile, SpringTrap, StageId
 from dswarm.geometry import compute_rock_surface_pose, moon_terrain_height
 from dswarm.input import InputState
 from dswarm.main import compute_edge_warning, compute_ring_projection_segment, enemy_lamp_level
 from dswarm.placement import closest_point_to_split_piece, compute_hatch_drone_pose, sample_chain_path
 from dswarm.rail import planet_course_s
+from dswarm.squadron import ATTACK_DAMAGE
 from dswarm.stages.moon import compute_moon_beam_geometry
 from dswarm.stages.space import compute_beacon_carrier_horn_positions
 from dswarm.tuning import (
@@ -38,6 +39,9 @@ from dswarm.tuning import (
     SPACE_BOSS_TRIGGER_FRAC,
     SPACE_RING_RADIUS,
     SPACE_WINGMAN_COUNT,
+    SPRINGER_COUNTS,
+    SPRINGER_MAX_U,
+    SPRINGER_TRIGGER_U,
     STAGE_ORDER,
     START_S,
     STATION_HULL_CLEARANCE,
@@ -1783,7 +1787,7 @@ def test_moon_stage_crater_cover_and_sweeping_tower_laser() -> None:
     assert world.moon_tower_active is False
     assert world.moon_blade_laser is None
     assert len(world.tower_strikes) == 0
-    aerial = [e for e in world.enemies if e.kind != "tank"]
+    aerial = [e for e in world.enemies if e.kind not in ("tank", "springer")]
     assert all(not e.active for e in aerial)
 
     # Continuing into mid-Wave 1 activates the first aerial enemy formation while the tower stays silent
@@ -2998,3 +3002,72 @@ def test_player_stays_on_the_screen_in_the_close_view() -> None:
             assert depth > 0.0
             assert abs(rel.dot(right.cross(forward))) < 0.95 * half_height * depth
             assert abs(rel.dot(right)) < 0.95 * half_height * depth * 16.0 / 9.0
+
+
+def _run_over_trap(*, aside: float = 0.0, dodge: float = 0.0) -> tuple[GameWorld, SpringTrap, set[str]]:
+    """Fly past the first trap, aside of it all the time, and by another distance as soon as it jumps.
+
+    The distances count toward the middle of the course, where there is room.
+    """
+    world = GameWorld(stage="moon", seed=3)
+    trap = next(e for e in world.enemies if isinstance(e, SpringTrap))
+    world.enemies = [trap]
+    world.player.s = trap.base_s - 45.0
+    states: set[str] = set()
+    for _ in range(300):
+        offset = aside + (dodge if trap.trap_state == "leaping" else 0.0)
+        world.player.offset_u = trap.u - math.copysign(offset, trap.u)
+        world.player.offset_v = -1.0
+        world.update(1.0 / 60.0, InputState())
+        states.add(trap.trap_state)
+        if not trap.alive:
+            break
+    return world, trap, states
+
+
+def test_spring_traps_lie_on_the_valley_floors_clear_of_the_plants() -> None:
+    for seed in range(8):
+        world = GameWorld(stage="moon", seed=seed)
+        traps = [e for e in world.enemies if isinstance(e, SpringTrap)]
+        assert len(traps) == sum(SPRINGER_COUNTS)
+        assert len({e.enemy_id for e in world.enemies}) == len(world.enemies)
+        for trap in traps:
+            assert trap.active  # Seen from the start
+            ground = moon_terrain_height(trap.position.x, trap.position.z, world.crater_ridges)
+            assert math.isclose(trap.position.y, ground, abs_tol=1e-4)
+            assert abs(trap.u) <= SPRINGER_MAX_U
+            assert all((trap.position - plant.position).length() > 8.0 for plant in world.moon_plants)
+
+
+def test_spring_trap_jumps_at_the_player_who_passes_over_it() -> None:
+    world, trap, states = _run_over_trap()
+    assert states == {"coiled", "crouching", "leaping"}
+    assert not trap.alive
+    assert [(event.source, event.amount) for event in world.damage_log] == [("springer ram", ATTACK_DAMAGE)]
+
+
+def test_spring_trap_is_avoided_by_flying_past_or_swerving() -> None:
+    world, trap, states = _run_over_trap(aside=SPRINGER_TRIGGER_U + 1.0)
+    assert states == {"coiled"}
+    assert all(event.source != "springer ram" for event in world.damage_log)
+    world, trap, states = _run_over_trap(dodge=4.0)
+    assert "leaping" in states
+    assert not trap.alive  # Came down again
+    assert all(event.source != "springer ram" for event in world.damage_log)
+
+
+def test_spring_trap_stretches_in_the_air_and_can_be_shot() -> None:
+    world = GameWorld(stage="moon", seed=3)
+    trap = next(e for e in world.enemies if isinstance(e, SpringTrap))
+    assert trap.stretch < 0.6
+    assert enemy_lamp_level(trap, 1.0) == 1.0
+    trap.trap_state, trap.state_age = "leaping", 0.22
+    assert trap.stretch > 1.4
+    kills = world.player.kills
+    world.damage.apply_damage_to_enemy(trap, damage=1, from_wingman=False)
+    assert not trap.alive
+    assert world.player.kills == kills + 1
+    assert [wreck.shape for wreck in world.wrecks] == ["springer"]
+    trap.rearm()
+    assert trap.alive
+    assert trap.position == trap.home

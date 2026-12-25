@@ -14,6 +14,7 @@ from pyglet import gl
 from pyglet.math import Mat4, Vec3, Vec4
 from pyglet.window import key
 
+from dswarm.entities import SpringTrap
 from dswarm.factory import CRANES, TRANSPORTERS, WORKSTATIONS
 from dswarm.geometry import PLANET_SPHERE_CENTER, PLANET_SPHERE_RADIUS
 from dswarm.graphics import (
@@ -300,6 +301,8 @@ def enemy_lamp_level(enemy: Enemy, elapsed: float = 0.0) -> float:
         return 2.0 + math.sin(elapsed * 16.0 + enemy.phase)
     if enemy.kind == "crab" and enemy.crab_state == "leaping":
         return 2.0 + math.sin(elapsed * 18.0 + enemy.phase)
+    if isinstance(enemy, SpringTrap) and enemy.trap_state != "coiled":
+        return 2.0 + math.sin(elapsed * 18.0 + enemy.enemy_id)
     return 1.0
 
 
@@ -338,7 +341,18 @@ SUPPLY_TINT = (0.42, 1.0, 0.70)  # Marks the voxels as helpful, unlike the red a
 SOLID_ENEMY_MODELS = {
     **{
         kind: kind
-        for kind in ("spiral", "charger", "chain", "crab", "hatch_drone", "repair_bot", "bomber", "howitzer", "tank")
+        for kind in (
+            "spiral",
+            "charger",
+            "chain",
+            "crab",
+            "hatch_drone",
+            "repair_bot",
+            "bomber",
+            "howitzer",
+            "tank",
+            "springer",
+        )
     },
     "sentry": "hatch_drone",
 }
@@ -357,6 +371,7 @@ MOON_GROUND_FOG = (0.72, 440.0)
 MOON_TOWER_FOG = (0.56, 1800.0)
 FLEET_FOG = (1.0, STATION_VIS_RANGE)
 FLEET_GUN_SHAPES = ("turret", "small_turret", "heavy_turret")  # The other units have the fog of the enemies
+MOON_GROUND_SHAPES = ("tank", "springer")
 MOON_TOWER_SHAPES = ("moon_tower", "tower_panel", "tower_pillar", "laser_cannon", "generator")
 WRECK_NEAR = (2.0, 8.0)  # Distances ahead of the player between which wrecks fade in
 WRECK_FLASH_SIZE = 0.28  # Kept small, where the pieces break off
@@ -456,7 +471,9 @@ class _Scene:
     fleet: list[_SolidDraw] = field(default_factory=list)  # Ships and what is on them fade completely into the haze
     split_pieces: list[_SolidDraw] = field(default_factory=list)
     moon: list[_SolidDraw] = field(default_factory=list)  # The tower and its parts stay visible from afar
-    moon_ground: list[_SolidDraw] = field(default_factory=list)  # Plants and tanks fade into the haze with the ground
+    moon_ground: list[_SolidDraw] = field(
+        default_factory=list
+    )  # Plants, tanks, and traps fade into the haze with the ground
     covers: list[_SolidDraw] = field(default_factory=list)
     rocks: list[tuple[Obstacle, Mat4]] = field(default_factory=list)
     meteors: list[tuple[CrossingMeteor, Mat4]] = field(default_factory=list)
@@ -1783,7 +1800,7 @@ class GameWindow(pyglet.window.Window):
             return MOON_TOWER_FOG
         if self.world.stage == "fleet" and shape in FLEET_GUN_SHAPES:
             return FLEET_FOG
-        return MOON_GROUND_FOG if shape == "tank" else OBJECT_FOG
+        return MOON_GROUND_FOG if shape in MOON_GROUND_SHAPES else OBJECT_FOG
 
     def _draw_wrecks(self) -> None:
         """Draw the enemies that come apart, without the guide lines, which only mark live ones."""
@@ -2437,7 +2454,7 @@ class GameWindow(pyglet.window.Window):
             if enemy.alive and enemy.active:
                 gpu = self._solid_enemy_gpus.get(enemy.kind, self._solid_enemy_gpus["fighter"])
                 model = Mat4.from_translation(enemy.position) @ enemy_orientation(enemy)
-                draws = scene.moon_ground if enemy.kind == "tank" else scene.solids
+                draws = scene.moon_ground if enemy.kind in MOON_GROUND_SHAPES else scene.solids
                 draws.append(_SolidDraw(gpu, model, lamp=enemy_lamp_level(enemy, world.elapsed)))
         return scene
 

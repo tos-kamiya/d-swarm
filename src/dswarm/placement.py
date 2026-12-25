@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import replace
+from itertools import pairwise
 from typing import TYPE_CHECKING
 
 from pyglet.math import Vec3
@@ -19,6 +20,7 @@ from dswarm.entities import (
     Enemy,
     MoonTank,
     RepairPillar,
+    SpringTrap,
     StationCylinder,
     StationHatch,
     StationSplitPiece,
@@ -29,6 +31,7 @@ from dswarm.entities import (
 from dswarm.geometry import (
     closest_point_on_annular_sector_2d,
     compute_rock_surface_pose,
+    moon_ridges_elevation,
     moon_terrain_height,
     moon_terrain_normal,
     warship_hull_radius,
@@ -118,6 +121,8 @@ from dswarm.tuning import (
     SPIRAL_CLOSE_SPEED,
     SPIRAL_RADIUS_U,
     SPIRAL_RADIUS_V,
+    SPRINGER_COUNTS,
+    SPRINGER_MAX_U,
     START_S,
     STATION_ABREAST_STAGGERS,
     STATION_BOTTOM_CENTER_V,
@@ -1760,6 +1765,53 @@ def build_moon_tanks(
             number += 1
             break
     return tanks
+
+
+def build_spring_traps(
+    rail: RailPath,
+    plants: list[MoonPlant],
+    ridges: list[CraterRidge],
+    first_id: int,
+) -> list[SpringTrap]:
+    """Lay the spring traps out one behind another in the valleys, clear of the plants and the tanks around them."""
+    traps: list[SpringTrap] = []
+    # The quiet mare stays free
+    valleys = [(r0, r1) for r0, r1 in pairwise(sorted(ridges, key=lambda r: r.s)) if r1.s - r0.s <= 240.0]  # noqa: PLR2004
+    offsets = [SPRINGER_MAX_U * i / 6.0 for i in range(-6, 7)]
+    for (r0, r1), count in zip(valleys, SPRINGER_COUNTS, strict=True):
+        first_s, last_s = r0.s + r0.depth * 0.65 + 14.0, r1.s - r1.depth * 0.65 - 6.0
+        step = (last_s - first_s) / count
+        for idx in range(count):
+            best: tuple[float, float, float, Vec3] | None = None
+            for ds in (0.1, 0.3, 0.5, 0.7, 0.9):
+                s = first_s + (idx + ds) * step
+                frame = rail.sample(s)
+                for u in offsets:
+                    x, z = frame.position.x + u, frame.position.z
+                    spot = Vec3(x, moon_terrain_height(x, z, ridges), z)
+                    if moon_ridges_elevation(x, z, ridges) > 0.8:  # noqa: PLR2004
+                        continue
+                    taken = [p.position for p in plants] + [t.home for t in traps]
+                    clearance = min((math.hypot(x - o.x, z - o.z) for o in taken), default=math.inf)
+                    if best is None or clearance > best[0]:
+                        best = (clearance, s, u, spot)
+            if best is None:
+                continue
+            _, s, u, spot = best
+            normal = moon_terrain_normal(spot.x, spot.z, ridges)
+            traps.append(
+                SpringTrap(
+                    enemy_id=first_id + len(traps),
+                    base_s=s,
+                    s=s,
+                    u=u,
+                    position=spot,
+                    surface_normal=normal,
+                    home=spot,
+                    home_normal=normal,
+                )
+            )
+    return traps
 
 
 def build_moon_enemies(rail: RailPath) -> list[Enemy]:

@@ -349,7 +349,12 @@ class SimulatedPilot:
     def _targets(self, world: GameWorld) -> Iterator[tuple[object, Vec3]]:
         for enemy in world.enemies:
             if enemy.alive and enemy.active and enemy.kind not in ("repair_bot", "tank"):
-                yield ("enemy", enemy.enemy_id), enemy.position
+                if enemy.kind == "springer" and (
+                    not 0.0 < enemy.s - world.player.s < 120.0  # noqa: PLR2004
+                    or world.moon_stage.is_behind_terrain(enemy.center)
+                ):
+                    continue
+                yield ("enemy", enemy.enemy_id), enemy.center
         for turret in world.turrets:
             if turret.alive and world.weapons.is_turret_visible_to_player(turret):
                 yield ("turret", turret.turret_id), turret.position

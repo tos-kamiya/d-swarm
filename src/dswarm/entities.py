@@ -31,6 +31,9 @@ from dswarm.tuning import (
     MOON_TANK_RADIUS,
     SCORE_POPUP_TIME,
     SPACE_BOSS_AHEAD,
+    SPRINGER_CROUCH_TIME,
+    SPRINGER_HEIGHT,
+    SPRINGER_RADIUS,
     START_S,
     STATION_HATCH_ARC_SPAN,
     STATION_HATCH_AXIAL_LEN,
@@ -65,6 +68,7 @@ RoomShape = Literal["square", "dome", "shaft"]
 StrongholdPhase = Literal["orbit", "descent", "cleared"]
 ChargerState = Literal["rush", "hold", "lunge"]
 CrabState = Literal["perched", "leaping"]
+TrapState = Literal["coiled", "crouching", "leaping"]
 BossKind = Literal["dome", "beacon_carrier", "asteroid_mining", "moon_tower", "hull_parasite", "siege_mortar"]
 PodKind = Literal[
     "pod",
@@ -696,7 +700,7 @@ class Enemy:
     """Low-poly enemy unit with archetype-specific entry, movement, and attack behaviors."""
 
     enemy_id: int
-    kind: str  # "flank", "swoop", "choke", "spiral", "charger", "chain", "bomber", "howitzer", "sentry", "tank", ...
+    kind: str  # "flank", "swoop", "choke", "spiral", "charger", "chain", "bomber", "howitzer", "sentry", "tank", "springer", ...
     trigger_s: float
     base_s: float
     s: float
@@ -797,6 +801,62 @@ class MoonTank(Enemy):
     def center(self) -> Vec3:
         """Return the middle of the hull, as the position is on the ground."""
         return self.position + self.surface_normal * 0.55
+
+
+@dataclass(slots=True, kw_only=True)
+class SpringTrap(Enemy):
+    """Three discs on two coil springs that lie in wait on the ground of the moon and jump at the player.
+
+    It is there from the start of the stage, and has no place on the flight path. Its position is that of its foot.
+    """
+
+    enemy_id: int
+    kind: str = "springer"
+    trigger_s: float = 0.0
+    base_s: float
+    s: float
+    u: float
+    v: float = 0.0
+    spawn_u: float = 0.0
+    spawn_v: float = 0.0
+    target_u: float = 0.0
+    target_v: float = 0.0
+    close_speed: float = 0.0
+    position: Vec3
+    radius: float = SPRINGER_RADIUS
+    hp: int = 1
+    max_hp: int = 1
+    active: bool = True
+    home: Vec3  # Where it lies in wait
+    home_normal: Vec3
+    trap_state: TrapState = "coiled"
+    state_age: float = 0.0
+    leap_velocity: Vec3 = field(default_factory=lambda: Vec3(0.0, 0.0, 0.0))
+
+    @property
+    def stretch(self) -> float:
+        """Return its height relative to that of the model: it ducks before it jumps, and bounces in the air."""
+        if self.trap_state == "coiled":
+            return 0.55
+        if self.trap_state == "crouching":
+            return 0.55 - 0.23 * min(1.0, self.state_age / SPRINGER_CROUCH_TIME)
+        return 1.15 - 0.83 * math.exp(-3.5 * self.state_age) * math.cos(14.0 * self.state_age)
+
+    @property
+    def center(self) -> Vec3:
+        """Return the middle disc."""
+        return self.position + self.surface_normal * (0.5 * SPRINGER_HEIGHT * self.stretch)
+
+    def rearm(self) -> None:
+        """Put it back in its place."""
+        self.alive = True
+        self.active = True
+        self.hp = self.max_hp
+        self.position = self.home
+        self.surface_normal = self.home_normal
+        self.trap_state = "coiled"
+        self.state_age = 0.0
+        self.last_position = None
 
 
 @dataclass(frozen=True, slots=True)

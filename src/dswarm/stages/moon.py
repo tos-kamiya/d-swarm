@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026-present Toshihiro Kamiya <kamiya@mbj.nifty.com>
 #
 # SPDX-License-Identifier: MIT
-"""Rules of the cover, the tanks, and the laser tower of the moon."""
+"""Rules of the cover, the tanks, the spring traps, and the laser tower of the moon."""
 
 from __future__ import annotations
 
@@ -10,7 +10,15 @@ from typing import TYPE_CHECKING
 
 from pyglet.math import Mat4, Vec3
 
-from dswarm.entities import BurstEffect, MoonTank, Projectile, StrikeBeamGeometry, TowerBladeLaser, TowerLaserStrike
+from dswarm.entities import (
+    BurstEffect,
+    MoonTank,
+    Projectile,
+    SpringTrap,
+    StrikeBeamGeometry,
+    TowerBladeLaser,
+    TowerLaserStrike,
+)
 from dswarm.geometry import (
     moon_terrain_height,
     moon_terrain_normal,
@@ -43,6 +51,12 @@ from dswarm.tuning import (
     MOON_TOWER_EMITTER_HEIGHT,
     MOON_WAVE2_TRIGGER_S,
     PLAYER_RADIUS,
+    SPRINGER_CROUCH_TIME,
+    SPRINGER_DESPAWN_BEHIND,
+    SPRINGER_GRAVITY,
+    SPRINGER_LEAP_TIME,
+    SPRINGER_MIN_AHEAD,
+    SPRINGER_TRIGGER_U,
     TOWER_BEAM_NEAR_EXTENSION,
     TOWER_BLADE_CYCLE_TIME,
     TOWER_BLADE_SLASH_TIME,
@@ -121,7 +135,7 @@ def compute_moon_beam_geometry(
 
 
 class MoonStage:
-    """Rules of the cover, the tanks, and the laser tower of the moon. A new one is made for every try."""
+    """Rules of the cover, the tanks, the spring traps, and the laser tower of the moon. A new one is made for every try."""
 
     def __init__(self, world: GameWorld) -> None:
         self.world = world
@@ -552,6 +566,48 @@ class MoonStage:
                         tank.burst_timer = 0.0
                     else:
                         tank.fire_timer = 0.55
+
+    def update_springer(self, trap: SpringTrap, dt: float) -> None:
+        """Let a trap lie in wait, duck when the player is about to pass over it, and jump into the way."""
+        world = self.world
+        player = world.player
+        rel = trap.center - player.world_pos
+        ahead = rel.dot(player.forward)
+        if ahead < -SPRINGER_DESPAWN_BEHIND:
+            trap.alive = False
+            return
+        trap.state_age += dt
+        if trap.trap_state == "coiled":
+            reach = player.speed * (SPRINGER_CROUCH_TIME + SPRINGER_LEAP_TIME)
+            if (
+                SPRINGER_MIN_AHEAD < ahead <= reach
+                and abs(rel.dot(player.right)) <= SPRINGER_TRIGGER_U
+                and not world.moon_cleared
+            ):
+                trap.trap_state = "crouching"
+                trap.state_age = 0.0
+        elif trap.trap_state == "crouching":
+            if trap.state_age >= SPRINGER_CROUCH_TIME:
+                # Aims at where the player will be, and does not follow a change of course from here on
+                future_s = min(world.rail.total_length - 2.0, player.s + player.speed * SPRINGER_LEAP_TIME)
+                way = world.rail.sample(future_s).to_world(player.u, player.v) - trap.center
+                trap.leap_velocity = way * (1.0 / SPRINGER_LEAP_TIME)
+                trap.leap_velocity += Vec3(0.0, 0.5 * SPRINGER_GRAVITY * SPRINGER_LEAP_TIME, 0.0)
+                trap.trap_state = "leaping"
+                trap.state_age = 0.0
+        else:
+            fall = Vec3(0.0, -SPRINGER_GRAVITY * dt, 0.0)
+            trap.position += (trap.leap_velocity + fall * 0.5) * dt
+            trap.leap_velocity += fall
+            # Its eye leads the way up, and it stays upright on the way down
+            heading = Vec3(trap.leap_velocity.x, max(8.0, trap.leap_velocity.y), trap.leap_velocity.z).normalize()
+            trap.surface_normal = (
+                trap.surface_normal + (heading - trap.surface_normal) * min(1.0, dt * 8.0)
+            ).normalize()
+            trap.s = max(0.0, player.s + ahead)
+            ground = moon_terrain_height(trap.position.x, trap.position.z, world.crater_ridges)
+            if trap.leap_velocity.y < 0.0 and trap.position.y <= ground:
+                trap.alive = False
 
     def _spawn_moon_tank_shot(self, tank: MoonTank, target_pos: Vec3 | None = None) -> None:
         """Fire a weak harmless autocannon tracer round toward the player or a wingman."""

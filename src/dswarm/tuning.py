@@ -311,6 +311,17 @@ MOON_TANK_BURST_COUNT = 12
 MOON_TANK_BURST_INTERVAL = 0.13
 MOON_TANK_COOLDOWN_MIN = 2.30
 MOON_TANK_COOLDOWN_MAX = 3.70
+# Spring traps on the ground of the moon, which jump at the player who passes over them
+SPRINGER_RADIUS = 1.3
+SPRINGER_HEIGHT = 1.6  # Of the model, neither coiled nor stretched
+SPRINGER_COUNTS = (1, 2, 3, 3, 3, 3)  # In the valleys between the crater rims, without the quiet mare
+SPRINGER_MAX_U = 9.0  # Sideways distance from the middle of the course
+SPRINGER_TRIGGER_U = 5.5  # Sideways distance from the player at which they still go off
+SPRINGER_MIN_AHEAD = 4.0
+SPRINGER_CROUCH_TIME = 0.24
+SPRINGER_LEAP_TIME = 0.72  # Until they are at the height of the player
+SPRINGER_GRAVITY = 20.0
+SPRINGER_DESPAWN_BEHIND = 40.0  # Behind the camera
 
 # Target Planet: enemies whose bombs and shells follow gravity (provisional roster)
 PLANET_ENTRY_END = 0.275  # Fraction of the course at which the craft has slowed down to its cruising speed

@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING
 
 from pyglet.math import Mat4, Vec3
 
+from dswarm.entities import SpringTrap
 from dswarm.tuning import (
     FLEET_BOSS_MODEL_SCALE,
     FLEET_BOSS_MOUNT_HEIGHT,
@@ -34,6 +35,9 @@ if TYPE_CHECKING:
 
 def enemy_orientation(enemy: Enemy) -> Mat4:
     """Return how the model of an enemy is turned, alive or as a wreck."""
+    if isinstance(enemy, SpringTrap):
+        stretched = Mat4.from_scale(Vec3(1.0, enemy.stretch, 1.0))
+        return perched_orientation(enemy.surface_normal, enemy.facing) @ stretched
     if (
         enemy.kind in ("repair_bot", "howitzer", "tank")
         or (enemy.kind == "crab" and enemy.crab_state == "perched")

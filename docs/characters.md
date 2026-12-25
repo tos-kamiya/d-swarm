@@ -18,7 +18,7 @@
 
 ## 雑魚敵
 
-内部名は `Enemy.kind`。`tank` だけは、専用の状態を持つ派生クラス `MoonTank`。
+内部名は `Enemy.kind`。`tank` と `springer` は、専用の状態を持つ派生クラス `MoonTank` と `SpringTrap`。
 
 | 外観 | 内部名 | 名称 | 登場ステージ | モデル |
 | :-: | :-- | :-- | :-- | :-- |
@@ -29,6 +29,7 @@
 | <img src="characters/spiral.png" width="200" alt="螺旋状に回る輪"> | `spiral` | 螺旋状に回る輪 | 宇宙・小惑星帯・艦隊 | `spiral` |
 | <img src="characters/crab.png" width="200" alt="カニ"> | `crab` | カニ | 小惑星帯・艦隊 | `crab` |
 | <img src="characters/tank.png" width="200" alt="月の多脚戦車"> | `tank` | 月の多脚戦車 | 月 | `tank` |
+| <img src="characters/springer.png" width="200" alt="ばね円盤"> | `springer` | ばね円盤（上を通ると跳ねる罠） | 月 | `springer` |
 | <img src="characters/hatch_drone.png" width="200" alt="小型機"> | `hatch_drone` | 小型機 | 艦隊 | `hatch_drone` |
 | <img src="characters/repair_bot.png" width="200" alt="補修ロボット（非武装）"> | `repair_bot` | 補修ロボット（非武装） | 艦隊 | `repair_bot` |
 | <img src="characters/bomber.png" width="200" alt="爆撃機"> | `bomber` | 爆撃機 | 惑星降下 | `bomber` |
