@@ -72,7 +72,7 @@
 - 読み込みの向きは `tuning` ← `entities` ← `placement`・`poses` ← `stages/`・`enemies`・`weapons`・`damage` ← `world` の一方向。
 - **名前を移すときは `assets/` も調べる**。Blender のスクリプトも `dswarm` から定数を読むが、テストも型チェックもこれを通らない。移した後は、変更の前後のスクリプトで一時フォルダーに書き出して比べる（1と2では、変えた3本と艦隊の計64ファイルがすべて一致した）。
 - リポジトリの `.model` の多くは、変更前のスクリプトで書き出しても一致しない。原因は調べていない。
-- 未追跡の `previews/` のスクリプトは直していない。古い名前（`dswarm.world` の `_build_*` など）を使うものは、そのままでは動かない。
+- 未追跡の `previews/` のスクリプトは、テストや型チェックの対象に入っていない。名前を移したら、残っている2本（`camera_views.py`、`breakup-concepts/list_parts.py`）も動かして確かめる。
 
 ### 6. 小さな掃除
 
@@ -84,7 +84,6 @@
 
 - ステージのクラスと違い、状態を持たない。状態はすべて `GameWorld` にあるので、`reset()` でも作り直さない。
 - ボスの部位を壊したときと、ボスを倒したときの処理は、ボスごとの分岐をやめ、そのステージのクラスに移した（`apply_damage_to_tower_part`、`destroy_mining_part`、`finish_siege` など）。`damage.py` には、共通の判定と振り分けだけが残る。
-- `previews/camera_views.py`（未追跡）は、`_apply_damage_to_boss` の名前が変わったので、そのままでは動かない。
 
 ### 8. `main.py` の長い関数
 
@@ -104,7 +103,7 @@ AGENTS.md の4つのチェックに加えて、変更の前後を比べる。
   **`simulate-player` の出力をそのまま比べてはいけない**。模擬プレイヤーは弾を `id()` で見分けるので（`simulation.py` の `find_threats`）、規則が同じでも、メモリの配置が変わるだけで結果がずれる。比べるときは、`dswarm.simulation.id` を、オブジェクトを保持して通し番号を返す関数に差し替える。
 - **描画（`main.py`）**: 決めた時刻の画像が、前後で一致すること。`GameWindow` は種を渡さずに `GameWorld` を作るので、比べるスクリプトの側で種を固定する。実機のゲームパッドは並列で開くと失敗するので、`InputManager._attach_initial_device` を無効にする。バリアは、各ボス戦の、バリアの角が欠けた場面でも比べる。
 
-`hatch check code` の98件と `hatch check fmt` の3件の指摘は、すべて未追跡の `previews/` のもの。追跡しているファイルには指摘がない。
+`hatch check code` の14件の指摘は、すべて未追跡の `previews/` のスクリプト2本のもの。追跡しているファイルには指摘がなく、`hatch check fmt` の指摘もない。
 
 ## 4. 見つけたバグの候補
 
