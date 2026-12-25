@@ -2,10 +2,10 @@
 #
 # SPDX-License-Identifier: MIT
 # ruff: noqa: INP001  (Shared by Blender scripts, not a package)
-"""Materials, shapes, previews, and the command line that the scripts modelling the enemies and their ships share.
+"""Materials, shapes, previews, and the command line that the scripts modelling the ships and the enemies share.
 
 Axes: +Y is forward (toward the player in most scenes) and +Z is up. The export turns them into the game's +Z forward
-and +Y up.
+and +Y up, or into the -Z forward of the player's side.
 """
 
 from __future__ import annotations
@@ -34,6 +34,7 @@ class State:
     """What the shapes are added to at the moment."""
 
     collection = None
+    part = None  # Name of the moving part that the shapes belong to
     stage = None  # Scene, camera, and lights of the previews
 
 
@@ -98,7 +99,7 @@ def link(name, bm, material):
     bm.to_mesh(mesh)
     bm.free()
     mesh.materials.append(M[material])
-    obj = bpy.data.objects.new(name, mesh)
+    obj = bpy.data.objects.new(STATE.part or name, mesh)
     STATE.collection.objects.link(obj)
 
 
@@ -291,12 +292,25 @@ def render_previews(models, centers, out):
 EXPORTED = ("ceramic", "machine", "black", "rock", "steel", "tarnish", "lamp", "armor", "sheet", "stained", "floor")
 
 
-def run(table, *, centers=None, preview_only=(), reach=None, rooms=(), preview=render_previews):
+def run(
+    table,
+    *,
+    centers=None,
+    preview_only=(),
+    reach=None,
+    rooms=(),
+    preview=render_previews,
+    lamps=None,
+    axes=toward_plus_z,
+    part_of=lambda _name, _x: "hull",
+):
     """Build the models that the command line names, and render previews or export them.
 
     table maps names to (builder, radius that the preview has to show, color of the guide lines as displayed).
     centers tells where the previews look. reach is the distance at which surfaces darken each other, for models
     whose size makes the default too small. rooms names the models seen from the inside, which keep all their faces.
+    lamps maps names of glowing materials to (color, strength), in addition to the common ones or in place of them.
+    axes and part_of are those of export_model.
     """
     mode, out_name, *only = sys.argv[sys.argv.index("--") + 1 :]
     out = Path(out_name).resolve()
@@ -304,6 +318,8 @@ def run(table, *, centers=None, preview_only=(), reach=None, rooms=(), preview=r
     bpy.ops.wm.read_factory_settings(use_empty=True)
     bpy.context.preferences.addons.get("cycles") or bpy.ops.preferences.addon_enable(module="cycles")
     M.update(make_palette())
+    for name, (color, glow) in (lamps or {}).items():
+        M[name] = make_material(name, color, glow=glow)
     STATE.stage = setup_scene()
     models = {}
     for name, (build, size, tone) in table.items():
@@ -323,8 +339,9 @@ def run(table, *, centers=None, preview_only=(), reach=None, rooms=(), preview=r
         export_model(
             out / f"{name}.model",
             model,
-            [M[n] for n in EXPORTED],
-            axes=toward_plus_z,
+            [M[n] for n in dict.fromkeys((*EXPORTED, *(lamps or {})))],
+            part_of=part_of,
+            axes=axes,
             lines=lines,
             reach=(reach or {}).get(name, AO_DISTANCE),
             is_room=name in rooms,
