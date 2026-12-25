@@ -20,7 +20,7 @@ Guidelines for coding agents working on `dswarm`.
 - `src/dswarm/simulation.py` — Simulated player with skill levels, used by `tools/simulate_player.py`.
 - `src/dswarm/input.py` — `InputManager` (`ControllerManager` with hot-plug, raw `Joystick` fallback, keyboard fallback), deadzone math, and CLI joystick checker.
 - `assets/ship/build_ship.py` — Blender script that models the player ship and wingman. After changing it, export again: `blender -b --factory-startup -P assets/ship/build_ship.py -- export src/dswarm/assets`.
-- `assets/enemy/build_enemies.py` — Blender script that models the enemies of the deep space stage. Its docstring has the preview and export commands; export again after changing it.
+- `assets/enemy/build_enemies.py` — Blender script that models the enemies of the deep space, asteroid, and moon stages. Its docstring has the preview and export commands; export again after changing it.
 - `assets/export_model.py` — Exporter of the `.model` files, shared by both scripts.
 - `tests/` — Headless unit tests (`pytest`).
 - `docs/specification.md` — Game specification (Japanese). Keep it in step with every gameplay change.

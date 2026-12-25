@@ -43,14 +43,7 @@ from dswarm.graphics import (
     build_lockon_rect_mesh,
     build_mesh_voxels,
     build_missile_mesh,
-    build_moon_collector_mesh,
     build_moon_floor_mesh,
-    build_moon_laser_cannon_mesh,
-    build_moon_refinery_mesh,
-    build_moon_tank_mesh,
-    build_moon_tower_mesh,
-    build_moon_tower_panel_mesh,
-    build_moon_tower_pillar_mesh,
     build_planet_mesh,
     build_repair_bot_mesh,
     build_repair_pillars_mesh,
@@ -306,7 +299,7 @@ SUPPLY_MARKER_MIN_ANGLE = 0.045  # Smallest radius relative to the distance from
 CARRIER_VOXEL_SHARE = 0.25  # Part of the voxels that is left of an enemy
 SUPPLY_TINT = (0.42, 1.0, 0.70)  # Marks the voxels as helpful, unlike the red and orange enemies
 SOLID_ENEMY_KINDS = ("spiral", "charger", "chain", "crab")  # Enemies with a solid model of their own
-CARRIER_MODELS = ("fighter", *SOLID_ENEMY_KINDS, "beacon")
+CARRIER_MODELS = ("fighter", *SOLID_ENEMY_KINDS, "beacon", "tank")
 SOLID_GUIDE_ALPHA = 0.75  # Opaque lines would hide the white shells of distant enemies
 LAUNCHED_BEACON_TINT = (1.9, 0.75, 0.38)
 CARRIER_MESH_BUILDERS: dict[str, Callable[[], FlatMeshData]] = {
@@ -316,7 +309,6 @@ CARRIER_MESH_BUILDERS: dict[str, Callable[[], FlatMeshData]] = {
     "bomber": build_bomber_mesh,
     "howitzer": build_howitzer_mesh,
     "turret": build_turret_mesh,
-    "tank": build_moon_tank_mesh,
     "pod": build_boss_pod_mesh,
 }
 
@@ -433,13 +425,12 @@ class GameWindow(pyglet.window.Window):
         self._turret_gpu = _GpuMesh(build_turret_mesh(), self._lit_program, self._unlit_program)
         self._small_turret_gpu = _GpuMesh(build_small_turret_mesh(), self._lit_program, self._unlit_program)
         self._heavy_turret_gpu = _GpuMesh(build_heavy_turret_mesh(), self._lit_program, self._unlit_program)
-        self._moon_tower_gpu = _GpuMesh(build_moon_tower_mesh(), self._lit_program, self._unlit_program)
-        self._moon_laser_cannon_gpu = _GpuMesh(build_moon_laser_cannon_mesh(), self._lit_program, self._unlit_program)
-        self._moon_tower_panel_gpu = _GpuMesh(build_moon_tower_panel_mesh(), self._lit_program, self._unlit_program)
-        self._moon_tower_pillar_gpu = _GpuMesh(build_moon_tower_pillar_mesh(), self._lit_program, self._unlit_program)
-        self._moon_refinery_gpu = _GpuMesh(build_moon_refinery_mesh(), self._lit_program, self._unlit_program)
-        self._moon_collector_gpu = _GpuMesh(build_moon_collector_mesh(), self._lit_program, self._unlit_program)
-        self._moon_tank_gpu = _GpuMesh(build_moon_tank_mesh(), self._lit_program, self._unlit_program)
+        self._moon_tower_gpu = self._load_solid("moon_tower")
+        self._moon_laser_cannon_gpu = self._load_solid("laser_cannon")
+        self._moon_tower_panel_gpu = self._load_solid("tower_panel")
+        self._moon_tower_pillar_gpu = self._load_solid("tower_pillar")
+        self._moon_plant_gpus = {kind: self._load_solid(kind) for kind in ("refinery", "collector")}
+        self._moon_tank_gpu = self._load_solid("tank")
         self._dome_gpus: list[_GpuMesh] = []
         self._boss_core_gpu = _GpuMesh(build_boss_core_mesh(), self._lit_program, self._unlit_program)
         self._hull_parasite_gpu = _GpuMesh(build_hull_parasite_mesh(), self._lit_program, self._unlit_program)
@@ -2121,23 +2112,17 @@ class GameWindow(pyglet.window.Window):
             for t in self.world.turrets
             if t.alive and t.is_heavy and t.cylinder_id in visible_cyl_ids
         ]
-        moon_tower_model = (
-            Mat4.from_translation(self.world.moon_tower_base)
-            if self.world.stage == "moon" and not self.world.moon_cleared
-            else None
-        )
+        # The tower and its parts stay visible from afar, but plants and tanks fade into the haze with the ground
         moon_solid_draws: list[_SolidDraw] = []
-        moon_tower_pod_draws: list[tuple[Mat4, _GpuMesh, tuple[float, float, float, float]]] = []
-        moon_plant_draws = [
-            (
+        moon_ground_draws = [
+            _SolidDraw(
+                self._moon_plant_gpus[p.kind],
                 Mat4.from_translation(p.position)
                 @ Mat4.from_rotation(p.yaw, Vec3(0.0, 1.0, 0.0))
                 @ Mat4.from_scale(Vec3(p.scale, p.scale, p.scale)),
-                self._moon_refinery_gpu if p.kind == "refinery" else self._moon_collector_gpu,
             )
             for p in self.world.moon_plants
         ]
-        moon_tank_models: list[Mat4] = []
         for tank in self.world.moon_tanks:
             if not tank.alive:
                 continue
@@ -2148,7 +2133,9 @@ class GameWindow(pyglet.window.Window):
                 fwd = ref - up_n * ref.dot(up_n)
             fwd = fwd.normalize()
             right = up_n.cross(fwd).normalize()
-            moon_tank_models.append(build_basis_matrix(tank.position, right, up_n, fwd * -1.0))
+            moon_ground_draws.append(
+                _SolidDraw(self._moon_tank_gpu, build_basis_matrix(tank.position, right, up_n, fwd * -1.0))
+            )
         dome_models = [
             (gpu, Mat4.from_translation(Vec3(0.0, layer.floor_y, 0.0)), layer.dome_tint)
             for gpu, layer in zip(self._dome_gpus, self.world.stronghold_layers, strict=True)
@@ -2168,6 +2155,7 @@ class GameWindow(pyglet.window.Window):
         boss_is_carrier = False
         boss_is_mining = False
         boss_is_moon_tower = False
+        tower_lamp = 0.6  # Dim behind the barrier
         boss_is_parasite = False
         boss_is_siege = False
         if (
@@ -2228,11 +2216,13 @@ class GameWindow(pyglet.window.Window):
                     if not pod.alive:
                         continue
                     if boss_is_moon_tower:
+                        wear = 1.0 - max(0.0, pod.hp / max(1, pod.max_hp))
+                        worn_tint = (1.0 + 0.35 * wear, 1.0 - 0.30 * wear, 1.0 - 0.40 * wear)
                         if pod.pod_kind == "tower_panel":
-                            dmg_frac = 1.0 - max(0.0, pod.hp / max(1, pod.max_hp))
-                            p_tint = (1.0 + 0.35 * dmg_frac, 1.0 - 0.18 * dmg_frac, 1.0 - 0.24 * dmg_frac, 1.0)
-                            moon_tower_pod_draws.append(
-                                (Mat4.from_translation(pod.position), self._moon_tower_panel_gpu, p_tint)
+                            moon_solid_draws.append(
+                                _SolidDraw(
+                                    self._moon_tower_panel_gpu, Mat4.from_translation(pod.position), tint=worn_tint
+                                )
                             )
                         elif pod.pod_kind == "barrier_gen":
                             p_scale = pod.radius * 0.78
@@ -2242,33 +2232,24 @@ class GameWindow(pyglet.window.Window):
                                 @ Mat4.from_scale(Vec3(p_scale, p_scale, p_scale))
                             )
                             moon_solid_draws.append(_SolidDraw(self._barrier_gen_gpu, p_mat))
-                        elif pod.pod_kind == "tower_pillar" and (
-                            pod.barrier_group == 0 or not boss.is_pod_shielded(pod)
-                        ):
-                            pulse = 0.92 + 0.16 * math.sin(self.world.elapsed * 7.5 + pod.barrier_group)
-                            p_tint = (
-                                (min(1.25, pulse + 0.12), pulse, 0.84, 1.0)
-                                if not boss.is_pod_shielded(pod)
-                                else (0.72, 0.62, 0.56, 1.0)
-                            )
-                            moon_tower_pod_draws.append(
-                                (Mat4.from_translation(pod.position), self._moon_tower_pillar_gpu, p_tint)
-                            )
+                        elif pod.pod_kind == "tower_pillar" and not boss.is_pod_shielded(pod):
+                            # Open weak points pulse. The lowest one is the pillar of the tower itself
+                            lamp = 2.0 + math.sin(self.world.elapsed * 7.5 + pod.barrier_group)
+                            if pod.barrier_group == 0:
+                                tower_lamp = lamp
+                            else:
+                                pillar_mat = Mat4.from_translation(pod.position)
+                                moon_solid_draws.append(_SolidDraw(self._moon_tower_pillar_gpu, pillar_mat, lamp=lamp))
                         elif pod.pod_kind == "laser_cannon":
-                            dmg_frac = 1.0 - max(0.0, pod.hp / max(1, pod.max_hp))
-                            c_pulse = 0.96 + 0.08 * math.sin(self.world.elapsed * 6.5 + pod.vertex_index * 1.4)
-                            c_tint = (
-                                min(1.35, c_pulse + 0.30 * dmg_frac),
-                                max(0.55, c_pulse - 0.20 * dmg_frac),
-                                max(0.50, c_pulse - 0.24 * dmg_frac),
-                                1.0,
-                            )
+                            lamp = 1.5 + 0.3 * math.sin(self.world.elapsed * 6.5 + pod.vertex_index * 1.4)
                             if pod.vertex_index == 0:
                                 c_pos = pod.position - Vec3(0.0, 0.8, 0.0)
                                 c_mat = Mat4.from_translation(c_pos) @ Mat4.from_scale(Vec3(1.08, 1.08, 1.08))
                             else:
                                 c_mat = Mat4.from_translation(pod.position)
-                            moon_tower_pod_draws.append((c_mat, self._moon_laser_cannon_gpu, c_tint))
+                            moon_solid_draws.append(
+                                _SolidDraw(self._moon_laser_cannon_gpu, c_mat, tint=worn_tint, lamp=lamp)
+                            )
                     elif boss_is_mining:
                         if pod.pod_kind in ("mining_robot", "mass_driver"):
                             p_mat = build_basis_matrix(pod.position, p_cur.right, p_cur.up, p_cur.forward)
@@ -2309,6 +2290,9 @@ class GameWindow(pyglet.window.Window):
                             solid_draws.append(_SolidDraw(self._barrier_gen_gpu, p_mat))
                         else:
                             boss_pod_draws.append((p_mat, self._boss_pod_gpu, (1.0, 1.0, 1.0, 1.0)))
+        if self.world.stage == "moon" and not self.world.moon_cleared:
+            tower_model = Mat4.from_translation(self.world.moon_tower_base)
+            moon_solid_draws.append(_SolidDraw(self._moon_tower_gpu, tower_model, lamp=tower_lamp))
         shelter_id = self.world.sheltering_pillar_id if self.world.room_sweep is not None else 0
         pillar_draws = [
             self._cover_draw(p, is_shelter=p.pillar_id == shelter_id)
@@ -2353,28 +2337,6 @@ class GameWindow(pyglet.window.Window):
                 self._lit_program["model"] = Mat4()
                 self._lit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
                 self._moon_floor_gpu.triangles.draw(gl.GL_TRIANGLES)
-
-                for plant_model, plant_gpu in moon_plant_draws:
-                    self._lit_program["model"] = plant_model
-                    self._lit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
-                    plant_gpu.triangles.draw(gl.GL_TRIANGLES)
-
-                for tank_model in moon_tank_models:
-                    self._lit_program["model"] = tank_model
-                    self._lit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
-                    self._moon_tank_gpu.triangles.draw(gl.GL_TRIANGLES)
-
-                if moon_tower_model is not None:
-                    self._configure_fog_uniforms(
-                        self._lit_program, fog_on=self.fog_enabled, fog_max=0.56, fog_far=1800.0
-                    )
-                    self._lit_program["model"] = moon_tower_model
-                    self._lit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
-                    self._moon_tower_gpu.triangles.draw(gl.GL_TRIANGLES)
-                    for tp_model, tp_gpu, tp_tint in moon_tower_pod_draws:
-                        self._lit_program["model"] = tp_model
-                        self._lit_program["tint_color"] = tp_tint
-                        tp_gpu.triangles.draw(gl.GL_TRIANGLES)
 
             if dome_models:
                 self._configure_fog_uniforms(self._lit_program, fog_on=self.fog_enabled, fog_max=0.78, fog_far=320.0)
@@ -2537,6 +2499,7 @@ class GameWindow(pyglet.window.Window):
                 mesh.triangles.draw(gl.GL_TRIANGLES)
 
         self._draw_solids(solid_draws)
+        self._draw_solids(moon_ground_draws, fog_max=0.72, fog_far=440.0)
         self._draw_solids(moon_solid_draws, fog_max=0.56, fog_far=1800.0)
         gl.glDisable(gl.GL_POLYGON_OFFSET_FILL)
         # The ships have no edge lines, so that they need no offset
@@ -2565,25 +2528,11 @@ class GameWindow(pyglet.window.Window):
                     if self._moon_floor_gpu.edges is not None:
                         self._unlit_program["model"] = Mat4()
                         self._moon_floor_gpu.edges.draw(gl.GL_LINES)
-                    for plant_model, plant_gpu in moon_plant_draws:
-                        if plant_gpu.edges is not None:
-                            self._unlit_program["model"] = plant_model
-                            plant_gpu.edges.draw(gl.GL_LINES)
-                    if self._moon_tank_gpu.edges is not None:
-                        for tank_model in moon_tank_models:
-                            self._unlit_program["model"] = tank_model
-                            self._moon_tank_gpu.edges.draw(gl.GL_LINES)
-                    if moon_tower_model is not None and self._moon_tower_gpu.edges is not None:
-                        self._configure_fog_uniforms(
-                            self._unlit_program, fog_on=self.fog_enabled, fog_max=0.54, fog_far=1800.0
-                        )
-                        self._unlit_program["model"] = moon_tower_model
-                        self._moon_tower_gpu.edges.draw(gl.GL_LINES)
-                        for tp_model, tp_gpu, _tp_tint in moon_tower_pod_draws:
-                            if tp_gpu.edges is not None:
-                                self._unlit_program["model"] = tp_model
-                                tp_gpu.edges.draw(gl.GL_LINES)
-                        self._draw_solid_guides(moon_solid_draws)
+                    self._draw_solid_guides(moon_ground_draws)
+                    self._configure_fog_uniforms(
+                        self._unlit_program, fog_on=self.fog_enabled, fog_max=0.54, fog_far=1800.0
+                    )
+                    self._draw_solid_guides(moon_solid_draws)
 
                 if pillar_draws:
                     self._configure_fog_uniforms(

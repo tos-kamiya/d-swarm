@@ -21,7 +21,9 @@ from mathutils import Vector
 from mathutils.bvhtree import BVHTree
 
 AO_RAYS = 32
-AO_DISTANCE = 0.45  # Surfaces further away than this do not darken a spot
+AO_DISTANCE = (
+    0.45  # Surfaces further away than this do not darken a spot, unless a model is exported with another reach
+)
 
 
 def toward_minus_z(v):
@@ -49,7 +51,7 @@ def collect_triangles(collection, part_of):
     return triangles
 
 
-def bake_openness(tree, point, normal):
+def bake_openness(tree, point, normal, reach):
     """Return (share of the sky not blocked nearby, whether any ray leaves the model)."""
     side = normal.orthogonal().normalized()
     other = normal.cross(side)
@@ -64,15 +66,17 @@ def bake_openness(tree, point, normal):
         )
         if hit[0] is None:
             escaped = True
-        elif hit[3] < AO_DISTANCE:
-            blocked += 1 - hit[3] / AO_DISTANCE
+        elif hit[3] < reach:
+            blocked += 1 - hit[3] / reach
     return 1 - blocked / AO_RAYS, escaped
 
 
-def export_model(path, collection, palette, *, part_of=lambda _name, _x: "hull", axes=toward_minus_z, lines=()):
+def export_model(
+    path, collection, palette, *, part_of=lambda _name, _x: "hull", axes=toward_minus_z, lines=(), reach=AO_DISTANCE
+):
     """Write a collection as indexed triangles that are grouped by part, and optionally its guide lines.
 
-    lines holds the start, the end, and the color of each guide line.
+    lines holds the start, the end, and the color of each guide line. Surfaces within reach darken each other.
     """
     triangles = collect_triangles(collection, part_of)
     tree = BVHTree.FromPolygons(
@@ -87,10 +91,10 @@ def export_model(path, collection, palette, *, part_of=lambda _name, _x: "hull",
         for corner in corners:
             key = (*(round(c, 3) for c in corner), *(round(c, 2) for c in normal))
             if key not in baked:
-                baked[key] = bake_openness(tree, corner.lerp(center, 0.06), normal)
+                baked[key] = bake_openness(tree, corner.lerp(center, 0.06), normal, reach)
             openness.append(baked[key][0])
             visible = visible or baked[key][1]
-        if visible or bake_openness(tree, center, normal)[1]:
+        if visible or bake_openness(tree, center, normal, reach)[1]:
             parts.setdefault(part, []).append((slots.index(material), corners, normal, openness))
 
     positions, normals = array("f"), array("h")

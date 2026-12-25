@@ -53,6 +53,9 @@ def test_enemy_models_are_well_formed_and_carry_guide_lines() -> None:
         "crab",
         "mining_robot",
         "mass_driver",
+        "tank",
+        "laser_cannon",
+        "moon_tower",
     ):
         model = load_model(name)
         _check_model(model)
@@ -62,6 +65,23 @@ def test_enemy_models_are_well_formed_and_carry_guide_lines() -> None:
         names = {model.palette[slot].name for slot in model.slots}
         assert {"ceramic", "machine", "lamp"} <= names
         assert ("rock" in names) == (name in ("beacon", "boss", "mining_robot", "mass_driver"))
+
+
+def test_moon_plants_are_bare_metal_and_tower_parts_fit_their_targets() -> None:
+    for name in ("refinery", "collector"):
+        model = load_model(name)
+        _check_model(model)
+        assert model.line_positions
+        names = {model.palette[slot].name for slot in model.slots}
+        assert {"steel", "machine", "lamp"} <= names
+        assert "ceramic" not in names
+    for name, half_width, half_height in (("tower_panel", 4.05, 3.6), ("tower_pillar", 2.05, 2.65)):
+        model = load_model(name)
+        _check_model(model)
+        assert model.line_positions
+        assert math.isclose(max(model.positions[0::3]), half_width, abs_tol=0.2)
+        assert math.isclose(max(model.positions[1::3]), half_height, abs_tol=0.1)
+    assert min(load_model("tank").positions[1::3]) > -0.01  # Stands on the ground
 
 
 def test_attacking_enemies_face_backward_with_engines_behind() -> None:

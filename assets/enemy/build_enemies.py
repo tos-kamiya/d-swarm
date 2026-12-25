@@ -14,6 +14,7 @@ Export: the same with -- export src/dswarm/assets
 Axes: +Y is forward (toward the player in most scenes) and +Z is up. The export turns them into the game's +Z forward
 and +Y up. Sizes are those of the current game meshes.
 Every machine is a dark grey core with white ceramic shells around it, and the gaps between the shells show the core.
+The unarmed plants of the moon have no shells: they are thin, bare metal.
 """
 
 from __future__ import annotations
@@ -33,7 +34,7 @@ sys.path[:0] = [
     str(Path(__file__).resolve().parents[2] / "src"),
     *os.environ.get("PYTHONPATH", "").split(os.pathsep),
 ]
-from export_model import export_model, toward_plus_z  # noqa: E402
+from export_model import AO_DISTANCE, export_model, toward_plus_z  # noqa: E402
 
 from dswarm.geometry import ROCK_FACES, ROCK_VERTICES  # noqa: E402
 
@@ -79,6 +80,8 @@ def make_palette():
         "machine": make_material("machine", (0.075, 0.080, 0.090), metallic=0.5, rough=0.45),
         "black": make_material("black", (0.018, 0.019, 0.022), metallic=0.4, rough=0.55),
         "rock": make_material("rock", (0.27, 0.25, 0.23), rough=0.95),
+        "steel": make_material("steel", (0.50, 0.52, 0.54), metallic=0.40, rough=0.42),
+        "tarnish": make_material("tarnish", (0.21, 0.20, 0.19), metallic=0.35, rough=0.6),
         "lamp": make_material("lamp", (1.0, 0.09, 0.004), glow=1.7),
     }
 
@@ -606,81 +609,6 @@ def build_tank():
         strokes([(0.75, y * 0.78, 0.80), (0.89, y * 1.0, 0.0)], MIRROR)
 
 
-def build_refinery():
-    """An ore refinery on a pad: two storage tanks, a process house between shells, and an exhaust stack."""
-    pad = [(2.25, 1.15), (1.70, 1.70)]
-    block("machine", [(a * x, b * y, z) for x, y in pad for a in (-1, 1) for b in (-1, 1) for z in (-0.7, 0.30)])
-    for y in (-0.72, 0.72):
-        tube("machine", (1.15, y, 0.3), (1.15, y, 0.48), 0.66, sides=10)
-        tube("ceramic", (1.15, y, 0.45), (1.15, y, 1.95), 0.58, sides=10)
-        tube("ceramic", (1.15, y, 1.95), (1.15, y, 2.22), 0.58, 0.26, sides=10)
-        tube("machine", (1.15, y, 1.45), (1.15, y, 1.60), 0.62, sides=10)
-        tube("black", (1.15, y, 2.15), (1.15, y, 2.36), 0.14, sides=6)
-    add_pipe([(1.15, -0.72, 2.3), (1.15, -0.72, 2.62), (1.15, 0.72, 2.62), (1.15, 0.72, 2.3)], 0.08)
-    add_pipe([(1.15, 0.0, 2.62), (0.15, 0.0, 2.62), (0.15, 0.0, 1.7), (-0.4, 0.0, 1.7)], 0.08)
-    box("machine", (-0.85, 0, 0.95), (1.5, 1.9, 1.4))
-    house = [(-1.70, 0.10, 0.62), (-0.02, 0.10, 0.62), (-1.70, 1.16, 0.62), (-0.02, 1.16, 0.62)]
-    roof = [(-1.45, 0.10, 1.90), (-0.28, 0.10, 1.90), (-1.45, 0.72, 1.90), (-0.28, 0.72, 1.90)]
-    block("ceramic", house + roof, (Matrix(), Matrix.Scale(-1, 4, (0, 1, 0))))
-    for y in (-1, 1):
-        box("lamp", (-0.86, y * 0.955, 0.47), (0.9, 0.04, 0.10))
-    tube("machine", (-1.85, -1.15, 0.3), (-1.85, -1.15, 3.1), 0.20, 0.14)
-    tube("ceramic", (-1.85, -1.15, 2.2), (-1.85, -1.15, 2.75), 0.23, 0.20)
-    tube("lamp", (-1.85, -1.15, 3.08), (-1.85, -1.15, 3.13), 0.10)
-    # Guide lines
-    cage([(x, y, z) for x in (0.45, 1.85) for y in (-1.42, 1.42) for z in (0.33, 2.45)])
-    cage(
-        [
-            (x, y, z)
-            for z, x0, x1, w in ((0.33, -1.82, 0.06, 1.28), (2.0, -1.5, -0.24, 0.8))
-            for x in (x0, x1)
-            for y in (-w, w)
-        ]
-    )
-
-
-def build_collector():
-    """A power relay: a shelled generator on a pad with two raised collector panels and a mast."""
-    tube("machine", (0, 0, -0.7), (0, 0, 0.30), 2.0)
-    tube("machine", (0, 0, 0.3), (0, 0, 1.75), 0.62)
-    for turn in around_up(4):
-        petal = [
-            (r * math.cos(math.radians(a)), r * math.sin(math.radians(a)), z)
-            for r, z in ((1.05, 0.34), (0.55, 0.34), (0.92, 1.05), (0.60, 1.55), (0.45, 1.55))
-            for a in (-36, 0, 36)
-        ]
-        block("ceramic", [turn @ Vector(p) for p in petal])
-    tube("lamp", (0, 0, 1.60), (0, 0, 1.70), 0.64)
-    for sign in (-1, 1):
-        root, top = Vector((sign * 0.95, 0, 1.30)), Vector((sign * 2.65, 0, 2.05))
-        along = (top - root).normalized()
-        up = Vector((-along.z * sign, 0, abs(along.x)))
-        tube("machine", (sign * 1.45, 0, 0.2), (sign * 1.75, 0, 1.62), 0.14, 0.10, sides=6)
-        for y in (-0.62, 0.62):
-            for near, far in ((0.0, 0.88), (0.98, 1.86)):
-                plate = [root + along * d + Vector((0, y + w, 0)) for d in (near, far) for w in (-0.57, 0.57)]
-                block("ceramic", [q + up * h for q in plate for h in (0.0, 0.08)])
-                middle = sum(plate, Vector()) / 4
-                block("black", [middle + (q - middle) * 0.86 + up * h for q in plate for h in (0.07, 0.10)])
-        block(
-            "machine",
-            [
-                root + along * d + up * h + Vector((0, w, 0))
-                for d in (-0.1, 1.9)
-                for h in (-0.1, 0)
-                for w in (-0.12, 0.12)
-            ],
-        )
-    tube("machine", (0, 0, 1.7), (0, 0, 2.75), 0.10, 0.06, sides=6)
-    box("machine", (0, 0, 2.35), (0.08, 0.8, 0.08))
-    tube("lamp", (0, 0, 2.73), (0, 0, 2.84), 0.07, sides=6)
-    # Guide lines
-    cage(
-        [(1.15 * math.cos(math.tau * i / 6), 1.15 * math.sin(math.tau * i / 6), 0.36) for i in range(6)] + [(0, 0, 2.3)]
-    )
-    strokes([(0.92, -1.28, 1.40), (2.72, -1.28, 2.20), (2.72, 1.28, 2.20), (0.92, 1.28, 1.40)], MIRROR, closed=True)
-
-
 def build_laser_cannon():
     """A cannon that fires to all sides: a lit emitter inside four ceramic petals on a dark pedestal."""
     tube("machine", (0, 0, -2.8), (0, 0, -0.7), 3.3, 2.9)
@@ -719,8 +647,9 @@ def build_moon_tower():
     pad = [(13.6, 5.0), (8.2, 9.6), (13.6, -11.2)]
     block("machine", [(a * x, y, z) for x, y in pad for a in (-1, 1) for z in (-2.0, 1.6)])
     # Pillar with its lit rings
-    tube("machine", (0, 2.6, 1.6), (0, 2.6, 38.4), 2.9)
-    for z in (4.4, 7.8, 11.2, 18.2, 26.2, 34.2):
+    tube("machine", (0, 2.6, 1.6), (0, 2.6, 14.0), 2.9)
+    tube("machine", (0, 2.6, 14.0), (0, 2.6, 38.4), 1.1)  # The weak points stand in front of this part
+    for z in (4.4, 7.8, 11.2):
         tube("lamp", (0, 2.6, z - 0.7), (0, 2.6, z + 0.7), 3.15)
     # Frame: back wall, corner posts, and decks
     box("machine", (0, -5.6, 20.0), (14.6, 2.4, 36.8))
@@ -812,6 +741,80 @@ def build_tower_assembled():
         place(build_generator, (x, y, z), 1.29)
 
 
+def build_refinery():
+    """An ore refinery without armor: thin tanks on legs, a ribbed sheet metal shed, and a stack held by a frame."""
+    pad = [(2.25, 1.15), (1.70, 1.70)]
+    block("machine", [(a * x, b * y, z) for x, y in pad for a in (-1, 1) for b in (-1, 1) for z in (-0.7, 0.12)])
+    # Tanks on legs
+    for y in (-0.74, 0.74):
+        for dx, dy in ((-0.36, -0.36), (0.36, -0.36), (-0.36, 0.36), (0.36, 0.36)):
+            tube("machine", (1.15 + dx * 1.2, y + dy * 1.2, 0.1), (1.15 + dx, y + dy, 0.8), 0.05, sides=4)
+        tube("tarnish", (1.15, y, 0.42), (1.15, y, 0.72), 0.20, 0.56, sides=10)
+        tube("steel", (1.15, y, 0.72), (1.15, y, 1.95), 0.56, sides=10)
+        tube("steel", (1.15, y, 1.95), (1.15, y, 2.14), 0.56, 0.18, sides=10)
+        tube("tarnish", (1.15, y, 1.28), (1.15, y, 1.40), 0.585, sides=10)
+        tube("black", (1.15, y, 2.1), (1.15, y, 2.3), 0.10, sides=6)
+    add_pipe([(1.15, -0.74, 2.25), (1.15, -0.74, 2.55), (1.15, 0.74, 2.55), (1.15, 0.74, 2.25)], 0.06)
+    add_pipe([(1.15, 0.0, 2.55), (-0.35, 0.0, 2.55), (-0.35, 0.0, 1.4)], 0.06)
+    # Barrel-roofed shed of thin sheet metal over ribs
+    arch = [(math.cos(math.pi * i / 6), math.sin(math.pi * i / 6)) for i in range(7)]
+    block("steel", [(x, y * 1.02, 0.1 + z * 1.40) for x in (-1.62, -0.08) for y, z in arch])
+    for x in (-1.62, -1.11, -0.59, -0.08):
+        block("tarnish", [(x + d, y * 1.08, 0.1 + z * 1.46) for d in (-0.05, 0.05) for y, z in arch])
+    box("black", (-0.06, 0, 0.50), (0.08, 0.70, 0.75))
+    box("lamp", (-0.04, 0, 1.02), (0.06, 0.60, 0.09))
+    box("lamp", (-1.66, 0, 0.75), (0.06, 0.60, 0.09))
+    tube("tarnish", (-1.35, 0, 1.4), (-1.35, 0, 1.78), 0.13, sides=6)
+    # Stack
+    tube("tarnish", (-1.85, -1.15, 0.1), (-1.85, -1.15, 3.0), 0.13, 0.11)
+    for dx, dy in ((0.36, 0), (-0.2, 0.36), (-0.2, -0.3)):
+        tube("machine", (-1.85 + dx, -1.15 + dy, 0.1), (-1.85, -1.15, 2.1), 0.03, sides=4)
+    tube("lamp", (-1.85, -1.15, 2.98), (-1.85, -1.15, 3.03), 0.08)
+    # Guide lines
+    cage([(x, y, z) for x in (0.45, 1.85) for y in (-1.42, 1.42) for z in (0.15, 2.45)])
+    cage([(x, y, z) for x in (-1.78, 0.08) for y, z in ((-1.2, 0.15), (1.2, 0.15), (-0.75, 1.65), (0.75, 1.65))])
+
+
+def build_collector():
+    """A power relay without armor: a bare finned generator and thin collector panels on struts."""
+    tube("machine", (0, 0, -0.7), (0, 0, 0.12), 2.0)
+    tube("tarnish", (0, 0, 0.1), (0, 0, 0.42), 0.80, 0.70)
+    tube("steel", (0, 0, 0.4), (0, 0, 1.45), 0.50)
+    for z in (0.58, 0.78, 0.98, 1.18):
+        tube("tarnish", (0, 0, z), (0, 0, z + 0.06), 0.72)
+    tube("lamp", (0, 0, 1.36), (0, 0, 1.44), 0.52)
+    tube("steel", (0, 0, 1.45), (0, 0, 1.68), 0.50, 0.24)
+    for sign in (-1, 1):
+        root, top = Vector((sign * 0.95, 0, 1.30)), Vector((sign * 2.65, 0, 2.05))
+        along = (top - root).normalized()
+        up = Vector((-along.z * sign, 0, abs(along.x)))
+        for y in (-0.62, 0.62):
+            for near, far in ((0.0, 0.90), (0.96, 1.86)):
+                plate = [root + along * d + Vector((0, y + w, 0)) for d in (near, far) for w in (-0.59, 0.59)]
+                block("steel", [q + up * h for q in plate for h in (0.0, 0.03)])
+                middle = sum(plate, Vector()) / 4
+                block("black", [middle + (q - middle) * 0.92 + up * h for q in plate for h in (0.02, 0.045)])
+            for foot_x, d in ((1.05, 0.25), (1.65, 1.5)):
+                tube("tarnish", (sign * foot_x, y, 0.1), root + along * d + Vector((0, y, 0)), 0.045, sides=4)
+            tube("tarnish", (sign * 1.65, y, 0.1), root + along * 0.25 + Vector((0, y, 0)), 0.03, sides=4)
+        tube(
+            "tarnish",
+            root + along * 1.5 + Vector((0, -1.1, -0.05)),
+            root + along * 1.5 + Vector((0, 1.1, -0.05)),
+            0.05,
+            sides=4,
+        )
+        add_pipe([(sign * 0.5, 0, 0.3), (sign * 1.2, 0, 0.3), (sign * 1.2, 0, 1.38)], 0.05)
+    tube("steel", (0, 0, 1.65), (0, 0, 2.75), 0.05, 0.035, sides=6)
+    box("steel", (0, 0, 2.35), (0.05, 0.8, 0.05))
+    box("steel", (0, 0, 2.55), (0.05, 0.5, 0.05))
+    tube("lamp", (0, 0, 2.73), (0, 0, 2.82), 0.06, sides=6)
+    # Guide lines
+    hexagon = [(math.cos(math.tau * i / 6), math.sin(math.tau * i / 6)) for i in range(6)]
+    cage([*((0.95 * x, 0.95 * y, 0.15) for x, y in hexagon), (0, 0, 2.2)])
+    strokes([(0.92, -1.28, 1.40), (2.72, -1.28, 2.20), (2.72, 1.28, 2.20), (0.92, 1.28, 1.40)], MIRROR, closed=True)
+
+
 # Builder, radius that the preview has to show, and color of the guide lines as displayed
 ENEMIES = {
     "fighter": (build_fighter, 1.25, (0.95, 0.30, 0.24)),
@@ -848,7 +851,10 @@ CENTERS = {  # Where the previews look
 
 # --- Export for the game ---
 
-EXPORTED = ("ceramic", "machine", "black", "rock", "lamp")
+# Distance at which surfaces darken each other, where the default is too small for the size of the model
+OCCLUSION_REACH = {"laser_cannon": 1.0, "moon_tower": 4.0, "tower_panel": 1.0, "tower_pillar": 1.0}
+
+EXPORTED = ("ceramic", "machine", "black", "rock", "steel", "tarnish", "lamp")
 
 
 # --- Preview renders ---
@@ -969,6 +975,7 @@ if MODE == "export":
             [M[n] for n in EXPORTED],
             axes=toward_plus_z,
             lines=lines,
+            reach=OCCLUSION_REACH.get(enemy_name, AO_DISTANCE),
         )
 else:
     render_previews()
