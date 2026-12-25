@@ -36,6 +36,7 @@ from model_kit import (
     around_up,
     block,
     box,
+    broken_block,
     broken_rock,
     cage,
     octahedron,
@@ -530,19 +531,32 @@ def build_laser_cannon():
 TOWER_TIERS = ((14.4, 21.9, 11.4, 10.5), (22.5, 29.9, 10.4, 9.6), (30.5, 37.9, 9.5, 8.8))
 
 
-def build_moon_tower():
-    """The laser tower without its removable parts: an open frame around the lit pillar, in shells at three sides."""
+# Just above the decks, where the wreck comes apart into storeys
+TOWER_JOINTS = (14.45, 22.65, 30.65)
+
+
+def build_broken_moon_tower():
+    build_moon_tower(joints=TOWER_JOINTS)
+
+
+def build_moon_tower(joints=()):
+    """The laser tower without its removable parts: an open frame around the lit pillar, in shells at three sides.
+
+    The posts, the back wall, and the upper pillar are cut at the joints.
+    """
     pad = [(13.6, 5.0), (8.2, 9.6), (13.6, -11.2)]
     block("machine", [(a * x, y, z) for x, y in pad for a in (-1, 1) for z in (-2.0, 1.6)])
     # Pillar with its lit rings
     tube("machine", (0, 2.6, 1.6), (0, 2.6, 14.0), 2.9)
-    tube("machine", (0, 2.6, 14.0), (0, 2.6, 38.4), 1.1)  # The weak points stand in front of this part
+    for z0, z1 in pairwise((14.0, *joints[1:], 38.4)):
+        tube("machine", (0, 2.6, z0), (0, 2.6, z1), 1.1)  # The weak points stand in front of this part
     for z in (4.4, 7.8, 11.2):
         tube("lamp", (0, 2.6, z - 0.7), (0, 2.6, z + 0.7), 3.15)
     # Frame: back wall, corner posts, and decks
-    box("machine", (0, -5.6, 20.0), (14.6, 2.4, 36.8))
-    for y in (-5.4, 6.2):
-        box("machine", (7.7, y, 20.0), (1.3, 1.5, 36.8), MIRROR)
+    for z0, z1 in pairwise((1.6, *joints, 38.4)):
+        box("machine", (0, -5.6, (z0 + z1) / 2), (14.6, 2.4, z1 - z0))
+        for y in (-5.4, 6.2):
+            box("machine", (7.7, y, (z0 + z1) / 2), (1.3, 1.5, z1 - z0), MIRROR)
     for z in (14.0, 22.2, 30.2, 38.2):
         box("machine", (0, 1.0, z), (15.6, 12.4, 0.8))
     tube("machine", (7.7, 6.2, 1.8), (7.7, -4.6, 13.6), 0.42, sides=4, copies=MIRROR)
@@ -585,22 +599,38 @@ def build_moon_tower():
     strokes([(11.8, 8.9, 14.0), (13.6, 5.0, 1.8), (13.6, -11.2, 1.8), (11.8, -8.4, 14.0)], MIRROR)
 
 
-def build_tower_panel():
-    """One armor plate of the tower: a ceramic slab on a dark backing."""
-    box("machine", (0, -0.2, 0), (7.9, 0.7, 7.0))
+def build_broken_tower_panel():
+    build_tower_panel(
+        slab_cuts=(((1, 0, 0.25), 0.2), ((-0.3, 0, 1), 0.5), ((1, 0, -0.9), -1.7)),
+        backing_cuts=(((1, 0, 0.25), 0.2), ((0.35, 0, 1), -0.4)),
+    )
+
+
+def build_tower_panel(slab_cuts=(), backing_cuts=()):
+    """One armor plate of the tower: a ceramic slab on a dark backing, each cut into chunks by planes."""
+    broken_block(
+        "machine", [(x, y, z) for x in (-3.95, 3.95) for y in (-0.55, 0.15) for z in (-3.5, 3.5)], backing_cuts
+    )
     slab = [(4.05, 0.10, 3.6), (2.9, 1.10, 2.3)]
-    block("ceramic", [(a * x, y, b * z) for x, y, z in slab for a in (-1, 1) for b in (-1, 1)])
+    broken_block("ceramic", [(a * x, y, b * z) for x, y, z in slab for a in (-1, 1) for b in (-1, 1)], slab_cuts)
     # Guide lines
     strokes([(4.0, 0.95, 3.55), (-4.0, 0.95, 3.55), (-4.0, 0.95, -3.55), (4.0, 0.95, -3.55)], closed=True)
 
 
-def build_tower_pillar():
-    """The open part of the pillar, the weak point of the tower."""
-    tube("lamp", (0, 0, -2.5), (0, 0, 2.5), 1.65)
+def build_broken_tower_pillar():
+    build_tower_pillar(joints=(-1.15, 1.15))
+
+
+def build_tower_pillar(joints=()):
+    """The open part of the pillar, the weak point of the tower. It is cut at the joints."""
+    sections = tuple(pairwise((-2.5, *joints, 2.5)))
+    for z0, z1 in sections:
+        tube("lamp", (0, 0, z0), (0, 0, z1), 1.65)
     for z in (-2.3, 0, 2.3):
         tube("machine", (0, 0, z - 0.35), (0, 0, z + 0.35), 2.05)
     for turn in around_up(4):
-        block("machine", [turn @ Vector((x, y, z)) for x in (1.3, 1.95) for y in (-0.16, 0.16) for z in (-2.5, 2.5)])
+        for ends in sections:
+            block("machine", [turn @ Vector((x, y, z)) for x in (1.3, 1.95) for y in (-0.16, 0.16) for z in ends])
     # Guide lines
     cage([(x, y, z) for x in (-1.8, 1.8) for y in (-1.8, 1.8) for z in (-2.7, 2.7)])
 
@@ -744,6 +774,11 @@ WRECKS = {
     "crab": build_crab,
     "mining_robot": build_robot,
     "mass_driver": build_broken_mass_driver,
+    "tank": build_tank,
+    "laser_cannon": build_laser_cannon,
+    "moon_tower": build_broken_moon_tower,
+    "tower_panel": build_broken_tower_panel,
+    "tower_pillar": build_broken_tower_pillar,
 }
 
 run(ENEMIES, centers=CENTERS, preview_only=PREVIEW_ONLY, reach=OCCLUSION_REACH, wrecks=WRECKS)

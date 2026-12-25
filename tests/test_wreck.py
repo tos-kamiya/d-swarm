@@ -40,7 +40,9 @@ def _place(matrix: Mat4, point: Vec3) -> Vec3:
 
 def test_every_enemy_breaks_up_as_the_shape_it_is_drawn_with() -> None:
     assert set(SOLID_ENEMY_MODELS) == WHOLE_KINDS | (
-        set(WRECK_SEQUENCES) - {"fighter", "beacon", "generator", "boss", "mining_robot", "mass_driver"}
+        set(WRECK_SEQUENCES)
+        - {"fighter", "beacon", "generator", "boss", "mining_robot", "mass_driver", "tank"}
+        - {"laser_cannon", "tower_panel", "tower_pillar", "moon_tower"}
     )
     assert wreck_shape("flank") == wreck_shape("swoop") == "fighter"
     assert wreck_shape("chain") == "chain"
@@ -203,6 +205,62 @@ def test_wrecks_on_the_mining_asteroid_move_with_it() -> None:
         world.update(0.02, InputState())
     assert (boss.asteroid_pos - start).length() > 5.0
     assert math.isclose((wreck.position - boss.asteroid_pos).length(), offset, abs_tol=1e-2)
+
+
+def test_loose_pieces_fall_where_the_sequence_says_so() -> None:
+    model = load_model("tower_panel_wreck")
+    for sequence in WRECK_SEQUENCES["tower_panel"]:
+        for part in build_wreck_parts(model, sequence):
+            assert part.release is not None
+            since = SEQUENCE_TIME - part.release.start
+            flown = part.pivot + part.release.drift(part.pivot) * since
+            place = _place(wreck_part_matrix(sequence, part, SEQUENCE_TIME), part.pivot)
+            assert math.isclose(flown.y - place.y, sequence.fall * since**2 / 2, abs_tol=1e-3)
+            assert place.y < flown.y - 1.0
+
+
+def test_moon_tanks_leave_wrecks_unless_they_carry_supplies() -> None:
+    world = GameWorld(stage="moon")
+    tank, carrier = world.moon_tanks[:2]
+    world._apply_damage_to_moon_tank(tank, damage=1)  # noqa: SLF001
+    assert [wreck.shape for wreck in world.wrecks] == ["tank"]
+    assert world.wrecks[0].position == tank.position
+    assert (world.wrecks[0].locate(Vec3(0.0, 1.0, 0.0)) - tank.position - tank.normal).length() < 1e-4
+    world.supply_carrier = carrier
+    world._apply_damage_to_moon_tank(carrier, damage=1)  # noqa: SLF001
+    assert len(world.wrecks) == 1
+    assert len(world.voxel_bursts) == 1
+
+
+def test_laser_tower_comes_apart_with_what_is_left_of_it() -> None:
+    world = GameWorld(stage="moon")
+    boss = world.active_boss
+    assert boss is not None
+    world.elapsed = 3.0
+    panel, cannon, generator = (
+        next(pod for pod in boss.pods if pod.pod_kind == kind)
+        for kind in ("tower_panel", "laser_cannon", "barrier_gen")
+    )
+    shapes = {"tower_panel": "tower_panel", "laser_cannon": "laser_cannon", "barrier_gen": "generator"}
+    for pod in (panel, cannon, generator):
+        turned = world.generator_orientation(pod, boss)
+        world._apply_damage_to_boss_pod(pod, damage=pod.hp, from_wingman=False)  # noqa: SLF001
+        assert world.wrecks[-1].shape == shapes[pod.pod_kind]
+        if pod is generator:
+            assert world.wrecks[-1].orientation == turned
+    assert len(world.wrecks) == 3
+    assert not world.moon_cleared
+
+    world.wrecks.clear()
+    pillar = next(
+        pod for pod in boss.pods if pod.pod_kind == "tower_pillar" and pod.barrier_group == panel.barrier_group
+    )
+    world._apply_damage_to_boss_pod(pillar, damage=pillar.hp, from_wingman=False)  # noqa: SLF001
+    assert world.moon_cleared
+    assert not any(pod.alive for pod in boss.pods)
+    # The other pillars were hidden behind their panels, and the lowest one is part of the tower
+    left = sorted(wreck.shape for wreck in world.wrecks)
+    assert left == ["generator"] * 4 + ["laser_cannon"] * 4 + ["moon_tower"] + ["tower_panel"] * 5 + ["tower_pillar"]
 
 
 def test_claws_of_the_mining_robot_come_off_whole_and_one_by_one() -> None:

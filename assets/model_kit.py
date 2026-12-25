@@ -103,18 +103,27 @@ def link(name, bm, material):
     STATE.collection.objects.link(obj)
 
 
+def hull_mesh(points):
+    bm = bmesh.new()
+    for p in points:
+        bm.verts.new(p)
+    found = bmesh.ops.convex_hull(bm, input=bm.verts)
+    loose = {e for e in found["geom_interior"] + found["geom_unused"] if isinstance(e, bmesh.types.BMVert)}
+    bmesh.ops.delete(bm, geom=list(loose), context="VERTS")
+    bmesh.ops.dissolve_limit(bm, angle_limit=math.radians(1), verts=bm.verts, edges=bm.edges)
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+    return bm
+
+
 def block(material, points, copies=ONE):
     """Add the convex hull of some points once per copy."""
     for matrix in copies:
-        bm = bmesh.new()
-        for p in points:
-            bm.verts.new(matrix @ Vector(p))
-        found = bmesh.ops.convex_hull(bm, input=bm.verts)
-        loose = {e for e in found["geom_interior"] + found["geom_unused"] if isinstance(e, bmesh.types.BMVert)}
-        bmesh.ops.delete(bm, geom=list(loose), context="VERTS")
-        bmesh.ops.dissolve_limit(bm, angle_limit=math.radians(1), verts=bm.verts, edges=bm.edges)
-        bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
-        link(material, bm, material)
+        link(material, hull_mesh([matrix @ Vector(p) for p in points]), material)
+
+
+def broken_block(material, points, cuts):
+    """Add the convex hull of some points cut into chunks by planes, given by their normals and distances from zero."""
+    link_chunks(material, lambda: hull_mesh([Vector(p) for p in points]), Vector(), cuts)
 
 
 def box(material, center, size, copies=ONE):
@@ -179,14 +188,18 @@ def rock(center, radius, turn=0.0):
 
 def broken_rock(center, radius, cuts, turn=0.0):
     """Add an asteroid cut into chunks by planes, each given by its normal and its distance from the center."""
+    link_chunks("rock", lambda: rock_mesh(center, radius, turn), Vector(center), cuts)
+
+
+def link_chunks(material, make_mesh, center, cuts):
     for sides in product((1, -1), repeat=len(cuts)):
-        bm = rock_mesh(center, radius, turn)
+        bm = make_mesh()
         for (normal, distance), side in zip(cuts, sides, strict=True):
             across = Vector(normal).normalized()
             cut = bmesh.ops.bisect_plane(
                 bm,
                 geom=[*bm.verts, *bm.edges, *bm.faces],
-                plane_co=Vector(center) + across * distance,
+                plane_co=center + across * distance,
                 plane_no=across * side,
                 clear_outer=True,
             )
@@ -195,7 +208,7 @@ def broken_rock(center, radius, cuts, turn=0.0):
                 bmesh.ops.edgenet_fill(bm, edges=rim)
         if bm.faces:
             bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
-            link("rock", bm, "rock")
+            link(material, bm, material)
         else:
             bm.free()
 

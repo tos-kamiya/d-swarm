@@ -422,6 +422,7 @@ MOON_ENEMY_TERRAIN_CLEARANCE = 5.5
 MOON_ENEMY_MIN_ALTITUDE = 18.5
 MOON_ENEMY_OVERLOOK_OFFSET = 5.5
 MOON_ENEMY_PULLUP_AHEAD = 26.0
+MOON_GENERATOR_SPIN = 1.3  # Speed of the barrier generators, as that of a boss
 MOON_TANK_RADIUS = 0.78
 MOON_TANK_PATROL_SPEED = 2.1
 MOON_TANK_FIRE_RANGE = 122.0
@@ -1087,6 +1088,7 @@ class MoonTank:
 
 
 LAUNCHED_BEACON_TINT = (1.9, 0.75, 0.38)
+WORN_TINT = (1.35, 0.70, 0.60)  # Of boss parts that are about to break
 WRECK_BLAST_TIME = 0.75  # Of the further explosions of large wrecks
 WRECK_BLAST_COLOR = (1.0, 0.62, 0.25, 1.0)
 BLAST_MIN_DURATION = 0.28  # Shorter bursts are hits
@@ -3938,6 +3940,20 @@ def enemy_orientation(enemy: Enemy) -> Mat4:
         return perched_orientation(enemy.surface_normal, enemy.facing)
     rolls = enemy.kind in ("spiral", "charger", "chain", "hatch_drone", "crab")
     return flying_orientation(enemy.facing, enemy.spin_angle if rolls else 0.0)
+
+
+def worn_tint(pod: BossPod) -> tuple[float, float, float]:
+    """Return the color of a boss part, which turns redder with the damage it has taken."""
+    wear = 1.0 - max(0.0, pod.hp / max(1, pod.max_hp))
+    r, g, b = (1.0 + (worn - 1.0) * wear for worn in WORN_TINT)
+    return (r, g, b)
+
+
+def tower_part_placement(pod: BossPod) -> tuple[Vec3, Mat4]:
+    """Return where the model of a removable part of the laser tower stands and how it is turned and scaled."""
+    if pod.pod_kind == "laser_cannon" and pod.vertex_index == 0:  # A larger one on top of the tower
+        return pod.position - Vec3(0.0, 0.8, 0.0), Mat4.from_scale(Vec3(1.08, 1.08, 1.08))
+    return pod.position, Mat4()
 
 
 def _wreck_velocity(enemy: Enemy) -> Vec3:
@@ -7616,20 +7632,16 @@ class GameWorld:
                     self.tower_strikes.clear()
                     self.player.kills += 1
                     self.player.score += 2000 if not from_wingman else 1000
-                    for rem in boss.pods:
-                        if rem.alive:
-                            rem.alive = False
-                            self.bursts.append(
-                                BurstEffect(position=rem.position, duration=0.55, color=(1.0, 0.56, 0.22, 1.0))
-                            )
-                    for burst_y in (8.0, 18.0, 28.0, 40.0):
+                    self._add_wreck("moon_tower", self.moon_tower_base, Mat4(), Vec3(0.0, 0.0, 0.0))
+                    # Pillars behind armor cannot be seen
+                    visible = [rem for rem in boss.pods if rem.alive and not boss.is_pod_shielded(rem)]
+                    for rem in visible:
                         self.bursts.append(
-                            BurstEffect(
-                                position=self.moon_tower_base + Vec3(0.0, burst_y, 2.0),
-                                duration=0.72,
-                                color=(1.0, 0.34, 0.18, 1.0),
-                            )
+                            BurstEffect(position=rem.position, duration=0.55, color=(1.0, 0.56, 0.22, 1.0))
                         )
+                        self._add_tower_part_wreck(rem, boss)
+                    for rem in boss.pods:
+                        rem.alive = False
                 else:
                     self.bursts.append(BurstEffect(position=pod.position, duration=0.22, color=(1.0, 0.62, 0.22, 1.0)))
                 return
@@ -7638,6 +7650,7 @@ class GameWorld:
             if pod.hp <= 0:
                 pod.alive = False
                 self.player.kills += 1
+                self._add_tower_part_wreck(pod, boss)
                 if pod.pod_kind == "barrier_gen":
                     self.player.score += 180 if not from_wingman else 90
                     self.bursts.append(BurstEffect(position=pod.position, duration=0.42, color=(0.45, 0.96, 1.0, 1.0)))
@@ -9860,6 +9873,10 @@ class GameWorld:
             tank.alive = False
             self.player.score += 50
             self.bursts.append(BurstEffect(position=tank.position + tank.normal * 0.55, duration=0.32))
+            if tank is not self.supply_carrier or self.stage_cleared:  # That one falls apart into voxels on the spot
+                self._add_wreck(
+                    "tank", tank.position, perched_orientation(tank.normal, tank.facing), Vec3(0.0, 0.0, 0.0)
+                )
             self._count_kill(tank, tank.facing)
 
     def _try_hit_moon_tank(self, proj: Projectile) -> bool:
@@ -9965,8 +9982,23 @@ class GameWorld:
             tint=LAUNCHED_BEACON_TINT if beacon.is_launched else (1.0, 1.0, 1.0),
         )
 
+    def generator_orientation(self, pod: BossPod, boss: DomeBoss) -> Mat4:
+        """Return how a barrier generator is turned. Those of the laser tower turn before the fight starts."""
+        spin = self.elapsed * MOON_GENERATOR_SPIN if boss.kind == "moon_tower" else boss.spin
+        return generator_orientation(spin, pod.radius)
+
     def _add_generator_wreck(self, pod: BossPod, boss: DomeBoss, velocity: Vec3) -> None:
-        self._add_wreck("generator", pod.position, generator_orientation(boss.spin, pod.radius), velocity)
+        self._add_wreck("generator", pod.position, self.generator_orientation(pod, boss), velocity)
+
+    def _add_tower_part_wreck(self, pod: BossPod, boss: DomeBoss) -> None:
+        still = Vec3(0.0, 0.0, 0.0)
+        if pod.pod_kind == "barrier_gen":
+            self._add_generator_wreck(pod, boss, still)
+        elif pod.pod_kind != "tower_pillar":
+            position, orientation = tower_part_placement(pod)
+            self._add_wreck(pod.pod_kind, position, orientation, still, tint=worn_tint(pod))
+        elif pod.barrier_group > 0:  # The lowest pillar is part of the tower itself
+            self._add_wreck("tower_pillar", pod.position, Mat4(), still)
 
     def _add_mining_wreck(self, pod: BossPod, boss: DomeBoss, burst: BurstEffect) -> None:
         """Let a part of the mining asteroid come apart in its place there, along with its explosion."""

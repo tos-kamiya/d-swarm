@@ -24,6 +24,8 @@ SEQUENCE_TIME = 1.1  # Length of the sequences below, on their own clock
 WRECK_PACE = 0.6  # Share of that time in which they are played
 WRECK_TIME = SEQUENCE_TIME * WRECK_PACE  # Bosses take longer
 BOSS_WRECK_PACE = 1.7
+TOWER_WRECK_PACE = 2.7  # As tall as it is, it takes even longer to come down
+PANEL_WRECK_PACE = 1.1  # The weak point behind a panel must come into view soon
 BOSS_WRECK_SLOWDOWN = 0.6  # The squadron must not catch up with it before it is gone
 SEQUENCE_FADE_TIME = 0.25  # At the end of SEQUENCE_TIME
 WRECK_MAX_SPEED = 25.0  # That a wreck keeps of the flight of the enemy
@@ -61,6 +63,7 @@ class WreckSequence:
     blasts: tuple[tuple[float, Vec3], ...] = ()  # The same for further explosions of a large wreck
     pace: float = WRECK_PACE
     slowdown: float = WRECK_SLOWDOWN
+    fall: float = 0.0  # Acceleration of loose pieces toward -Y, on the clock of the sequence
 
 
 @dataclass(frozen=True, slots=True)
@@ -350,6 +353,57 @@ def _sideways(speed: float, up: float) -> Drift:
     return lambda center: Vec3(math.copysign(speed, center.x), up, center.z)
 
 
+# Parts of the moon tank
+def _tank_leg(index: int) -> Callable[[str, Vec3], bool]:
+    """Choose one of the four legs: on the right the front and the rear one, then those on the left."""
+    return lambda _material, c: abs(c.x) > 0.42 and (0 if c.z > 0.0 else 1) + (0 if c.x > 0.0 else 2) == index  # noqa: PLR2004
+
+
+def _tank_cannon(material: str, center: Vec3) -> bool:
+    return material != "ceramic" and center.y > 0.95  # noqa: PLR2004
+
+
+# Parts of the laser tower
+def _storeys(first: int, last: int | None = None, material: str | None = None) -> Callable[[str, Vec3], bool]:
+    """Choose storeys of the tower above its foundation, counted from the ground up to the crown, which is number 4."""
+    low, high = TOWER_JOINTS[first], TOWER_JOINTS[(first if last is None else last) + 1]
+    return lambda name, center: low < center.y < high and material in (None, name)
+
+
+def _petal(index: int) -> Callable[[str, Vec3], bool]:
+    """Choose one of the four petals around the laser cannon."""
+
+    def chosen(material: str, center: Vec3) -> bool:
+        quarter = int(math.degrees(math.atan2(center.z, center.x)) % 360.0 // 90.0)
+        return material == "ceramic" and math.hypot(center.x, center.z) > 1.5 and quarter == index  # noqa: PLR2004
+
+    return chosen
+
+
+def _petals(material: str, center: Vec3) -> bool:
+    return material == "ceramic" and math.hypot(center.x, center.z) > 1.5  # noqa: PLR2004
+
+
+def _above(height: float) -> Callable[[str, Vec3], bool]:
+    return lambda _material, center: center.y > height
+
+
+def _below(height: float) -> Callable[[str, Vec3], bool]:
+    return lambda _material, center: center.y < height
+
+
+def _around_up(speed: float, up: float = 0.0, forward: float = 0.0) -> Drift:
+    """Drift away from the vertical axis."""
+
+    def drift(center: Vec3) -> Vec3:
+        reach = math.hypot(center.x, center.z)
+        if reach < 1e-4:  # noqa: PLR2004
+            return Vec3(0.0, up, forward)
+        return Vec3(center.x / reach * speed, up, center.z / reach * speed + forward)
+
+    return drift
+
+
 def _plate(index: int) -> Callable[[str, Vec3], bool]:
     """Choose one of the eight plates of the generator: around the upper half first, then around the lower one."""
 
@@ -377,6 +431,7 @@ def _side(index: int, reach: float) -> Vec3:
 FRONT = Vec3(0.0, 0.0, 1.5)  # Where the squadron sees the explosions on large wrecks
 BARREL_JOINTS = (1.9, 3.4, 5.2, 7.0, 9.0)  # Of the mass driver
 CLAW_SPOTS = (Vec3(1.1, 0.65, 1.7), Vec3(-1.1, 0.65, 1.7), Vec3(0.0, -1.3, 1.7))
+TOWER_JOINTS = (0.5, 14.45, 22.65, 30.65, 38.5, 50.0)  # Storeys of the laser tower, just above its decks
 QUARTERS = ((1, 1), (-1, 1), (-1, -1), (1, -1))  # Signs of X and Y, counterclockwise
 X, Y, Z = Vec3(1.0, 0.0, 0.0), Vec3(0.0, 1.0, 0.0), Vec3(0.0, 0.0, 1.0)
 
@@ -835,6 +890,260 @@ WRECK_SEQUENCES: dict[str, tuple[WreckSequence, ...]] = {
             pace=BOSS_WRECK_PACE,
         ),
     ),
+    "tank": (
+        # The ammunition goes off: the cannon is thrown up, the shells burst open, and the legs splay out
+        WreckSequence(
+            (
+                Break(0.05, _tank_cannon, _toward(0.4, 4.6, -0.6), Vec3(1.0, 0.0, 0.3), -7.0),
+                Break(0.09, _shells_beside(0.42, right=True), _toward(2.0, 1.5, 0.2), Z, -5.0),
+                Break(0.09, _shells_beside(0.42, right=False), _toward(-2.0, 1.5, 0.2), Z, 5.0),
+                *(
+                    Break(0.20, _tank_leg(i), _sideways(1.1, 0.3), Vec3(0.0, 0.3, 1.0), -3.0 if i < 2 else 3.0)  # noqa: PLR2004
+                    for i in range(4)
+                ),
+            ),
+            flashes=((0.03, Vec3(0.0, 1.0, 0.1)), (0.09, Vec3(0.0, 0.6, 0.4))),
+            fall=3.0,
+        ),
+        # The legs snap one after another, and the body rolls over
+        WreckSequence(
+            (
+                *(
+                    Break(0.04 + 0.07 * order, _tank_leg(leg), _sideways(1.9, 1.3), Vec3(0.3, 0.4, 1.0), 6.0)
+                    for order, leg in enumerate((0, 3, 1, 2))
+                ),
+                Break(0.18, _rest, _toward(0.5, 1.5, 0.5), Vec3(0.2, 0.0, 1.0), -5.0),
+            ),
+            flashes=((0.03, Vec3(0.6, 0.6, 0.6)), (0.11, Vec3(-0.6, 0.6, -0.6)), (0.18, Vec3(0.0, 0.3, 0.3))),
+            fall=3.0,
+        ),
+        # It splits lengthwise, and each half falls outward with its shell and two legs
+        WreckSequence(
+            (
+                Break(0.06, _right(0.1), _toward(1.7, 0.7, 0.4), Vec3(0.0, 0.3, 1.0), -2.6),
+                Break(0.06, _left(0.1), _toward(-1.7, 0.7, -0.4), Vec3(0.0, 0.3, 1.0), 2.6),
+                Break(0.12, _rest, _toward(0.0, 1.5, 1.0), X, 5.0),
+            ),
+            flashes=((0.03, Vec3(0.0, 0.8, 0.5)), (0.12, Vec3(0.0, 0.5, 0.5))),
+            fall=3.0,
+        ),
+    ),
+    "laser_cannon": (
+        # The petals are blown off one after another, and the bare emitter topples from its pedestal
+        WreckSequence(
+            (
+                *(
+                    Break(0.06 + 0.09 * i, _petal(i), _around_up(7.0, 3.5), Vec3(0.4, 0.5, 1.0), 2.8 * (-1) ** i)
+                    for i in range(4)
+                ),
+                Break(0.46, _above(0.6), _toward(3.2, 3.0, 1.5), Vec3(0.3, 0.0, 1.0), -2.4),
+            ),
+            blasts=(
+                *((0.05 + 0.09 * i, Vec3(2.4 * x, -0.4, 2.4 * z)) for i, (x, z) in enumerate(QUARTERS)),
+                (0.45, Vec3(0.0, 0.8, 2.0)),
+            ),
+            pace=BOSS_WRECK_PACE,
+            fall=12.0,
+        ),
+        # The emitter overloads and shoots up out of the petals, which then all fold outward
+        WreckSequence(
+            (
+                Break(0.10, _above(0.6), _toward(-0.8, 15.0, 0.5), Vec3(1.0, 0.4, 0.2), 3.2),
+                *(
+                    Break(0.26, _petal(i), _around_up(4.2, 0.6), Vec3(z, 0.0, -x), 1.9)
+                    for i, (x, z) in enumerate(QUARTERS)
+                ),
+            ),
+            blasts=(
+                (0.06, Vec3(0.0, 1.2, 1.8)),
+                (0.14, Vec3(0.0, 2.8, 0.5)),
+                (0.26, Vec3(1.6, 0.0, 2.2)),
+                (0.34, Vec3(-1.6, -0.6, 2.2)),
+            ),
+            pace=BOSS_WRECK_PACE,
+            fall=12.0,
+        ),
+        # Two petals burst, and the rest of the cannon breaks off its pedestal and keels over on that side
+        WreckSequence(
+            (
+                Break(0.06, _petal(0), _around_up(7.5, 4.0), Vec3(0.5, 1.0, 0.0), 3.0),
+                Break(0.12, _petal(3), _around_up(7.0, 3.0), Vec3(1.0, 0.4, 0.0), -3.0),
+                Break(0.24, _above(-1.0), _toward(5.0, 2.2, 1.0), Vec3(0.2, 0.0, 1.0), -1.9),
+            ),
+            blasts=(
+                (0.04, Vec3(2.4, -0.4, 2.2)),
+                (0.11, Vec3(2.6, -1.0, -1.0)),
+                (0.22, Vec3(-0.6, -1.2, 3.0)),
+                (0.44, Vec3(1.6, -1.6, 2.6)),
+            ),
+            pace=BOSS_WRECK_PACE,
+            fall=12.0,
+        ),
+    ),
+    "tower_panel": (
+        # The slab shatters, and the dark backing breaks up behind it
+        WreckSequence(
+            (
+                Break(0.05, _shells, _outward(6.5, 4.0), Vec3(1.0, 0.6, 0.0), 3.2, together=False),
+                Break(0.22, _rest, _outward(4.5, 2.0), Vec3(0.6, 1.0, 0.0), -2.6, together=False),
+            ),
+            blasts=((0.03, Vec3(0.0, 0.0, 1.6)), (0.22, Vec3(-1.5, -1.0, 1.6))),
+            pace=PANEL_WRECK_PACE,
+            fall=9.0,
+        ),
+        # It is torn off in one piece, slab and backing apart, and both tumble down
+        WreckSequence(
+            (
+                Break(0.06, _shells, _toward(3.5, 3.0, 5.0), Vec3(1.0, 0.3, 0.2), 3.6),
+                Break(0.12, _rest, _toward(-3.0, -1.0, 3.0), Vec3(1.0, -0.5, 0.0), 2.2),
+            ),
+            blasts=((0.03, Vec3(-2.8, 2.4, 1.2)), (0.10, Vec3(2.8, 2.4, 1.2))),
+            pace=PANEL_WRECK_PACE,
+            fall=18.0,
+        ),
+        # It splits down the middle, and the halves swing open like a gate
+        WreckSequence(
+            (
+                Break(0.06, lambda _material, c: c.x > 0.0, _toward(6.5, 0.5, 2.5), Vec3(0.0, 1.0, 0.2), 2.6),
+                Break(0.06, _rest, _toward(-6.5, 0.0, 2.5), Vec3(0.0, 1.0, -0.2), -2.6),
+            ),
+            blasts=((0.03, Vec3(0.0, 1.8, 1.4)), (0.10, Vec3(0.0, -1.8, 1.4))),
+            pace=PANEL_WRECK_PACE,
+            fall=9.0,
+        ),
+    ),
+    "tower_pillar": (
+        # The pillar snaps in the middle section, which bursts out through the opening
+        WreckSequence(
+            (
+                Break(0.06, lambda _material, c: abs(c.y) < 1.15, _around_up(3.0, 0.0, 5.0), Y, 3.0, together=False),  # noqa: PLR2004
+                Break(0.24, _above(1.15), _toward(0.8, 1.0, 2.5), Vec3(1.0, 0.0, 0.4), 1.8),
+                Break(0.24, _below(-1.15), _toward(-0.8, -1.0, 2.5), Vec3(1.0, 0.0, -0.4), -1.8),
+            ),
+            blasts=((0.04, Vec3(0.0, 0.0, 2.4)), (0.24, Vec3(0.4, 1.8, 2.4))),
+            pace=BOSS_WRECK_PACE,
+            fall=8.0,
+        ),
+        # The sections are blown out one after another from the top
+        WreckSequence(
+            (
+                Break(0.06, _above(1.15), _toward(3.0, 2.5, 5.0), Vec3(1.0, 0.3, 0.6), 2.6),
+                Break(0.20, _above(-1.15), _toward(-3.2, 1.0, 5.5), Vec3(1.0, -0.3, 0.6), -2.6),
+                Break(0.34, _rest, _toward(1.0, 0.0, 5.0), Vec3(1.0, 0.0, -0.6), 2.4),
+            ),
+            blasts=((0.05, Vec3(0.0, 1.8, 2.2)), (0.19, Vec3(0.0, 0.0, 2.2)), (0.33, Vec3(0.0, -1.8, 2.2))),
+            pace=BOSS_WRECK_PACE,
+            fall=8.0,
+        ),
+        # The cage around the light bursts, and the light stands bare until it falls over
+        WreckSequence(
+            (
+                Break(0.06, lambda material, _c: material != "lamp", _around_up(4.0, 1.0, 1.5), Z, 3.0, together=False),
+                Break(0.48, _rest, _toward(2.0, 0.0, 3.0), Vec3(0.2, 0.0, 1.0), -2.2),
+            ),
+            blasts=((0.04, Vec3(0.0, 1.2, 2.4)), (0.12, Vec3(0.0, -1.2, 2.4)), (0.46, Vec3(0.0, -1.8, 2.2))),
+            pace=BOSS_WRECK_PACE,
+            fall=8.0,
+        ),
+    ),
+    "moon_tower": (
+        # The foot is blown away, and the storeys come down on it one after another, shedding their shells
+        WreckSequence(
+            (
+                Break(0.10, _storeys(0), _around_up(13.0, 4.0), Vec3(0.6, 0.4, 1.0), 1.4, together=False),
+                *(
+                    Break(
+                        0.18 + 0.08 * i,
+                        _storeys(i, material="ceramic"),
+                        _around_up(15.0, 6.0),
+                        Vec3(1.0, 0.3, 0.6),
+                        1.6 * (-1) ** i,
+                        together=False,
+                    )
+                    for i in (1, 2, 3)
+                ),
+                *(
+                    Break(
+                        0.18 + 0.05 * i,
+                        _storeys(i),
+                        _toward(2.5 * (-1) ** i, 0.0, 1.0),
+                        Vec3(0.4, 0.0, 1.0),
+                        0.45 * (-1) ** (i + 1),
+                    )
+                    for i in (1, 2, 3, 4)
+                ),
+            ),
+            blasts=(
+                (0.02, Vec3(-3.0, 5.0, 7.0)),
+                (0.06, Vec3(5.5, 9.0, 8.0)),
+                (0.10, Vec3(-6.5, 11.0, 8.0)),
+                (0.12, Vec3(0.5, 3.0, 8.0)),
+                *((0.22 + 0.07 * i, Vec3(6.0 * (-1) ** i, 18.0 + 5.0 * i, 9.0)) for i in range(5)),
+                (0.58, Vec3(-4.0, 8.0, 9.0)),
+                (0.64, Vec3(5.0, 5.0, 9.0)),
+            ),
+            pace=TOWER_WRECK_PACE,
+            fall=140.0,
+        ),
+        # It snaps halfway up: the upper half topples to the side, and what still stands bursts open
+        WreckSequence(
+            (
+                Break(0.18, _storeys(2, 4), _toward(12.0, 2.0, 4.0), Vec3(0.25, 0.0, 1.0), -1.35),
+                Break(
+                    0.50,
+                    _storeys(0, 1, material="ceramic"),
+                    _around_up(14.0, 7.0),
+                    Vec3(1.0, 0.3, 0.6),
+                    1.5,
+                    together=False,
+                ),
+                Break(0.62, _storeys(1), _toward(-5.0, 0.0, 1.0), Vec3(0.2, 0.0, 1.0), 0.8),
+            ),
+            blasts=(
+                (0.02, Vec3(6.5, 22.0, 9.0)),
+                (0.06, Vec3(-5.0, 23.5, 9.0)),
+                (0.11, Vec3(1.0, 21.5, 9.0)),
+                (0.17, Vec3(7.5, 24.5, 9.0)),
+                (0.30, Vec3(-6.0, 20.0, 9.0)),
+                (0.42, Vec3(13.0, 24.0, 10.0)),
+                (0.48, Vec3(-7.0, 12.0, 9.0)),
+                (0.52, Vec3(6.5, 16.0, 9.0)),
+                (0.60, Vec3(0.0, 7.0, 8.0)),
+            ),
+            pace=TOWER_WRECK_PACE,
+            fall=50.0,
+        ),
+        # Explosions climb the tower and strip it of its shells; the bare frame stands on before it gives way
+        WreckSequence(
+            (
+                *(
+                    Break(
+                        0.05 + 0.09 * i,
+                        _storeys(i, material="ceramic"),
+                        _around_up(26.0, 14.0),
+                        Vec3(1.0, 0.3, 0.6),
+                        1.8 * (-1) ** i,
+                        together=False,
+                    )
+                    for i in range(5)
+                ),
+                Break(0.54, _storeys(4), _toward(-9.0, 4.0, 2.0), Vec3(0.2, 0.0, 1.0), 1.5),
+                Break(0.60, _storeys(2, 3), _around_up(8.0), Vec3(0.5, 0.3, 1.0), 1.0, together=False),
+                Break(0.66, _storeys(0, 1), _around_up(6.0), Vec3(0.5, 0.3, 1.0), -1.0, together=False),
+            ),
+            blasts=(
+                *(
+                    (0.02 + 0.045 * i, Vec3((7.0 if i % 2 else -7.0) + (i % 3) - 1.0, 4.0 + 4.2 * i, 9.0))
+                    for i in range(10)
+                ),
+                (0.54, Vec3(3.0, 39.0, 9.0)),
+                (0.60, Vec3(-4.0, 28.0, 8.0)),
+                (0.66, Vec3(4.0, 15.0, 8.0)),
+            ),
+            pace=TOWER_WRECK_PACE,
+            fall=55.0,
+        ),
+    ),
 }
 
 # --- Pieces and their motion ---
@@ -891,7 +1200,8 @@ def wreck_part_matrix(sequence: WreckSequence, part: WreckPart, clock: float) ->
     since = clock - release.start
     spin = -release.spin if release.mirrored and part.pivot.y < 0.0 else release.spin
     return (
-        whole
+        Mat4.from_translation(Vec3(0.0, -0.5 * sequence.fall * since * since, 0.0))
+        @ whole
         @ Mat4.from_translation(part.pivot + release.drift(part.pivot) * since)
         @ Mat4.from_rotation(spin * since, release.axis.normalize())
         @ Mat4.from_translation(part.pivot * -1.0)
