@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import argparse
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 import pyglet
@@ -112,6 +112,7 @@ if TYPE_CHECKING:
 
     from dswarm.cover import CoverKind, CoverPillar
     from dswarm.geometry import Obstacle
+    from dswarm.world import BossPod, BossRock, CrossingMeteor
 
 FOG_COLOR = (0.02, 0.04, 0.08)
 PLANET_ATMO_FOG_COLOR = (0.27, 0.22, 0.36)  # Haze before sunrise
@@ -422,6 +423,25 @@ class _SolidDraw:
     tint: tuple[float, float, float] = (1.0, 1.0, 1.0)
     lamp: float = 1.0
     guide: float = 1.0  # Visibility of its guide lines
+
+
+@dataclass(slots=True)
+class _Scene:
+    """Everything with a place of its own in the current frame, grouped by the way it is drawn."""
+
+    player: Mat4
+    wingmen: list[Mat4]
+    ghost_wingmen: list[tuple[Mat4, float]]  # Those that would block the view, and how transparent they are
+    solids: list[_SolidDraw] = field(default_factory=list)
+    fleet: list[_SolidDraw] = field(default_factory=list)  # Ships and what is on them fade completely into the haze
+    split_pieces: list[_SolidDraw] = field(default_factory=list)
+    moon: list[_SolidDraw] = field(default_factory=list)  # The tower and its parts stay visible from afar
+    moon_ground: list[_SolidDraw] = field(default_factory=list)  # Plants and tanks fade into the haze with the ground
+    covers: list[_SolidDraw] = field(default_factory=list)
+    rocks: list[tuple[Obstacle, Mat4]] = field(default_factory=list)
+    meteors: list[tuple[CrossingMeteor, Mat4]] = field(default_factory=list)
+    boss_rocks: list[tuple[BossRock, Mat4]] = field(default_factory=list)
+    boss_asteroid: Mat4 | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -2378,13 +2398,49 @@ class GameWindow(pyglet.window.Window):
         if self.world.stage == "planet":
             self._draw_dawn_sky()
 
-        # Pass 1: Infinite unfogged starfield + space parallax dust (skipped underground in Stronghold)
+        self._draw_stars()
+
+        # Flat-shaded + distance-fogged 3D scene
+        scene = self._collect_scene()
+        gl.glEnable(gl.GL_DEPTH_TEST)
+        gl.glEnable(gl.GL_CULL_FACE)
+        gl.glEnable(gl.GL_POLYGON_OFFSET_FILL)
+        gl.glPolygonOffset(1.0, 1.0)
+        self._draw_planet_ground()
+        self._draw_rocks_and_ground(scene)
+        self._draw_models(scene)
+        if self.edges_enabled:
+            self._draw_guide_lines(scene)
+
+        self._draw_flight_guides(scene)
+        self._draw_near_halves(scene)
+        self._draw_blasts()
+        for voxel_burst in self.world.voxel_bursts:
+            self._draw_voxel_burst(voxel_burst)
+        if self.world.supply_carrier is not None:
+            self._draw_supply_marker(self.world.supply_carrier)
+        if self.world.repair_wingman is not None:
+            self._draw_repair_voxels(self.world.repair_wingman)
+        if scene.ghost_wingmen:
+            self._draw_ghost_wingmen(scene.ghost_wingmen)
+
+        self._draw_lasers()
+        self._draw_missiles()
+        self._draw_ballistic_guides()
+        self._draw_shelter_tube()
+        self._draw_room_sweep()
+        self._draw_entry_plasma()
+        self._draw_projectiles()
+        self._draw_hud(projection, view)
+
+    def _draw_stars(self) -> None:
+        """Draw the unfogged starfield and the drifting space dust, which the stronghold hides."""
         if self.world.stage != "stronghold":
             gl.glDisable(gl.GL_DEPTH_TEST)
             gl.glPointSize(2.0)
             with self._unlit_program:
                 self._configure_fog_uniforms(self._unlit_program, fog_on=False)
-                self._unlit_program["model"] = Mat4.from_translation(cam.position)
+                self._unlit_program["model"] = Mat4.from_translation(self.world.camera.position)
                 # The stars add their light to the sky, and fade as it brightens
                 star = 1.0 - 0.45 * self._planet_air if self.world.stage == "planet" else 1.0
                 self._unlit_program["tint_color"] = (star, star, star, 1.0)
@@ -2401,62 +2457,95 @@ class GameWindow(pyglet.window.Window):
                         self._unlit_program["model"] = Mat4.from_translation(dust_offset)
                         self._dust_vlist.draw(gl.GL_POINTS)
 
-        # Pass 2: Flat-shaded + distance-fogged 3D scene
-        gl.glEnable(gl.GL_DEPTH_TEST)
-        gl.glEnable(gl.GL_CULL_FACE)
-        gl.glEnable(gl.GL_POLYGON_OFFSET_FILL)
-        gl.glPolygonOffset(1.0, 1.0)
-
-        player_model = self._player_model_matrix()
-        wingman_models = [
-            self._wingman_model_matrix(wm.position, wm.outward_dir, wm.bank_angle, wm.surround_weight)
-            for wm in self.world.wingmen
+    def _collect_scene(self) -> _Scene:
+        """Gather what is in this frame and where, before anything of it is drawn."""
+        world = self.world
+        scene = _Scene(player=self._player_model_matrix(), wingmen=[], ghost_wingmen=[])
+        for wm in world.wingmen:
+            model = self._wingman_model_matrix(wm.position, wm.outward_dir, wm.bank_angle, wm.surround_weight)
+            ghosting = world.wingman_ghosting(wm)
+            if ghosting > 0.0:
+                scene.ghost_wingmen.append((model, ghosting))
+            else:
+                scene.wingmen.append(model)
+        scene.rocks = [(obs, self._obstacle_model_matrix(obs)) for obs in world.obstacles if obs.kind == "rock"]
+        scene.solids = [
+            _SolidDraw(
+                self._beacon_gpu,
+                self._beacon_model_matrix(b.position, b.spin),
+                tint=LAUNCHED_BEACON_TINT if b.is_launched else (1.0, 1.0, 1.0),
+                lamp=2.5 if b.is_launched else 1.0,
+            )
+            for b in world.beacons
+            if b.alive
         ]
-        wingman_ghosting = [self.world.wingman_ghosting(wm) for wm in self.world.wingmen]
-        solid_wingman_models = [m for m, ghost in zip(wingman_models, wingman_ghosting, strict=True) if ghost <= 0.0]
-        ghost_wingmen = [(m, ghost) for m, ghost in zip(wingman_models, wingman_ghosting, strict=True) if ghost > 0.0]
-        rocks = [obs for obs in self.world.obstacles if obs.kind == "rock"]
-        rock_models = [self._obstacle_model_matrix(obs) for obs in rocks]
-        alive_beacons = [b for b in self.world.beacons if b.alive]
-        visible_cyls = self.world.visible_station_cylinders() if self._fleet_ship_gpus else []
-        # The ships and everything mounted on them fade completely into the haze
-        fleet_solid_draws = [
+        scene.solids += self._energy_tower_draws
+        self._collect_fleet(scene)
+        (scene.fleet if world.stage == "fleet" else scene.solids).extend(self._turret_draws())
+        scene.moon_ground = self._moon_ground_draws()
+        tower_lamp = self._collect_boss(scene)
+        if world.stage == "moon" and not world.moon_cleared:
+            tower_model = Mat4.from_translation(world.moon_tower_base)
+            scene.moon.append(_SolidDraw(self._moon_tower_gpu, tower_model, lamp=tower_lamp))
+        scene.covers = [self._cover_draw(p) for p in world.cover_pillars if p.current_height > 0.0]
+        for rock in world.boss_rocks:
+            if rock.alive:
+                size = Vec3(rock.radius * 1.08, rock.radius * 0.94, rock.radius * 1.04)
+                scene.boss_rocks.append((rock, self._meteor_model_matrix(rock.position, rock.rot_x, rock.rot_y, size)))
+        scene.meteors = [
+            (m, self._meteor_model_matrix(m.position, m.rot_x, m.rot_y, m.scale))
+            for m in world.meteors
+            if m.active and not m.passed
+        ]
+        for enemy in world.enemies:
+            if enemy.alive and enemy.active:
+                gpu = self._solid_enemy_gpus.get(enemy.kind, self._solid_enemy_gpus["fighter"])
+                model = Mat4.from_translation(enemy.position) @ enemy_orientation(enemy)
+                scene.solids.append(_SolidDraw(gpu, model, lamp=enemy_lamp_level(enemy, world.elapsed)))
+        return scene
+
+    def _collect_fleet(self, scene: _Scene) -> None:
+        """Add the ships of the fleet stage, with their hatches and the pieces of the one that splits."""
+        if not self._fleet_ship_gpus:
+            return
+        world = self.world
+        ships = world.visible_station_cylinders()
+        scene.fleet = [
             _SolidDraw(self._fleet_ship_gpus[c.ship_type], self._station_model_matrix(c))
-            for c in (*visible_cyls, *self.world.visible_fleet_formation())
+            for c in (*ships, *world.visible_fleet_formation())
             if not c.is_splittable
         ]
         if self._repair_pillars_gpu is not None:
-            fleet_solid_draws.extend(
-                _SolidDraw(self._repair_pillars_gpu, self._station_model_matrix(c))
-                for c in visible_cyls
-                if c.is_repair_ship
+            scene.fleet.extend(
+                _SolidDraw(self._repair_pillars_gpu, self._station_model_matrix(c)) for c in ships if c.is_repair_ship
             )
-        split_piece_draws = [
-            _SolidDraw(self._station_split_slice_gpus[p.slice_index], self._station_split_piece_model_matrix(p))
-            for p in (self.world.visible_station_split_pieces() if self._station_split_slice_gpus else [])
-        ]
-        visible_cyl_by_id = {c.cylinder_id: c for c in visible_cyls}
-        visible_cyl_ids = set(visible_cyl_by_id)
-        for hatch in self.world.station_hatches:
-            h_cyl = visible_cyl_by_id.get(hatch.cylinder_id)
-            if h_cyl is None:
+        if self._station_split_slice_gpus:
+            scene.split_pieces = [
+                _SolidDraw(self._station_split_slice_gpus[p.slice_index], self._station_split_piece_model_matrix(p))
+                for p in world.visible_station_split_pieces()
+            ]
+        ship_by_id = {c.cylinder_id: c for c in ships}
+        for hatch in world.station_hatches:
+            ship = ship_by_id.get(hatch.cylinder_id)
+            if ship is None:
                 continue
-            hinge_pos, x_axis, outward, forward_dir = compute_station_hatch_frame(h_cyl, hatch)
+            hinge_pos, x_axis, outward, forward_dir = compute_station_hatch_frame(ship, hatch)
             bay_mat = build_basis_matrix(hinge_pos, x_axis, outward, forward_dir)
             door_mat = bay_mat @ Mat4.from_rotation(hatch.open_angle, Vec3(0.0, 0.0, 1.0))
             bay_gpu, door_gpu = self._hatch_gpus[min(hatch.rows, 2)]
-            fleet_solid_draws += [_SolidDraw(bay_gpu, bay_mat), _SolidDraw(door_gpu, door_mat)]
-        alive_turrets = [
-            t
-            for t in self.world.turrets
-            if t.alive
-            and not t.is_heavy
-            and not t.is_cut_turret
-            and (t.cylinder_id == 0 or t.cylinder_id in visible_cyl_ids)
+            scene.fleet += [_SolidDraw(bay_gpu, bay_mat), _SolidDraw(door_gpu, door_mat)]
+
+    def _turret_draws(self) -> list[_SolidDraw]:
+        """Return the guns on visible ships and on the ground, and those falling down the shaft."""
+        ships = self.world.visible_station_cylinders() if self._fleet_ship_gpus else []
+        ship_by_id = {c.cylinder_id: c for c in ships}
+        alive = [t for t in self.world.turrets if t.alive]
+        draws = [
+            self._turret_draw(t)
+            for t in alive
+            if not t.is_heavy and not t.is_cut_turret and (t.cylinder_id == 0 or t.cylinder_id in ship_by_id)
         ]
-        # Guns on other ground are drawn with the enemies around them
-        turret_draws = [self._turret_draw(t) for t in alive_turrets]
-        turret_draws.extend(
+        draws.extend(
             _SolidDraw(
                 self._turret_gpus["turret"],
                 build_surface_matrix(
@@ -2467,14 +2556,17 @@ class GameWindow(pyglet.window.Window):
             )
             for gun in self.world.falling_guns
         )
-        for t in self.world.turrets:
-            if not t.alive or t.cylinder_id not in visible_cyl_by_id:
-                continue
-            if t.is_heavy or (t.is_cut_turret and visible_cyl_by_id[t.cylinder_id].split_triggered):
-                turret_draws.append(self._turret_draw(t))
-        # The tower and its parts stay visible from afar, but plants and tanks fade into the haze with the ground
-        moon_solid_draws: list[_SolidDraw] = []
-        moon_ground_draws = [
+        # The guns on the cut faces come into view only when the ship splits
+        draws.extend(
+            self._turret_draw(t)
+            for t in alive
+            if t.cylinder_id in ship_by_id
+            and (t.is_heavy or (t.is_cut_turret and ship_by_id[t.cylinder_id].split_triggered))
+        )
+        return draws
+
+    def _moon_ground_draws(self) -> list[_SolidDraw]:
+        draws = [
             _SolidDraw(
                 self._moon_plant_gpus[p.kind],
                 Mat4.from_translation(p.position)
@@ -2483,156 +2575,130 @@ class GameWindow(pyglet.window.Window):
             )
             for p in self.world.moon_plants
         ]
-        for tank in self.world.moon_tanks:
-            if not tank.alive:
-                continue
-            turned = perched_orientation(tank.normal, tank.facing)
-            moon_ground_draws.append(_SolidDraw(self._moon_tank_gpu, Mat4.from_translation(tank.position) @ turned))
-        solid_draws = [
+        draws.extend(
             _SolidDraw(
-                self._beacon_gpu,
-                self._beacon_model_matrix(b.position, b.spin),
-                tint=LAUNCHED_BEACON_TINT if b.is_launched else (1.0, 1.0, 1.0),
-                lamp=2.5 if b.is_launched else 1.0,
+                self._moon_tank_gpu,
+                Mat4.from_translation(tank.position) @ perched_orientation(tank.normal, tank.facing),
             )
-            for b in alive_beacons
-        ]
-        solid_draws += self._energy_tower_draws
-        (fleet_solid_draws if self.world.stage == "fleet" else solid_draws).extend(turret_draws)
-        boss_asteroid_model: Mat4 | None = None
-        boss_is_carrier = False
-        boss_is_mining = False
-        boss_is_moon_tower = False
+            for tank in self.world.moon_tanks
+            if tank.alive
+        )
+        return draws
+
+    def _collect_boss(self, scene: _Scene) -> float:
+        """Add the boss and its parts, and return the brightness of the lamps on the lunar tower."""
         tower_lamp = 0.6  # Dim behind the barrier
-        boss_is_parasite = False
-        boss_is_siege = False
-        if (
-            self.world.active_boss is not None
-            and (self.world.active_boss.alive or self.world.active_boss.kind == "asteroid_mining")
-            and (
-                self.world.active_boss.kind != "hull_parasite"
-                or (self.world.active_boss.position - cam.position).length() < STATION_VIS_RANGE
-            )
-        ):
-            boss = self.world.active_boss
-            boss_is_carrier = boss.kind == "beacon_carrier"
-            boss_is_mining = boss.kind == "asteroid_mining"
-            boss_is_moon_tower = boss.kind == "moon_tower"
-            boss_is_parasite = boss.kind == "hull_parasite"
-            boss_is_siege = boss.kind == "siege_mortar"
-            p_cur = self.world.player
-            if boss_is_mining:
-                boss_asteroid_model = build_basis_matrix(
-                    boss.asteroid_pos,
-                    p_cur.right,
-                    p_cur.up,
-                    p_cur.forward,
+        boss = self.world.active_boss
+        if boss is None:
+            return tower_lamp
+        p = self.world.player
+        if boss.kind == "asteroid_mining":  # Its asteroid is still there once the boss is destroyed
+            scene.boss_asteroid = build_basis_matrix(boss.asteroid_pos, p.right, p.up, p.forward)
+        if not boss.alive:
+            return tower_lamp
+        if boss.kind == "moon_tower":
+            return self._collect_moon_tower_parts(scene, boss, tower_lamp)
+        if boss.kind == "asteroid_mining":
+            scene.solids += self._mining_boss_draws(boss)
+        elif boss.kind == "siege_mortar":
+            scene.solids += self._siege_fortress_draws(boss)
+            for pod in boss.pods:
+                if pod.alive:
+                    gpu = self._siege_gpus["reserve" if pod.pod_kind == "reserve_mortar" else "mortar"]
+                    scene.solids.append(_SolidDraw(gpu, Mat4.from_translation(pod.position), tint=worn_tint(pod)))
+        elif boss.kind == "beacon_carrier":
+            turned = carrier_orientation(p.right, p.up, p.forward, boss.spin, boss.radius)
+            # The lamps pulse once the hull is open to attack
+            lamp = self._boss_lamp(exposed=not boss.has_active_barrier)
+            model = Mat4.from_translation(boss.position) @ turned
+            scene.solids.append(_SolidDraw(self._beacon_carrier_gpu, model, lamp=lamp))
+            scene.solids += [self._generator_draw(pod, boss) for pod in boss.pods if pod.alive]
+        elif boss.kind == "hull_parasite":
+            to_camera = self.world.camera.position - boss.position
+            if to_camera.length() < STATION_VIS_RANGE:
+                foot, turned = leech_placement(boss)
+                # The lamps pulse while the boss is on the near side of the hull and can be attacked
+                lamp = self._boss_lamp(exposed=boss.surface_normal.dot(to_camera) > 0.0)
+                scene.solids.append(
+                    _SolidDraw(self._hull_parasite_gpu, Mat4.from_translation(foot) @ turned, lamp=lamp)
                 )
-            if boss.alive:
-                if boss_is_carrier:
-                    carrier_model = Mat4.from_translation(boss.position) @ carrier_orientation(
-                        p_cur.right, p_cur.up, p_cur.forward, boss.spin, boss.radius
-                    )
-                    # The lamps pulse once the hull is open to attack
-                    exposed = not boss.has_active_barrier
-                    lamp = 2.0 + math.sin(self.world.elapsed * 8.0) if exposed else 1.0
-                    solid_draws.append(_SolidDraw(self._beacon_carrier_gpu, carrier_model, lamp=lamp))
-                elif boss_is_parasite:
-                    foot, turned = leech_placement(boss)
-                    leech_model = Mat4.from_translation(foot) @ turned
-                    # The lamps pulse while the boss is on the near side of the hull and can be attacked
-                    exposed = boss.surface_normal.dot(cam.position - boss.position) > 0.0
-                    lamp = 2.0 + math.sin(self.world.elapsed * 8.0) if exposed else 1.0
-                    solid_draws.append(_SolidDraw(self._hull_parasite_gpu, leech_model, lamp=lamp))
-                elif boss_is_siege:
-                    solid_draws += self._siege_fortress_draws(boss)
-                elif not boss_is_mining and not boss_is_moon_tower:
-                    solid_draws.append(self._stronghold_boss_draw(boss))
-                for pod in boss.pods:
-                    if not pod.alive:
-                        continue
-                    worn = worn_tint(pod)
-                    if boss_is_moon_tower:
-                        spot, turned = tower_part_placement(pod)
-                        p_mat = Mat4.from_translation(spot) @ turned
-                        if pod.pod_kind == "tower_panel":
-                            moon_solid_draws.append(_SolidDraw(self._moon_tower_panel_gpu, p_mat, tint=worn))
-                        elif pod.pod_kind == "barrier_gen":
-                            p_mat = Mat4.from_translation(spot) @ self.world.generator_orientation(pod, boss)
-                            moon_solid_draws.append(_SolidDraw(self._barrier_gen_gpu, p_mat))
-                        elif pod.pod_kind == "tower_pillar" and not boss.is_pod_shielded(pod):
-                            # Open weak points pulse. The lowest one is the pillar of the tower itself
-                            lamp = 2.0 + math.sin(self.world.elapsed * 7.5 + pod.barrier_group)
-                            if pod.barrier_group == 0:
-                                tower_lamp = lamp
-                            else:
-                                moon_solid_draws.append(_SolidDraw(self._moon_tower_pillar_gpu, p_mat, lamp=lamp))
-                        elif pod.pod_kind == "laser_cannon":
-                            lamp = 1.5 + 0.3 * math.sin(self.world.elapsed * 6.5 + pod.vertex_index * 1.4)
-                            moon_solid_draws.append(
-                                _SolidDraw(self._moon_laser_cannon_gpu, p_mat, tint=worn, lamp=lamp)
-                            )
-                    elif boss_is_mining:
-                        if pod.pod_kind in ("mining_robot", "mass_driver"):
-                            turned = mining_orientation(p_cur.right, p_cur.up, p_cur.forward)
-                            p_mat = Mat4.from_translation(pod.position) @ turned
-                            if pod.pod_kind == "mining_robot":
-                                solid_draws.append(_SolidDraw(self._mining_robot_gpu, p_mat))
-                            else:
-                                # The lamps light up while the next shot charges
-                                lamp = 1.0 + 3.0 * boss.mass_driver_charge
-                                solid_draws.append(_SolidDraw(self._mass_driver_gpu, p_mat, lamp=lamp))
-                        else:
-                            p_mat = Mat4.from_translation(pod.position) @ self.world.generator_orientation(pod, boss)
-                            solid_draws.append(_SolidDraw(self._barrier_gen_gpu, p_mat))
-                    else:
-                        if boss_is_siege:
-                            gpu = self._siege_gpus["reserve" if pod.pod_kind == "reserve_mortar" else "mortar"]
-                            solid_draws.append(_SolidDraw(gpu, Mat4.from_translation(pod.position), tint=worn))
-                            continue
-                        if boss_is_carrier:
-                            p_mat = Mat4.from_translation(pod.position) @ self.world.generator_orientation(pod, boss)
-                            solid_draws.append(_SolidDraw(self._barrier_gen_gpu, p_mat))
-                        else:
-                            turned = self.world.facing_player_orientation(pod.position)
-                            p_mat = Mat4.from_translation(pod.position) @ turned
-                            solid_draws.append(_SolidDraw(self._boss_pod_gpu, p_mat, tint=worn))
-        if self.world.stage == "moon" and not self.world.moon_cleared:
-            tower_model = Mat4.from_translation(self.world.moon_tower_base)
-            moon_solid_draws.append(_SolidDraw(self._moon_tower_gpu, tower_model, lamp=tower_lamp))
-        cover_draws = [self._cover_draw(p) for p in self.world.cover_pillars if p.current_height > 0.0]
-        alive_boss_rocks = [r for r in self.world.boss_rocks if r.alive]
-        boss_rock_models = [
-            self._meteor_model_matrix(
-                r.position, r.rot_x, r.rot_y, Vec3(r.radius * 1.08, r.radius * 0.94, r.radius * 1.04)
-            )
-            for r in alive_boss_rocks
-        ]
-        active_meteors = [m for m in self.world.meteors if m.active and not m.passed]
-        meteor_models = [self._meteor_model_matrix(m.position, m.rot_x, m.rot_y, m.scale) for m in active_meteors]
-        alive_enemies = [e for e in self.world.enemies if e.alive and e.active]
-        for enemy in alive_enemies:
-            gpu = self._solid_enemy_gpus.get(enemy.kind, self._solid_enemy_gpus["fighter"])
-            lamp = enemy_lamp_level(enemy, self.world.elapsed)
-            solid_draws.append(
-                _SolidDraw(gpu, Mat4.from_translation(enemy.position) @ enemy_orientation(enemy), lamp=lamp)
-            )
+        else:
+            scene.solids.append(self._stronghold_boss_draw(boss))
+            for pod in boss.pods:
+                if pod.alive:
+                    turned = self.world.facing_player_orientation(pod.position)
+                    model = Mat4.from_translation(pod.position) @ turned
+                    scene.solids.append(_SolidDraw(self._boss_pod_gpu, model, tint=worn_tint(pod)))
+        return tower_lamp
 
-        if self._planet_gpu is not None:
-            with self._ground_program:
-                self._configure_dawn(self._ground_program)
-                self._ground_program["camera_pos"] = (cam.position.x, cam.position.y, cam.position.z)
-                self._ground_program["light_dir"] = DAWN_LIGHT_DIR
-                center = PLANET_SPHERE_CENTER
-                self._ground_program["planet_center"] = (center.x, center.y, center.z)
-                self._ground_program["fog_near"] = FOG_NEAR
-                self._ground_program["fog_far"] = self._planet_fog_far
-                low, high = PLANET_ORBIT_ALTITUDES
-                self._ground_program["orbit"] = max(0.0, min(1.0, (cam.position.y - low) / (high - low)))
-                self._ground_program["fog_max"] = PLANET_FOG_MAX
-                self._ground_program["fog_enabled"] = 1.0 if self.fog_enabled else 0.0
-                self._planet_gpu.triangles.draw(gl.GL_TRIANGLES)
+    def _boss_lamp(self, *, exposed: bool) -> float:
+        return 2.0 + math.sin(self.world.elapsed * 8.0) if exposed else 1.0
 
+    def _generator_draw(self, pod: BossPod, boss: DomeBoss) -> _SolidDraw:
+        turned = self.world.generator_orientation(pod, boss)
+        return _SolidDraw(self._barrier_gen_gpu, Mat4.from_translation(pod.position) @ turned)
+
+    def _collect_moon_tower_parts(self, scene: _Scene, boss: DomeBoss, tower_lamp: float) -> float:
+        for pod in boss.pods:
+            if not pod.alive:
+                continue
+            spot, turned = tower_part_placement(pod)
+            model = Mat4.from_translation(spot) @ turned
+            if pod.pod_kind == "tower_panel":
+                scene.moon.append(_SolidDraw(self._moon_tower_panel_gpu, model, tint=worn_tint(pod)))
+            elif pod.pod_kind == "barrier_gen":
+                model = Mat4.from_translation(spot) @ self.world.generator_orientation(pod, boss)
+                scene.moon.append(_SolidDraw(self._barrier_gen_gpu, model))
+            elif pod.pod_kind == "tower_pillar" and not boss.is_pod_shielded(pod):
+                # Open weak points pulse. The lowest one is the pillar of the tower itself
+                lamp = 2.0 + math.sin(self.world.elapsed * 7.5 + pod.barrier_group)
+                if pod.barrier_group == 0:
+                    tower_lamp = lamp
+                else:
+                    scene.moon.append(_SolidDraw(self._moon_tower_pillar_gpu, model, lamp=lamp))
+            elif pod.pod_kind == "laser_cannon":
+                lamp = 1.5 + 0.3 * math.sin(self.world.elapsed * 6.5 + pod.vertex_index * 1.4)
+                scene.moon.append(_SolidDraw(self._moon_laser_cannon_gpu, model, tint=worn_tint(pod), lamp=lamp))
+        return tower_lamp
+
+    def _mining_boss_draws(self, boss: DomeBoss) -> list[_SolidDraw]:
+        p = self.world.player
+        turned = mining_orientation(p.right, p.up, p.forward)
+        draws: list[_SolidDraw] = []
+        for pod in boss.pods:
+            if not pod.alive:
+                continue
+            if pod.pod_kind == "mining_robot":
+                draws.append(_SolidDraw(self._mining_robot_gpu, Mat4.from_translation(pod.position) @ turned))
+            elif pod.pod_kind == "mass_driver":
+                # The lamps light up while the next shot charges
+                lamp = 1.0 + 3.0 * boss.mass_driver_charge
+                draws.append(_SolidDraw(self._mass_driver_gpu, Mat4.from_translation(pod.position) @ turned, lamp=lamp))
+            else:
+                draws.append(self._generator_draw(pod, boss))
+        return draws
+
+    def _draw_planet_ground(self) -> None:
+        """Draw the planet, whose ground has its own shader."""
+        if self._planet_gpu is None:
+            return
+        eye = self.world.camera.position
+        with self._ground_program:
+            self._configure_dawn(self._ground_program)
+            self._ground_program["camera_pos"] = (eye.x, eye.y, eye.z)
+            self._ground_program["light_dir"] = DAWN_LIGHT_DIR
+            center = PLANET_SPHERE_CENTER
+            self._ground_program["planet_center"] = (center.x, center.y, center.z)
+            self._ground_program["fog_near"] = FOG_NEAR
+            self._ground_program["fog_far"] = self._planet_fog_far
+            low, high = PLANET_ORBIT_ALTITUDES
+            self._ground_program["orbit"] = max(0.0, min(1.0, (eye.y - low) / (high - low)))
+            self._ground_program["fog_max"] = PLANET_FOG_MAX
+            self._ground_program["fog_enabled"] = 1.0 if self.fog_enabled else 0.0
+            self._planet_gpu.triangles.draw(gl.GL_TRIANGLES)
+
+    def _draw_rocks_and_ground(self, scene: _Scene) -> None:
+        """Draw the ground, the rocks, and the far halves of the meteors."""
         with self._lit_program:
             self._lit_program["light_dir"] = self._light_dir
 
@@ -2652,32 +2718,32 @@ class GameWindow(pyglet.window.Window):
                 self._lit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
                 self._moon_floor_gpu.triangles.draw(gl.GL_TRIANGLES)
 
-            if boss_asteroid_model is not None:
+            if scene.boss_asteroid is not None:
                 self._configure_fog_uniforms(self._lit_program, fog_on=self.fog_enabled, fog_max=0.68, fog_far=440.0)
-                self._lit_program["model"] = boss_asteroid_model
+                self._lit_program["model"] = scene.boss_asteroid
                 self._lit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
                 self._boss_asteroid_gpu.triangles.draw(gl.GL_TRIANGLES)
 
-            if alive_boss_rocks:
+            if scene.boss_rocks:
                 self._configure_fog_uniforms(self._lit_program, fog_on=self.fog_enabled, fog_max=OBJECT_FOG_MAX)
-                for rock, r_model in zip(alive_boss_rocks, boss_rock_models, strict=True):
-                    self._lit_program["model"] = r_model
+                for rock, model in scene.boss_rocks:
+                    self._lit_program["model"] = model
                     self._lit_program["tint_color"] = (1.18, 0.72, 0.36, 1.0) if rock.fast else (0.64, 0.50, 0.38, 1.0)
                     self._rock_gpu.triangles.draw(gl.GL_TRIANGLES)
 
             self._configure_fog_uniforms(self._lit_program, fog_on=self.fog_enabled, fog_max=OBJECT_FOG_MAX)
 
-            for obs, model in zip(rocks, rock_models, strict=True):
+            for obs, model in scene.rocks:
                 self._lit_program["model"] = model
                 self._lit_program["tint_color"] = obs.color
                 self._rock_gpu.triangles.draw(gl.GL_TRIANGLES)
 
             # Meteors (far half only: parts ahead of the player's plane stay solid opaque)
-            if active_meteors:
+            if scene.meteors:
                 self._configure_fog_uniforms(
                     self._lit_program, fog_on=self.fog_enabled, fog_max=OBJECT_FOG_MAX, clip_mode=1.0
                 )
-                for meteor, model in zip(active_meteors, meteor_models, strict=True):
+                for meteor, model in scene.meteors:
                     self._lit_program["model"] = model
                     self._lit_program["tint_color"] = meteor.color
                     self._rock_gpu.triangles.draw(gl.GL_TRIANGLES)
@@ -2687,427 +2753,427 @@ class GameWindow(pyglet.window.Window):
 
             self._lit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
 
+    def _draw_models(self, scene: _Scene) -> None:
+        """Draw the solid models, ships, and wrecks."""
         self._draw_solids(self._room_draws, fog_max=0.78, fog_far=ROOM_FOG_FAR)
         if self.world.stage == "stronghold":
             self._draw_roof_cover()
             self._draw_shaft_glow()
-        self._draw_solids(solid_draws)
-        self._draw_solids(fleet_solid_draws, fog_max=FLEET_FOG[0], fog_far=FLEET_FOG[1])
-        self._draw_solids(split_piece_draws, fog_max=1.0, fog_far=STATION_VIS_RANGE, clip_mode=1.0)
-        self._draw_solids(cover_draws, fog_max=0.78, fog_far=200.0, clip_mode=1.0)
-        self._draw_solids(moon_ground_draws, fog_max=MOON_GROUND_FOG[0], fog_far=MOON_GROUND_FOG[1])
-        self._draw_solids(moon_solid_draws, fog_max=MOON_TOWER_FOG[0], fog_far=MOON_TOWER_FOG[1])
+        self._draw_solids(scene.solids)
+        self._draw_solids(scene.fleet, fog_max=FLEET_FOG[0], fog_far=FLEET_FOG[1])
+        self._draw_solids(scene.split_pieces, fog_max=1.0, fog_far=STATION_VIS_RANGE, clip_mode=1.0)
+        self._draw_solids(scene.covers, fog_max=0.78, fog_far=200.0, clip_mode=1.0)
+        self._draw_solids(scene.moon_ground, fog_max=MOON_GROUND_FOG[0], fog_far=MOON_GROUND_FOG[1])
+        self._draw_solids(scene.moon, fog_max=MOON_TOWER_FOG[0], fog_far=MOON_TOWER_FOG[1])
         gl.glDisable(gl.GL_POLYGON_OFFSET_FILL)
         # The ships have no edge lines, so that they need no offset
-        self._draw_squadron(player_model, solid_wingman_models)
+        self._draw_squadron(scene.player, scene.wingmen)
         self._draw_wrecks()
 
-        # Pass 3: Distance-fogged edge highlights
-        if self.edges_enabled:
-            gl.glLineWidth(1.2)
-            with self._unlit_program:
-                self._unlit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
+    def _draw_guide_lines(self, scene: _Scene) -> None:
+        """Highlight edges with distance-fogged lines."""
+        gl.glLineWidth(1.2)
+        with self._unlit_program:
+            self._unlit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
 
-                if self._planet_gpu is not None and self._planet_gpu.edges is not None:
-                    # Fade the lines out, as they would crowd in front of the bright sky at the horizon
-                    self._configure_fog_uniforms(
-                        self._unlit_program, fog_on=self.fog_enabled, fog_max=1.0, fog_far=PLANET_GUIDE_FAR
-                    )
-                    self._unlit_program["fog_fade"] = 1.0
+            if self._planet_gpu is not None and self._planet_gpu.edges is not None:
+                # Fade the lines out, as they would crowd in front of the bright sky at the horizon
+                self._configure_fog_uniforms(
+                    self._unlit_program, fog_on=self.fog_enabled, fog_max=1.0, fog_far=PLANET_GUIDE_FAR
+                )
+                self._unlit_program["fog_fade"] = 1.0
+                self._unlit_program["model"] = Mat4()
+                gl.glEnable(gl.GL_BLEND)
+                gl.glBlendFunc(gl.GL_SRC_ALPHA, gl.GL_ONE_MINUS_SRC_ALPHA)
+                self._planet_gpu.edges.draw(gl.GL_LINES)
+                gl.glDisable(gl.GL_BLEND)
+                self._unlit_program["fog_fade"] = 0.0
+
+            if self._moon_floor_gpu is not None:
+                self._configure_fog_uniforms(self._unlit_program, fog_on=self.fog_enabled, fog_max=0.72, fog_far=440.0)
+                if self._moon_floor_gpu.edges is not None:
                     self._unlit_program["model"] = Mat4()
-                    gl.glEnable(gl.GL_BLEND)
-                    gl.glBlendFunc(gl.GL_SRC_ALPHA, gl.GL_ONE_MINUS_SRC_ALPHA)
-                    self._planet_gpu.edges.draw(gl.GL_LINES)
-                    gl.glDisable(gl.GL_BLEND)
-                    self._unlit_program["fog_fade"] = 0.0
+                    self._moon_floor_gpu.edges.draw(gl.GL_LINES)
+                self._draw_solid_guides(scene.moon_ground)
+                self._configure_fog_uniforms(self._unlit_program, fog_on=self.fog_enabled, fog_max=0.54, fog_far=1800.0)
+                self._draw_solid_guides(scene.moon)
 
-                if self._moon_floor_gpu is not None:
-                    self._configure_fog_uniforms(
-                        self._unlit_program, fog_on=self.fog_enabled, fog_max=0.72, fog_far=440.0
-                    )
-                    if self._moon_floor_gpu.edges is not None:
-                        self._unlit_program["model"] = Mat4()
-                        self._moon_floor_gpu.edges.draw(gl.GL_LINES)
-                    self._draw_solid_guides(moon_ground_draws)
-                    self._configure_fog_uniforms(
-                        self._unlit_program, fog_on=self.fog_enabled, fog_max=0.54, fog_far=1800.0
-                    )
-                    self._draw_solid_guides(moon_solid_draws)
+            if scene.covers:
+                self._configure_fog_uniforms(
+                    self._unlit_program, fog_on=self.fog_enabled, fog_max=0.78, fog_far=200.0, clip_mode=1.0
+                )
+                self._draw_solid_guides(scene.covers)
 
-                if cover_draws:
-                    self._configure_fog_uniforms(
-                        self._unlit_program, fog_on=self.fog_enabled, fog_max=0.78, fog_far=200.0, clip_mode=1.0
-                    )
-                    self._draw_solid_guides(cover_draws)
+            if self._room_draws:
+                self._configure_fog_uniforms(
+                    self._unlit_program, fog_on=self.fog_enabled, fog_max=0.78, fog_far=ROOM_FOG_FAR
+                )
+                self._draw_solid_guides(self._room_draws)
 
-                if self._room_draws:
-                    self._configure_fog_uniforms(
-                        self._unlit_program, fog_on=self.fog_enabled, fog_max=0.78, fog_far=ROOM_FOG_FAR
-                    )
-                    self._draw_solid_guides(self._room_draws)
+            if scene.boss_asteroid is not None and self._boss_asteroid_gpu.edges is not None:
+                self._configure_fog_uniforms(self._unlit_program, fog_on=self.fog_enabled, fog_max=0.68, fog_far=440.0)
+                self._unlit_program["model"] = scene.boss_asteroid
+                self._boss_asteroid_gpu.edges.draw(gl.GL_LINES)
 
-                if boss_asteroid_model is not None and self._boss_asteroid_gpu.edges is not None:
-                    self._configure_fog_uniforms(
-                        self._unlit_program, fog_on=self.fog_enabled, fog_max=0.68, fog_far=440.0
-                    )
-                    self._unlit_program["model"] = boss_asteroid_model
-                    self._boss_asteroid_gpu.edges.draw(gl.GL_LINES)
-
-                if alive_boss_rocks and self._rock_gpu.edges is not None:
-                    self._configure_fog_uniforms(self._unlit_program, fog_on=self.fog_enabled, fog_max=OBJECT_FOG_MAX)
-                    for r_model in boss_rock_models:
-                        self._unlit_program["model"] = r_model
-                        self._rock_gpu.edges.draw(gl.GL_LINES)
-
-                if fleet_solid_draws:
-                    self._configure_fog_uniforms(
-                        self._unlit_program, fog_on=self.fog_enabled, fog_max=1.0, fog_far=STATION_VIS_RANGE
-                    )
-                    self._draw_solid_guides(fleet_solid_draws)
-                if split_piece_draws:
-                    self._configure_fog_uniforms(
-                        self._unlit_program,
-                        fog_on=self.fog_enabled,
-                        fog_max=1.0,
-                        fog_far=STATION_VIS_RANGE,
-                        clip_mode=1.0,
-                    )
-                    self._draw_solid_guides(split_piece_draws)
-
+            if scene.boss_rocks and self._rock_gpu.edges is not None:
                 self._configure_fog_uniforms(self._unlit_program, fog_on=self.fog_enabled, fog_max=OBJECT_FOG_MAX)
+                for _, model in scene.boss_rocks:
+                    self._unlit_program["model"] = model
+                    self._rock_gpu.edges.draw(gl.GL_LINES)
 
-                if self._rock_gpu.edges is not None:
-                    for model in rock_models:
-                        self._unlit_program["model"] = model
-                        self._rock_gpu.edges.draw(gl.GL_LINES)
+            if scene.fleet:
+                self._configure_fog_uniforms(
+                    self._unlit_program, fog_on=self.fog_enabled, fog_max=1.0, fog_far=STATION_VIS_RANGE
+                )
+                self._draw_solid_guides(scene.fleet)
+            if scene.split_pieces:
+                self._configure_fog_uniforms(
+                    self._unlit_program,
+                    fog_on=self.fog_enabled,
+                    fog_max=1.0,
+                    fog_far=STATION_VIS_RANGE,
+                    clip_mode=1.0,
+                )
+                self._draw_solid_guides(scene.split_pieces)
 
-                if self._rock_gpu.edges is not None and active_meteors:
-                    self._configure_fog_uniforms(
-                        self._unlit_program, fog_on=self.fog_enabled, fog_max=OBJECT_FOG_MAX, clip_mode=1.0
-                    )
-                    for model in meteor_models:
-                        self._unlit_program["model"] = model
-                        self._rock_gpu.edges.draw(gl.GL_LINES)
-                    self._configure_fog_uniforms(
-                        self._unlit_program, fog_on=self.fog_enabled, fog_max=OBJECT_FOG_MAX, clip_mode=0.0
-                    )
+            self._configure_fog_uniforms(self._unlit_program, fog_on=self.fog_enabled, fog_max=OBJECT_FOG_MAX)
 
-                self._draw_solid_guides(solid_draws)
+            if self._rock_gpu.edges is not None:
+                for _, model in scene.rocks:
+                    self._unlit_program["model"] = model
+                    self._rock_gpu.edges.draw(gl.GL_LINES)
 
-        # Pass 4: Formation ring guide, destruction bursts, and hover shadows
+            if self._rock_gpu.edges is not None and scene.meteors:
+                self._configure_fog_uniforms(
+                    self._unlit_program, fog_on=self.fog_enabled, fog_max=OBJECT_FOG_MAX, clip_mode=1.0
+                )
+                for _, model in scene.meteors:
+                    self._unlit_program["model"] = model
+                    self._rock_gpu.edges.draw(gl.GL_LINES)
+                self._configure_fog_uniforms(
+                    self._unlit_program, fog_on=self.fog_enabled, fog_max=OBJECT_FOG_MAX, clip_mode=0.0
+                )
+
+            self._draw_solid_guides(scene.solids)
+
+    def _draw_flight_guides(self, scene: _Scene) -> None:
+        """Draw what helps to fly and aim, along with the effects of the bosses."""
         gl.glEnable(gl.GL_BLEND)
         gl.glBlendFunc(gl.GL_SRC_ALPHA, gl.GL_ONE_MINUS_SRC_ALPHA)
         gl.glDisable(gl.GL_CULL_FACE)
 
         with self._unlit_program:
-            # Tilted 3D lock-on circle floating slightly ahead of the player craft
-            self._configure_fog_uniforms(self._unlit_program, fog_on=False)
-            self._unlit_program["model"] = self._lockon_circle_model_matrix()
-            has_lock = len(self.world.locked_targets) > 0
-            self._unlit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0) if has_lock else (1.0, 1.0, 1.0, 0.72)
-            gl.glLineWidth(2.0 * self.scale)
-            self._lockon_circle_vlist.draw(gl.GL_LINES)
-            gl.glLineWidth(1.2)
-
+            self._draw_lockon_circle()
             if self.world.stage in ("space", "asteroid", "fleet"):
-                self._configure_fog_uniforms(self._unlit_program, fog_on=False)
-                self._unlit_program["model"] = self._ring_guide_model_matrix()
-                self._unlit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
-                self._ring_guide_vlist.draw(gl.GL_LINES)
-
-                # Piloting guide lines on the circle plane tinted to match each asteroid's rocky brown hue
-                if active_meteors:
-                    ring_center = self.world.ring_center_world
-                    p_cur = self.world.player
-                    marker_r = 0.90
-                    gl.glLineWidth(1.5)
-                    for meteor in active_meteors:
-                        if meteor.s < p_cur.s - meteor.radius - 4.0:
-                            continue
-                        seg = compute_ring_projection_segment(
-                            meteor.position,
-                            ring_center,
-                            p_cur.right,
-                            p_cur.up,
-                            self.world.ring_radius,
-                        )
-                        if seg is None:
-                            continue
-                        rim_pt, proj_pt = seg
-                        mc = meteor.color
-                        line_col = (min(1.0, mc[0] * 1.55), min(1.0, mc[1] * 1.55), min(1.0, mc[2] * 1.55), 1.0)
-                        ring_col = (min(1.0, mc[0] * 1.75), min(1.0, mc[1] * 1.75), min(1.0, mc[2] * 1.75), 0.95)
-                        delta = proj_pt - rim_pt
-                        seg_len = delta.length()
-                        if seg_len > marker_r:
-                            line_end = proj_pt - delta * (marker_r / seg_len)
-                            self._unlit_program["model"] = Mat4()
-                            self._unlit_program["tint_color"] = line_col
-                            self._draw_dashed_segment(rim_pt, line_end, a_start=0.50, a_end=0.88)
-
-                        # Asteroid-tinted single-circle marker at the meteor-side projected endpoint
-                        self._unlit_program["tint_color"] = ring_col
-                        self._unlit_program["model"] = build_basis_matrix(
-                            proj_pt, p_cur.right, p_cur.up, p_cur.forward, scale=Vec3(marker_r, marker_r, 1.0)
-                        )
-                        self._unit_circle_vlist.draw(gl.GL_LINES)
-                    self._unlit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
-                    gl.glLineWidth(1.2)
-
-            # Expanding burst rings where shots hit
-            self._configure_fog_uniforms(self._unlit_program, fog_on=False)
-            p = self.world.player
-            for burst in self.world.bursts:
-                if burst.is_blast:
-                    continue
-                progress = burst.age / burst.duration
-                radius = 1.2 + progress * 5.2
-                alpha = max(0.0, 1.0 - progress)
-                self._unlit_program["model"] = build_basis_matrix(
-                    burst.position, p.right, p.up, p.forward, scale=Vec3(radius, radius, 1.0)
-                )
-                self._unlit_program["tint_color"] = (burst.color[0], burst.color[1], burst.color[2], alpha * 0.65)
-                self._unit_circle_vlist.draw(gl.GL_LINES)
-
+                self._draw_formation_ring(scene)
+            self._draw_hit_rings()
             self._draw_boss_barrier()
-
-            # Moon & Stronghold Final Boss: plane-projected laser circles and translucent near beams
             if self.world.tower_strikes or self.world.moon_blade_laser is not None or self.world.fleet_gun_beams:
-                self._configure_fog_uniforms(self._unlit_program, fog_on=False)
-                p_cur = self.world.player
-                if self.world.stage == "moon":
-                    # Charge/fire flash halos on every actively firing laser cannon (top emitter & NSEW ground cannons)
-                    halo_origins: list[tuple[Vec3, float]] = []
-                    if self.world.moon_blade_laser is not None:
-                        halo_r = 2.6 + 0.5 * math.sin(self.world.elapsed * 12.0)
-                        halo_origins.append((self.world.moon_blade_laser.origin, halo_r))
-                    for strike in self.world.tower_strikes:
-                        if strike.age < 0.0:
-                            continue
-                        s_r = (
-                            2.8 + 0.5 * math.sin(self.world.elapsed * 16.0)
-                            if strike.is_firing
-                            else 1.2 + 1.4 * strike.charge_progress
-                        )
-                        halo_origins.append((strike.origin, s_r))
-                    gl.glLineWidth(2.0)
-                    for h_origin, h_r in halo_origins:
-                        self._unlit_program["model"] = build_basis_matrix(
-                            h_origin, p_cur.right, p_cur.up, p_cur.forward, Vec3(h_r, h_r, 1.0)
-                        )
-                        self._unlit_program["tint_color"] = (1.0, 0.28, 0.22, 0.78)
-                        self._unit_circle_vlist.draw(gl.GL_LINES)
-
-                self._draw_tower_strikes()
-                gl.glLineWidth(1.2)
-
+                self._draw_boss_beams()
             if self.shadow_enabled and self.world.stage in ("planet", "fleet", "moon", "stronghold"):
-                shadow_hit = self.world.player.shadow_hit
-                ahead_hit = self.world.player.obstacle_ahead_hit
-                self._configure_fog_uniforms(self._unlit_program, fog_on=self.fog_enabled, fog_max=0.45)
-                p_pos = self.world.player.world_pos
-                for hit, ring_tint, dashed_line, draw_ring in (
-                    (shadow_hit, (1.0, 1.0, 1.0, 0.72), True, False),
-                    (ahead_hit, (1.0, 0.45, 0.18, 0.95), False, True),
-                ):
-                    if hit is None:
-                        continue
-                    marker_scale = max(1.1, min(3.2, 1.2 + hit.distance * 0.014))
-                    in_split_drum = self.world.stage == "fleet" and bool(split_piece_draws)
-                    surface_offset = (
-                        STATION_RADIUS * 0.055 + 0.08 if (self.world.stage == "fleet" and not in_split_drum) else 0.12
-                    )
-                    marker_pos = hit.point + hit.normal * surface_offset
-                    marker_model = build_surface_matrix(marker_pos, hit.normal, scale=marker_scale)
-                    self._unlit_program["model"] = marker_model
-                    self._unlit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
-                    self._shadow_disc_vlist.draw(gl.GL_TRIANGLES)
-
-                    if draw_ring:
-                        self._unlit_program["tint_color"] = ring_tint
-                        self._shadow_ring_vlist.draw(gl.GL_LINES)
-
-                    self._unlit_program["model"] = Mat4()
-                    self._unlit_program["tint_color"] = ring_tint
-                    if dashed_line:
-                        self._draw_dashed_segment(p_pos, marker_pos, a_start=0.65, a_end=0.20)
-                    else:
-                        pos_buf = [p_pos.x, p_pos.y, p_pos.z, marker_pos.x, marker_pos.y, marker_pos.z]
-                        col_buf = [1.0, 1.0, 1.0, 0.65, 1.0, 1.0, 1.0, 0.20]
-                        pad_segs = MAX_DEPTH_DASHES - 1
-                        pos_buf.extend((0.0,) * (pad_segs * 6))
-                        col_buf.extend((1.0, 1.0, 1.0, 0.0) * (pad_segs * 2))
-                        self._depth_line_vlist.set_attribute_data("position", pos_buf)
-                        self._depth_line_vlist.set_attribute_data("color", col_buf)
-                        self._depth_line_vlist.draw(gl.GL_LINES)
-
+                self._draw_shadows(scene)
         gl.glDisable(gl.GL_BLEND)
         gl.glEnable(gl.GL_CULL_FACE)
 
-        # Pass 4b: Translucent near-half of meteors & 4-way split station slabs (camera side of player plane)
-        if active_meteors or split_piece_draws or cover_draws:
-            gl.glEnable(gl.GL_BLEND)
-            gl.glBlendFunc(gl.GL_SRC_ALPHA, gl.GL_ONE_MINUS_SRC_ALPHA)
-            gl.glDepthMask(gl.GL_FALSE)
-            gl.glEnable(gl.GL_POLYGON_OFFSET_FILL)
-            gl.glPolygonOffset(1.0, 1.0)
+    def _draw_lockon_circle(self) -> None:
+        """Draw the tilted 3D lock-on circle floating slightly ahead of the player craft."""
+        self._configure_fog_uniforms(self._unlit_program, fog_on=False)
+        self._unlit_program["model"] = self._lockon_circle_model_matrix()
+        has_lock = len(self.world.locked_targets) > 0
+        self._unlit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0) if has_lock else (1.0, 1.0, 1.0, 0.72)
+        gl.glLineWidth(2.0 * self.scale)
+        self._lockon_circle_vlist.draw(gl.GL_LINES)
+        gl.glLineWidth(1.2)
 
-            with self._lit_program:
-                self._lit_program["light_dir"] = self._light_dir
-                if active_meteors:
+    def _draw_formation_ring(self, scene: _Scene) -> None:
+        """Draw the ring that the squadron flies on, and where the meteors will cross its plane."""
+        self._configure_fog_uniforms(self._unlit_program, fog_on=False)
+        self._unlit_program["model"] = self._ring_guide_model_matrix()
+        self._unlit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
+        self._ring_guide_vlist.draw(gl.GL_LINES)
+
+        # Piloting guide lines on the circle plane tinted to match each asteroid's rocky brown hue
+        if scene.meteors:
+            ring_center = self.world.ring_center_world
+            p_cur = self.world.player
+            marker_r = 0.90
+            gl.glLineWidth(1.5)
+            for meteor, _ in scene.meteors:
+                if meteor.s < p_cur.s - meteor.radius - 4.0:
+                    continue
+                seg = compute_ring_projection_segment(
+                    meteor.position,
+                    ring_center,
+                    p_cur.right,
+                    p_cur.up,
+                    self.world.ring_radius,
+                )
+                if seg is None:
+                    continue
+                rim_pt, proj_pt = seg
+                mc = meteor.color
+                line_col = (min(1.0, mc[0] * 1.55), min(1.0, mc[1] * 1.55), min(1.0, mc[2] * 1.55), 1.0)
+                ring_col = (min(1.0, mc[0] * 1.75), min(1.0, mc[1] * 1.75), min(1.0, mc[2] * 1.75), 0.95)
+                delta = proj_pt - rim_pt
+                seg_len = delta.length()
+                if seg_len > marker_r:
+                    line_end = proj_pt - delta * (marker_r / seg_len)
+                    self._unlit_program["model"] = Mat4()
+                    self._unlit_program["tint_color"] = line_col
+                    self._draw_dashed_segment(rim_pt, line_end, a_start=0.50, a_end=0.88)
+
+                # Asteroid-tinted single-circle marker at the meteor-side projected endpoint
+                self._unlit_program["tint_color"] = ring_col
+                self._unlit_program["model"] = build_basis_matrix(
+                    proj_pt, p_cur.right, p_cur.up, p_cur.forward, scale=Vec3(marker_r, marker_r, 1.0)
+                )
+                self._unit_circle_vlist.draw(gl.GL_LINES)
+            self._unlit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
+            gl.glLineWidth(1.2)
+
+    def _draw_hit_rings(self) -> None:
+        """Draw the expanding rings where shots hit."""
+        self._configure_fog_uniforms(self._unlit_program, fog_on=False)
+        p = self.world.player
+        for burst in self.world.bursts:
+            if burst.is_blast:
+                continue
+            progress = burst.age / burst.duration
+            radius = 1.2 + progress * 5.2
+            alpha = max(0.0, 1.0 - progress)
+            self._unlit_program["model"] = build_basis_matrix(
+                burst.position, p.right, p.up, p.forward, scale=Vec3(radius, radius, 1.0)
+            )
+            self._unlit_program["tint_color"] = (burst.color[0], burst.color[1], burst.color[2], alpha * 0.65)
+            self._unit_circle_vlist.draw(gl.GL_LINES)
+
+    def _draw_boss_beams(self) -> None:
+        """Draw the plane-projected laser circles and beams of the bosses."""
+        self._configure_fog_uniforms(self._unlit_program, fog_on=False)
+        p_cur = self.world.player
+        if self.world.stage == "moon":
+            # Charge/fire flash halos on every actively firing laser cannon (top emitter & NSEW ground cannons)
+            halo_origins: list[tuple[Vec3, float]] = []
+            if self.world.moon_blade_laser is not None:
+                halo_r = 2.6 + 0.5 * math.sin(self.world.elapsed * 12.0)
+                halo_origins.append((self.world.moon_blade_laser.origin, halo_r))
+            for strike in self.world.tower_strikes:
+                if strike.age < 0.0:
+                    continue
+                s_r = (
+                    2.8 + 0.5 * math.sin(self.world.elapsed * 16.0)
+                    if strike.is_firing
+                    else 1.2 + 1.4 * strike.charge_progress
+                )
+                halo_origins.append((strike.origin, s_r))
+            gl.glLineWidth(2.0)
+            for h_origin, h_r in halo_origins:
+                self._unlit_program["model"] = build_basis_matrix(
+                    h_origin, p_cur.right, p_cur.up, p_cur.forward, Vec3(h_r, h_r, 1.0)
+                )
+                self._unlit_program["tint_color"] = (1.0, 0.28, 0.22, 0.78)
+                self._unit_circle_vlist.draw(gl.GL_LINES)
+
+        self._draw_tower_strikes()
+        gl.glLineWidth(1.2)
+
+    def _draw_shadows(self, scene: _Scene) -> None:
+        """Mark the spots under and ahead of the player on the ground."""
+        shadow_hit = self.world.player.shadow_hit
+        ahead_hit = self.world.player.obstacle_ahead_hit
+        self._configure_fog_uniforms(self._unlit_program, fog_on=self.fog_enabled, fog_max=0.45)
+        p_pos = self.world.player.world_pos
+        for hit, ring_tint, dashed_line, draw_ring in (
+            (shadow_hit, (1.0, 1.0, 1.0, 0.72), True, False),
+            (ahead_hit, (1.0, 0.45, 0.18, 0.95), False, True),
+        ):
+            if hit is None:
+                continue
+            marker_scale = max(1.1, min(3.2, 1.2 + hit.distance * 0.014))
+            in_split_drum = self.world.stage == "fleet" and bool(scene.split_pieces)
+            surface_offset = (
+                STATION_RADIUS * 0.055 + 0.08 if (self.world.stage == "fleet" and not in_split_drum) else 0.12
+            )
+            marker_pos = hit.point + hit.normal * surface_offset
+            marker_model = build_surface_matrix(marker_pos, hit.normal, scale=marker_scale)
+            self._unlit_program["model"] = marker_model
+            self._unlit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
+            self._shadow_disc_vlist.draw(gl.GL_TRIANGLES)
+
+            if draw_ring:
+                self._unlit_program["tint_color"] = ring_tint
+                self._shadow_ring_vlist.draw(gl.GL_LINES)
+
+            self._unlit_program["model"] = Mat4()
+            self._unlit_program["tint_color"] = ring_tint
+            if dashed_line:
+                self._draw_dashed_segment(p_pos, marker_pos, a_start=0.65, a_end=0.20)
+            else:
+                pos_buf = [p_pos.x, p_pos.y, p_pos.z, marker_pos.x, marker_pos.y, marker_pos.z]
+                col_buf = [1.0, 1.0, 1.0, 0.65, 1.0, 1.0, 1.0, 0.20]
+                pad_segs = MAX_DEPTH_DASHES - 1
+                pos_buf.extend((0.0,) * (pad_segs * 6))
+                col_buf.extend((1.0, 1.0, 1.0, 0.0) * (pad_segs * 2))
+                self._depth_line_vlist.set_attribute_data("position", pos_buf)
+                self._depth_line_vlist.set_attribute_data("color", col_buf)
+                self._depth_line_vlist.draw(gl.GL_LINES)
+
+    def _draw_near_halves(self, scene: _Scene) -> None:
+        """Draw the translucent halves of large things on the camera side of the player's plane."""
+        if not (scene.meteors or scene.split_pieces or scene.covers):
+            return
+        gl.glEnable(gl.GL_BLEND)
+        gl.glBlendFunc(gl.GL_SRC_ALPHA, gl.GL_ONE_MINUS_SRC_ALPHA)
+        gl.glDepthMask(gl.GL_FALSE)
+        gl.glEnable(gl.GL_POLYGON_OFFSET_FILL)
+        gl.glPolygonOffset(1.0, 1.0)
+
+        with self._lit_program:
+            self._lit_program["light_dir"] = self._light_dir
+            if scene.meteors:
+                self._configure_fog_uniforms(
+                    self._lit_program,
+                    fog_on=self.fog_enabled,
+                    fog_max=OBJECT_FOG_MAX,
+                    clip_mode=-1.0,
+                    near_alpha=0.26,
+                )
+                for meteor, model in scene.meteors:
+                    self._lit_program["model"] = model
+                    self._lit_program["tint_color"] = meteor.color
+                    self._rock_gpu.triangles.draw(gl.GL_TRIANGLES)
+        self._draw_solids(
+            scene.split_pieces, fog_max=1.0, fog_far=STATION_VIS_RANGE, clip_mode=-1.0, near_alpha=SPLIT_NEAR_ALPHA
+        )
+        self._draw_solids(scene.covers, fog_max=0.78, clip_mode=-1.0, near_alpha=0.20)
+
+        gl.glDisable(gl.GL_POLYGON_OFFSET_FILL)
+
+        if self.edges_enabled:
+            with self._unlit_program:
+                self._unlit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
+                if self._rock_gpu.edges is not None and scene.meteors:
                     self._configure_fog_uniforms(
-                        self._lit_program,
+                        self._unlit_program,
                         fog_on=self.fog_enabled,
                         fog_max=OBJECT_FOG_MAX,
                         clip_mode=-1.0,
-                        near_alpha=0.26,
+                        near_alpha=0.38,
                     )
-                    for meteor, model in zip(active_meteors, meteor_models, strict=True):
-                        self._lit_program["model"] = model
-                        self._lit_program["tint_color"] = meteor.color
-                        self._rock_gpu.triangles.draw(gl.GL_TRIANGLES)
-            self._draw_solids(
-                split_piece_draws, fog_max=1.0, fog_far=STATION_VIS_RANGE, clip_mode=-1.0, near_alpha=SPLIT_NEAR_ALPHA
-            )
-            self._draw_solids(cover_draws, fog_max=0.78, clip_mode=-1.0, near_alpha=0.20)
-
-            gl.glDisable(gl.GL_POLYGON_OFFSET_FILL)
-
-            if self.edges_enabled:
-                with self._unlit_program:
-                    self._unlit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
-                    if self._rock_gpu.edges is not None and active_meteors:
-                        self._configure_fog_uniforms(
-                            self._unlit_program,
-                            fog_on=self.fog_enabled,
-                            fog_max=OBJECT_FOG_MAX,
-                            clip_mode=-1.0,
-                            near_alpha=0.38,
-                        )
-                        for model in meteor_models:
-                            self._unlit_program["model"] = model
-                            self._rock_gpu.edges.draw(gl.GL_LINES)
-                    if split_piece_draws:
-                        self._configure_fog_uniforms(
-                            self._unlit_program,
-                            fog_on=self.fog_enabled,
-                            fog_max=1.0,
-                            fog_far=STATION_VIS_RANGE,
-                            clip_mode=-1.0,
-                            near_alpha=0.38,
-                        )
-                        self._draw_solid_guides(split_piece_draws)
-
-            gl.glDepthMask(gl.GL_TRUE)
-            gl.glDisable(gl.GL_BLEND)
-
-        self._draw_blasts()
-
-        for voxel_burst in self.world.voxel_bursts:
-            self._draw_voxel_burst(voxel_burst)
-
-        if self.world.supply_carrier is not None:
-            self._draw_supply_marker(self.world.supply_carrier)
-
-        if self.world.repair_wingman is not None:
-            self._draw_repair_voxels(self.world.repair_wingman)
-
-        if ghost_wingmen:
-            self._draw_ghost_wingmen(ghost_wingmen)
-
-        # Pass 5: Instant laser beams, homing missiles, and enemy/wingman projectiles
-        if self.world.lasers:
-            gl.glEnable(gl.GL_BLEND)
-            gl.glBlendFunc(gl.GL_SRC_ALPHA, gl.GL_ONE_MINUS_SRC_ALPHA)
-            with self._unlit_program:
-                self._configure_fog_uniforms(self._unlit_program, fog_on=False)
-                self._unlit_program["model"] = Mat4()
-                for beam in self.world.lasers:
-                    fade = max(0.0, 1.0 - beam.age / beam.duration)
-                    self._laser_line_vlist.set_attribute_data(
-                        "position",
-                        (beam.start.x, beam.start.y, beam.start.z, beam.end.x, beam.end.y, beam.end.z),
+                    for _, model in scene.meteors:
+                        self._unlit_program["model"] = model
+                        self._rock_gpu.edges.draw(gl.GL_LINES)
+                if scene.split_pieces:
+                    self._configure_fog_uniforms(
+                        self._unlit_program,
+                        fog_on=self.fog_enabled,
+                        fog_max=1.0,
+                        fog_far=STATION_VIS_RANGE,
+                        clip_mode=-1.0,
+                        near_alpha=0.38,
                     )
-                    # Outer blue glow
-                    gl.glLineWidth(4.0)
-                    self._unlit_program["tint_color"] = (0.26, 0.72, 1.0, 0.65 * fade)
-                    self._laser_line_vlist.draw(gl.GL_LINES)
-                    # Bright blue-white core
-                    gl.glLineWidth(1.6)
-                    self._unlit_program["tint_color"] = (0.88, 0.96, 1.0, fade)
-                    self._laser_line_vlist.draw(gl.GL_LINES)
-                gl.glLineWidth(1.2)
-            gl.glDisable(gl.GL_BLEND)
+                    self._draw_solid_guides(scene.split_pieces)
 
-        if self.world.missiles:
-            missile_draws: list[tuple[Mat4, Vec3, float]] = []
-            for idx, missile in enumerate(self.world.missiles):
-                speed = missile.velocity.length()
-                fwd = missile.velocity * (1.0 / speed) if speed > 1e-4 else self.world.player.forward  # noqa: PLR2004
+        gl.glDepthMask(gl.GL_TRUE)
+        gl.glDisable(gl.GL_BLEND)
+
+    def _draw_lasers(self) -> None:
+        """Draw the instant laser beams of the player."""
+        if not self.world.lasers:
+            return
+        gl.glEnable(gl.GL_BLEND)
+        gl.glBlendFunc(gl.GL_SRC_ALPHA, gl.GL_ONE_MINUS_SRC_ALPHA)
+        with self._unlit_program:
+            self._configure_fog_uniforms(self._unlit_program, fog_on=False)
+            self._unlit_program["model"] = Mat4()
+            for beam in self.world.lasers:
+                fade = max(0.0, 1.0 - beam.age / beam.duration)
+                self._laser_line_vlist.set_attribute_data(
+                    "position",
+                    (beam.start.x, beam.start.y, beam.start.z, beam.end.x, beam.end.y, beam.end.z),
+                )
+                # Outer blue glow
+                gl.glLineWidth(4.0)
+                self._unlit_program["tint_color"] = (0.26, 0.72, 1.0, 0.65 * fade)
+                self._laser_line_vlist.draw(gl.GL_LINES)
+                # Bright blue-white core
+                gl.glLineWidth(1.6)
+                self._unlit_program["tint_color"] = (0.88, 0.96, 1.0, fade)
+                self._laser_line_vlist.draw(gl.GL_LINES)
+            gl.glLineWidth(1.2)
+        gl.glDisable(gl.GL_BLEND)
+
+    def _draw_missiles(self) -> None:
+        """Draw the homing missiles and their flames."""
+        if not self.world.missiles:
+            return
+        missile_draws: list[tuple[Mat4, Vec3, float]] = []
+        for idx, missile in enumerate(self.world.missiles):
+            speed = missile.velocity.length()
+            fwd = missile.velocity * (1.0 / speed) if speed > 1e-4 else self.world.player.forward  # noqa: PLR2004
+            ref_up = Vec3(0.0, 1.0, 0.0) if abs(fwd.y) < 0.9 else Vec3(1.0, 0.0, 0.0)  # noqa: PLR2004
+            right = fwd.cross(ref_up).normalize()
+            up = right.cross(fwd).normalize()
+            model = build_basis_matrix(missile.position, right, up, fwd, Vec3(1.0, 1.0, 1.0))
+            tail_pos = missile.position - fwd * 0.72
+            flicker = (0.17 + 0.03 * math.sin(self.world.elapsed * 32.0 + idx * 1.7)) * 1.2
+            missile_draws.append((model, tail_pos, flicker))
+
+        with self._lit_program:
+            self._lit_program["light_dir"] = self._light_dir
+            self._configure_fog_uniforms(self._lit_program, fog_on=self.fog_enabled, fog_max=OBJECT_FOG_MAX)
+            self._lit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
+            for model, _, _ in missile_draws:
+                self._lit_program["model"] = model
+                self._missile_gpu.triangles.draw(gl.GL_TRIANGLES)
+
+        # Translucent blue spherical rocket flame attached at the tail of each missile
+        gl.glEnable(gl.GL_BLEND)
+        gl.glBlendFunc(gl.GL_SRC_ALPHA, gl.GL_ONE_MINUS_SRC_ALPHA)
+        gl.glDepthMask(gl.GL_FALSE)
+        with self._unlit_program:
+            self._configure_fog_uniforms(self._unlit_program, fog_on=self.fog_enabled, fog_max=OBJECT_FOG_MAX)
+            self._unlit_program["tint_color"] = (0.72, 0.90, 1.0, 0.42)
+            for _, tail_pos, flame_r in missile_draws:
+                self._unlit_program["model"] = Mat4.from_translation(tail_pos) @ Mat4.from_scale(
+                    Vec3(flame_r, flame_r, flame_r)
+                )
+                self._flame_orb_vlist.draw(gl.GL_TRIANGLES)
+        gl.glDepthMask(gl.GL_TRUE)
+        gl.glDisable(gl.GL_BLEND)
+
+    def _draw_projectiles(self) -> None:
+        """Draw the shots of the enemies and the wingmen."""
+        if not self.world.projectiles:
+            return
+        with self._unlit_program:
+            self._configure_fog_uniforms(self._unlit_program, fog_on=self.fog_enabled, fog_max=OBJECT_FOG_MAX)
+            for proj in self.world.projectiles:
+                speed = proj.velocity.length()
+                fwd = proj.velocity * (1.0 / speed) if speed > 1e-4 else self.world.player.forward  # noqa: PLR2004
                 ref_up = Vec3(0.0, 1.0, 0.0) if abs(fwd.y) < 0.9 else Vec3(1.0, 0.0, 0.0)  # noqa: PLR2004
                 right = fwd.cross(ref_up).normalize()
                 up = right.cross(fwd).normalize()
-                model = build_basis_matrix(missile.position, right, up, fwd, Vec3(1.0, 1.0, 1.0))
-                tail_pos = missile.position - fwd * 0.72
-                flicker = (0.17 + 0.03 * math.sin(self.world.elapsed * 32.0 + idx * 1.7)) * 1.2
-                missile_draws.append((model, tail_pos, flicker))
+                if proj.friendly:
+                    scale = Vec3(0.55, 0.55, 1.6)
+                elif proj.damage == 0:
+                    scale = Vec3(0.18, 0.18, 0.50)
+                elif proj.is_ballistic:
+                    scale = Vec3(2.6, 2.6, 1.3)
+                else:
+                    scale = Vec3(0.85, 0.85, 0.85)
+                self._unlit_program["model"] = build_basis_matrix(proj.position, right, up, fwd, scale)
+                if not proj.friendly:
+                    tint = (0.94, 0.88, 0.62, 1.0) if proj.damage == 0 else (1.0, 0.42, 0.18, 1.0)
+                elif proj.from_wingman:
+                    tint = (0.45, 0.95, 0.72, 1.0)
+                else:
+                    tint = (0.30, 0.76, 1.0, 1.0)
+                self._unlit_program["tint_color"] = tint
+                self._shot_vlist.draw(gl.GL_TRIANGLES)
 
-            with self._lit_program:
-                self._lit_program["light_dir"] = self._light_dir
-                self._configure_fog_uniforms(self._lit_program, fog_on=self.fog_enabled, fog_max=OBJECT_FOG_MAX)
-                self._lit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
-                for model, _, _ in missile_draws:
-                    self._lit_program["model"] = model
-                    self._missile_gpu.triangles.draw(gl.GL_TRIANGLES)
-
-            # Translucent blue spherical rocket flame attached at the tail of each missile
-            gl.glEnable(gl.GL_BLEND)
-            gl.glBlendFunc(gl.GL_SRC_ALPHA, gl.GL_ONE_MINUS_SRC_ALPHA)
-            gl.glDepthMask(gl.GL_FALSE)
-            with self._unlit_program:
-                self._configure_fog_uniforms(self._unlit_program, fog_on=self.fog_enabled, fog_max=OBJECT_FOG_MAX)
-                self._unlit_program["tint_color"] = (0.72, 0.90, 1.0, 0.42)
-                for _, tail_pos, flame_r in missile_draws:
-                    self._unlit_program["model"] = Mat4.from_translation(tail_pos) @ Mat4.from_scale(
-                        Vec3(flame_r, flame_r, flame_r)
-                    )
-                    self._flame_orb_vlist.draw(gl.GL_TRIANGLES)
-            gl.glDepthMask(gl.GL_TRUE)
-            gl.glDisable(gl.GL_BLEND)
-
-        self._draw_ballistic_guides()
-        self._draw_shelter_tube()
-        self._draw_room_sweep()
-        self._draw_entry_plasma()
-
-        if self.world.projectiles:
-            with self._unlit_program:
-                self._configure_fog_uniforms(self._unlit_program, fog_on=self.fog_enabled, fog_max=OBJECT_FOG_MAX)
-                for proj in self.world.projectiles:
-                    speed = proj.velocity.length()
-                    fwd = proj.velocity * (1.0 / speed) if speed > 1e-4 else self.world.player.forward  # noqa: PLR2004
-                    ref_up = Vec3(0.0, 1.0, 0.0) if abs(fwd.y) < 0.9 else Vec3(1.0, 0.0, 0.0)  # noqa: PLR2004
-                    right = fwd.cross(ref_up).normalize()
-                    up = right.cross(fwd).normalize()
-                    if proj.friendly:
-                        scale = Vec3(0.55, 0.55, 1.6)
-                    elif proj.damage == 0:
-                        scale = Vec3(0.18, 0.18, 0.50)
-                    elif proj.is_ballistic:
-                        scale = Vec3(2.6, 2.6, 1.3)
-                    else:
-                        scale = Vec3(0.85, 0.85, 0.85)
-                    self._unlit_program["model"] = build_basis_matrix(proj.position, right, up, fwd, scale)
-                    if not proj.friendly:
-                        tint = (0.94, 0.88, 0.62, 1.0) if proj.damage == 0 else (1.0, 0.42, 0.18, 1.0)
-                    elif proj.from_wingman:
-                        tint = (0.45, 0.95, 0.72, 1.0)
-                    else:
-                        tint = (0.30, 0.76, 1.0, 1.0)
-                    self._unlit_program["tint_color"] = tint
-                    self._shot_vlist.draw(gl.GL_TRIANGLES)
-
-        # Pass 6: 2D HUD, aim reticle, lock-on marks, and translucent edge meteor warnings
+    def _draw_hud(self, projection: Mat4, view: Mat4) -> None:
+        """Draw the 2D HUD, aim reticle, lock-on marks, and translucent edge meteor warnings."""
         self._update_reticle(projection, view)
         self._update_lockon_marks(projection, view)
         self._update_meteor_warnings(projection, view)
