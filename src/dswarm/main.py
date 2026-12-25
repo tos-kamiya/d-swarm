@@ -509,13 +509,13 @@ TOWER_BARRIER_STYLE = _BarrierStyle(  # Seen from farther away
 
 
 class GameWindow(pyglet.window.Window):
-    """Low-poly 3D shooter prototype supporting Deep Space and Planet Descent stages."""
+    """Window of the game: runs the stages, and draws the 3D scene and the HUD."""
 
     def __init__(
         self,
         width: int = 1280,
         height: int = 720,
-        caption: str = "dswarm - 3D Shooter Prototype",
+        caption: str = "dswarm",
         *,
         stage: StageId = "planet",
     ) -> None:
@@ -3125,13 +3125,13 @@ class GameWindow(pyglet.window.Window):
 
 
 def main(argv: Sequence[str] | None = None) -> None:
-    """Launch the 3D shooter prototype (planet descent or deep space stage)."""
-    parser = argparse.ArgumentParser(description="dswarm 3D shooter prototype")
+    """Launch the game from its first stage or the given one."""
+    parser = argparse.ArgumentParser(description="dswarm 3D shooter")
     parser.add_argument(
         "--stage",
         choices=STAGE_ORDER,
-        default="planet",
-        help="Initial demo stage to launch (default: planet; press Tab in-game to cycle stages).",
+        default=STAGE_ORDER[0],
+        help="Stage to start from (default: %(default)s, the first one; press Tab in-game to cycle stages).",
     )
     args = parser.parse_args(argv)
     stage: StageId = args.stage

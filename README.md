@@ -11,18 +11,23 @@ See [docs/specification.md](docs/specification.md) for the game design and archi
 - **numpy** (`>=2.0.0`): 3D math, vertex/instance buffers, physics, and simulation
 - **pillow** (`>=10.0.0`): Texture and image loading
 
-## Prototype Demos (Hatch)
+## Playing (Hatch)
 
-Launch any of the current stage prototypes:
+Play the whole game, from the first stage to the last:
 
 ```console
-hatch run space-demo       # Stage 1: Deep Space (fixed wide ring formation & enemy beacons)
-hatch run asteroid-demo    # Stage 2: Asteroid Belt (crossing meteors, edge warnings, plane-split translucency)
-hatch run moon-demo        # Stage 3: Moon (crater wall cover & distant laser tower impact markers)
-hatch run fleet-demo       # Stage 4: Alien Fleet (3 waves of 3 rotating cylindrical warships)
-hatch run planet-demo      # Stage 5: Planet Descent (shaky atmospheric entry, air & ground forces, gravity-curved shells)
-hatch run stronghold-demo  # Stage 6: Enemy Stronghold (3 basement rooms whose pillars are obstacles and shields)
-hatch run start            # Default launch (same as `hatch run dswarm`)
+hatch run play
+```
+
+Start from a certain stage, with full HP and all wingmen:
+
+```console
+hatch run space-stage      # Stage 1: Deep Space (fixed wide ring formation & enemy beacons)
+hatch run asteroid-stage   # Stage 2: Asteroid Belt (crossing meteors, edge warnings, plane-split translucency)
+hatch run moon-stage       # Stage 3: Moon (crater wall cover & distant laser tower impact markers)
+hatch run fleet-stage      # Stage 4: Alien Fleet (3 waves of 3 rotating cylindrical warships)
+hatch run planet-stage     # Stage 5: Planet Descent (shaky atmospheric entry, air & ground forces, gravity-curved shells)
+hatch run stronghold-stage # Stage 6: Enemy Stronghold (3 basement rooms whose pillars are obstacles and shields)
 ```
 
 Inspect connected controllers and joysticks:
@@ -63,7 +68,7 @@ hatch run types:check
 - **Fire**: `A` / Right Trigger / `Space` / `Z` / `Enter` (hold: auto-laser on sighted targets and missile lock-on; release any of them, even while holding another: homing missiles at locked targets)
 - **Next Stage / Retry**: press Fire after a stage is cleared or failed
 - **Switch View**: `LB` / `V` (far: see more around you; close: a wider lock-on range)
-- **Switch Demo Stage**: `Tab` (`space` → `asteroid` → `moon` → `fleet` → `planet` → `stronghold`)
+- **Switch Stage**: `Tab` (`space` → `asteroid` → `moon` → `fleet` → `planet` → `stronghold`)
 - **Visual Toggles**: `1` (Distance Fog) / `2` (Drop Shadow) / `3` (Edge Highlights) / `I` (Invert Y)
 - **Reset / Quit**: `R` / `Esc`
 

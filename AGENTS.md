@@ -50,7 +50,8 @@ Guidelines for coding agents working on `dswarm`.
 Always run commands and manage dependencies through Hatch (edit `pyproject.toml` rather than running bare `pip install`):
 
 ```bash
-hatch run start            # Launch the 3D application
+hatch run play             # Play the whole game from the first stage
+hatch run planet-stage     # Start from a certain stage (space | asteroid | moon | fleet | planet | stronghold)
 hatch run joystick-check   # Inspect connected controllers / joysticks
 hatch run simulate-fleet-boss  # Simulate the Stage 4 boss fight (args: fight | watch)
 hatch run simulate-player  # Simulate players on all stages (args: stage | campaign)

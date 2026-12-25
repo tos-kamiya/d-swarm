@@ -255,7 +255,7 @@ def _supply_kind(source: SupplyCarrier) -> str:
 
 
 class GameWorld:
-    """Headless 3D rail-shooter simulation supporting Space, Asteroid, Station, Moon, and Planet demos."""
+    """Headless 3D rail-shooter simulation of all stages."""
 
     def __init__(
         self,
