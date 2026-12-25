@@ -253,6 +253,38 @@ def test_missiles_run_out_and_reload_one_at_a_time() -> None:
     assert p.missiles_ready == MISSILE_CAPACITY
 
 
+def test_locks_never_outnumber_the_missiles() -> None:
+    world = GameWorld(stage="space")
+    world.invincible = True
+    world.update(0.02, InputState())
+    p = world.player
+    world.enemies.clear()
+    tough = world.beacons[0]
+    world.beacons = [tough]
+    tough.hp = 1000
+
+    def hold(seconds: float, *buttons: str) -> int:
+        for _ in range(round(seconds / 0.02)):
+            tough.position = p.world_pos + p.lock_forward * 40.0
+            p.missile_reload = 0.0
+            world.update(0.02, InputState(fire=bool(buttons), fire_buttons=frozenset(buttons)))
+        return len(world.locked_targets)
+
+    p.missiles_ready = 0
+    assert hold(2.0, "a") == 0
+    p.missiles_ready = 2
+    assert hold(2.0, "a") == 2
+    p.missiles_ready = 3  # One more has been reloaded
+    assert hold(0.1, "a") == 3
+    p.missiles_ready = MISSILE_CAPACITY
+    assert hold(2.0, "a", "b") == 6
+    # The button still held keeps the locks after a salvo, but only as many as there are missiles left
+    p.missiles_ready = 8
+    assert hold(0.02, "a") == 2
+    assert len(world.missiles) == 6
+    assert p.missiles_ready == 2
+
+
 def test_laser_still_fires_without_missiles() -> None:
     world = GameWorld(stage="space")
     world.invincible = True

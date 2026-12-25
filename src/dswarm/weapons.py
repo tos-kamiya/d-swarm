@@ -58,7 +58,6 @@ from dswarm.tuning import (
     LOCKON_MIN_DIST,
     LOCKON_RADIUS,
     MANUAL_AIM_DEADBAND,
-    MAX_LOCKONS,
     METEOR_SOLID_CORE_RATIO,
     MISSILE_CAPACITY,
     MISSILE_COOLDOWN,
@@ -545,7 +544,8 @@ class Weapons:
         by_key = {candidate.key: candidate for candidate in candidates}
         counts: dict[tuple[TargetKind, int], int] = {}
         locks: list[LockedTarget] = []
-        for prev in world.locked_targets:
+        limit = p.lock_limit
+        for prev in world.locked_targets[:limit]:
             target = by_key.get(prev.key)
             if target is None:
                 continue
@@ -559,17 +559,17 @@ class Weapons:
             counts[prev.key] = count + 1
 
         world.locked_targets = locks
-        if not acquire or len(locks) >= MAX_LOCKONS:
+        if not acquire or len(locks) >= limit:
             return
 
         # Give new targets their first lock before allocating additional rounds.
         new = sorted((t for t in candidates if t.key not in counts), key=lambda t: t.distance)
-        locks.extend(new[: MAX_LOCKONS - len(locks)])
+        locks.extend(new[: limit - len(locks)])
         for key, existing in counts.items():
             count = existing
             target = by_key[key]
             while (
-                len(locks) < MAX_LOCKONS
+                len(locks) < limit
                 and count < target.missile_limit
                 and target.held + 1e-9 >= count * MULTI_LOCK_INTERVAL
             ):
@@ -590,7 +590,7 @@ class Weapons:
             p.missile_reload = 0.0
 
     def _fire_missile_salvo(self) -> None:
-        """Launch homing missiles toward the locked targets, as many as are ready."""
+        """Launch a homing missile for each lock, and drop the locks for which no further missile is ready."""
         world = self.world
         p = world.player
         targets = world.locked_targets[: p.missiles_ready]
@@ -611,6 +611,7 @@ class Weapons:
                     target_id=locked.target_id,
                 )
             )
+        del world.locked_targets[p.lock_limit :]
 
     def _targets_of_kind(self, kind: TargetKind) -> Iterator[tuple[int, Target]]:
         """Yield the ID and the object of everything of one kind that can be hit now."""

@@ -1123,7 +1123,7 @@ class GameWindow(pyglet.window.Window):
         lock_count = len(self.world.locked_targets)
         self._status_label.text = (
             f"[{self.world.stage.upper()}] HP: {player.hp}/{player.max_hp} | Wingmen: {self.world.wingmen_left} | "
-            f"Lock: {lock_count}/{MAX_LOCKONS} | Missiles: {player.missiles_ready} | {stage_info} | {player.section_name} | {inp.device_name}"
+            f"Lock: {lock_count}/{player.lock_limit} | Missiles: {player.missiles_ready} | {stage_info} | {player.section_name} | {inp.device_name}"
         )
         hp_ratio = player.hp / player.max_hp
         self._hp_fill.width = max(1, round(HP_BAR_WIDTH * hp_ratio))

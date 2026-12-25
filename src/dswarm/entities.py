@@ -25,6 +25,7 @@ from dswarm.tuning import (
     FLEET_GUN_BEAM_RANGE,
     FLEET_GUN_BEAM_SPEED,
     LASER_DURATION,
+    MAX_LOCKONS,
     MISSILE_CAPACITY,
     MISSILE_DAMAGE,
     MOON_TANK_RADIUS,
@@ -129,6 +130,11 @@ class PlayerState:
     section_name: str = "HIGH ORBIT"
     shadow_hit: RayHit | None = None
     obstacle_ahead_hit: RayHit | None = None
+
+    @property
+    def lock_limit(self) -> int:
+        """Return how many locks can be held: one for each missile that a salvo could launch now."""
+        return min(MAX_LOCKONS, self.missiles_ready)
 
 
 @dataclass(slots=True)
