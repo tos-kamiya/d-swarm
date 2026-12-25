@@ -31,6 +31,7 @@ from dswarm.graphics import (
     build_box_mesh,
     build_crater_wall_mesh,
     build_dashed_segment_positions,
+    build_glow_disc,
     build_grass_mesh,
     build_impact_marker_mesh,
     build_lockon_circle_mesh,
@@ -123,6 +124,17 @@ def test_low_poly_meshes_have_unit_normals_and_edges() -> None:
         for i in range(0, len(mesh.normals), 3):
             nx, ny, nz = mesh.normals[i : i + 3]
             assert math.isclose(math.sqrt(nx * nx + ny * ny + nz * nz), 1.0, abs_tol=1e-4)
+
+
+def test_glow_disc_is_bright_in_the_middle_and_fades_out_at_its_rim() -> None:
+    positions, colors = build_glow_disc(sides=12, rings=4)
+    assert len(positions) % 9 == 0
+    assert len(positions) // 3 == len(colors) // 4 == 12 * (2 * 4 - 1) * 3
+    for i in range(len(positions) // 3):
+        x, y, z = positions[3 * i : 3 * i + 3]
+        radius, alpha = math.hypot(x, z), colors[4 * i + 3]
+        assert y == 0.0
+        assert math.isclose(alpha, (1.0 - radius * radius) ** 2, abs_tol=1e-6)
 
 
 def test_half_of_the_planet_is_grass_and_tufts_stand_only_there() -> None:

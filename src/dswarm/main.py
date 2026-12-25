@@ -28,6 +28,7 @@ from dswarm.graphics import (
     build_boss_asteroid_mesh,
     build_box_mesh,
     build_dashed_segment_positions,
+    build_glow_disc,
     build_grass_mesh,
     build_lockon_circle_mesh,
     build_missile_mesh,
@@ -117,6 +118,17 @@ FOG_NEAR = 28.0
 FOG_FAR = 260.0
 PLANET_FOG_FAR = 800.0
 ROOM_FOG_FAR = 320.0
+# The shaft of the stronghold is dark, but for a faint blue light from its bottom, like that of Cherenkov radiation
+SHAFT_FOG_COLOR = (0.002, 0.003, 0.007)
+SHAFT_DARK_HEIGHTS = (0.0, 38.0)  # The camera is all in the dark below the first one
+SHAFT_WALL_SHADE = 0.045
+SHAFT_LAMP = 9.0  # Makes up for part of the shade
+SHAFT_GUIDE = 0.5  # Visibility of the guide lines on its wall, which would stand out in the dark
+SHAFT_LIGHT = (0.03, 0.32, 0.80)
+SHAFT_LIGHT_TOP = 20.0  # Height that the light just reaches
+SHAFT_GLOW_COLOR = (0.04, 0.38, 0.80)
+# Height, brightness, and radius relative to the shaft. The lowest one reaches behind the wall, so that its rim is lit
+SHAFT_GLOW_LAYERS = ((0.0, 0.28, 1.8), (14.0, 0.07, 1.0), (30.0, 0.05, 1.0), (50.0, 0.04, 1.0), (74.0, 0.03, 1.0))
 PLANET_FOG_CLIMB = (6.0, 0.002)  # The view reaches further by these times the altitude and its square
 PLANET_ORBIT_ALTITUDES = (300.0, 1300.0)  # Between them, the view from orbit turns into that of the plains
 PLANET_GRASS_ALTITUDE = 120.0  # Tufts stand along the route below it
@@ -379,6 +391,7 @@ class _SolidDraw:
     model: Mat4
     tint: tuple[float, float, float] = (1.0, 1.0, 1.0)
     lamp: float = 1.0
+    guide: float = 1.0  # Visibility of its guide lines
 
 
 class GameWindow(pyglet.window.Window):
@@ -431,6 +444,13 @@ class GameWindow(pyglet.window.Window):
         self._moon_plant_gpus = {kind: self._load_solid(kind) for kind in ("refinery", "collector")}
         self._moon_tank_gpu = self._load_solid("tank")
         self._room_draws: list[_SolidDraw] = []
+        glow_positions, glow_colors = build_glow_disc()
+        self._glow_disc_vlist = self._unlit_program.vertex_list(
+            len(glow_positions) // 3,
+            gl.GL_TRIANGLES,
+            position=("f", glow_positions),
+            color=("f", glow_colors),
+        )
         self._stronghold_boss_gpus = tuple(self._load_solid(name) for name in STRONGHOLD_BOSS_MODELS)
         self._hull_parasite_gpu = self._load_solid("leech")
         self._boss_pod_gpu = self._load_solid("boss_pod")
@@ -690,12 +710,11 @@ class GameWindow(pyglet.window.Window):
         if layer.shape == "shaft":
             band_gpu = self._load_solid("shaft_wall")
             bands = round(layer.room_height / SHAFT_BAND_HEIGHT)
-            draws = [_SolidDraw(self._load_solid("shaft_ceiling"), ceiling, tint=tint)]
+            shade = (r * SHAFT_WALL_SHADE, g * SHAFT_WALL_SHADE, b * SHAFT_WALL_SHADE)
+            draws = [_SolidDraw(self._load_solid("shaft_ceiling"), ceiling, tint=shade)]
             for band in range(bands):
-                # Fades into the dark toward the bottom
-                glow = 0.12 + 0.88 * min(1.0, (band + 1) / (bands * 0.6))
                 model = floor @ Mat4.from_translation(up * (band * SHAFT_BAND_HEIGHT))
-                draws.append(_SolidDraw(band_gpu, model, tint=(r * glow, g * glow, b * glow)))
+                draws.append(_SolidDraw(band_gpu, model, tint=shade, lamp=SHAFT_LAMP, guide=SHAFT_GUIDE))
             return draws
         wall_gpu = self._load_solid("hall_wall")
         out = Mat4.from_translation(Vec3(0.0, 0.0, layer.dome_radius))
@@ -1259,7 +1278,10 @@ class GameWindow(pyglet.window.Window):
 
     def _current_fog_color(self) -> tuple[float, float, float]:
         if self.world.stage == "stronghold":
-            return STRONGHOLD_FOG_COLOR
+            low, high = SHAFT_DARK_HEIGHTS
+            t = max(0.0, min(1.0, (self.world.camera.position.y - low) / (high - low)))
+            r, g, b = (a + (c - a) * t for a, c in zip(SHAFT_FOG_COLOR, STRONGHOLD_FOG_COLOR, strict=True))
+            return (r, g, b)
         if self.world.stage != "planet":
             return FOG_COLOR
         heat = self.world.turbulence
@@ -1561,6 +1583,9 @@ class GameWindow(pyglet.window.Window):
         program["ghost"] = 0.0
         program["tint"] = (1.0, 1.0, 1.0)
         program["lamp"] = 1.0
+        in_stronghold = self.world.stage == "stronghold"
+        program["deep_light"] = SHAFT_LIGHT if in_stronghold else (0.0, 0.0, 0.0)
+        program["deep_range"] = (self.world.stronghold_layers[-1].floor_y, SHAFT_LIGHT_TOP) if in_stronghold else (0, 1)
         self._configure_fog_uniforms(
             program,
             fog_on=self.fog_enabled,
@@ -1590,13 +1615,32 @@ class GameWindow(pyglet.window.Window):
                 self._solid_program["lamp"] = draw.lamp
                 draw.gpu.triangles.draw(gl.GL_TRIANGLES)
 
+    def _draw_shaft_glow(self) -> None:
+        """Draw the light at the bottom of the shaft, and the air above it that it makes glow."""
+        layer = self.world.stronghold_layers[-1]
+        gl.glEnable(gl.GL_BLEND)
+        gl.glBlendFunc(gl.GL_SRC_ALPHA, gl.GL_ONE)
+        gl.glDepthMask(gl.GL_FALSE)
+        with self._unlit_program:
+            self._configure_fog_uniforms(self._unlit_program, fog_on=False)
+            for height, brightness, reach in SHAFT_GLOW_LAYERS:
+                radius = layer.dome_radius * reach
+                size = Mat4.from_scale(Vec3(radius, 1.0, radius))
+                shimmer = 1.0 + 0.06 * math.sin(self.world.elapsed * 1.7 + height)
+                self._unlit_program["model"] = Mat4.from_translation(Vec3(0.0, layer.floor_y + height, 0.0)) @ size
+                self._unlit_program["tint_color"] = (*SHAFT_GLOW_COLOR, brightness * shimmer)
+                self._glow_disc_vlist.draw(gl.GL_TRIANGLES)
+            self._unlit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
+        gl.glDepthMask(gl.GL_TRUE)
+        gl.glDisable(gl.GL_BLEND)
+
     def _draw_solid_guides(self, draws: list[_SolidDraw]) -> None:
         """Draw the guide lines over solid models with the unlit program in use."""
         gl.glEnable(gl.GL_BLEND)
         gl.glBlendFunc(gl.GL_SRC_ALPHA, gl.GL_ONE_MINUS_SRC_ALPHA)
-        self._unlit_program["tint_color"] = (1.0, 1.0, 1.0, SOLID_GUIDE_ALPHA)
         for draw in draws:
             if draw.gpu.edges is not None:
+                self._unlit_program["tint_color"] = (1.0, 1.0, 1.0, SOLID_GUIDE_ALPHA * draw.guide)
                 self._unlit_program["model"] = draw.model
                 draw.gpu.edges.draw(gl.GL_LINES)
         self._unlit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
@@ -2485,6 +2529,8 @@ class GameWindow(pyglet.window.Window):
             self._lit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
 
         self._draw_solids(self._room_draws, fog_max=0.78, fog_far=ROOM_FOG_FAR)
+        if self.world.stage == "stronghold":
+            self._draw_shaft_glow()
         self._draw_solids(solid_draws)
         self._draw_solids(fleet_solid_draws, fog_max=1.0, fog_far=STATION_VIS_RANGE)
         self._draw_solids(split_piece_draws, fog_max=1.0, fog_far=STATION_VIS_RANGE, clip_mode=1.0)

@@ -257,6 +257,8 @@ uniform float flash;  // 0 = normal, 1 = white-hot (blinking after a hit)
 uniform float ghost;  // 0 = solid, 1 = see-through with brighter rims
 uniform vec3 tint;
 uniform float lamp;  // Brightness of the glowing parts, 1 = normal
+uniform vec3 deep_light;  // Light that shines up from the bottom of a shaft, black = none
+uniform vec2 deep_range;  // Heights of the bottom and of the level that the light just reaches
 uniform vec3 fog_color;
 uniform float fog_near;
 uniform float fog_far;
@@ -266,6 +268,7 @@ uniform float clip_mode;   // 0 = full, +1 = far side only (opaque), -1 = near s
 uniform float near_alpha;
 
 const float PI = 3.14159265;
+const float DEEP_HAZE = 0.09;  // Share of the light from below that the air scatters
 
 // Light from a direction, reflected diffusely and as a highlight (GGX)
 vec3 shade(vec3 n, vec3 v, vec3 l, vec3 radiance, vec3 base, vec3 f0, float metallic, float roughness)
@@ -322,6 +325,11 @@ void main()
     lit += (color * (1.0 - metallic) * sky + fresnel * surroundings(reflect(-v, n), roughness)) * openness * openness;
     lit += color * v_surface.z * lamp;
 
+    // The light from below brushes along upright walls too. It is not tinted, or red walls would swallow the blue
+    float deep = 1.0 - clamp((v_world_pos.y - deep_range.x) / max(deep_range.y - deep_range.x, 0.001), 0.0, 1.0);
+    deep *= sqrt(deep);
+    lit += mix(v_color, vec3(0.3), 0.4) * deep_light * deep * (0.55 - 0.45 * n.y) * openness;
+
     // Compress bright values, then encode for the display. The exposure keeps the markings saturated
     lit *= 0.6;
     lit = clamp(lit * (2.51 * lit + 0.03) / (lit * (2.43 * lit + 0.59) + 0.14), 0.0, 1.0);
@@ -342,7 +350,7 @@ void main()
 
     float fog_factor = clamp((v_view_dist - fog_near) / max(fog_far - fog_near, 0.001), 0.0, 1.0);
     fog_factor = min(fog_factor * fog_factor, fog_max) * fog_enabled;
-    frag_color = vec4(mix(shown, fog_color, fog_factor), alpha);
+    frag_color = vec4(mix(shown, fog_color + deep_light * deep * DEEP_HAZE, fog_factor), alpha);
 }
 """
 
@@ -631,6 +639,26 @@ def create_unlit_fog_program() -> ShaderProgram:
         Shader(UNLIT_FOG_VERTEX_SHADER, "vertex"),
         Shader(UNLIT_FOG_FRAGMENT_SHADER, "fragment"),
     )
+
+
+def build_glow_disc(sides: int = 48, rings: int = 10) -> tuple[list[float], list[float]]:
+    """Return the positions and colors of a level disc of radius 1 whose light fades out toward its rim."""
+    positions: list[float] = []
+    colors: list[float] = []
+
+    def add(ring: int, side: int) -> None:
+        r, angle = ring / rings, math.tau * side / sides
+        positions.extend((r * math.cos(angle), 0.0, r * math.sin(angle)))
+        colors.extend((1.0, 1.0, 1.0, (1.0 - r * r) ** 2))
+
+    for ring in range(rings):
+        for side in range(sides):
+            for corner in ((ring, side), (ring + 1, side + 1), (ring + 1, side)):
+                add(*corner)
+            if ring:
+                for corner in ((ring, side), (ring, side + 1), (ring + 1, side + 1)):
+                    add(*corner)
+    return positions, colors
 
 
 def create_solid_program() -> ShaderProgram:
