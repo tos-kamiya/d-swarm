@@ -2101,12 +2101,7 @@ def test_moon_stage_mini_tanks_patrol_near_plants_and_jolt_ship_harmlessly() -> 
     missile_world.player.offset_v = 1.5
     missile_world.update(0.05, InputState())
 
-    tank_center = target_tank.position + target_tank.normal * 0.55
-    aim_dir = (tank_center - missile_world.player.world_pos).normalize()
-    missile_world.player.aim_dir = aim_dir
-    missile_world.player.lock_right, missile_world.player.lock_up, missile_world.player.lock_forward = (
-        compute_lockon_frame(aim_dir, missile_world.player.up, bank_angle=0.0)
-    )
+    _aim_circle_at(missile_world, target_tank.center)  # The tank may be far aside, depending on the terrain
     missile_world._update_lockon_targets()  # noqa: SLF001
     assert any(
         t.target_kind == "moon_tank" and t.target_id == target_tank.tank_id for t in missile_world.locked_targets
