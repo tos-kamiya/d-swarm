@@ -8,6 +8,7 @@ from dataclasses import replace
 
 from pyglet.math import Vec3
 
+from dswarm.entities import StageId, VoxelBurst
 from dswarm.input import InputState
 from dswarm.squadron import (
     ATTACK_DAMAGE,
@@ -27,7 +28,7 @@ from dswarm.squadron import (
     repair_voxel_motion,
     wrap_around,
 )
-from dswarm.tuning import STAGE_ORDER
+from dswarm.tuning import END_MARGIN_S, STAGE_ORDER
 from dswarm.world import GameWorld
 
 
@@ -201,6 +202,27 @@ def test_destroying_a_supply_carrier_repairs_at_once() -> None:
             world.update(0.05, InputState())
         assert world.voxel_bursts == []
         assert world.player.hp == expected
+
+
+def test_voxels_of_a_supply_carrier_stay_in_view_when_a_boss_corridor_starts_over() -> None:
+    stages: tuple[StageId, ...] = ("space", "asteroid")
+    for stage in stages:
+        world = GameWorld(stage=stage)
+        world.enemies.clear()
+        world.player.s = world.rail.total_length * 0.9  # In the corridor of the boss
+        for _ in range(3):
+            world.update(0.05, InputState())
+        assert world.active_boss is not None
+        world.player.s = world.rail.total_length - END_MARGIN_S - 0.1
+        p = world.player
+        before = world.rail.sample(p.s)
+        burst = VoxelBurst("beacon", before.forward, before.position + before.forward * 40.0)
+        world.voxel_bursts.append(burst)
+        s_before = p.s
+        world.update(0.05, InputState())
+        assert p.s < s_before - 100.0
+        after = world.rail.sample(p.s)
+        assert abs((burst.position - after.position).dot(after.forward) - 40.0) < 0.1
 
 
 def test_supply_carrier_is_marked_before_it_is_destroyed() -> None:

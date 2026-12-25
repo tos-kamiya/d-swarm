@@ -960,6 +960,8 @@ class GameWorld:
             burst.position = burst.position + shift
         for wreck in self.wrecks:
             wreck.position = wreck.position + shift
+        for voxel_burst in self.voxel_bursts:
+            voxel_burst.position = voxel_burst.position + shift
         for beacon in self.beacons:
             if beacon.is_launched and beacon.alive:
                 beacon.position = beacon.position + shift
