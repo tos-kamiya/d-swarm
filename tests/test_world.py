@@ -2098,7 +2098,7 @@ def test_held_lock_stacks_to_remaining_hp_and_launches_in_order() -> None:
     heavy.position = world.player.world_pos + world.player.lock_forward * 40.0
     light.position = world.player.world_pos + world.player.lock_forward * 50.0
     world._update_lockon_targets()  # noqa: SLF001
-    world._update_lockon_targets(0.19)  # noqa: SLF001
+    world._update_lockon_targets(0.29)  # noqa: SLF001
     assert len(world.locked_targets) == 2
     world._update_lockon_targets(0.01)  # noqa: SLF001
     assert len(world.locked_targets) == 3
