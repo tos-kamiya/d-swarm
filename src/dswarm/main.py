@@ -30,6 +30,7 @@ from dswarm.graphics import (
     build_dashed_segment_positions,
     build_glow_disc,
     build_grass_mesh,
+    build_holed_square,
     build_lockon_circle_mesh,
     build_missile_mesh,
     build_moon_floor_mesh,
@@ -72,6 +73,7 @@ from dswarm.world import (
     STATION_SPLIT_SLICE_COUNT,
     STATION_TURRET_HEIGHT,
     STATION_VIS_RANGE,
+    STRONGHOLD_OCULUS_RADIUS,
     STRONGHOLD_POD_TURN,
     DomeBoss,
     Enemy,
@@ -319,7 +321,10 @@ SIEGE_ARMOR_SINK_DEPTH = 7.4  # Takes the armor of the core out of sight inside 
 ENERGY_TOWER_HALF_WIDTH = 2.4  # That of the model
 LAUNCHED_BEACON_TINT = (1.9, 0.75, 0.38)
 HALL_ROOF_THICKNESS = 2.0
+HALL_ROOF_HALF = 104.0  # Covers the tops of the walls too
 HALL_ROOF_TINT = (0.42, 0.36, 0.40)  # In the dark outside
+HALL_ROOF_LAMP = 2.4  # Its hatch is all that can be seen from there
+HALL_ENTRY_DEPTH = 8.0  # Below the roof, over which the black outside gives way to the haze of the room
 SHAFT_BAND_HEIGHT = 18.0  # That of the model, which repeats down the shaft
 STRONGHOLD_BOSS_MODELS = ("warden", "crusher", "overmind")  # By layer
 
@@ -444,6 +449,13 @@ class GameWindow(pyglet.window.Window):
         self._moon_plant_gpus = {kind: self._load_solid(kind) for kind in ("refinery", "collector")}
         self._moon_tank_gpu = self._load_solid("tank")
         self._room_draws: list[_SolidDraw] = []
+        roof_positions = build_holed_square(HALL_ROOF_HALF, STRONGHOLD_OCULUS_RADIUS)
+        self._roof_cover_vlist = self._unlit_program.vertex_list(
+            len(roof_positions) // 3,
+            gl.GL_TRIANGLES,
+            position=("f", roof_positions),
+            color=("f", (0.0, 0.0, 0.0, 1.0) * (len(roof_positions) // 3)),
+        )
         glow_positions, glow_colors = build_glow_disc()
         self._glow_disc_vlist = self._unlit_program.vertex_list(
             len(glow_positions) // 3,
@@ -727,7 +739,7 @@ class GameWindow(pyglet.window.Window):
             _SolidDraw(self._load_solid(name), model, tint=tint)
             for name, model in (("hall_floor", floor), ("hall_ceiling", ceiling))
         ]
-        draws.append(_SolidDraw(self._load_solid("hall_roof"), roof, tint=HALL_ROOF_TINT))
+        draws.append(_SolidDraw(self._load_solid("hall_roof"), roof, tint=HALL_ROOF_TINT, lamp=HALL_ROOF_LAMP))
         cart_gpu = self._load_solid("transporter")
         load_gpus = {"rocket": self._load_solid("rocket_load"), "crates": self._load_solid("crate_load")}
         for cart in TRANSPORTERS:
@@ -1280,7 +1292,10 @@ class GameWindow(pyglet.window.Window):
         if self.world.stage == "stronghold":
             low, high = SHAFT_DARK_HEIGHTS
             t = max(0.0, min(1.0, (self.world.camera.position.y - low) / (high - low)))
-            r, g, b = (a + (c - a) * t for a, c in zip(SHAFT_FOG_COLOR, STRONGHOLD_FOG_COLOR, strict=True))
+            # All black above the roof, as the stage goes on from the shaft in which the last one ended
+            roof = self.world.stronghold_layers[0].ceiling_y + HALL_ROOF_THICKNESS
+            inside = max(0.0, min(1.0, (roof - self.world.camera.position.y) / HALL_ENTRY_DEPTH))
+            r, g, b = ((a + (c - a) * t) * inside for a, c in zip(SHAFT_FOG_COLOR, STRONGHOLD_FOG_COLOR, strict=True))
             return (r, g, b)
         if self.world.stage != "planet":
             return FOG_COLOR
@@ -1614,6 +1629,15 @@ class GameWindow(pyglet.window.Window):
                 self._solid_program["tint"] = draw.tint
                 self._solid_program["lamp"] = draw.lamp
                 draw.gpu.triangles.draw(gl.GL_TRIANGLES)
+
+    def _draw_roof_cover(self) -> None:
+        """Cover the roof of the first room in plain black, so that only its hatch can be seen from above."""
+        height = self.world.stronghold_layers[0].ceiling_y + HALL_ROOF_THICKNESS
+        with self._unlit_program:
+            self._configure_fog_uniforms(self._unlit_program, fog_on=False)
+            self._unlit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
+            self._unlit_program["model"] = Mat4.from_translation(Vec3(0.0, height, 0.0))
+            self._roof_cover_vlist.draw(gl.GL_TRIANGLES)
 
     def _draw_shaft_glow(self) -> None:
         """Draw the light at the bottom of the shaft, and the air above it that it makes glow."""
@@ -2530,6 +2554,7 @@ class GameWindow(pyglet.window.Window):
 
         self._draw_solids(self._room_draws, fog_max=0.78, fog_far=ROOM_FOG_FAR)
         if self.world.stage == "stronghold":
+            self._draw_roof_cover()
             self._draw_shaft_glow()
         self._draw_solids(solid_draws)
         self._draw_solids(fleet_solid_draws, fog_max=1.0, fog_far=STATION_VIS_RANGE)

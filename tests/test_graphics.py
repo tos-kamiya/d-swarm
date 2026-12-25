@@ -33,6 +33,7 @@ from dswarm.graphics import (
     build_dashed_segment_positions,
     build_glow_disc,
     build_grass_mesh,
+    build_holed_square,
     build_impact_marker_mesh,
     build_lockon_circle_mesh,
     build_missile_mesh,
@@ -135,6 +136,17 @@ def test_glow_disc_is_bright_in_the_middle_and_fades_out_at_its_rim() -> None:
         radius, alpha = math.hypot(x, z), colors[4 * i + 3]
         assert y == 0.0
         assert math.isclose(alpha, (1.0 - radius * radius) ** 2, abs_tol=1e-6)
+
+
+def test_holed_square_faces_up_and_leaves_only_the_round_hole_open() -> None:
+    positions = build_holed_square(100.0, 14.0)
+    points = list(zip(positions[0::3], positions[1::3], positions[2::3], strict=True))
+    area = 0.0
+    for a, b, c in zip(points[0::3], points[1::3], points[2::3], strict=True):
+        up = (b[2] - a[2]) * (c[0] - a[0]) - (b[0] - a[0]) * (c[2] - a[2])
+        assert up > 0.0
+        area += up / 2.0
+    assert math.isclose(area, 200.0**2 - math.pi * 14.0**2, rel_tol=0.001)
 
 
 def test_half_of_the_planet_is_grass_and_tufts_stand_only_there() -> None:

@@ -641,6 +641,24 @@ def create_unlit_fog_program() -> ShaderProgram:
     )
 
 
+def build_holed_square(half_width: float, hole_radius: float, sides: int = 32) -> list[float]:
+    """Return the triangles of a level square, seen from above, with a round hole in its middle."""
+    positions: list[float] = []
+
+    def corner(side: int, *, outer: bool) -> tuple[float, float, float]:
+        angle = math.tau * side / sides
+        c, s = math.cos(angle), math.sin(angle)
+        reach = half_width / max(abs(c), abs(s)) if outer else hole_radius
+        return (c * reach, 0.0, s * reach)
+
+    for side in range(sides):
+        a, b = corner(side, outer=False), corner(side + 1, outer=False)
+        c, d = corner(side + 1, outer=True), corner(side, outer=True)
+        for point in (a, b, c, a, c, d):
+            positions.extend(point)
+    return positions
+
+
 def build_glow_disc(sides: int = 48, rings: int = 10) -> tuple[list[float], list[float]]:
     """Return the positions and colors of a level disc of radius 1 whose light fades out toward its rim."""
     positions: list[float] = []

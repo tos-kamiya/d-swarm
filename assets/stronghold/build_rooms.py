@@ -274,28 +274,24 @@ def build_hall_ceiling():
 
 
 def build_hall_roof():
-    """The roof as seen from above when the stage starts, 2 m over the ceiling, with the rim of its hatch."""
+    """The rim of the hatch, 2 m over the ceiling. The game covers the rest of the roof in plain black."""
     sheets = Sheets()
-    add_slab(sheets, lambda i, j: "stained" if (i * 3 + j * 7) % 4 == 0 else "sheet", 0.0, (0, 0, 50))
     ring = [on_circle(STRONGHOLD_OCULUS_RADIUS, 0, math.tau * k / 32) for k in range(33)]
     for a, b in pairwise(ring):
         down = Vector((0, 0, -ROOF_THICKNESS))
         sheets.add("machine", [a, b, b + down, a + down], (0, 0, -1))
+        # Dark frame with a lit band on its top
+        for material, r0, r1, z in (("black", 1.0, 1.13, 0.05), ("lamp", 1.045, 1.075, 0.2)):
+            up = Vector((0, 0, z))
+            sheets.add(material, [a * r0 + up, a * r1 + up, b * r1 + up, b * r0 + up], (0, 0, 50))
     sheets.finish()
-    for i in range(11):
-        t = -HALF + 20 * i
-        for a, b in [(-HALF, HALF)] if abs(t) > 1 else [(-HALF, -20), (20, HALF)]:
-            box("tarnish", (t, (a + b) / 2, 0.15), (0.5, b - a, 0.3))
     for a, b in pairwise(ring):
         tube("steel", a, b, 0.35, sides=4)
         low, high = (Vector((0, 0, z)) for z in (-1.1, -0.9))
         block(
             "lamp", [p * 0.994 + z for p in (a, b) for z in (low, high)] + [p + z for p in (a, b) for z in (low, high)]
         )
-    for i in range(6):
-        t = -HALF + 40 * i
-        strokes([(-HALF, t, 0.4), (HALF, t, 0.4)])
-        strokes([(t, -HALF, 0.4), (t, HALF, 0.4)])
+    strokes([p * 1.13 + Vector((0, 0, 0.3)) for p in ring[:-1]], closed=True)
 
 
 def add_truss(start, end, width, bays):
