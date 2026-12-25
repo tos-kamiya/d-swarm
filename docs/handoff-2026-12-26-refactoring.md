@@ -25,10 +25,12 @@
 |---|---|---|
 | 1 | `GameWorld` の `__init__` と `reset()` の二重管理をなくす | 済み。`__init__` が `reset()` を呼ぶ |
 | 2 | バリアの描画の3重複をまとめる | 済み。`_draw_boss_barrier` と `_draw_barrier` |
-| 3 | 標的の種類ごとの分岐の重複をまとめる | 済み。`_targets_of_kind`、`_find_target`、`_damage_target` |
+| 3 | 標的の種類ごとの分岐の重複をまとめる | 済み。今は `weapons.py` の `_targets_of_kind`、`_find_target` と、`damage.py` の `damage_target` |
 | 4 | `on_draw` をパスごとのメソッドに分ける | 済み。描くものを `_Scene` に集めてから、メソッドごとに描く |
 | 5 | `world.py` をファイルに分ける | 済み |
 | 6 | 小さな掃除 | 済み |
+| 7 | 共通の敵・武器・ダメージを `GameWorld` から出す | 済み。`enemies.py`、`weapons.py`、`damage.py`、`poses.py` |
+| 8 | `main.py` の長い関数を分ける | 済み。`_draw_tower_strikes` と `GameWindow.__init__` |
 
 ### 1. `__init__` と `reset()`
 
@@ -48,7 +50,7 @@
 
 - ミサイルの命中の余裕は種類で違う（多くは0.65、岩とポッドは0.70、ボスの本体は0.85）。値を保つ。
 - 戦車の中心は `position + normal * 0.55`。
-- `_update_projectiles` が種類を調べる順番（ビーコン → 砲台 → 岩 → ボス → 敵 → 戦車）も挙動の一部。
+- `update_projectiles` が種類を調べる順番（ビーコン → 砲台 → 岩 → ボス → 敵 → 戦車）も挙動の一部。
 
 ### 4. `on_draw`
 
@@ -65,9 +67,9 @@
    - 6つともいつも作られ、ほかのステージでは何もしない。`reset()` のたびに作り直す（`_create_stages`）ので、状態の初期値は `__init__` に書けばよい。
    - ステージのクラスから使う `GameWorld` のメソッドと、外から使うステージのメソッドは、先頭の `_` を取った。
    - ステージのファイルは `GameWorld` を型だけに使う（実行時に読み込むと循環する）。
-   - 複数のステージで使う V 字編隊（`_update_v_formation`）や共通の敵は、`world.py` に残した。
+   - 複数のステージで使う V 字編隊（`_update_v_formation`）は、`world.py` に残した。共通の敵は、7で `enemies.py` に移した。
 
-- 読み込みの向きは `tuning` ← `entities` ← `placement` ← `stages/` ← `world` の一方向。
+- 読み込みの向きは `tuning` ← `entities` ← `placement`・`poses` ← `stages/`・`enemies`・`weapons`・`damage` ← `world` の一方向。
 - **名前を移すときは `assets/` も調べる**。Blender のスクリプトも `dswarm` から定数を読むが、テストも型チェックもこれを通らない。移した後は、変更の前後のスクリプトで一時フォルダーに書き出して比べる（1と2では、変えた3本と艦隊の計64ファイルがすべて一致した）。
 - リポジトリの `.model` の多くは、変更前のスクリプトで書き出しても一致しない。原因は調べていない。
 - 未追跡の `previews/` のスクリプトは直していない。古い名前（`dswarm.world` の `_build_*` など）を使うものは、そのままでは動かない。
@@ -76,16 +78,27 @@
 
 使われていない定数と、テストからしか使われていない関数を消した。月の地形とレーザーのテストは、ゲームが使う関数（`raycast_moon_terrain`、`compute_moon_beam_geometry`）で確かめるように直した。`simulation.py` と `tools/` が使う判定（`is_turret_visible_to_player`、`is_boss_core_targetable`、`is_fleet_boss_exposed`）は、公開メソッドにした。
 
+### 7. 共通の敵・武器・ダメージ
+
+`EnemyMotion`（`world.enemy_motion`）、`Weapons`（`world.weapons`）、`Damage`（`world.damage`）に分けた。`world.py` は3,611行から1,844行になった。
+
+- ステージのクラスと違い、状態を持たない。状態はすべて `GameWorld` にあるので、`reset()` でも作り直さない。
+- ボスの部位を壊したときと、ボスを倒したときの処理は、ボスごとの分岐をやめ、そのステージのクラスに移した（`apply_damage_to_tower_part`、`destroy_mining_part`、`finish_siege` など）。`damage.py` には、共通の判定と振り分けだけが残る。
+- `previews/camera_views.py`（未追跡）は、`_apply_damage_to_boss` の名前が変わったので、そのままでは動かない。
+
+### 8. `main.py` の長い関数
+
+レーザーの描画は、線の種類ごとのメソッドと、1本を表す `_Beam` に分けた。`__init__` は、モデル、線や円などの形、HUD を作るメソッドに分けた。
+
 ### 次の候補
 
-- `GameWorld` はまだ約3,100行ある。大きいのは、共通の敵の動き（`_update_enemies`、`_update_chain_enemy`、`_update_crab_enemy` など）、ロックオンと武器、ボスへのダメージ（`_apply_damage_to_boss_pod`、全ボスの分岐がある）。
-- `main.py` に残る長い関数: `_draw_tower_strikes` と `GameWindow.__init__`（どちらも約300行）。
+急ぐものはない。`GameWorld` に残る長いメソッドは `update_player_frame`（140行）、`_respawn_stage_entities`（117行）、`_update_camera`（108行）、`_check_player_collisions`（104行）。`main.py` は `update`（127行）と `_draw_guide_lines`（85行）。`GameWindow` は約2,500行あるので、次に大きく分けるなら描画をパスごとのファイルに出す。
 
 ## 3. 挙動が変わっていないことの確認
 
 AGENTS.md の4つのチェックに加えて、変更の前後を比べる。
 
-- **チェックは並行して実行する**。テストは `hatch test -- -n 4` で約45秒（並列なしは約160秒）。作成時点では192件すべて通る。
+- **チェックは並行して実行する**。テストは `hatch test -- -n 4` で約45秒（並列なしは約160秒）。193件すべて通る。
 - **ルール（`world.py`）**: 種を決めた模擬プレイで、`GameWorld` の全属性が前後で一致すること。1では、変更前の `src` を `git archive` で別のフォルダーに出し、全6ステージ・2つの腕前で10秒ごとと `reset()` の前後の状態を比べた。
 
   **`simulate-player` の出力をそのまま比べてはいけない**。模擬プレイヤーは弾を `id()` で見分けるので（`simulation.py` の `find_threats`）、規則が同じでも、メモリの配置が変わるだけで結果がずれる。比べるときは、`dswarm.simulation.id` を、オブジェクトを保持して通し番号を返す関数に差し替える。
@@ -93,10 +106,16 @@ AGENTS.md の4つのチェックに加えて、変更の前後を比べる。
 
 `hatch check code` の98件と `hatch check fmt` の3件の指摘は、すべて未追跡の `previews/` のもの。追跡しているファイルには指摘がない。
 
-## 4. 見つけたバグの候補（未修正）
+## 4. 見つけたバグの候補
 
-- 宇宙と小惑星帯のボス戦では、コースの終わりで手前へ戻るときに、弾や残骸の位置をずらす（`GameWorld._loop_boss_corridor`）。`voxel_bursts`（補給役の敵が崩れる演出）だけは、ずらす処理がない。戻る瞬間に演出が消えて見えるはず（再現はしていない）。
-- `test_moon_stage_mini_tanks_patrol_near_plants_and_jolt_ship_harmlessly` は、`seed` を渡さないので、地形によって約11%（種150個のうち16個）で失敗する。照準が戦車に合うことを確かめる終わりの部分。0.1.0 でも同じ種で失敗する。
+### 未修正
+
+- `GameWorld._loop_boss_corridor`（宇宙と小惑星帯のボス戦で手前へ戻る処理）は、敵の `last_position` をずらさない。戻った1フレームだけ、測った速度（`Enemy.velocity`）が約7,500 m/s になる（採掘ボスのカニで確認）。ちょうどそのフレームで撃破すると、残骸の飛ぶ向きが変わる。速さは `WRECK_MAX_SPEED` で抑えられるので、ほとんど見えない。
+
+### 修正済み
+
+- 同じ処理で、`voxel_bursts`（補給役の敵が崩れる演出）がずれず、戻る瞬間に宇宙で約227 m、小惑星帯で約374 m 前方へ飛んで消えていた。再現したうえで直し、テストを足した。
+- `test_moon_stage_mini_tanks_patrol_near_plants_and_jolt_ship_harmlessly` が約11%の地形で失敗していた。原因はゲームではなくテストで、失敗するのは後半のロックオンの部分。ロックオンの範囲はカメラから円を通る円錐なのに、レティクルを戦車に向けていたため、戦車が横に離れた地形では円から外れた。円を戦車に合わせるように直し、種1,000個ですべて通ることを確かめた。
 
 ## 5. 進め方の約束
 
