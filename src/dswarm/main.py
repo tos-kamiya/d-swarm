@@ -301,7 +301,7 @@ def enemy_lamp_level(enemy: Enemy, elapsed: float = 0.0) -> float:
         return 2.0 + math.sin(elapsed * 16.0 + enemy.phase)
     if enemy.kind == "crab" and enemy.crab_state == "leaping":
         return 2.0 + math.sin(elapsed * 18.0 + enemy.phase)
-    if isinstance(enemy, SpringTrap) and enemy.trap_state != "coiled":
+    if isinstance(enemy, SpringTrap) and enemy.trap_state != "folded":
         return 2.0 + math.sin(elapsed * 18.0 + enemy.enemy_id)
     return 1.0
 

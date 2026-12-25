@@ -3060,20 +3060,20 @@ def test_gap_in_a_row_of_spring_traps_is_safe_and_the_row_is_not() -> None:
         while world.player.s < first.base_s + 12.0:
             world.player.offset_u, world.player.offset_v = lane, -1.0
             world.update(1.0 / 60.0, InputState())
-        assert all(t.trap_state == "coiled" for t in row) == in_gap
+        assert all(t.trap_state == "folded" for t in row) == in_gap
         assert any(event.source == "springer ram" for event in world.damage_log) != in_gap
 
 
 def test_spring_trap_jumps_at_the_player_who_passes_over_it() -> None:
     world, trap, states = _run_over_trap()
-    assert states == {"coiled", "crouching", "leaping"}
+    assert states == {"folded", "inflating", "leaping"}
     assert not trap.alive
     assert [(event.source, event.amount) for event in world.damage_log] == [("springer ram", ATTACK_DAMAGE)]
 
 
 def test_spring_trap_is_avoided_by_flying_past_or_swerving() -> None:
     world, trap, states = _run_over_trap(aside=SPRINGER_TRIGGER_U + 1.0)
-    assert states == {"coiled"}
+    assert states == {"folded"}
     assert all(event.source != "springer ram" for event in world.damage_log)
     world, trap, states = _run_over_trap(dodge=4.0)
     assert "leaping" in states
@@ -3081,13 +3081,14 @@ def test_spring_trap_is_avoided_by_flying_past_or_swerving() -> None:
     assert all(event.source != "springer ram" for event in world.damage_log)
 
 
-def test_spring_trap_stretches_in_the_air_and_can_be_shot() -> None:
+def test_spring_trap_fills_up_with_gas_and_can_be_shot() -> None:
     world = GameWorld(stage="moon", seed=3)
     trap = next(e for e in world.enemies if isinstance(e, SpringTrap))
-    assert trap.stretch < 0.6
+    assert trap.stretch < 0.4  # Pressed flat
+    assert trap.girth > 1.0
     assert enemy_lamp_level(trap, 1.0) == 1.0
     trap.trap_state, trap.state_age = "leaping", 0.22
-    assert trap.stretch > 1.4
+    assert trap.stretch > 1.2
     kills = world.player.kills
     world.damage.apply_damage_to_enemy(trap, damage=SPRINGER_HP - 1, from_wingman=False)
     assert trap.alive

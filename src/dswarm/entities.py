@@ -31,9 +31,9 @@ from dswarm.tuning import (
     MOON_TANK_RADIUS,
     SCORE_POPUP_TIME,
     SPACE_BOSS_AHEAD,
-    SPRINGER_CROUCH_TIME,
     SPRINGER_HEIGHT,
     SPRINGER_HP,
+    SPRINGER_INFLATE_TIME,
     SPRINGER_RADIUS,
     START_S,
     STATION_HATCH_ARC_SPAN,
@@ -69,7 +69,7 @@ RoomShape = Literal["square", "dome", "shaft"]
 StrongholdPhase = Literal["orbit", "descent", "cleared"]
 ChargerState = Literal["rush", "hold", "lunge"]
 CrabState = Literal["perched", "leaping"]
-TrapState = Literal["coiled", "crouching", "leaping"]
+TrapState = Literal["folded", "inflating", "leaping"]
 BossKind = Literal["dome", "beacon_carrier", "asteroid_mining", "moon_tower", "hull_parasite", "siege_mortar"]
 PodKind = Literal[
     "pod",
@@ -806,7 +806,7 @@ class MoonTank(Enemy):
 
 @dataclass(slots=True, kw_only=True)
 class SpringTrap(Enemy):
-    """Three discs on two coil springs that lie in wait on the ground of the moon and jump at the player.
+    """A gas bag with pleated sides that lies in wait on the ground of the moon and jumps at the player.
 
     It is there from the start of the stage, and has no place on the flight path. Its position is that of its foot.
     """
@@ -830,22 +830,28 @@ class SpringTrap(Enemy):
     active: bool = True
     home: Vec3  # Where it lies in wait
     home_normal: Vec3
-    trap_state: TrapState = "coiled"
+    trap_state: TrapState = "folded"
     state_age: float = 0.0
     leap_velocity: Vec3 = field(default_factory=lambda: Vec3(0.0, 0.0, 0.0))
 
     @property
     def stretch(self) -> float:
-        """Return its height relative to that of the model: it ducks before it jumps, and bounces in the air."""
-        if self.trap_state == "coiled":
-            return 0.55
-        if self.trap_state == "crouching":
-            return 0.55 - 0.23 * min(1.0, self.state_age / SPRINGER_CROUCH_TIME)
-        return 1.15 - 0.83 * math.exp(-3.5 * self.state_age) * math.cos(14.0 * self.state_age)
+        """Return its height relative to that of the model, which tells how much gas is in the bag."""
+        if self.trap_state == "folded":
+            return 0.30
+        if self.trap_state == "inflating":
+            return 0.30 + 0.50 * min(1.0, self.state_age / SPRINGER_INFLATE_TIME) ** 2
+        leaked = min(0.5, 0.6 * max(0.0, self.state_age - 0.8))
+        return 1.15 - 0.35 * math.exp(-4.0 * self.state_age) * math.cos(16.0 * self.state_age) - leaked
+
+    @property
+    def girth(self) -> float:
+        """Return its width relative to that of the model: the pleats spread out when they are pressed flat."""
+        return 1.0 + 0.18 * max(0.0, 1.0 - self.stretch)
 
     @property
     def center(self) -> Vec3:
-        """Return the middle disc."""
+        """Return the middle of the bag."""
         return self.position + self.surface_normal * (0.5 * SPRINGER_HEIGHT * self.stretch)
 
     def rearm(self) -> None:
@@ -855,7 +861,7 @@ class SpringTrap(Enemy):
         self.hp = self.max_hp
         self.position = self.home
         self.surface_normal = self.home_normal
-        self.trap_state = "coiled"
+        self.trap_state = "folded"
         self.state_age = 0.0
         self.last_position = None
 

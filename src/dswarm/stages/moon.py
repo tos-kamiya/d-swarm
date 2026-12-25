@@ -51,9 +51,9 @@ from dswarm.tuning import (
     MOON_TOWER_EMITTER_HEIGHT,
     MOON_WAVE2_TRIGGER_S,
     PLAYER_RADIUS,
-    SPRINGER_CROUCH_TIME,
     SPRINGER_DESPAWN_BEHIND,
     SPRINGER_GRAVITY,
+    SPRINGER_INFLATE_TIME,
     SPRINGER_LEAP_TIME,
     SPRINGER_MIN_AHEAD,
     SPRINGER_TRIGGER_U,
@@ -568,7 +568,7 @@ class MoonStage:
                         tank.fire_timer = 0.55
 
     def update_springer(self, trap: SpringTrap, dt: float) -> None:
-        """Let a trap lie in wait, duck when the player is about to pass over it, and jump into the way."""
+        """Let a trap lie in wait, fill up when the player is about to pass over it, and shoot up into the way."""
         world = self.world
         player = world.player
         rel = trap.center - player.world_pos
@@ -577,29 +577,33 @@ class MoonStage:
             trap.alive = False
             return
         trap.state_age += dt
-        if trap.trap_state == "coiled":
-            reach = player.speed * (SPRINGER_CROUCH_TIME + SPRINGER_LEAP_TIME)
+        if trap.trap_state == "folded":
+            reach = player.speed * (SPRINGER_INFLATE_TIME + SPRINGER_LEAP_TIME)
             if (
                 SPRINGER_MIN_AHEAD < ahead <= reach
                 and abs(rel.dot(player.right)) <= SPRINGER_TRIGGER_U
                 and not world.moon_cleared
             ):
-                trap.trap_state = "crouching"
+                trap.trap_state = "inflating"
                 trap.state_age = 0.0
-        elif trap.trap_state == "crouching":
-            if trap.state_age >= SPRINGER_CROUCH_TIME:
+        elif trap.trap_state == "inflating":
+            if trap.state_age >= SPRINGER_INFLATE_TIME:
                 # Aims at where the player will be, and does not follow a change of course from here on
                 future_s = min(world.rail.total_length - 2.0, player.s + player.speed * SPRINGER_LEAP_TIME)
                 way = world.rail.sample(future_s).to_world(player.u, player.v) - trap.center
                 trap.leap_velocity = way * (1.0 / SPRINGER_LEAP_TIME)
                 trap.leap_velocity += Vec3(0.0, 0.5 * SPRINGER_GRAVITY * SPRINGER_LEAP_TIME, 0.0)
                 trap.trap_state = "leaping"
+                # Spent gas blows out of the base
+                world.bursts.append(
+                    BurstEffect(position=trap.position, duration=0.32, color=(0.80, 0.92, 1.0, 1.0), is_ring=True)
+                )
                 trap.state_age = 0.0
         else:
             fall = Vec3(0.0, -SPRINGER_GRAVITY * dt, 0.0)
             trap.position += (trap.leap_velocity + fall * 0.5) * dt
             trap.leap_velocity += fall
-            # Its eye leads the way up, and it stays upright on the way down
+            # Its lid leads the way up, and it stays upright on the way down
             heading = Vec3(trap.leap_velocity.x, max(8.0, trap.leap_velocity.y), trap.leap_velocity.z).normalize()
             trap.surface_normal = (
                 trap.surface_normal + (heading - trap.surface_normal) * min(1.0, dt * 8.0)

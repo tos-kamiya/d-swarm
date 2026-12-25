@@ -397,14 +397,14 @@ def _tank_cannon(material: str, center: Vec3) -> bool:
     return material != "ceramic" and center.y > 0.95  # noqa: PLR2004
 
 
-# Parts of the spring trap
-def _trap_disc(index: int) -> Callable[[str, Vec3], bool]:
-    """Choose one of the three discs with all that is on it, counted from the ground up."""
-    return lambda material, c: material != "steel" and (0 if c.y < 0.46 else 1 if c.y < 1.13 else 2) == index  # noqa: PLR2004
+# Parts of the trap of the moon
+def _pleats(low: float = 0.0, high: float = math.inf) -> Callable[[str, Vec3], bool]:
+    """Choose the cloth of the gas bag between two heights."""
+    return lambda material, c: material in ("sheet", "stained") and low < c.y < high
 
 
-def _trap_spring(index: int) -> Callable[[str, Vec3], bool]:
-    return lambda material, c: material == "steel" and (0 if c.y < 0.8 else 1) == index  # noqa: PLR2004
+def _trap_lid(_material: str, center: Vec3) -> bool:
+    return center.y > 1.45  # noqa: PLR2004
 
 
 # Parts of the laser tower
@@ -1197,38 +1197,46 @@ WRECK_SEQUENCES: dict[str, tuple[WreckSequence, ...]] = {
         ),
     ),
     "springer": (
-        # The springs let go: the upper disc is flung up, the middle one flies off, and the coils tumble after them
+        # The bag bursts: its cloth is torn to shreds on all sides, and the lid is flung up
         WreckSequence(
             (
-                Break(0.04, _trap_disc(2), _toward(0.3, 5.5, -0.4), Vec3(1.0, 0.0, 0.4), 4.0),
-                Break(0.08, _trap_spring(1), _toward(-0.8, 3.6, 0.3), Vec3(0.6, 0.0, 1.0), 7.0),
-                Break(0.14, _trap_disc(1), _toward(1.8, 2.4, 0.4), Vec3(0.3, 0.0, 1.0), -5.0),
-                Break(0.18, _trap_spring(0), _toward(-1.4, 2.0, -0.3), Vec3(0.2, 0.0, 1.0), 6.0),
+                Break(0.04, _pleats(), _around_up(3.4, 1.4), Vec3(0.5, 0.8, 0.6), 6.0, together=False),
+                Break(0.06, _trap_lid, _toward(0.3, 5.0, -0.4), Vec3(1.0, 0.0, 0.4), 4.0),
             ),
-            flashes=((0.03, Vec3(0.0, 1.2, 0.5)), (0.13, Vec3(0.0, 0.5, 0.5))),
+            flashes=((0.03, Vec3(0.0, 0.8, 0.5)),),
             fall=3.0,
         ),
-        # The shells burst off all around, and the bare discs fall over
+        # It tears across the middle, and the gas drives the upper half off in a spin
         WreckSequence(
             (
-                Break(0.06, _shells, _around_up(2.8, 0.8), Vec3(0.4, 1.0, 0.2), 5.0, together=False),
-                Break(0.16, _trap_disc(2), _toward(-0.8, 1.8, 0.4), Vec3(0.4, 0.0, 1.0), 3.0),
-                Break(0.20, _trap_spring(1), _toward(0.9, 1.4, 0.2), X, 5.0),
-                Break(0.24, _trap_disc(1), _toward(0.7, 1.0, -0.5), Vec3(0.2, 0.0, 1.0), -3.0),
+                Break(
+                    0.05,
+                    lambda m, c: _pleats(0.8)(m, c) or _trap_lid(m, c),
+                    _toward(1.6, 4.2, 0.5),
+                    Vec3(0.4, 0.2, 1.0),
+                    8.0,
+                ),
+                Break(0.14, _pleats(0.0, 0.8), _around_up(1.8, 0.6), Vec3(0.6, 0.3, 1.0), -4.0, together=False),
             ),
-            flashes=((0.05, Vec3(0.7, 0.8, 0.7)), (0.09, Vec3(-0.7, 1.4, 0.3))),
+            flashes=((0.04, Vec3(0.4, 0.8, 0.5)), (0.13, Vec3(-0.4, 0.5, 0.4))),
             fall=3.0,
         ),
-        # Both springs snap into pieces, and the discs slip off to different sides
+        # The lid pops off, and the pleats come loose one ring after another from the top
         WreckSequence(
             (
-                Break(0.05, _trap_spring(0), _around_up(3.0, 1.2), Vec3(0.5, 0.4, 1.0), 9.0, together=False),
-                Break(0.05, _trap_spring(1), _around_up(3.0, 1.8), Vec3(0.5, 0.4, 1.0), 9.0, together=False),
-                Break(0.10, _trap_disc(2), _toward(2.0, 1.4, 0.3), Z, -3.5),
-                Break(0.10, _trap_disc(1), _toward(-1.8, 1.0, 0.3), Z, 3.5),
-                Break(0.12, _trap_disc(0), _toward(0.5, 0.5, 0.8), X, 2.5),
+                Break(0.04, _trap_lid, _toward(-2.0, 3.0, 0.3), Vec3(0.3, 0.0, 1.0), 5.0),
+                *(
+                    Break(
+                        0.08 + 0.07 * i,
+                        _pleats(1.19 - 0.26 * i, 1.45 - 0.26 * i),
+                        _toward(1.5 * (-1) ** i, 2.4 - 0.35 * i, 0.4),
+                        Vec3(0.3, 0.2, 1.0),
+                        -4.0 * (-1) ** i,
+                    )
+                    for i in range(5)
+                ),
             ),
-            flashes=((0.04, Vec3(0.0, 0.5, 0.7)), (0.07, Vec3(0.0, 1.2, 0.7))),
+            flashes=((0.03, Vec3(0.0, 1.4, 0.3)), (0.20, Vec3(0.0, 0.7, 0.6))),
             fall=3.0,
         ),
     ),

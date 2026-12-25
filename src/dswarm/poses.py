@@ -36,7 +36,7 @@ if TYPE_CHECKING:
 def enemy_orientation(enemy: Enemy) -> Mat4:
     """Return how the model of an enemy is turned, alive or as a wreck."""
     if isinstance(enemy, SpringTrap):
-        stretched = Mat4.from_scale(Vec3(1.0, enemy.stretch, 1.0))
+        stretched = Mat4.from_scale(Vec3(enemy.girth, enemy.stretch, enemy.girth))
         return perched_orientation(enemy.surface_normal, enemy.facing) @ stretched
     if (
         enemy.kind in ("repair_bot", "howitzer", "tank")

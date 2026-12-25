@@ -516,40 +516,56 @@ def build_tank():
         strokes([(0.75, y * 0.78, 0.80), (1.05, y * 1.04, 0.0)], MIRROR)
 
 
-# Heights of the discs of the spring trap, half extended
-SPRINGER_DISCS = (0.13, 0.80, 1.47)
+# Bottom, height, and number of the pleats of the gas bag
+SPRINGER_PLEATS = (0.15, 0.26, 5)
 
 
-def build_springer():
-    """A trap on the ground at the origin's height: three discs stacked on two coil springs, with an eye on top."""
-    rim = [(math.cos(math.radians(a)), math.sin(math.radians(a))) for a in (-37, -13, 13, 37)]
-    for z in SPRINGER_DISCS:
-        tube("machine", (0, 0, z - 0.10), (0, 0, z + 0.07), 0.86)
-        shell = [
-            (x * r, y * r, z + dz) for x, y in rim for r, dz in ((0.52, 0.13), (1.0, 0.10), (1.14, 0.0), (1.0, -0.09))
-        ]
-        block("ceramic", shell, around_up(4, 45))
-        for turn in around_up(4):
-            block("lamp", [turn @ Vector((x, y, z + h)) for x in (0.8, 0.98) for y in (-0.05, 0.05) for h in (0, 0.09)])
-    for low, high in pairwise(SPRINGER_DISCS):
-        turns, steps = 2.5, 20
-        bottom, top = low + 0.08, high - 0.10
-        path = [
-            (0.60 * math.cos(math.tau * turns * i / steps), 0.60 * math.sin(math.tau * turns * i / steps))
-            for i in range(steps + 1)
-        ]
-        coil = [(x, y, bottom + (top - bottom) * i / steps) for i, (x, y) in enumerate(path)]
-        for a, b in pairwise(coil):
-            tube("steel", a, b, 0.055, sides=4)
-    top = SPRINGER_DISCS[-1]
-    tube("black", (0, 0, top + 0.05), (0, 0, top + 0.18), 0.44, 0.36)
-    tube("lamp", (0, 0, top + 0.17), (0, 0, top + 0.26), 0.26, 0.16)
+def build_torn_springer():
+    """Leave out the lining, as there is nothing but gas in the bag."""
+    build_springer(has_lining=False)
+
+
+def build_springer(*, has_lining=True):
+    """A trap on the ground at the origin's height: a gas bag with pleated sides between two plates, filled up.
+
+    The game squeezes it flat as long as it lies in wait. The pleats are cut into quarters, into which it is torn.
+    """
+    low, height, count = SPRINGER_PLEATS
+    top = low + height * count
+    for turn in around_up(4):
+        for i in range(count):
+            z = low + height * i
+            rings = ((z + 0.01, 0.76), (z + height / 2, 1.08), (z + height - 0.01, 0.76))
+            arc = [math.radians(a) for a in (0, 30, 60, 90)]
+            shape = [(r * math.cos(a), r * math.sin(a), h) for h, r in rings for a in arc]
+            shape += [(0.45 * math.cos(a), 0.45 * math.sin(a), h) for h, _ in rings[::2] for a in arc[::3]]
+            block("sheet" if i % 2 == 0 else "stained", [turn @ Vector(p) for p in shape])
+    # The dark lining shows in the folds
+    if has_lining:
+        tube("black", (0, 0, low), (0, 0, top), 0.74, sides=12)
+    # Base with the gas inlets
+    tube("machine", (0, 0, 0), (0, 0, low), 0.98, 0.90, sides=12)
+    for turn in around_up(4, 45):
+        block(
+            "ceramic",
+            [turn @ Vector((x, y, z)) for x, w in ((0.80, 0.30), (1.16, 0.20)) for y in (-w, w) for z in (0.0, 0.17)],
+        )
+        block("lamp", [turn @ Vector((x, y, z)) for x in (1.02, 1.20) for y in (-0.09, 0.09) for z in (0.05, 0.13)])
+    # Lid with the valve
+    tube("machine", (0, 0, top - 0.01), (0, 0, top + 0.08), 0.84, sides=12)
+    rim = [(math.cos(math.radians(a)), math.sin(math.radians(a))) for a in (-36, -12, 12, 36)]
+    lid = [
+        (x * r, y * r, top + dz) for x, y in rim for r, dz in ((0.44, 0.17), (0.80, 0.14), (0.98, 0.05), (0.92, 0.0))
+    ]
+    block("ceramic", lid, around_up(4, 45))
+    tube("black", (0, 0, top + 0.06), (0, 0, top + 0.17), 0.36, 0.32)
+    tube("lamp", (0, 0, top + 0.16), (0, 0, top + 0.24), 0.22, 0.15)
     # Guide lines
-    hexagon = [(1.25 * math.cos(math.tau * i / 6), 1.25 * math.sin(math.tau * i / 6)) for i in range(6)]
-    for z in SPRINGER_DISCS:
+    hexagon = [(1.2 * math.cos(math.tau * i / 6), 1.2 * math.sin(math.tau * i / 6)) for i in range(6)]
+    for z in (0.0, 0.8, top + 0.15):
         strokes([(x, y, z) for x, y in hexagon], closed=True)
     for x, y in hexagon[::2]:
-        strokes([(x, y, z) for z in SPRINGER_DISCS])
+        strokes([(x, y, 0.0), (x, y, top + 0.15)])
 
 
 def build_laser_cannon():
@@ -831,7 +847,7 @@ WRECKS = {
     "mining_robot": build_robot,
     "mass_driver": build_broken_mass_driver,
     "tank": build_tank,
-    "springer": build_springer,
+    "springer": build_torn_springer,
     "laser_cannon": build_laser_cannon,
     "moon_tower": build_broken_moon_tower,
     "tower_panel": build_broken_tower_panel,
