@@ -454,7 +454,7 @@ def simulate_stage(
         hp_at_clear=debrief.hp_at_clear if debrief is not None else 0,
         wingmen_left=world.wingmen_left,
         repaired=debrief is not None and debrief.repaired,
-        score=world.player.score,
+        score=world.stage_score,
         kills=world.player.kills,
         damage_by_source=dict(damage),
         collision_damage=by_cause["collision"],
@@ -464,7 +464,7 @@ def simulate_stage(
 
 
 def simulate_campaign(skill: PilotSkill, seed: int) -> list[StageResult]:
-    """Play the stages in order with carried-over HP and wingmen until one is failed."""
+    """Play the stages in order with carried-over HP, wingmen, and score until one is failed."""
     results: list[StageResult] = []
     squadron: SquadronState | None = None
     for stage in STAGE_ORDER:

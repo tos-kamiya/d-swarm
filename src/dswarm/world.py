@@ -445,6 +445,7 @@ class GameWorld:
             )
 
         self.player = PlayerState(
+            score=self.squadron.score,
             s=self._start_s,
             base_u=0.0,
             base_v=start_v,
@@ -526,8 +527,13 @@ class GameWorld:
         return STAGE_ORDER[index] if index < len(STAGE_ORDER) else None
 
     def squadron_after_stage(self) -> SquadronState:
-        """Return the HP and wingmen to carry into the next stage."""
-        return SquadronState(hp=self.player.hp, wingmen=self.wingmen_left)
+        """Return the HP, wingmen, and score to carry into the next stage."""
+        return SquadronState(hp=self.player.hp, wingmen=self.wingmen_left, score=self.player.score)
+
+    @property
+    def stage_score(self) -> int:
+        """Return the points won in this stage alone."""
+        return self.player.score - self.squadron.score
 
     def _update_debrief(self, dt: float) -> None:
         """After a clear, spend one wingman to repair a badly damaged player before the next stage."""

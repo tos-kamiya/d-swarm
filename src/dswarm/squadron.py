@@ -39,6 +39,7 @@ class SquadronState:
 
     hp: int = PLAYER_MAX_HP
     wingmen: int = SQUADRON_WINGMEN
+    score: int = 0
 
 
 @dataclass(frozen=True, slots=True)

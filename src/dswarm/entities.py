@@ -118,7 +118,7 @@ class PlayerState:
     missile_cooldown: float = 0.0
     missiles_ready: int = MISSILE_CAPACITY
     missile_reload: float = 0.0  # Progress in [0, 1) of the next missile
-    score: int = 0
+    score: int = 0  # Total of all stages so far
     kills: int = 0
     beacons_destroyed: int = 0
     turrets_destroyed: int = 0

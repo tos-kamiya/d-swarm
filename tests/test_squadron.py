@@ -67,6 +67,20 @@ def test_running_out_of_hp_fails_the_stage_until_it_is_restarted() -> None:
     assert len(world.wingmen) == 3
 
 
+def test_score_adds_up_over_the_stages_and_a_retry_takes_back_that_of_the_stage() -> None:
+    world = GameWorld(stage="space")
+    world.player.score += 500
+    assert world.stage_score == 500
+    next_world = GameWorld(stage="asteroid", squadron=world.squadron_after_stage())
+    assert next_world.player.score == 500
+    assert next_world.stage_score == 0
+    next_world.player.score += 120
+    assert next_world.stage_score == 120
+    next_world.reset()
+    assert next_world.player.score == 500
+    assert next_world.stage_score == 0
+
+
 def test_wingman_is_spent_on_repairs_after_heavy_damage() -> None:
     world = GameWorld(stage="space")
     world.player.hp = PLAYER_MAX_HP - REPAIR_HP_LOSS
