@@ -7791,6 +7791,8 @@ class GameWorld:
                                 )
             elif boss is not None and boss.alive and boss.kind == "siege_mortar":
                 self.player.score += 300 if not from_wingman else 150
+                shape = "siege_reserve" if pod.pod_kind == "reserve_mortar" else "siege_mortar"
+                self._add_wreck(shape, pod.position, Mat4(), Vec3(0.0, 0.0, 0.0), tint=worn_tint(pod))
                 self.bursts.append(BurstEffect(position=pod.position, duration=0.55, color=(1.0, 0.62, 0.24, 1.0)))
                 if not boss.has_active_barrier:
                     boss.barrier_broken = True
@@ -7877,6 +7879,10 @@ class GameWorld:
                 self._mount_last_wreck_on_hull(host.cylinder_id if host is not None else 0)
             elif boss.kind == "siege_mortar":
                 self.projectiles = [proj for proj in self.projectiles if proj.friendly]
+                # All of the fortress falls into the shaft, which it opens to the squadron
+                ground = boss.position - Vec3(0.0, SIEGE_BOSS_CORE_HEIGHT, 0.0)
+                self._add_wreck("siege_fortress", ground, Mat4(), Vec3(0.0, 0.0, 0.0))
+                self._add_wreck("siege_core", boss.position, Mat4(), Vec3(0.0, 0.0, 0.0))
             elif self.stronghold_layer_idx + 1 < len(self.stronghold_layers):
                 self.stronghold_layer_idx += 1
                 self.stronghold_phase = "descent"

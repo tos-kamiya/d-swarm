@@ -45,6 +45,7 @@ def test_every_enemy_breaks_up_as_the_shape_it_is_drawn_with() -> None:
         - {"fighter", "beacon", "generator", "boss", "mining_robot", "mass_driver", "tank"}
         - {"laser_cannon", "tower_panel", "tower_pillar", "moon_tower"}
         - {"turret", "small_turret", "heavy_turret", "leech"}
+        - {"siege_mortar", "siege_reserve", "siege_core", "siege_fortress"}
     )
     assert wreck_shape("flank") == wreck_shape("swoop") == "fighter"
     assert wreck_shape("chain") == "chain"
@@ -348,6 +349,40 @@ def test_hull_leech_leaves_a_wreck_on_its_ship() -> None:
     for _ in range(20):
         world._update_bursts(0.02)  # noqa: SLF001
     assert any(burst.is_blast and burst.hull_mount is not None for burst in world.bursts)
+
+
+def test_enemies_of_the_planet_leave_wrecks() -> None:
+    world = GameWorld(stage="planet")
+    for kind in ("bomber", "howitzer"):
+        enemy = next(e for e in world.enemies if e.kind == kind)
+        enemy.active = True
+        world._apply_damage_to_enemy(enemy, damage=enemy.hp, from_wingman=False)  # noqa: SLF001
+        assert world.wrecks[-1].shape == kind
+
+
+def test_fortress_falls_into_the_shaft_with_its_core() -> None:
+    world = GameWorld(stage="planet")
+    boss = world.active_boss
+    assert boss is not None
+    reserves = list(boss.reserve_pods)
+    mortar = boss.pods[0]
+    world._apply_damage_to_boss_pod(mortar, damage=mortar.hp, from_wingman=False)  # noqa: SLF001
+    assert [wreck.shape for wreck in world.wrecks] == ["siege_mortar"]
+    assert world.wrecks[0].position == mortar.position
+    boss.pods, boss.reserve_pods = reserves, []
+    for pod in reserves:
+        pod.rise = 1.0
+        world._apply_damage_to_boss_pod(pod, damage=pod.hp, from_wingman=False)  # noqa: SLF001
+    assert [wreck.shape for wreck in world.wrecks[1:]] == ["siege_reserve"] * len(reserves)
+    world.wrecks.clear()
+    world._apply_damage_to_boss(boss, damage=boss.hp, from_wingman=False)  # noqa: SLF001
+    assert [wreck.shape for wreck in world.wrecks] == ["siege_fortress", "siege_core"]
+    model = load_model("siege_fortress_wreck")
+    for sequence in WRECK_SEQUENCES["siege_fortress"]:
+        for part in build_wreck_parts(model, sequence):
+            # Nothing is left in the way of the squadron
+            assert part.release is not None
+            assert _place(wreck_part_matrix(sequence, part, SEQUENCE_TIME), part.pivot).y < -5.0
 
 
 def test_guns_of_the_shaft_and_supply_carriers_leave_no_wreck() -> None:

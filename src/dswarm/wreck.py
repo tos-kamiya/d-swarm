@@ -24,7 +24,7 @@ SEQUENCE_TIME = 1.1  # Length of the sequences below, on their own clock
 WRECK_PACE = 0.6  # Share of that time in which they are played
 WRECK_TIME = SEQUENCE_TIME * WRECK_PACE  # Bosses take longer
 BOSS_WRECK_PACE = 1.7
-HEAVY_WRECK_PACE = 1.0  # Of the triple gun
+HEAVY_WRECK_PACE = 1.0  # Of the triple gun, the bomber, and the mortars
 TOWER_WRECK_PACE = 2.7  # As tall as it is, it takes even longer to come down
 PANEL_WRECK_PACE = 1.1  # The weak point behind a panel must come into view soon
 BOSS_WRECK_SLOWDOWN = 0.6  # The squadron must not catch up with it before it is gone
@@ -35,7 +35,7 @@ FLASH_TIME = 0.13  # This and the following are on the clock of the sequences
 LAMP_FLICKER_START = 0.2
 LAMP_OUT = 0.6  # Dark from then on, so that no wreck looks like an enemy shot
 # Enemies with models of their own that do not break up yet. All others not named in WRECK_SEQUENCES look like fighters
-WHOLE_KINDS = frozenset(("sentry", "bomber", "howitzer"))
+WHOLE_KINDS = frozenset(("sentry",))
 
 Drift: TypeAlias = Callable[[Vec3], Vec3]  # Velocity of a piece from its center
 
@@ -517,6 +517,117 @@ def _cube_corner(index: int) -> Callable[[str, Vec3], bool]:
 def _from_cube(speed: float) -> Drift:
     """Drift away from the center of the leech."""
     return lambda center: (center - CUBE_CENTER).normalize() * speed
+
+
+# Parts of the enemies of the planet
+def _mortar_barrel(low: float) -> Callable[[str, Vec3], bool]:
+    """Choose the whole barrel of a mortar, all of which is above some height."""
+    return lambda _material, center: abs(center.x) < 0.3 and center.y > low and center.z > -1.0  # noqa: PLR2004
+
+
+def _cradle(*, right: bool) -> Callable[[str, Vec3], bool]:
+    """Choose one of the two shells beside the barrel, which has a pale muzzle itself."""
+    return lambda material, center: material == "ceramic" and abs(center.x) > 0.5 and (center.x > 0.0) == right  # noqa: PLR2004
+
+
+def _muzzle(low: float, reach: float) -> Callable[[str, Vec3], bool]:
+    return lambda _material, center: abs(center.x) < 0.3 and center.y > low and center.z > reach  # noqa: PLR2004
+
+
+def _bomb(index: int) -> Callable[[str, Vec3], bool]:
+    """Choose one of the three bombs from the rear to the front."""
+
+    def chosen(_material: str, center: Vec3) -> bool:
+        row = 0 if center.z < -0.6 else 2 if center.z > 0.35 else 1  # noqa: PLR2004
+        return abs(center.x) < 0.1 and center.y < -0.3 and row == index  # noqa: PLR2004
+
+    return chosen
+
+
+def _core_rib(index: int) -> Callable[[str, Vec3], bool]:
+    """Choose one of the four ribs around the core of the fortress."""
+
+    def chosen(_material: str, center: Vec3) -> bool:
+        side = int((math.degrees(math.atan2(center.z, center.x)) + 405.0) % 360.0 // 90.0)
+        return math.hypot(center.x, center.z) > 1.0 and side == index
+
+    return chosen
+
+
+def _side_up(index: int, reach: float) -> Vec3:
+    """Return a point on one of the four sides around the vertical axis."""
+    return Vec3(math.cos(math.pi / 2 * index) * reach, 0.0, math.sin(math.pi / 2 * index) * reach)
+
+
+def _fortress_tower(_material: str, center: Vec3) -> bool:
+    return math.hypot(center.x, center.z) < 10.5  # noqa: PLR2004
+
+
+def _fortress_sector(first: int, count: int = 1) -> Callable[[str, Vec3], bool]:
+    """Choose some of the twelve sectors of the fortress around its tower, with all that stands on them."""
+
+    def chosen(_material: str, center: Vec3) -> bool:
+        # A little off the seams, on which the centers of some pieces lie
+        sector = int((math.degrees(math.atan2(center.z, center.x)) + 376.3) % 360.0 // 30.0)
+        return math.hypot(center.x, center.z) > 10.5 and (sector - first) % 12 < count  # noqa: PLR2004
+
+    return chosen
+
+
+def _fortress_slopes(_material: str, center: Vec3) -> bool:
+    return math.hypot(center.x, center.z) > 35.0  # noqa: PLR2004
+
+
+def _on_fortress(degrees: float, reach: float, up: float = 8.5) -> Vec3:
+    turn = math.radians(degrees)
+    return Vec3(math.cos(turn) * reach, up, math.sin(turn) * reach)
+
+
+def _mortar_sequences(low: float, size: float, fall: float) -> tuple[WreckSequence, ...]:
+    """Return how a mortar comes apart whose barrel is above some height. The size is relative to the howitzer."""
+    k = size
+    middle = Vec3(0.0, low + 0.9 * k, 1.0 * k)
+    return (
+        # The barrel is thrown out of its cradle, and the shells fall open to the sides
+        WreckSequence(
+            (
+                Break(0.05, _mortar_barrel(low), _toward(0.6 * k, 7.5 * k, -1.0 * k), Vec3(1.0, 0.2, 0.4), -4.2),
+                Break(0.14, _cradle(right=True), _toward(2.4 * k, 1.8 * k, 0.0), Z, -1.7),
+                Break(0.14, _cradle(right=False), _toward(-2.4 * k, 1.8 * k, 0.0), Z, 1.7),
+            ),
+            blasts=((0.04, middle), (0.16, middle + Vec3(-0.8 * k, -0.6 * k, 0.4 * k))),
+            pace=HEAVY_WRECK_PACE,
+            fall=fall,
+        ),
+        # Both shells are blown far off, and the bare barrel tips over forward
+        WreckSequence(
+            (
+                Break(0.05, _cradle(right=True), _toward(5.2 * k, 3.2 * k, 1.2 * k), Vec3(0.4, 1.0, 0.5), 4.0),
+                Break(
+                    0.11,
+                    _cradle(right=False),
+                    _toward(-5.2 * k, 3.4 * k, 0.6 * k),
+                    Vec3(0.4, -1.0, 0.5),
+                    4.0,
+                ),
+                Break(0.34, _mortar_barrel(low), _toward(0.0, 1.0 * k, 1.8 * k), Vec3(1.0, 0.0, 0.15), 1.9),
+            ),
+            blasts=((0.04, middle + Vec3(1.2 * k, 0.0, 0.0)), (0.10, middle - Vec3(1.2 * k, 0.0, 0.0)), (0.34, middle)),
+            pace=HEAVY_WRECK_PACE,
+            fall=fall,
+        ),
+        # A shell goes off in the barrel: the muzzle flies off, one shell with it, and the rest rolls to the other side
+        WreckSequence(
+            (
+                Break(0.05, _muzzle(low, 0.8 * k), _toward(-0.8 * k, 4.6 * k, 4.4 * k), Vec3(1.0, 0.5, 0.0), 5.0),
+                Break(0.12, _cradle(right=True), _toward(4.2 * k, 2.6 * k, 0.8 * k), Vec3(0.3, 0.5, 1.0), -3.4),
+                Break(0.24, _above(low - 0.6 * k), _toward(-2.4 * k, 1.8 * k, 0.2 * k), Vec3(0.1, 0.0, 1.0), 1.6),
+            ),
+            blasts=((0.04, middle + Vec3(0.0, 1.2 * k, 0.8 * k)), (0.22, middle + Vec3(0.9 * k, -0.6 * k, 0.0))),
+            pace=HEAVY_WRECK_PACE,
+            fall=fall,
+        ),
+    )
 
 
 FRONT = Vec3(0.0, 0.0, 1.5)  # Where the squadron sees the explosions on large wrecks
@@ -1460,6 +1571,163 @@ WRECK_SEQUENCES: dict[str, tuple[WreckSequence, ...]] = {
                 (0.50, Vec3(-2.8, 2.6, 0.8)),
             ),
             pace=BOSS_WRECK_PACE,
+        ),
+    ),
+    "bomber": (
+        # The bombs go off in their rack: the wings fold up and away, and the hull drops between them
+        WreckSequence(
+            (
+                *(Break(0.05, _bomb(i), _toward(1.2 - 1.2 * i, -2.6, 2.4 * i - 2.4), X, 4.0) for i in range(3)),
+                Break(0.12, _right(0.7), _toward(3.4, 3.2, 0.4), Vec3(0.2, 0.2, 1.0), 2.2),
+                Break(0.12, _left(0.7), _toward(-3.4, 3.2, 0.4), Vec3(0.2, -0.2, 1.0), -2.2),
+                Break(0.16, _rest, _toward(0.0, 0.4, 1.2), Vec3(1.0, 0.0, 0.2), 1.4),
+            ),
+            blasts=((0.03, Vec3(0.0, -0.8, 0.0)), (0.12, Vec3(1.2, -0.3, -0.6)), (0.18, Vec3(-1.2, -0.3, -0.6))),
+            pace=HEAVY_WRECK_PACE,
+            slowdown=BOSS_WRECK_SLOWDOWN,
+            fall=8.0,
+        ),
+        # One wing snaps off, and the rest rolls over and goes down on that side
+        WreckSequence(
+            (
+                Break(0.05, _right(0.7), _toward(3.6, 2.4, -2.6), Vec3(0.3, 1.0, 0.6), 4.2),
+                Break(0.10, _rest, _toward(-1.4, 0.8, 0.8), Vec3(0.15, 0.1, 1.0), -2.9),
+            ),
+            blasts=((0.03, Vec3(1.1, -0.2, -0.8)), (0.34, Vec3(-1.4, -0.4, -1.0)), (0.55, Vec3(0.0, -0.6, 0.0))),
+            pace=HEAVY_WRECK_PACE,
+            slowdown=BOSS_WRECK_SLOWDOWN,
+            fall=10.0,
+        ),
+        # The shells are stripped off above and below, and the dark skeleton dives nose first
+        WreckSequence(
+            (
+                Break(0.05, _shells, _apart(3.6, -1.4), Vec3(1.0, 0.0, 0.5), 3.2, mirrored=True, together=False),
+                Break(0.18, _rest, _toward(0.0, 0.0, 2.4), X, 1.5),
+            ),
+            blasts=((0.03, Vec3(-1.8, -0.3, -0.6)), (0.08, Vec3(1.8, -0.3, -0.6)), (0.42, Vec3(0.0, -0.8, -1.2))),
+            pace=HEAVY_WRECK_PACE,
+            slowdown=BOSS_WRECK_SLOWDOWN,
+            fall=12.0,
+        ),
+    ),
+    "howitzer": _mortar_sequences(0.0, 1.0, 9.0),
+    "siege_mortar": _mortar_sequences(-1.1, 1.45, 12.0),
+    # The lift sinks back into the deck
+    "siege_reserve": tuple(
+        replace(
+            sequence,
+            breaks=(Break(0.20, _below(-2.6), _toward(0.0, -9.0, 0.0), Y, 0.0), *sequence.breaks),
+        )
+        for sequence in _mortar_sequences(-1.1, 1.45, 12.0)
+    ),
+    "siege_core": (
+        # The cage is torn off rib by rib, and the bare bulb goes dark and drops
+        WreckSequence(
+            (
+                *(
+                    Break(0.05 + 0.08 * i, _core_rib(i), _around_up(7.5, 4.0), Vec3(0.5, 1.0, 0.3), 3.4)
+                    for i in range(4)
+                ),
+                Break(0.44, _above(2.6), _toward(0.8, 6.0, 1.0), Vec3(1.0, 0.0, 0.4), 3.0),
+                Break(0.52, _rest, _toward(0.0, 0.5, 0.0), Vec3(1.0, 0.0, 0.3), 0.6),
+            ),
+            blasts=(
+                *((0.04 + 0.08 * i, _side_up(i, 3.4)) for i in range(4)),
+                (0.42, Vec3(0.0, 2.4, 2.4)),
+                (0.52, Vec3(0.6, -1.2, 3.0)),
+            ),
+            pace=BOSS_WRECK_PACE,
+            fall=18.0,
+        ),
+        # The bulb bursts at the waist: its upper half shoots up with the cap, and the ribs fall outward
+        WreckSequence(
+            (
+                Break(0.10, _above(0.5), _toward(1.0, 15.0, 1.5), Vec3(1.0, 0.2, 0.4), 2.6),
+                *(
+                    Break(0.16, _core_rib(i), _around_up(4.0, 0.5), Vec3(z, 0.0, -x), 1.8)
+                    for i, (x, z) in enumerate(((1.0, 0.0), (0.0, 1.0), (-1.0, 0.0), (0.0, -1.0)))
+                ),
+                Break(0.30, _above(-0.5), _toward(-2.4, 5.0, 2.0), Vec3(1.0, 0.0, 0.8), -2.8),
+                Break(0.36, _rest, _toward(0.0, -9.0, 0.0), Vec3(1.0, 0.0, 0.3), 0.5),  # Along with the tower under it
+            ),
+            blasts=(
+                (0.05, Vec3(0.0, 0.0, 3.6)),
+                (0.10, Vec3(-1.4, 1.2, 3.0)),
+                (0.20, Vec3(1.8, -0.6, 3.0)),
+                (0.36, Vec3(0.4, 3.0, 1.5)),
+                (0.50, Vec3(0.0, -1.6, 3.0)),
+            ),
+            pace=BOSS_WRECK_PACE,
+            fall=16.0,
+        ),
+        # It breaks off its foot in one piece and rolls forward off the tower
+        WreckSequence(
+            (
+                Break(0.18, _above(-2.9), _toward(1.6, 5.0, 7.5), Vec3(1.0, 0.0, -0.2), 2.2),
+                Break(0.36, _rest, _toward(0.0, -9.0, 0.0), Vec3(1.0, 0.0, 0.3), 0.5),  # Along with the tower under it
+            ),
+            blasts=(
+                (0.04, Vec3(1.8, -2.6, 2.2)),
+                (0.10, Vec3(-1.8, -2.6, 2.2)),
+                (0.18, Vec3(0.0, -2.8, 2.8)),
+                (0.38, Vec3(1.2, 1.6, 5.6)),
+                (0.56, Vec3(1.0, -0.6, 7.0)),
+            ),
+            pace=BOSS_WRECK_PACE,
+            fall=22.0,
+        ),
+    ),
+    "siege_fortress": (
+        # The floor falls into the shaft sector by sector around the tower, which goes down last
+        WreckSequence(
+            (
+                *(
+                    Break(
+                        0.10 + 0.035 * i,
+                        _fortress_sector(3 + i),
+                        _around_up(-3.0),
+                        _on_fortress(90 + 30 * i, 1.0, 0.0).cross(Y),
+                        0.5,
+                    )
+                    for i in range(12)
+                ),
+                Break(0.54, _fortress_tower, _toward(0.0, 0.0, 2.0), Vec3(1.0, 0.0, 0.3), 0.35),
+            ),
+            blasts=(
+                *((0.08 + 0.035 * i, _on_fortress(90 + 30 * i, 27.0)) for i in range(12)),
+                (0.52, Vec3(0.0, 12.0, 9.0)),
+            ),
+            pace=TOWER_WRECK_PACE,
+            fall=150.0,
+        ),
+        # The tower sinks through the floor and drags the sectors down after it, opposite ones together
+        WreckSequence(
+            (
+                Break(0.08, _fortress_tower, _toward(0.0, 0.0, 0.0), Vec3(0.3, 0.0, 1.0), 0.12),
+                *(Break(0.26 + 0.05 * (i % 6), _fortress_sector(i), _around_up(-9.0), Y, 0.1) for i in range(12)),
+            ),
+            blasts=(
+                *((0.05 + 0.03 * i, _on_fortress(45 + 90 * i, 13.0)) for i in range(4)),
+                *((0.24 + 0.05 * i, _on_fortress(30 * i, 24.0)) for i in range(6)),
+                *((0.26 + 0.05 * i, _on_fortress(180 + 30 * i, 24.0)) for i in range(6)),
+            ),
+            pace=TOWER_WRECK_PACE,
+            fall=150.0,
+        ),
+        # The slopes are blown outward all at once, and the deck breaks in two and drops
+        WreckSequence(
+            (
+                Break(0.10, _fortress_slopes, _around_up(16.0, 26.0), Vec3(0.6, 0.3, 1.0), 0.9, together=False),
+                Break(0.24, _fortress_tower, _toward(0.0, 0.0, 0.0), Vec3(1.0, 0.0, 0.2), 0.3),
+                Break(0.30, _fortress_sector(4, 6), _toward(-7.0, 0.0, 0.0), Vec3(0.1, 0.0, 1.0), -0.55),
+                Break(0.30, _rest, _toward(7.0, 0.0, 0.0), Vec3(0.1, 0.0, 1.0), 0.55),
+            ),
+            blasts=(
+                *((0.06 + 0.012 * i, _on_fortress(15 + 150 * i, 39.0, 6.5)) for i in range(12)),
+                *((0.26 + 0.03 * i, _on_fortress(90, 30.0 - 7.0 * i)) for i in range(4)),
+            ),
+            pace=TOWER_WRECK_PACE,
+            fall=130.0,
         ),
     ),
 }

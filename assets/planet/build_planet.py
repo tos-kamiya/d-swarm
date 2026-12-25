@@ -32,6 +32,7 @@ from model_kit import (
     around_up,
     block,
     box,
+    broken_block,
     cage,
     place,
     render_previews,
@@ -62,8 +63,15 @@ def ring(radius, count, start=0.0):
 # --- Enemies ---
 
 
-def build_bomber():
-    """A wide, split wing that carries a rack of bombs between its shells. The player mostly sees it from below."""
+def build_broken_bomber():
+    build_bomber(core_cuts=(((1, 0, 0), 0.75), ((1, 0, 0), -0.75)))
+
+
+def build_bomber(core_cuts=()):
+    """A wide, split wing that carries a rack of bombs between its shells. The player mostly sees it from below.
+
+    The dark core of the wing is cut into chunks by planes.
+    """
     wing = [
         *((0.62, 2.35, 0.12), (0.62, -1.35, 0.12), (4.5, -1.0, 0.12), (4.5, -1.75, 0.12), (2.2, -1.5, 0.12)),
         *((0.62, 0.7, 0.72), (0.62, -1.1, 0.72), (1.7, -0.4, 0.52), (1.7, -1.15, 0.52)),
@@ -76,7 +84,7 @@ def build_bomber():
     block("ceramic", under, MIRROR)
     # Dark core with an eye
     core = [(0.62, 1.9), (1.0, 1.2), (4.2, -1.02), (4.2, -1.6), (0.9, -1.55)]
-    block("machine", [(s * x, y, z) for x, y in core for s in (-1, 1) for z in (0.0, 0.13)])
+    broken_block("machine", [(s * x, y, z) for x, y in core for s in (-1, 1) for z in (0.0, 0.13)], core_cuts)
     block(
         "machine", [(x, y, z) for x in (-0.55, 0.55) for y, h in ((2.2, 0.15), (0.4, 0.6), (-1.7, 0.5)) for z in (0, h)]
     )
@@ -167,10 +175,21 @@ def build_siege_reserve():
 PYLONS = ((36.0, 34.0, 36.0), (46.0, 2.0, 48.0))  # Position and top of the towers beside the fortress, which feed it
 
 
-def build_fortress():
-    """The plug of the shaft: a dark armored mound, sockets for the mortars, and power lines from the towers."""
+def build_broken_fortress():
+    build_fortress(plug_cuts=(((1, 0, 0), 0.0), ((0, 1, 0), 0.0)))
+
+
+def build_fortress(plug_cuts=()):
+    """The plug of the shaft: a dark armored mound, sockets for the mortars, and power lines from the towers.
+
+    The mass under the armor is cut into chunks by planes.
+    """
     deck = SIEGE_DECK_HEIGHT
-    tube("machine", (0, 0, 1.0), (0, 0, deck - 0.3), 43.2, 34.4, sides=12)
+    if plug_cuts:
+        plug = [(x, y, z) for r, z in ((43.2, 1.0), (34.4, deck - 0.3)) for x, y in ring(r, 12, 15)]
+        broken_block("machine", plug, plug_cuts)
+    else:
+        tube("machine", (0, 0, 1.0), (0, 0, deck - 0.3), 43.2, 34.4, sides=12)
     half = math.tau / 24
     for turn in around_up(12):
 
@@ -522,4 +541,14 @@ OCCLUSION_REACH = {
     "hall_tower": 1.2,
 }
 
-run(PLANET, centers=CENTERS, preview_only=tuple(SHOTS), reach=OCCLUSION_REACH, preview=preview)
+# Shapes with sequences in dswarm.wreck, and what their wrecks are built from
+WRECKS = {
+    "bomber": build_broken_bomber,
+    "howitzer": build_howitzer,
+    "siege_mortar": build_siege_mortar,
+    "siege_reserve": build_siege_reserve,
+    "siege_fortress": build_broken_fortress,
+    "siege_core": build_core,
+}
+
+run(PLANET, centers=CENTERS, preview_only=tuple(SHOTS), reach=OCCLUSION_REACH, wrecks=WRECKS, preview=preview)
