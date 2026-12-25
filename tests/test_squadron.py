@@ -8,7 +8,7 @@ from dataclasses import replace
 
 from pyglet.math import Vec3
 
-from dswarm.entities import StageId, VoxelBurst
+from dswarm.entities import Projectile, StageId, SupplyCarrier, VoxelBurst
 from dswarm.input import InputState
 from dswarm.squadron import (
     ATTACK_DAMAGE,
@@ -96,6 +96,41 @@ def test_points_show_for_a_moment_where_the_player_destroys_a_target() -> None:
     for _ in range(round(SCORE_POPUP_TIME / 0.05) + 1):
         world.update(0.05, InputState())
     assert not any(popup.points == 200 for popup in world.score_popups)
+
+
+def test_all_shots_vanish_and_points_stop_after_a_clear() -> None:
+    fire = InputState(fire=True)
+    for stage in STAGE_ORDER:
+        world = GameWorld(stage=stage, seed=1)
+        world.invincible = True
+        targets: list[SupplyCarrier] = [*world.beacons, *world.turrets, *world.enemies, *world.moon_tanks]
+        target = targets[0]
+        for friendly in (True, False):
+            shot = Projectile(position=target.position, velocity=Vec3(0.0, 0.0, 1.0), friendly=friendly, ttl=9.0)
+            world.projectiles.append(shot)
+        world.score_popups.clear()
+        setattr(world, f"{stage}_cleared", True)
+        score, hp = world.player.score, target.hp
+        for step in range(200):
+            world.update(0.05, fire if step % 20 else InputState())
+            shots = (world.projectiles, world.missiles, world.lasers, world.boss_rocks, world.tower_strikes)
+            assert not any((*shots, world.fleet_gun_beams, world.locked_targets)), stage
+        world.damage.damage_target(target, damage=99, from_wingman=False)
+        assert target.hp == hp
+        assert world.player.score == score
+
+
+def test_points_of_the_last_hit_still_count() -> None:
+    world = GameWorld(stage="moon", seed=1)
+    tower = world.active_boss
+    assert tower is not None
+    pillar = next(pod for pod in tower.pods if pod.pod_kind == "tower_pillar" and pod.barrier_group == 0)
+    tower.waiting = False
+    for pod in tower.pods:
+        pod.alive = pod.pod_kind == "tower_pillar"
+    world.damage.damage_target(pillar, damage=tower.hp, from_wingman=False)
+    assert world.moon_cleared
+    assert world.player.score == 2000
 
 
 def test_wingman_is_spent_on_repairs_after_heavy_damage() -> None:

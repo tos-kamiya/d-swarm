@@ -668,7 +668,20 @@ class GameWorld:
         for voxel_burst in self.voxel_bursts:
             voxel_burst.age += dt
         self.voxel_bursts = [voxel_burst for voxel_burst in self.voxel_bursts if voxel_burst.progress < 1.0]
+        if self.stage_cleared:
+            self._remove_shots()
         self._update_camera(dt)
+
+    def _remove_shots(self) -> None:
+        """Remove all shots and lasers, also those that enemies have just fired. The fight is over after a clear."""
+        self.projectiles.clear()
+        self.missiles.clear()
+        self.lasers.clear()
+        self.locked_targets.clear()
+        self.boss_rocks.clear()
+        self.tower_strikes.clear()
+        self.fleet_gun_beams.clear()
+        self.moon_blade_laser = None
 
     def _update_timers(self, dt: float) -> None:
         """Run down the timers of the player and load the missiles."""

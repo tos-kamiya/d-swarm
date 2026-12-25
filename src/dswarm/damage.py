@@ -55,6 +55,8 @@ class Damage:
 
     def damage_target(self, target: Target, *, damage: int, from_wingman: bool) -> None:
         world = self.world
+        if world.stage_cleared:  # Shots that land in the same moment as the last one no longer count
+            return
         if isinstance(target, Enemy):
             self.apply_damage_to_enemy(target, damage=damage, from_wingman=from_wingman)
         elif isinstance(target, Beacon):

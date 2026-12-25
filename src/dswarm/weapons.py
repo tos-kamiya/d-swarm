@@ -173,6 +173,11 @@ class Weapons:
         was_firing, previous_buttons = world.prev_fire
         released = (was_firing and not inp.fire) or bool(previous_buttons - inp.fire_buttons)
         world.prev_fire = (inp.fire, inp.fire_buttons)
+        if world.stage_cleared:
+            world.locked_targets.clear()
+            world.laser_sight_locked = False
+            world.update_supply_carrier(dt)
+            return
         aiming_stick = is_aiming(inp) and inp.stick_aim
         acquiring = inp.fire or aiming_stick
         # Keep valid locks during the thumb transfer, without scanning for new targets on return.
@@ -718,6 +723,8 @@ class Weapons:
     def update_wingman_fire(self, dt: float) -> None:
         """Allow nearby wingmen on the ring to provide light covering fire against enemies and boss pods."""
         world = self.world
+        if world.stage_cleared:
+            return
         targets: list[Vec3] = [
             e.position
             for e in world.enemies
