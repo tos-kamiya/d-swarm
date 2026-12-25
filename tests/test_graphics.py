@@ -31,7 +31,6 @@ from dswarm.graphics import (
     build_box_mesh,
     build_crater_wall_mesh,
     build_dashed_segment_positions,
-    build_dome_mesh,
     build_grass_mesh,
     build_impact_marker_mesh,
     build_lockon_circle_mesh,
@@ -42,11 +41,9 @@ from dswarm.graphics import (
     build_ring_guide_mesh,
     build_rock_mesh,
     build_shadow_disc_mesh,
-    build_shaft_mesh,
     build_shot_mesh,
     build_spacedust_mesh,
     build_sphere_mesh,
-    build_square_room_mesh,
     build_starfield_mesh,
 )
 from dswarm.models import load_model
@@ -113,9 +110,6 @@ def test_low_poly_meshes_have_unit_normals_and_edges() -> None:
         build_moon_floor_mesh(cols=6, rows=8),
         build_moon_floor_mesh(cols=12, rows=24, ridges=build_moon_crater_ridges(build_moon_rail())),
         build_crater_wall_mesh(),
-        build_dome_mesh(segments=10, rings=4),
-        build_shaft_mesh(radius=70.0, height=288.0, opening_radius=14.0, rows=6, rail_depth=1.2),
-        build_square_room_mesh(half_width=100.0, height=34.0, opening_radius=14.0),
         build_boss_asteroid_mesh(),
     ):
         assert mesh.vertex_count > 0

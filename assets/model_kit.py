@@ -82,6 +82,10 @@ def make_palette():
         "rock": make_material("rock", (0.27, 0.25, 0.23), rough=0.95),
         "steel": make_material("steel", (0.50, 0.52, 0.54), metallic=0.40, rough=0.42),
         "tarnish": make_material("tarnish", (0.21, 0.20, 0.19), metallic=0.35, rough=0.6),
+        # Thin, soft sheet metal of the rooms, new and stained, and their floors
+        "sheet": make_material("sheet", (0.36, 0.35, 0.33), metallic=0.45, rough=0.48),
+        "stained": make_material("stained", (0.25, 0.225, 0.20), metallic=0.40, rough=0.58),
+        "floor": make_material("floor", (0.085, 0.085, 0.095), metallic=0.1, rough=0.8),
         "lamp": make_material("lamp", (1.0, 0.09, 0.004), glow=1.7),
     }
 
@@ -284,7 +288,7 @@ def render_previews(models, centers, out):
 
 # --- Command line ---
 
-EXPORTED = ("ceramic", "machine", "black", "rock", "steel", "tarnish", "lamp", "armor")
+EXPORTED = ("ceramic", "machine", "black", "rock", "steel", "tarnish", "lamp", "armor", "sheet", "stained", "floor")
 
 
 def run(table, *, centers=None, preview_only=(), reach=None, preview=render_previews):

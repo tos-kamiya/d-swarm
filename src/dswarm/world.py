@@ -895,7 +895,7 @@ class StrongholdLayer:
     orbit_y: float
     dome_radius: float  # Half the side length of a square room
     orbit_radius: float
-    dome_tint: tuple[float, float, float, float]
+    room_tint: tuple[float, float, float, float]
     boss_name: str
     boss_hp: int
     boss_radius: float
@@ -2927,7 +2927,7 @@ def _build_stronghold_layers() -> tuple[StrongholdLayer, ...]:
             orbit_y=112.0 + STRONGHOLD_ORBIT_HEIGHT,
             dome_radius=100.0,
             orbit_radius=74.0,
-            dome_tint=(0.95, 0.92, 1.0, 1.0),
+            room_tint=(0.88, 0.85, 0.90, 1.0),
             boss_name="WARDEN SENTINEL",
             boss_hp=80,
             boss_radius=3.0,
@@ -2945,7 +2945,7 @@ def _build_stronghold_layers() -> tuple[StrongholdLayer, ...]:
             orbit_y=56.0 + STRONGHOLD_ORBIT_HEIGHT,
             dome_radius=88.0,
             orbit_radius=64.0,
-            dome_tint=(1.10, 0.72, 0.78, 1.0),
+            room_tint=(0.88, 0.58, 0.62, 1.0),
             boss_name="CRIMSON CRUSHER",
             boss_hp=100,
             boss_radius=3.2,
@@ -2961,7 +2961,7 @@ def _build_stronghold_layers() -> tuple[StrongholdLayer, ...]:
             orbit_y=-24.0,
             dome_radius=70.0,
             orbit_radius=50.0,
-            dome_tint=(1.22, 0.52, 0.58, 1.0),
+            room_tint=(0.72, 0.30, 0.33, 1.0),
             boss_name="OVERMIND CORE",
             boss_hp=120,
             boss_radius=3.6,

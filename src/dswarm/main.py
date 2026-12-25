@@ -13,6 +13,7 @@ from pyglet import gl
 from pyglet.math import Mat4, Vec3, Vec4
 from pyglet.window import key
 
+from dswarm.factory import CRANES, TRANSPORTERS
 from dswarm.geometry import PLANET_SPHERE_CENTER, PLANET_SPHERE_RADIUS
 from dswarm.graphics import (
     OCTAHEDRON_EDGES,
@@ -27,7 +28,6 @@ from dswarm.graphics import (
     build_boss_asteroid_mesh,
     build_box_mesh,
     build_dashed_segment_positions,
-    build_dome_mesh,
     build_grass_mesh,
     build_lockon_circle_mesh,
     build_missile_mesh,
@@ -36,11 +36,9 @@ from dswarm.graphics import (
     build_ring_guide_mesh,
     build_rock_mesh,
     build_shadow_disc_mesh,
-    build_shaft_mesh,
     build_shot_mesh,
     build_spacedust_mesh,
     build_sphere_mesh,
-    build_square_room_mesh,
     build_starfield_mesh,
     build_surface_matrix,
     create_ground_program,
@@ -66,8 +64,6 @@ from dswarm.world import (
     OUTWARD_FLARE_RAD,
     PLANET_HOVER_FLARE_RAD,
     PLAYER_RADIUS,
-    SHAFT_LASER_ROWS,
-    SHAFT_RAIL_DEPTH,
     SHELL_RADIUS,
     SIEGE_BOSS_CORE_HEIGHT,
     STAGE_ORDER,
@@ -75,10 +71,7 @@ from dswarm.world import (
     STATION_SPLIT_SLICE_COUNT,
     STATION_TURRET_HEIGHT,
     STATION_VIS_RANGE,
-    STRONGHOLD_OCULUS_RADIUS,
     STRONGHOLD_POD_TURN,
-    STRONGHOLD_VAULT_HEIGHT,
-    STRONGHOLD_WALL_HEIGHT,
     DomeBoss,
     Enemy,
     GameWorld,
@@ -123,6 +116,7 @@ RETRY_DELAY = 1.5  # Seconds after a failure until the fire button restarts the 
 FOG_NEAR = 28.0
 FOG_FAR = 260.0
 PLANET_FOG_FAR = 800.0
+ROOM_FOG_FAR = 320.0
 PLANET_FOG_CLIMB = (6.0, 0.002)  # The view reaches further by these times the altitude and its square
 PLANET_ORBIT_ALTITUDES = (300.0, 1300.0)  # Between them, the view from orbit turns into that of the plains
 PLANET_GRASS_ALTITUDE = 120.0  # Tufts stand along the route below it
@@ -312,6 +306,9 @@ TOUGH_TURRET_TINT = (1.25, 0.78, 0.66)
 SIEGE_ARMOR_SINK_DEPTH = 7.4  # Takes the armor of the core out of sight inside the tower of the fortress
 ENERGY_TOWER_HALF_WIDTH = 2.4  # That of the model
 LAUNCHED_BEACON_TINT = (1.9, 0.75, 0.38)
+HALL_ROOF_THICKNESS = 2.0
+HALL_ROOF_TINT = (0.42, 0.36, 0.40)  # In the dark outside
+SHAFT_BAND_HEIGHT = 18.0  # That of the model, which repeats down the shaft
 STRONGHOLD_BOSS_MODELS = ("warden", "crusher", "overmind")  # By layer
 
 
@@ -433,7 +430,7 @@ class GameWindow(pyglet.window.Window):
         self._moon_tower_pillar_gpu = self._load_solid("tower_pillar")
         self._moon_plant_gpus = {kind: self._load_solid(kind) for kind in ("refinery", "collector")}
         self._moon_tank_gpu = self._load_solid("tank")
-        self._dome_gpus: list[_GpuMesh] = []
+        self._room_draws: list[_SolidDraw] = []
         self._stronghold_boss_gpus = tuple(self._load_solid(name) for name in STRONGHOLD_BOSS_MODELS)
         self._hull_parasite_gpu = self._load_solid("leech")
         self._boss_pod_gpu = self._load_solid("boss_pod")
@@ -676,28 +673,49 @@ class GameWindow(pyglet.window.Window):
         else:
             self._moon_floor_gpu = None
 
-    @staticmethod
-    def _build_room_mesh(layer: StrongholdLayer) -> FlatMeshData:
-        if layer.shape == "square":
-            return build_square_room_mesh(
-                half_width=layer.dome_radius,
-                height=layer.room_height,
-                opening_radius=STRONGHOLD_OCULUS_RADIUS,
-            )
+    def _build_room(self, layer: StrongholdLayer) -> list[_SolidDraw]:
+        """Return the walls, floor, and ceiling of a stronghold room, and the scenery in the first one."""
+        r, g, b, _ = layer.room_tint
+        tint = (r, g, b)
+        floor = Mat4.from_translation(Vec3(0.0, layer.floor_y, 0.0))
+        ceiling = Mat4.from_translation(Vec3(0.0, layer.ceiling_y, 0.0))
+        up = Vec3(0.0, 1.0, 0.0)
+        if layer.shape == "dome":
+            return [_SolidDraw(self._load_solid(name), floor, tint=tint) for name in ("dome_wall", "dome_floor")]
         if layer.shape == "shaft":
-            return build_shaft_mesh(
-                radius=layer.dome_radius,
-                height=layer.room_height,
-                opening_radius=STRONGHOLD_OCULUS_RADIUS,
-                rows=SHAFT_LASER_ROWS,
-                rail_depth=SHAFT_RAIL_DEPTH,
-            )
-        return build_dome_mesh(
-            radius=layer.dome_radius,
-            wall_height=STRONGHOLD_WALL_HEIGHT,
-            dome_height=STRONGHOLD_VAULT_HEIGHT,
-            oculus_radius=STRONGHOLD_OCULUS_RADIUS,
-        )
+            band_gpu = self._load_solid("shaft_wall")
+            bands = round(layer.room_height / SHAFT_BAND_HEIGHT)
+            draws = [_SolidDraw(self._load_solid("shaft_ceiling"), ceiling, tint=tint)]
+            for band in range(bands):
+                # Fades into the dark toward the bottom
+                glow = 0.12 + 0.88 * min(1.0, (band + 1) / (bands * 0.6))
+                model = floor @ Mat4.from_translation(up * (band * SHAFT_BAND_HEIGHT))
+                draws.append(_SolidDraw(band_gpu, model, tint=(r * glow, g * glow, b * glow)))
+            return draws
+        wall_gpu = self._load_solid("hall_wall")
+        out = Mat4.from_translation(Vec3(0.0, 0.0, layer.dome_radius))
+        draws = [
+            _SolidDraw(wall_gpu, floor @ Mat4.from_rotation(math.pi / 2.0 * side, up) @ out, tint=tint)
+            for side in range(4)
+        ]
+        roof = ceiling @ Mat4.from_translation(up * HALL_ROOF_THICKNESS)
+        draws += [
+            _SolidDraw(self._load_solid(name), model, tint=tint)
+            for name, model in (("hall_floor", floor), ("hall_ceiling", ceiling))
+        ]
+        draws.append(_SolidDraw(self._load_solid("hall_roof"), roof, tint=HALL_ROOF_TINT))
+        cart_gpu = self._load_solid("transporter")
+        load_gpus = {"rocket": self._load_solid("rocket_load"), "crates": self._load_solid("crate_load")}
+        for cart in TRANSPORTERS:
+            model = floor @ Mat4.from_translation(Vec3(cart.x, 0.0, cart.z)) @ Mat4.from_rotation(cart.yaw, up)
+            draws.append(_SolidDraw(cart_gpu, model))
+            if cart.load:
+                draws.append(_SolidDraw(load_gpus[cart.load], model))
+        crane_gpu = self._load_solid("crane")
+        for crane in CRANES:
+            model = floor @ Mat4.from_translation(Vec3(crane.x, 0.0, crane.z)) @ Mat4.from_rotation(crane.yaw, up)
+            draws.append(_SolidDraw(crane_gpu, model))
+        return draws
 
     def _load_stage(self, stage: StageId, squadron: SquadronState | None = None) -> None:
         self.world = GameWorld(stage=stage, squadron=squadron)
@@ -708,7 +726,7 @@ class GameWindow(pyglet.window.Window):
         self._station_split_slice_gpus = ()
         self._repair_pillars_gpu = None
         self._moon_floor_gpu = None
-        self._dome_gpus = []
+        self._room_draws = []
         self._dust_vlist = None
 
         if self.world.planet is not None:
@@ -723,10 +741,7 @@ class GameWindow(pyglet.window.Window):
             self._rebuild_moon_terrain_mesh()
             self.set_caption("dswarm - Moon Stage (Crater Cover & Laser Tower)")
         elif stage == "stronghold":
-            self._dome_gpus = [
-                _GpuMesh(self._build_room_mesh(layer), self._lit_program, self._unlit_program)
-                for layer in self.world.stronghold_layers
-            ]
+            self._room_draws = [d for layer in self.world.stronghold_layers for d in self._build_room(layer)]
             self.set_caption("dswarm - Enemy Stronghold (Multi-Layer Subterranean Boss Rush)")
         else:
             if stage == "fleet":
@@ -2235,10 +2250,6 @@ class GameWindow(pyglet.window.Window):
             moon_ground_draws.append(
                 _SolidDraw(self._moon_tank_gpu, build_basis_matrix(tank.position, right, up_n, fwd * -1.0))
             )
-        dome_models = [
-            (gpu, Mat4.from_translation(Vec3(0.0, layer.floor_y, 0.0)), layer.dome_tint)
-            for gpu, layer in zip(self._dome_gpus, self.world.stronghold_layers, strict=True)
-        ]
         solid_draws = [
             _SolidDraw(
                 self._beacon_gpu,
@@ -2433,13 +2444,6 @@ class GameWindow(pyglet.window.Window):
                 self._lit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
                 self._moon_floor_gpu.triangles.draw(gl.GL_TRIANGLES)
 
-            if dome_models:
-                self._configure_fog_uniforms(self._lit_program, fog_on=self.fog_enabled, fog_max=0.78, fog_far=320.0)
-                for dome_gpu, model, tint in dome_models:
-                    self._lit_program["model"] = model
-                    self._lit_program["tint_color"] = tint
-                    dome_gpu.triangles.draw(gl.GL_TRIANGLES)
-
             if boss_asteroid_model is not None:
                 self._configure_fog_uniforms(self._lit_program, fog_on=self.fog_enabled, fog_max=0.68, fog_far=440.0)
                 self._lit_program["model"] = boss_asteroid_model
@@ -2475,6 +2479,7 @@ class GameWindow(pyglet.window.Window):
 
             self._lit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
 
+        self._draw_solids(self._room_draws, fog_max=0.78, fog_far=ROOM_FOG_FAR)
         self._draw_solids(solid_draws)
         self._draw_solids(fleet_solid_draws, fog_max=1.0, fog_far=STATION_VIS_RANGE)
         self._draw_solids(split_piece_draws, fog_max=1.0, fog_far=STATION_VIS_RANGE, clip_mode=1.0)
@@ -2523,17 +2528,11 @@ class GameWindow(pyglet.window.Window):
                     )
                     self._draw_solid_guides(cover_draws)
 
-                if dome_models:
+                if self._room_draws:
                     self._configure_fog_uniforms(
-                        self._unlit_program, fog_on=self.fog_enabled, fog_max=0.78, fog_far=320.0
+                        self._unlit_program, fog_on=self.fog_enabled, fog_max=0.78, fog_far=ROOM_FOG_FAR
                     )
-                    for dome_gpu, model, tint in dome_models:
-                        if dome_gpu.edges is None:
-                            continue
-                        self._unlit_program["model"] = model
-                        self._unlit_program["tint_color"] = tint
-                        dome_gpu.edges.draw(gl.GL_LINES)
-                    self._unlit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
+                    self._draw_solid_guides(self._room_draws)
 
                 if boss_asteroid_model is not None and self._boss_asteroid_gpu.edges is not None:
                     self._configure_fog_uniforms(
