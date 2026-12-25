@@ -42,10 +42,10 @@ def _clear_space_stage(world: GameWorld) -> None:
 def test_attacks_hurt_much_more_than_collisions() -> None:
     assert ATTACK_DAMAGE >= 3 * COLLISION_DAMAGE
     world = GameWorld(stage="space")
-    world._damage_player_by_collision("obstacle")  # noqa: SLF001
+    world.damage_player_by_collision("obstacle")
     assert world.player.hp == PLAYER_MAX_HP - COLLISION_DAMAGE
     # A scrape protects against further scrapes, but not against a shot
-    world._damage_player_by_collision("obstacle")  # noqa: SLF001
+    world.damage_player_by_collision("obstacle")
     world.damage_player("shot")
     assert world.player.hp == PLAYER_MAX_HP - COLLISION_DAMAGE - ATTACK_DAMAGE
     assert [(e.cause, e.source) for e in world.damage_log] == [("collision", "obstacle"), ("attack", "shot")]

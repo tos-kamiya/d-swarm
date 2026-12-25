@@ -1028,7 +1028,7 @@ class GameWindow(pyglet.window.Window):
             stage_info = f"Turrets: {player.turrets_destroyed}/{total_turrets} | Hull: {hull_text}"
             if self.world.fleet_cleared:
                 stage_info = "STAGE 4 CLEARED! HULL LEECH DESTROYED (Press R to Replay)"
-            elif self.world.fleet_boss_engaged and self.world.active_boss is not None:
+            elif self.world.fleet_stage.fleet_boss_engaged and self.world.active_boss is not None:
                 boss = self.world.active_boss
                 stage_info = f"BOSS: {boss.name} HP {boss.hp}/{boss.max_hp} | Hull: {hull_text}"
         elif self.world.stage == "moon":
@@ -2513,10 +2513,10 @@ class GameWindow(pyglet.window.Window):
         if not self._fleet_ship_gpus:
             return
         world = self.world
-        ships = world.visible_station_cylinders()
+        ships = world.fleet_stage.visible_station_cylinders()
         scene.fleet = [
             _SolidDraw(self._fleet_ship_gpus[c.ship_type], self._station_model_matrix(c))
-            for c in (*ships, *world.visible_fleet_formation())
+            for c in (*ships, *world.fleet_stage.visible_fleet_formation())
             if not c.is_splittable
         ]
         if self._repair_pillars_gpu is not None:
@@ -2526,7 +2526,7 @@ class GameWindow(pyglet.window.Window):
         if self._station_split_slice_gpus:
             scene.split_pieces = [
                 _SolidDraw(self._station_split_slice_gpus[p.slice_index], self._station_split_piece_model_matrix(p))
-                for p in world.visible_station_split_pieces()
+                for p in world.fleet_stage.visible_station_split_pieces()
             ]
         ship_by_id = {c.cylinder_id: c for c in ships}
         for hatch in world.station_hatches:
@@ -2541,7 +2541,7 @@ class GameWindow(pyglet.window.Window):
 
     def _turret_draws(self) -> list[_SolidDraw]:
         """Return the guns on visible ships and on the ground, and those falling down the shaft."""
-        ships = self.world.visible_station_cylinders() if self._fleet_ship_gpus else []
+        ships = self.world.fleet_stage.visible_station_cylinders() if self._fleet_ship_gpus else []
         ship_by_id = {c.cylinder_id: c for c in ships}
         alive = [t for t in self.world.turrets if t.alive]
         draws = [

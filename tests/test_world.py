@@ -959,7 +959,7 @@ def test_fleet_stage_rotates_cylinder_and_occludes_backside_turrets() -> None:
         assert math.isclose(cyl.axis_dir.dot(world.player.forward), 1.0, abs_tol=1e-4)
         assert math.hypot(cyl.center_u, cyl.center_v) > min_hull_dist + 5.0
     for sample_s in range(0, int(world.rail.total_length), 10):
-        vis = world.visible_station_cylinders(camera_s=float(sample_s))
+        vis = world.fleet_stage.visible_station_cylinders(camera_s=float(sample_s))
         assert len(vis) <= 1 or [c.cylinder_id for c in vis] in ([5, 6], [9, 10])
 
     # Flying neutral past each station drum keeps the player centered on (0, 0) without hull pushback
@@ -971,7 +971,7 @@ def test_fleet_stage_rotates_cylinder_and_occludes_backside_turrets() -> None:
         assert math.isclose(probe.player.v, 0.0, abs_tol=1e-5)
 
     # At stage start (Wave 0), no station cylinder pops in immediately — Cylinder 1 approaches from afar
-    assert world.visible_station_cylinders() == []
+    assert world.fleet_stage.visible_station_cylinders() == []
     assert world.player.section_name == "WAVE 0: APPROACH"
 
     # Hull drop shadow projects cleanly onto the bottom cylinder once flying over Cylinder 1
@@ -990,7 +990,7 @@ def test_fleet_stage_rotates_cylinder_and_occludes_backside_turrets() -> None:
     bot_t.s = world.player.s + 38.0
     bot_t.base_angle = -math.pi * 0.5  # 6 o'clock (bottom face, occluded by solid cylinder)
 
-    world._update_station_turrets(0.01)  # noqa: SLF001
+    world.fleet_stage.update_station_turrets(0.01)
     assert world.is_turret_visible_to_player(top_t) is True
     assert world.is_turret_visible_to_player(bot_t) is False
 
@@ -1057,7 +1057,7 @@ def test_fleet_stage_has_three_waves_with_enemy_free_quiet_pauses() -> None:
             # Core silent zone: previous cylinder has left camera (+25m) and next has not entered fog (-170m)
             if pause_start + 25.0 <= s <= pause_end - 170.0:
                 pause_samples[idx] += 1
-                assert world.visible_station_cylinders() == []
+                assert world.fleet_stage.visible_station_cylinders() == []
                 assert all(not (e.alive and e.active) for e in world.enemies)
                 cur_enemy_shots = sum(1 for p in world.projectiles if not p.friendly)
                 assert cur_enemy_shots <= prev_enemy_shots
@@ -1143,7 +1143,7 @@ def _check_helix_chains_wrap_ship(ship_idx: int, clearance: float, drone_count: 
         for ch in helix_chains:
             if ch.alive and ch.active:
                 radii.append(math.hypot(ch.u - ship.center_u, ch.v - ship.center_v))
-                occluded_states.add(world._is_enemy_occluded_by_station(ch))  # noqa: SLF001
+                occluded_states.add(world.fleet_stage.is_enemy_occluded_by_station(ch))
                 for e in perched:
                     if e.alive and e.active and not e.hatch_launched:
                         perched_gap = min(perched_gap, (e.position - ch.position).length())
@@ -1224,7 +1224,7 @@ def test_fleet_stage_finale_ships_keep_pace_until_boss_dies() -> None:
             assert all(t.target_kind != "boss" for t in world.locked_targets)
     # 50 seconds later both ships are still alongside, and the boss has come round several times
     assert host.s_start + 40.0 < world.player.s < host.s_start + 50.0
-    assert world.fleet_boss_engaged
+    assert world.fleet_stage.fleet_boss_engaged
     assert world.fleet_scroll > 900.0
     assert exposures.count(True) >= 2
 
@@ -1447,9 +1447,9 @@ def test_fleet_stage_main_guns_graze_squadron_before_ship_is_visible() -> None:
         # The lead ship and its 8 neighbors fire 4 guns each, all at the same moment
         assert len(world.fleet_gun_beams) == 9 * 4
         assert len({b.age for b in world.fleet_gun_beams}) == 1
-        assert world.visible_fleet_formation() == []
+        assert world.fleet_stage.visible_fleet_formation() == []
         # The whole salvo, including its trailing end, is gone before the ship emerges from the fog
-        assert world.visible_station_cylinders() == []
+        assert world.fleet_stage.visible_station_cylinders() == []
         for i, pos in enumerate((world.player.world_pos, *(wm.position for wm in world.wingmen))):
             for beam in world.fleet_gun_beams:
                 along = (pos - beam.origin).dot(beam.direction)
@@ -1547,11 +1547,11 @@ def test_fleet_stage_wave2_drum3_arrives_just_after_drum2_with_exposed_heavy_tur
     h0 = heavies[0]
     # Position player far downrange (155m away!) and verify heavy turret opens fire with 3 bullets simultaneously
     world.player.s = h0.s - 155.0
-    world._update_player_frame(world.rail.sample(world.player.s))  # noqa: SLF001
+    world.update_player_frame(world.rail.sample(world.player.s))
     h0.base_angle = math.atan2(-cyl6.center_v, -cyl6.center_u) - cyl6.angle
     h0.fire_timer = 0.01
     world.projectiles.clear()
-    world._update_station_turrets(0.05)  # noqa: SLF001
+    world.fleet_stage.update_station_turrets(0.05)
     enemy_shots = [p for p in world.projectiles if not p.friendly]
     assert len(enemy_shots) >= 3
 
@@ -1581,7 +1581,7 @@ def test_fleet_stage_wave3_drum1_chargers_and_drum2_four_way_axial_split() -> No
 
     # Fly through Wave 3 Drum 1 and verify chargers rush in, spin-brake into 'hold', then 'lunge'
     world.player.s = cyl7.s_start - 10.0
-    world._update_player_frame(world.rail.sample(world.player.s))  # noqa: SLF001
+    world.update_player_frame(world.rail.sample(world.player.s))
     saw_hold = False
     saw_lunge = False
     for _ in range(180):
@@ -1747,7 +1747,7 @@ def test_fleet_stage_wave3_drum2_cut_face_small_turret_formations() -> None:
             world.player.v = puy * STATION_SPLIT_CANYON_OFFSET
             world.player.offset_u = world.player.u - world.player.base_u
             world.player.offset_v = world.player.v - world.player.base_v
-            world._update_player_frame(world.rail.sample(world.player.s))  # noqa: SLF001
+            world.update_player_frame(world.rail.sample(world.player.s))
             for t in cut_turrets:
                 if 10.0 <= t.s - world.player.s <= 85.0 and world.is_turret_visible_to_player(t):
                     seen_visible_groups.add(t.cut_group)

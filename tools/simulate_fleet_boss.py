@@ -43,7 +43,7 @@ class Pilot:
         boss = world.active_boss
         if boss is None or not boss.alive:
             return InputState()
-        if not (world.fleet_boss_engaged and world.is_fleet_boss_exposed()):
+        if not (world.fleet_stage.fleet_boss_engaged and world.fleet_stage.is_fleet_boss_exposed()):
             self.aim_x = self.aim_y = 0.0
             return InputState()
         p = world.player
@@ -81,7 +81,7 @@ def simulate(mode: str) -> None:
         world.update(TIME_STEP, pilot.poll(world) if mode == "fight" else InputState())
         now = world.elapsed - start_time
 
-        if world.is_fleet_boss_exposed() != exposed:
+        if world.fleet_stage.is_fleet_boss_exposed() != exposed:
             exposed = not exposed
             offset = world.player.s - host.s_start
             sys.stdout.write(f"t={now:5.1f} s-off={offset:6.1f} exposed={exposed} hp={boss.hp}\n")
