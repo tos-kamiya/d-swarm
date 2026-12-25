@@ -19,7 +19,8 @@ from dswarm.planet import (
     solve_ballistic_velocity,
 )
 from dswarm.rail import planet_course_s
-from dswarm.world import BASE_SPEED, GameWorld
+from dswarm.tuning import BASE_SPEED
+from dswarm.world import GameWorld
 
 
 def _planet_world(rail_fraction: float) -> GameWorld:

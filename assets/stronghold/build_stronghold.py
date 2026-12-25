@@ -25,7 +25,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from model_kit import MIRROR, around_up, block, box, cage, place, polar, run, tube
 
 from dswarm.cover import COLUMN_RADIUS, GUN_COLUMN_NOTCH, GUN_COLUMN_RADIUS
-from dswarm.world import GUN_COLUMN_GUN_SIDE, STRONGHOLD_VAULT_HEIGHT, STRONGHOLD_WALL_HEIGHT
+from dswarm.tuning import GUN_COLUMN_GUN_SIDE, STRONGHOLD_VAULT_HEIGHT, STRONGHOLD_WALL_HEIGHT
 
 # --- Bosses ---
 

@@ -15,7 +15,8 @@ import argparse
 import sys
 
 from dswarm.input import InputState
-from dswarm.world import BASE_SPEED, START_S, GameWorld
+from dswarm.tuning import BASE_SPEED, START_S
+from dswarm.world import GameWorld
 
 TIME_STEP = 1.0 / 30.0
 START_AHEAD = 190.0  # Distance before the last two ships at which the simulation starts

@@ -1,0 +1,846 @@
+# SPDX-FileCopyrightText: 2026-present Toshihiro Kamiya <kamiya@mbj.nifty.com>
+#
+# SPDX-License-Identifier: MIT
+"""What takes part in the game: the player, enemies, ships, bosses, shots, and the camera."""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Literal
+
+from pyglet.math import Vec3
+
+from dswarm.squadron import ATTACK_DAMAGE, PLAYER_MAX_HP, VOXEL_BURST_TIME
+from dswarm.tuning import (
+    ASTEROID_BOSS_APPROACH_TIME,
+    BASE_SPEED,
+    BLAST_MAX_RADIUS,
+    BLAST_MIN_DURATION,
+    BLAST_PACE,
+    BOSS_SURROUND_MOVE_TIME,
+    CHARGER_HOLD_DURATION,
+    FLEET_GUN_BEAM_DURATION,
+    FLEET_GUN_BEAM_RANGE,
+    FLEET_GUN_BEAM_SPEED,
+    LASER_DURATION,
+    MISSILE_CAPACITY,
+    MISSILE_DAMAGE,
+    MOON_TANK_RADIUS,
+    SPACE_BOSS_AHEAD,
+    START_S,
+    STATION_HATCH_ARC_SPAN,
+    STATION_HATCH_AXIAL_LEN,
+    STATION_HATCH_MOUNT_RADIUS,
+    STATION_HATCH_ROWS,
+    STATION_RADIUS,
+    STATION_SPLIT_HALF_ARC,
+    STATION_SPLIT_INNER_RADIUS,
+    STRONGHOLD_BOSS_ARC_RATIO,
+    STRONGHOLD_ORBIT_SPEED,
+    STRONGHOLD_VAULT_HEIGHT,
+    STRONGHOLD_WALL_HEIGHT,
+    SWEEP_CHARGE_TIME,
+    SWEEP_FIRE_TIME,
+    TOWER_BLADE_RADIUS,
+    TOWER_STRIKE_CHARGE_TIME,
+    TOWER_STRIKE_FIRE_TIME,
+    TOWER_STRIKE_RADIUS,
+)
+
+if TYPE_CHECKING:
+    from typing import TypeAlias
+
+    from dswarm.geometry import RayHit
+    from dswarm.wreck import HullMount
+
+
+StageId = Literal["planet", "space", "asteroid", "moon", "fleet", "stronghold"]
+ShipType = Literal["gunship", "repair_ship", "mining_ship", "carrier", "ironclad"]
+TargetKind = Literal["enemy", "beacon", "turret", "boss", "boss_pod", "boss_rock", "moon_tank"]
+RoomShape = Literal["square", "dome", "shaft"]
+StrongholdPhase = Literal["orbit", "descent", "cleared"]
+ChargerState = Literal["rush", "hold", "lunge"]
+CrabState = Literal["perched", "leaping"]
+BossKind = Literal["dome", "beacon_carrier", "asteroid_mining", "moon_tower", "hull_parasite", "siege_mortar"]
+PodKind = Literal[
+    "pod",
+    "barrier_gen",
+    "mining_robot",
+    "mass_driver",
+    "tower_panel",
+    "tower_pillar",
+    "laser_cannon",
+    "mortar",
+    "reserve_mortar",
+]
+HatchState = Literal["closed", "opening", "open", "launched"]
+StationLane = Literal["bottom", "upper_left", "upper_right"]
+
+
+@dataclass(slots=True)
+class PlayerState:
+    """Mutable state of the player craft within the outward-facing ring formation."""
+
+    s: float = START_S
+    base_u: float = 0.0
+    base_v: float = 0.0
+    offset_u: float = 0.0  # In-plane shift from the 12 o'clock circle slot
+    offset_v: float = 0.0
+    dodge_s_offset: float = 0.0  # Subtle temporary longitudinal dodge assist near giant meteors
+    u: float = 0.0
+    v: float = 0.0
+    world_pos: Vec3 = field(default_factory=lambda: Vec3(0.0, 196.0, 0.0))
+    forward: Vec3 = field(default_factory=lambda: Vec3(0.0, -0.5, -0.866))
+    right: Vec3 = field(default_factory=lambda: Vec3(1.0, 0.0, 0.0))
+    up: Vec3 = field(default_factory=lambda: Vec3(0.0, 0.866, -0.5))
+    outward_dir: Vec3 = field(default_factory=lambda: Vec3(0.0, 0.866, -0.5))
+    aim_u: float = 0.0
+    aim_v: float = 0.0
+    aim_return_remaining: float = 0.0
+    released_aim_u: float = 0.0
+    released_aim_v: float = 0.0
+    aim_dir: Vec3 = field(default_factory=lambda: Vec3(0.0, -0.5, -0.866))
+    lock_right: Vec3 = field(default_factory=lambda: Vec3(1.0, 0.0, 0.0))
+    lock_up: Vec3 = field(default_factory=lambda: Vec3(0.0, 1.0, 0.0))
+    lock_forward: Vec3 = field(default_factory=lambda: Vec3(0.0, -0.5, -0.866))
+    bank_angle: float = 0.0
+    pitch_angle: float = 0.0
+    jolt_amp: float = 0.0
+    jolt_phase: float = 0.0
+    jolt_sign: float = 1.0
+    speed: float = BASE_SPEED
+    hp: int = PLAYER_MAX_HP
+    max_hp: int = PLAYER_MAX_HP
+    invuln_timer: float = 0.0
+    collision_timer: float = 0.0  # Protects against repeated collisions, but not against attacks
+    fire_cooldown: float = 0.0
+    missile_cooldown: float = 0.0
+    missiles_ready: int = MISSILE_CAPACITY
+    missile_reload: float = 0.0  # Progress in [0, 1) of the next missile
+    score: int = 0
+    kills: int = 0
+    beacons_destroyed: int = 0
+    turrets_destroyed: int = 0
+    lap: int = 1
+    in_choke_zone: bool = False
+    section_name: str = "HIGH ORBIT"
+    shadow_hit: RayHit | None = None
+    obstacle_ahead_hit: RayHit | None = None
+
+
+@dataclass(slots=True)
+class Wingman:
+    """Allied wingman in either the deep-space circle or planet V (chevron) formation."""
+
+    slot_index: int
+    angle_rad: float  # Used in space circle formation
+    v_offset_s: float = 0.0  # Trailing distance behind player in planet V-formation (<= 0)
+    v_offset_u: float = 0.0  # Lateral wing offset in planet V-formation
+    v_offset_v: float = 0.0  # Vertical offset in planet V-formation
+    base_u: float = 0.0
+    base_v: float = 0.0
+    offset_u: float = 0.0
+    offset_v: float = 0.0
+    u: float = 0.0
+    v: float = 0.0
+    bank_angle: float = 0.0
+    position: Vec3 = field(default_factory=lambda: Vec3(0.0, 0.0, 0.0))
+    outward_dir: Vec3 = field(default_factory=lambda: Vec3(1.0, 0.0, 0.0))
+    fire_cooldown: float = 0.6
+    move_offset: Vec3 = field(default_factory=lambda: Vec3(0.0, 0.0, 0.0))  # Left over from the previous formation
+    move_age: float = BOSS_SURROUND_MOVE_TIME  # Time since the last change between V formation and boss surround
+    hide_pillar_id: int = 0  # Pillar that shields it from the room sweep, or 0
+    hide_slot: tuple[float, float] = (0.0, 0.0)
+    hide_offset: Vec3 = field(default_factory=lambda: Vec3(0.0, 0.0, 0.0))  # From the formation to the hiding place
+    hide_weight: float = 0.0  # 1 when fully hidden, 0 in formation
+    is_hiding: bool = False  # Until it is back in formation
+    cover_shift: float = 0.0  # Sideways shift around stronghold pillars while surrounding a boss
+    surround_weight: float = 0.0  # 1 when facing the surrounded boss, 0 when facing along the flight path
+
+
+@dataclass(slots=True)
+class VoxelBurst:
+    """A destroyed supply carrier falling apart into voxels on the spot."""
+
+    kind: str  # What was destroyed, for the shape: an Enemy.kind, "beacon", "turret", "tank", or "pod"
+    facing: Vec3
+    position: Vec3
+    age: float = 0.0
+
+    @property
+    def progress(self) -> float:
+        return min(1.0, self.age / VOXEL_BURST_TIME)
+
+
+@dataclass(slots=True)
+class StationCylinder:
+    """Finite rotating cylindrical alien warship hull placed along one of 3 screen lanes."""
+
+    cylinder_id: int
+    lane: StationLane
+    s_start: float
+    s_end: float
+    center_u: float
+    center_v: float
+    radius: float
+    spin_rate: float
+    axis_origin: Vec3
+    axis_dir: Vec3
+    right: Vec3
+    up: Vec3
+    angle: float = 0.0
+    wave_index: int = 1
+    carries_boss: bool = False
+    is_boss_escort: bool = False
+    is_splittable: bool = False
+    split_triggered: bool = False
+    split_age: float = 0.0
+    split_base_angle: float = 0.0
+    split_seam_angle: float = 0.0
+    split_seam_index: int = 0
+    split_entry_du: float = 0.0
+    split_entry_dv: float = 0.0
+    has_main_guns: bool = False
+    is_repair_ship: bool = False
+    ship_type: ShipType = "ironclad"
+
+    @property
+    def length(self) -> float:
+        return self.s_end - self.s_start
+
+
+@dataclass(frozen=True, slots=True)
+class RepairPillar:
+    """Thin round pillar standing on the repair ship hull, fixed in the rotating hull frame."""
+
+    s_local: float
+    base_angle: float
+    tip_radius: float
+    has_worker: bool = False
+
+
+@dataclass(slots=True)
+class StationSplitPiece:
+    """One of 4 longitudinal 90-degree hull slabs split axially from Wave 3 Drum 2."""
+
+    piece_id: int
+    cylinder_id: int
+    slice_index: int
+    s_start: float
+    s_end: float
+    center_u: float
+    center_v: float
+    angle: float
+    vel_u: float = 0.0
+    vel_v: float = 0.0
+    roll_rate: float = 0.0
+    inner_radius: float = STATION_SPLIT_INNER_RADIUS
+    outer_radius: float = STATION_RADIUS
+    half_arc: float = STATION_SPLIT_HALF_ARC
+    axis_origin: Vec3 = field(default_factory=lambda: Vec3(0.0, 0.0, 0.0))
+    axis_dir: Vec3 = field(default_factory=lambda: Vec3(0.0, 0.0, -1.0))
+    right: Vec3 = field(default_factory=lambda: Vec3(1.0, 0.0, 0.0))
+    up: Vec3 = field(default_factory=lambda: Vec3(0.0, 1.0, 0.0))
+    split_active: bool = False
+    split_age: float = 0.0
+
+    @property
+    def length(self) -> float:
+        return self.s_end - self.s_start
+
+
+@dataclass(slots=True)
+class StationHatch:
+    """Curved launch hatch elongated along the cylinder arc and hinged along one end edge."""
+
+    hatch_id: int
+    cylinder_id: int
+    s_center: float
+    base_angle: float  # Circumferential angle of the axial hinge line at t=0
+    hinge_side: int = 1  # +1: door extends clockwise from hinge; -1: door extends counter-clockwise
+    rows: int = STATION_HATCH_ROWS
+    arc_span: float = STATION_HATCH_ARC_SPAN
+    axial_len: float = STATION_HATCH_AXIAL_LEN
+    mount_radius: float = STATION_HATCH_MOUNT_RADIUS
+    state: HatchState = "closed"
+    open_angle: float = 0.0
+    open_timer: float = 0.0
+
+
+@dataclass(slots=True)
+class StationTurret:
+    """Surface-mounted turret (single-barrel or heavy 3-shot)."""
+
+    turret_id: int
+    cylinder_id: int
+    s: float
+    base_angle: float  # Circumferential angle at t=0 (pi/2 = top/+up, pi = left, 0 = right)
+    position: Vec3
+    normal: Vec3
+    radius: float = 1.55
+    hp: int = 2
+    max_hp: int = 2
+    alive: bool = True
+    fire_timer: float = 1.5
+    is_heavy: bool = False
+    pillar_base: Vec3 = field(default_factory=lambda: Vec3(0.0, 0.0, 0.0))
+    split_piece_id: int = 0
+    is_cut_turret: bool = False
+    cut_group: int = 0  # 1: longitudinal line, 2: transverse row, 3: diagonal line, 4: 4-corner square
+    cut_rel_slice: int = 0  # Slice offset relative to cyl.split_seam_index (0..3)
+    cut_side: int = 0  # -1 (-half_arc wall) or +1 (+half_arc wall)
+    cut_radial: float = 0.0  # Distance from wedge central spine along the flat cut face (m)
+    host_pillar_id: int = 0  # Stronghold gun column that carries it
+    respawn_timer: float = 0.0  # Until a destroyed gun on the shaft wall is replaced
+    emerge: float = 1.0  # Below 1 while a new gun on the shaft wall still comes out
+
+
+@dataclass(slots=True)
+class FallingGun:
+    """Wreck of a laser gun dropping down the shaft."""
+
+    position: Vec3
+    normal: Vec3
+    velocity: Vec3
+    spin_rate: float
+    spin: float = 0.0
+
+
+@dataclass(slots=True)
+class Beacon:
+    """Destructible enemy space relay beacon (stationary landmark or boss-launched kinetic weapon)."""
+
+    beacon_id: int
+    s: float
+    u: float
+    v: float
+    position: Vec3
+    radius: float = 2.0
+    hp: int = 2
+    alive: bool = True
+    spin: float = 0.0
+    is_launched: bool = False
+    velocity: Vec3 = field(default_factory=lambda: Vec3(0.0, 0.0, 0.0))
+    ttl: float = 0.0
+
+
+@dataclass(slots=True)
+class CrossingMeteor:
+    """Large asteroid chunk flying in from off-screen across the player's flight path."""
+
+    meteor_id: int
+    trigger_s: float  # Player s that activates this meteor's approach
+    start_s: float  # Meteor s when activated (lead_s ahead of player)
+    cross_s: float  # Rail s at which the meteor intercepts the player's corridor
+    s: float
+    u: float
+    v: float
+    start_u: float
+    start_v: float
+    vel_u: float
+    vel_v: float
+    vel_s: float
+    radius: float
+    scale: Vec3
+    position: Vec3
+    color: tuple[float, float, float, float]
+    rot_x: float = 0.0
+    rot_y: float = 0.0
+    spin_x: float = 0.5
+    spin_y: float = 0.7
+    active: bool = False
+    passed: bool = False
+    has_crabs: bool = False
+    has_chain: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class StrongholdLayer:
+    """Configuration for one subterranean layer in Stage 6 (widest at top, narrower below)."""
+
+    layer_index: int
+    name: str
+    floor_y: float
+    orbit_y: float
+    dome_radius: float  # Half the side length of a square room
+    orbit_radius: float
+    room_tint: tuple[float, float, float, float]
+    boss_name: str
+    boss_hp: int
+    boss_radius: float
+    pod_count: int
+    pod_hp: int
+    pod_orbit_radius: float
+    sentry_count: int
+    shape: RoomShape = "dome"
+    flight_speed: float = STRONGHOLD_ORBIT_SPEED
+    room_height: float = STRONGHOLD_WALL_HEIGHT + STRONGHOLD_VAULT_HEIGHT
+
+    @property
+    def is_chase(self) -> bool:
+        """Return True when the squadron pursues the boss in V formation instead of surrounding it."""
+        return self.shape != "shaft"
+
+    @property
+    def ceiling_y(self) -> float:
+        return self.floor_y + self.room_height
+
+    @property
+    def boss_arc(self) -> float:
+        """Flight distance that the boss keeps ahead of the player."""
+        return self.orbit_radius * STRONGHOLD_BOSS_ARC_RATIO
+
+
+@dataclass(slots=True)
+class BossRock:
+    """Tumbling boulder hurled by the Stage 2 Mining Robot (slow) or Mass Driver (high-speed)."""
+
+    rock_id: int
+    position: Vec3
+    velocity: Vec3
+    radius: float
+    hp: int
+    fast: bool
+    alive: bool = True
+    ttl: float = 8.0
+    rot_x: float = 0.0
+    rot_y: float = 0.0
+    spin_x: float = 1.4
+    spin_y: float = 1.8
+
+
+@dataclass(slots=True)
+class BossPod:
+    """Orbiting sub-unit / turret pod, barrier generator, mining robot, or mass driver."""
+
+    pod_id: int
+    angle_offset: float
+    orbit_radius: float
+    position: Vec3
+    radius: float = 1.65
+    hp: int = 4
+    max_hp: int = 4
+    alive: bool = True
+    fire_timer: float = 1.6
+    local_dir: Vec3 | None = None
+    pod_kind: PodKind = "pod"
+    local_offset: Vec3 = field(default_factory=lambda: Vec3(0.0, 0.0, 0.0))
+    barrier_group: int = -1
+    vertex_index: int = -1
+    barrier_xy: float = 0.0
+    barrier_z: float = 0.0
+    rise: float = 1.0  # Below 1 while a reserve mortar is still coming up; negative while it waits for its turn
+
+
+@dataclass(slots=True)
+class DomeBoss:
+    """Multi-part boss (subterranean dome guardian, Stage 1 Beacon Carrier, or Stage 2 Mining Asteroid)."""
+
+    boss_id: int
+    layer_index: int
+    name: str
+    position: Vec3
+    radius: float
+    hp: int
+    max_hp: int
+    pods: list[BossPod]
+    alive: bool = True
+    spin: float = 0.0
+    fire_timer: float = 1.3
+    laser_timer: float = 4.2
+    kind: BossKind = "dome"
+    barrier_radius: float = 0.0
+    barrier_broken: bool = False
+    beacon_launch_timer: float = 1.4
+    beacon_volley_count: int = 0
+    waiting: bool = False  # Stronghold bosses cannot be hurt until the squadron has dived into their room
+    approach_ahead: float = SPACE_BOSS_AHEAD
+    approach_age: float = 0.0
+    horn_pair_idx: int = 0
+    horn_burst_left: int = 0
+    horn_burst_timer: float = 0.0
+    horn_burst_dirs: list[tuple[int, Vec3]] = field(default_factory=list)
+    asteroid_pos: Vec3 = field(default_factory=lambda: Vec3(0.0, 0.0, 0.0))
+    mass_driver_charge: float = 0.0
+    surface_normal: Vec3 = field(default_factory=lambda: Vec3(0.0, 1.0, 0.0))
+    surface_forward: Vec3 = field(default_factory=lambda: Vec3(0.0, 0.0, -1.0))
+    volley_count: int = 0
+    reserve_pods: list[BossPod] = field(default_factory=list)  # Brought up once all pods are destroyed
+    core_exposure: float = 0.0  # How far the armor of the mortar fortress has sunk away from its core, 0 to 1
+
+    @property
+    def has_active_barrier(self) -> bool:
+        """Return True while a barrier-protected boss still has any live barrier generator."""
+        if self.kind == "beacon_carrier":
+            return any(pod.alive for pod in self.pods)
+        if self.kind == "siege_mortar":
+            return bool(self.reserve_pods) or any(pod.alive for pod in self.pods)
+        if self.kind in ("asteroid_mining", "moon_tower"):
+            return any(pod.alive and pod.pod_kind == "barrier_gen" for pod in self.pods)
+        return False
+
+    def is_pod_shielded(self, pod: BossPod) -> bool:
+        """Return True when a boss sub-unit is still protected by an active barrier or armor panel."""
+        if self.kind == "siege_mortar":
+            return pod.rise < 1.0
+        if self.kind == "asteroid_mining" and pod.pod_kind in ("mining_robot", "mass_driver"):
+            return any(
+                other.alive and other.pod_kind == "barrier_gen" and other.barrier_group == pod.barrier_group
+                for other in self.pods
+            )
+        if self.kind == "moon_tower" and pod.pod_kind == "tower_pillar":
+            if pod.barrier_group == 0:
+                return any(
+                    other.alive and other.pod_kind == "barrier_gen" and other.barrier_group == 0 for other in self.pods
+                )
+            return any(
+                other.alive and other.pod_kind == "tower_panel" and other.barrier_group == pod.barrier_group
+                for other in self.pods
+            )
+        return False
+
+    def barrier_group_alive_count(self, group: int) -> int:
+        """Return the number of live barrier generators in the given barrier_group."""
+        return sum(1 for pod in self.pods if pod.alive and pod.pod_kind == "barrier_gen" and pod.barrier_group == group)
+
+    @property
+    def is_approaching(self) -> bool:
+        """Return True while the boss is still gliding into combat station, or waiting for the squadron."""
+        if self.waiting:
+            return True
+        if self.kind == "beacon_carrier":
+            return self.approach_ahead > SPACE_BOSS_AHEAD + 12.0
+        if self.kind == "asteroid_mining":
+            return self.approach_age < ASTEROID_BOSS_APPROACH_TIME * 0.90
+        if self.kind in ("moon_tower", "siege_mortar"):
+            return self.approach_ahead > 0.0
+        return False
+
+
+@dataclass(slots=True)
+class MoonTank:
+    """Tiny rounded 4-legged patrol tank near a lunar plant firing harmless autocannon tracers."""
+
+    tank_id: int
+    plant_id: int
+    anchor_x: float
+    anchor_z: float
+    orbit_radius: float
+    orbit_angle: float
+    orbit_speed: float
+    position: Vec3
+    normal: Vec3
+    facing: Vec3
+    radius: float = MOON_TANK_RADIUS
+    hp: int = 1
+    alive: bool = True
+    fire_timer: float = 0.75
+    burst_left: int = 0
+    burst_timer: float = 0.0
+    walk_phase: float = 0.0
+    is_boss_escort: bool = False
+    aim_player: bool = True
+
+    @property
+    def center(self) -> Vec3:
+        """Return the middle of the hull, as the position is on the ground."""
+        return self.position + self.normal * 0.55
+
+
+@dataclass(slots=True)
+class BurstEffect:
+    """Short-lived ball of light of an explosion, or an expanding ring where a shot hits without destroying."""
+
+    position: Vec3
+    age: float = 0.0
+    duration: float = 0.42
+    color: tuple[float, float, float, float] = (1.0, 0.78, 0.30, 1.0)
+    velocity: Vec3 = field(default_factory=lambda: Vec3(0.0, 0.0, 0.0))
+    is_ring: bool = False  # Never a ball, however long it lasts
+    mount: Vec3 | None = None  # Place on the giant asteroid that carries it along, instead of a velocity
+    hull_mount: HullMount | None = None  # The same on a ship of the fleet
+
+    @property
+    def is_blast(self) -> bool:
+        """Return True for an explosion. A ball at a mere hit would be hidden inside the target."""
+        return not self.is_ring and self.duration >= BLAST_MIN_DURATION
+
+    @property
+    def blast_radius(self) -> float:
+        """Return the final size of the explosion. Longer ones are larger."""
+        return min(BLAST_MAX_RADIUS, 0.13 + 3.33 * self.duration)
+
+    @property
+    def lifetime(self) -> float:
+        return self.duration * BLAST_PACE if self.is_blast else self.duration
+
+
+@dataclass(slots=True)
+class TowerLaserStrike:
+    """Telegraphed intermittent laser cannon strike from the distant lunar tower."""
+
+    strike_id: int
+    ridge_id: int
+    origin: Vec3
+    target_pos: Vec3
+    s: float
+    u: float
+    v: float
+    radius: float = TOWER_STRIKE_RADIUS
+    age: float = 0.0
+    charge_duration: float = TOWER_STRIKE_CHARGE_TIME
+    fire_duration: float = TOWER_STRIKE_FIRE_TIME
+    hit_player: bool = False
+    burst_spawned: bool = False
+    source_pod_id: int = 0
+    source_turret_id: int = 0  # Gun on the shaft wall that fires it, or 0
+    beam_scale: float = 1.0
+
+    @property
+    def is_firing(self) -> bool:
+        return self.charge_duration <= self.age < self.charge_duration + self.fire_duration
+
+    @property
+    def is_done(self) -> bool:
+        return self.age >= self.charge_duration + self.fire_duration
+
+    @property
+    def charge_progress(self) -> float:
+        return max(0.0, min(1.0, self.age / self.charge_duration))
+
+
+@dataclass(slots=True)
+class TowerBladeLaser:
+    """Continuously firing sweeping laser blade from the distant lunar tower."""
+
+    origin: Vec3
+    target_pos: Vec3
+    u: float = -24.0
+    y: float = 21.5
+    radius: float = TOWER_BLADE_RADIUS
+    cycle_time: float = 0.0
+    slash_index: int = 0
+    prev_u: float = -24.0
+    prev_y: float = 21.5
+    start_u: float = -24.0
+    start_y: float = 21.5
+    end_u: float = 24.0
+    end_y: float = 9.0
+    is_slashing: bool = False
+    is_rotary: bool = False
+    sweep_angle: float = 0.0
+    sweep_y: float = 15.0
+    trail_uv: list[tuple[float, float]] = field(default_factory=list)
+
+
+@dataclass(slots=True)
+class FleetGunBeam:
+    """Thick anti-ship beam of finite length racing away from a warship main gun."""
+
+    origin: Vec3
+    direction: Vec3
+    age: float = 0.0
+
+    @property
+    def head(self) -> Vec3:
+        return self.origin + self.direction * min(FLEET_GUN_BEAM_RANGE, self.age * FLEET_GUN_BEAM_SPEED)
+
+    @property
+    def tail(self) -> Vec3:
+        return self.origin + self.direction * max(0.0, (self.age - FLEET_GUN_BEAM_DURATION) * FLEET_GUN_BEAM_SPEED)
+
+    @property
+    def is_done(self) -> bool:
+        return (self.age - FLEET_GUN_BEAM_DURATION) * FLEET_GUN_BEAM_SPEED >= FLEET_GUN_BEAM_RANGE
+
+
+@dataclass(slots=True)
+class LaserBeam:
+    """Instant-hit forward laser beam visual effect."""
+
+    start: Vec3
+    end: Vec3
+    hit_target: bool = False
+    age: float = 0.0
+    duration: float = LASER_DURATION
+
+
+@dataclass(frozen=True, slots=True)
+class LockedTarget:
+    """Enemy, beacon, or station turret currently locked inside the tilted cylinder."""
+
+    target_kind: TargetKind
+    target_id: int
+    position: Vec3
+    distance: float
+    hp: int = 1
+    held: float = 0.0
+
+    @property
+    def key(self) -> tuple[TargetKind, int]:
+        return self.target_kind, self.target_id
+
+    @property
+    def missile_limit(self) -> int:
+        return math.ceil(self.hp / MISSILE_DAMAGE)
+
+
+@dataclass(slots=True)
+class Missile:
+    """Homing missile fired toward a locked target."""
+
+    position: Vec3
+    prev_position: Vec3
+    velocity: Vec3
+    target_kind: TargetKind
+    target_id: int
+    ttl: float = 5.5
+    radius: float = 0.55
+    age: float = 0.0
+    min_target_dist: float = float("inf")
+
+
+@dataclass(slots=True)
+class Enemy:
+    """Low-poly enemy unit with archetype-specific entry, movement, and attack behaviors."""
+
+    enemy_id: int
+    kind: str  # "flank", "swoop", "choke", "spiral", "charger", "chain", "bomber", "howitzer", "sentry", ...
+    trigger_s: float
+    base_s: float
+    s: float
+    u: float
+    v: float
+    spawn_u: float
+    spawn_v: float
+    target_u: float
+    target_v: float
+    close_speed: float
+    position: Vec3
+    facing: Vec3 = field(default_factory=lambda: Vec3(0.0, 0.0, 1.0))
+    radius: float = 1.5
+    hp: int = 2
+    max_hp: int = 2
+    alive: bool = True
+    active: bool = False
+    entry_t: float = 0.0
+    age: float = 0.0
+    fire_timer: float = 0.9
+    phase: float = 0.0
+    formation_id: int = 0
+    spiral_radius_u: float = 0.0
+    spiral_radius_v: float = 0.0
+    spiral_speed: float = 0.0
+    hold_dist: float = 0.0
+    hold_timer: float = 0.0
+    hold_duration: float = CHARGER_HOLD_DURATION
+    charger_state: ChargerState = "rush"
+    spin_angle: float = 0.0
+    chain_pattern: str = ""
+    chain_delay: float = 0.0
+    chain_duration: float = 0.0
+    chain_started: bool = False
+    chain_index: int = 0
+    host_meteor_id: int = 0
+    host_face_index: int = 0
+    host_cylinder_id: int = 0
+    host_base_angle: float = 0.0
+    host_hatch_id: int = 0
+    hatch_slot: int = 0
+    hatch_launched: bool = False
+    hatch_launch_age: float = 0.0
+    crab_state: CrabState = "perched"
+    surface_normal: Vec3 = field(default_factory=lambda: Vec3(0.0, 1.0, 0.0))
+    crab_velocity: Vec3 = field(default_factory=lambda: Vec3(0.0, 0.0, 0.0))
+    crab_leap_age: float = 0.0
+    crab_visible_time: float = 0.0
+    host_pillar_id: int = 0
+    last_position: Vec3 | None = None  # In the previous step, while active
+    velocity: Vec3 = field(default_factory=lambda: Vec3(0.0, 0.0, 0.0))  # Measured, for its wreck
+
+
+@dataclass(frozen=True, slots=True)
+class StrikeBeamGeometry:
+    """Resolved 3D geometry of a lunar tower laser beam clipped against crater walls and ground."""
+
+    plane_hit: Vec3 | None
+    beam_end: Vec3
+    terrain_hit: RayHit | None = None
+    reaches_player_plane: bool = True
+
+
+@dataclass(slots=True)
+class Projectile:
+    """Laser bolt fired by the player, a wingman, or an enemy."""
+
+    position: Vec3
+    velocity: Vec3
+    friendly: bool
+    ttl: float
+    radius: float = 0.40
+    from_wingman: bool = False
+    damage: int = ATTACK_DAMAGE  # HP taken from the player; 0 only jolts the ship
+    is_ballistic: bool = False  # Bent by the planet's gravity
+    impact_point: Vec3 | None = None  # Where a ballistic shell was aimed, for the warning ring
+    source: str = "shot"
+
+
+@dataclass(slots=True)
+class RoomSweep:
+    """Stronghold boss attack that sweeps the whole room; only a pillar in between protects the player."""
+
+    age: float = 0.0
+    hit_player: bool = False
+    beams: list[tuple[Vec3, Vec3]] = field(default_factory=list)
+    wingmen_sent: bool = False  # Whether the wingmen have been told where to hide
+
+    @property
+    def is_firing(self) -> bool:
+        return self.age >= SWEEP_CHARGE_TIME
+
+    @property
+    def is_done(self) -> bool:
+        return self.age >= SWEEP_CHARGE_TIME + SWEEP_FIRE_TIME
+
+    @property
+    def charge_progress(self) -> float:
+        return min(1.0, self.age / SWEEP_CHARGE_TIME)
+
+
+@dataclass(frozen=True, slots=True)
+class CameraView:
+    """Place of the camera behind the player, and the shares of the player's movement that it follows."""
+
+    back: float
+    above: float
+    follow_u: float
+    follow_v: float
+    look_u: float
+    look_v: float
+
+    def blend(self, other: CameraView, t: float) -> CameraView:
+        """Return the view at t (0 to 1) of the way to another one."""
+        return CameraView(
+            self.back + (other.back - self.back) * t,
+            self.above + (other.above - self.above) * t,
+            self.follow_u + (other.follow_u - self.follow_u) * t,
+            self.follow_v + (other.follow_v - self.follow_v) * t,
+            self.look_u + (other.look_u - self.look_u) * t,
+            self.look_v + (other.look_v - self.look_v) * t,
+        )
+
+
+@dataclass(slots=True)
+class CameraState:
+    """Smoothed behind-and-above camera state."""
+
+    position: Vec3
+    target: Vec3
+    up: Vec3
+    smooth_u: float = 0.0
+    smooth_v: float = 0.0
+
+
+SupplyCarrier: TypeAlias = Enemy | Beacon | StationTurret | MoonTank | BossPod
+Target: TypeAlias = SupplyCarrier | BossRock | DomeBoss  # Whatever the squadron can shoot

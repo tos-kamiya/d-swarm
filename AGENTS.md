@@ -15,6 +15,9 @@ Guidelines for coding agents working on `dswarm`.
 - `src/dswarm/graphics.py` — OpenGL 3.3 Core shaders (`WindowBlock` UBO) and CPU-side mesh builders.
 - `src/dswarm/models.py` / `src/dswarm/assets/` — Loader of the solid ship models / the exported `.model` files.
 - `src/dswarm/world.py` — `GameWorld`: headless game state and rules of all stages.
+- `src/dswarm/tuning.py` — Numbers of the game rules (speeds, sizes, HP, timings). The Blender scripts read some of them too.
+- `src/dswarm/entities.py` — Data classes of the player, enemies, ships, bosses, shots, and camera, and the names of their kinds.
+- `src/dswarm/placement.py` — Builders of the ships, enemies, guns, and bosses that wait in each stage.
 - `src/dswarm/squadron.py` — HP, damage, wingman repair, and stage carry-over rules.
 - `src/dswarm/planet.py` / `src/dswarm/cover.py` — Entry turbulence and ballistics / stronghold pillars and line of sight.
 - `src/dswarm/wreck.py` — How enemies come apart when shot down: the sequences of each shape and the motion of the pieces (`*_wreck.model`).

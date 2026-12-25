@@ -15,13 +15,8 @@ from dswarm.geometry import (
 )
 from dswarm.models import SolidModel, build_model_voxels, build_pillar_rows, load_model, parse_model
 from dswarm.rail import build_prototype_rail
-from dswarm.world import (
-    STATION_RADIUS,
-    STATION_SEGMENT_LENGTH,
-    STRONGHOLD_VAULT_HEIGHT,
-    STRONGHOLD_WALL_HEIGHT,
-    GameWorld,
-)
+from dswarm.tuning import STATION_RADIUS, STATION_SEGMENT_LENGTH, STRONGHOLD_VAULT_HEIGHT, STRONGHOLD_WALL_HEIGHT
+from dswarm.world import GameWorld
 
 ARMORED_SHIPS = (
     "gunship",

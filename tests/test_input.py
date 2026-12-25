@@ -9,8 +9,10 @@ from typing import Any
 
 from pyglet.window import key
 
+from dswarm.entities import LockedTarget
 from dswarm.input import InputManager, InputState, apply_deadzone, clamp
-from dswarm.world import MISSILE_CAPACITY, MISSILE_RELOAD_TIME, GameWorld, LockedTarget
+from dswarm.tuning import MISSILE_CAPACITY, MISSILE_RELOAD_TIME
+from dswarm.world import GameWorld
 
 
 def test_clamp() -> None:

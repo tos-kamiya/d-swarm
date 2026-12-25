@@ -51,9 +51,10 @@ from dswarm.graphics import (
 )
 from dswarm.input import InputManager
 from dswarm.models import SolidModel, build_model_voxels, build_pillar_rows, load_model
+from dswarm.placement import compute_barrier_basis, compute_station_hatch_frame
 from dswarm.planet import ENTRY_SPEED, ballistic_position
 from dswarm.squadron import DEBRIEF_TIME, SquadronState, repair_voxel_motion, wrap_around
-from dswarm.world import (
+from dswarm.tuning import (
     AIM_AHEAD_DIST,
     BALLISTIC_EXTRA_TTL,
     BASE_SPEED,
@@ -73,21 +74,11 @@ from dswarm.world import (
     STATION_VIS_RANGE,
     STRONGHOLD_BOSS_SHAPES,
     STRONGHOLD_OCULUS_RADIUS,
-    DomeBoss,
-    Enemy,
+)
+from dswarm.world import (
     GameWorld,
-    StageId,
-    StationCylinder,
-    StationSplitPiece,
-    StationTurret,
-    StrongholdLayer,
-    SupplyCarrier,
-    VoxelBurst,
-    Wingman,
-    compute_barrier_basis,
     compute_moon_beam_geometry,
     compute_outward_ship_frame,
-    compute_station_hatch_frame,
     enemy_orientation,
     leech_placement,
     tower_part_placement,
@@ -111,8 +102,22 @@ if TYPE_CHECKING:
     from collections.abc import Sequence
 
     from dswarm.cover import CoverKind, CoverPillar
+    from dswarm.entities import (
+        BossPod,
+        BossRock,
+        CrossingMeteor,
+        DomeBoss,
+        Enemy,
+        StageId,
+        StationCylinder,
+        StationSplitPiece,
+        StationTurret,
+        StrongholdLayer,
+        SupplyCarrier,
+        VoxelBurst,
+        Wingman,
+    )
     from dswarm.geometry import Obstacle
-    from dswarm.world import BossPod, BossRock, CrossingMeteor
 
 FOG_COLOR = (0.02, 0.04, 0.08)
 PLANET_ATMO_FOG_COLOR = (0.27, 0.22, 0.36)  # Haze before sunrise

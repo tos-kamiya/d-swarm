@@ -41,7 +41,7 @@ from model_kit import (
     tube,
 )
 
-from dswarm.world import (
+from dswarm.tuning import (
     SIEGE_BOSS_CORE_HEIGHT,
     SIEGE_DECK_HEIGHT,
     SIEGE_MORTAR_OFFSETS,

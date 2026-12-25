@@ -9,11 +9,13 @@ import math
 from pyglet.math import Mat4, Vec3
 
 from dswarm.cover import arc_ahead, point_hits_cover
+from dswarm.entities import Missile, Projectile, StageId
 from dswarm.geometry import compute_rock_surface_pose, moon_terrain_height
 from dswarm.input import InputState
 from dswarm.main import compute_edge_warning, compute_ring_projection_segment, enemy_lamp_level
+from dswarm.placement import compute_hatch_drone_pose, sample_chain_path
 from dswarm.rail import planet_course_s
-from dswarm.world import (
+from dswarm.tuning import (
     ASTEROID_BOSS_TRIGGER_S,
     BASE_SPEED,
     CHAIN_SPACING_T,
@@ -44,19 +46,16 @@ from dswarm.world import (
     STRONGHOLD_VAULT_HEIGHT,
     STRONGHOLD_WALL_HEIGHT,
     WINGMAN_MAX_PLANAR_OFFSET,
+)
+from dswarm.world import (
     GameWorld,
-    Missile,
-    Projectile,
-    StageId,
     compute_beacon_carrier_horn_positions,
-    compute_hatch_drone_pose,
     compute_lockon_frame,
     compute_moon_beam_geometry,
     compute_outward_ship_frame,
     compute_strike_beam_geometry,
     is_inside_lockon_cone,
     is_inside_lockon_cylinder,
-    sample_chain_path,
 )
 
 
@@ -1634,7 +1633,8 @@ def test_fleet_stage_wave3_drum1_chargers_and_drum2_four_way_axial_split() -> No
                 ever_damaged = True
             perp_u = -math.sin(split_cyl.split_seam_angle)
             perp_v = math.cos(split_cyl.split_seam_angle)
-            from dswarm.world import STATION_SPLIT_CANYON_OFFSET, _closest_point_to_split_piece  # noqa: PLC0415
+            from dswarm.tuning import STATION_SPLIT_CANYON_OFFSET  # noqa: PLC0415
+            from dswarm.world import _closest_point_to_split_piece  # noqa: PLC0415
 
             canyon_u = perp_u * STATION_SPLIT_CANYON_OFFSET
             canyon_v = perp_v * STATION_SPLIT_CANYON_OFFSET
@@ -1733,7 +1733,7 @@ def test_fleet_stage_wave3_drum2_cut_face_small_turret_formations() -> None:
     assert all(world._is_turret_visible_to_player(t) is False for t in cut_turrets)  # noqa: SLF001
 
     # After splitting, steer down the canyon into the 4-way center: every group becomes visible & laser-hittable
-    from dswarm.world import STATION_SPLIT_CANYON_OFFSET  # noqa: PLC0415
+    from dswarm.tuning import STATION_SPLIT_CANYON_OFFSET  # noqa: PLC0415
 
     world.player.s = cyl8.s_start - 120.0
     seen_visible_groups: set[int] = set()

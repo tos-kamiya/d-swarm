@@ -7,15 +7,15 @@ import math
 from collections import Counter
 
 from dswarm.input import InputState
-from dswarm.world import (
+from dswarm.tuning import (
     SHAFT_LASER_BEAM_SCALE,
     SHAFT_LASER_EMERGE_TIME,
     SHAFT_LASER_RADIUS,
     SHAFT_LASER_RESPAWN_TIME,
     SHAFT_LASER_ROWS,
     TOWER_STRIKE_RADIUS,
-    GameWorld,
 )
+from dswarm.world import GameWorld
 
 STEP = 1.0 / 30.0
 

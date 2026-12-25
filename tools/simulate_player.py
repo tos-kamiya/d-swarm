@@ -21,12 +21,12 @@ from typing import TYPE_CHECKING
 
 from dswarm.simulation import SKILLS, StageResult, simulate_campaign, simulate_stage
 from dswarm.squadron import PLAYER_MAX_HP, REPAIR_HP_LOSS
-from dswarm.world import STAGE_ORDER
+from dswarm.tuning import STAGE_ORDER
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
-    from dswarm.world import StageId
+    from dswarm.entities import StageId
 
 
 def _run_stage(job: tuple[StageId, str, int]) -> StageResult:

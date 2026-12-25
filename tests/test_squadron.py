@@ -27,7 +27,8 @@ from dswarm.squadron import (
     repair_voxel_motion,
     wrap_around,
 )
-from dswarm.world import STAGE_ORDER, GameWorld
+from dswarm.tuning import STAGE_ORDER
+from dswarm.world import GameWorld
 
 
 def _clear_space_stage(world: GameWorld) -> None:

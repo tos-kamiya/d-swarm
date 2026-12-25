@@ -50,7 +50,7 @@ from dswarm.graphics import (
 )
 from dswarm.models import load_model
 from dswarm.rail import build_moon_rail, build_prototype_rail
-from dswarm.world import ASTEROID_BOSS_DRIVER_OFFSET, ASTEROID_BOSS_ROBOT_OFFSET, METEOR_SOLID_CORE_RATIO
+from dswarm.tuning import ASTEROID_BOSS_DRIVER_OFFSET, ASTEROID_BOSS_ROBOT_OFFSET, METEOR_SOLID_CORE_RATIO
 
 
 def test_package_version() -> None:

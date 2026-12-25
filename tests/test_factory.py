@@ -7,7 +7,8 @@ import math
 
 from dswarm.factory import CRANE_BASE_HALF, CRANES, JIB_HEIGHT, JIB_REACH, LOADED_HEIGHT, TRANSPORTERS, WORKSTATIONS
 from dswarm.models import load_model
-from dswarm.world import STRONGHOLD_OCULUS_RADIUS, STRONGHOLD_ORBIT_HEIGHT, GameWorld
+from dswarm.tuning import STRONGHOLD_OCULUS_RADIUS, STRONGHOLD_ORBIT_HEIGHT
+from dswarm.world import GameWorld
 
 FLIGHT_REACH = 7.5  # Of the player above and below the track
 

@@ -31,7 +31,7 @@ from model_kit import MIRROR, STATE, aim, block, box, cage, link, place, render_
 
 from dswarm.cover import build_cover_towers
 from dswarm.factory import CRANES, JIB_HEIGHT, JIB_REACH, TRANSPORTERS
-from dswarm.world import (
+from dswarm.tuning import (
     SHAFT_LASER_ROWS,
     SHAFT_RAIL_DEPTH,
     STRONGHOLD_OCULUS_RADIUS,

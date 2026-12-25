@@ -24,16 +24,18 @@ from typing import TYPE_CHECKING, Any
 import pyglet
 from PIL import Image
 
+from dswarm.entities import DomeBoss
 from dswarm.main import GameWindow, _project_to_screen
 from dswarm.simulation import SKILLS, SimulatedPilot
-from dswarm.world import STAGE_ORDER, DomeBoss
+from dswarm.tuning import STAGE_ORDER
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
     from pyglet.math import Vec3
 
-    from dswarm.world import GameWorld, StageId
+    from dswarm.entities import StageId
+    from dswarm.world import GameWorld
 
 FRAME_TIME = 1.0 / 60.0
 FRAMES_PER_CHECK = 6

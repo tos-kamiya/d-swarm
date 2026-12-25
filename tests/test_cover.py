@@ -19,16 +19,16 @@ from dswarm.cover import (
     find_clear_offset,
     point_hits_cover,
 )
+from dswarm.entities import Projectile
 from dswarm.input import InputState
-from dswarm.world import (
+from dswarm.tuning import (
     PLAYER_RADIUS,
     PLAYER_STRAFE_SPEED,
     STRONGHOLD_CORRIDOR_U_HALF,
     SWEEP_CHARGE_TIME,
     SWEEP_PAUSE_TIMES,
-    GameWorld,
-    Projectile,
 )
+from dswarm.world import GameWorld
 
 STEP = 1.0 / 30.0
 

@@ -9,18 +9,13 @@ from itertools import pairwise
 
 from pyglet.math import Mat4, Vec3, Vec4
 
+from dswarm.entities import BurstEffect, StationCylinder
 from dswarm.input import InputState
 from dswarm.main import SOLID_ENEMY_MODELS
 from dswarm.models import load_model
-from dswarm.world import (
-    BLAST_MAX_RADIUS,
-    STRONGHOLD_DESCENT_DELAY,
-    BurstEffect,
-    GameWorld,
-    StationCylinder,
-    _build_asteroid_mining_boss,
-    _build_space_beacon_carrier,
-)
+from dswarm.placement import build_asteroid_mining_boss, build_space_beacon_carrier
+from dswarm.tuning import BLAST_MAX_RADIUS, STRONGHOLD_DESCENT_DELAY
+from dswarm.world import GameWorld
 from dswarm.wreck import (
     LAMP_OUT,
     SEQUENCE_TIME,
@@ -138,7 +133,7 @@ def test_beacons_and_the_carrier_of_the_space_stage_leave_wrecks() -> None:
     world._apply_damage_to_beacon(beacon, damage=beacon.hp, from_wingman=False)  # noqa: SLF001
     assert [wreck.shape for wreck in world.wrecks] == ["beacon"]
 
-    boss = _build_space_beacon_carrier(world.player.world_pos + world.player.forward * 48.0, world.rail.sample(0.0))
+    boss = build_space_beacon_carrier(world.player.world_pos + world.player.forward * 48.0, world.rail.sample(0.0))
     world.active_boss = boss
     for pod in boss.pods:
         world._apply_damage_to_boss_pod(pod, damage=pod.hp, from_wingman=False)  # noqa: SLF001
@@ -162,7 +157,7 @@ def test_wrecks_on_the_mining_asteroid_move_with_it() -> None:
     world = GameWorld(stage="asteroid")
     world.invincible = True
     world.asteroid_boss_spawned = True
-    boss = _build_asteroid_mining_boss(world.rail.sample(world.player.s))
+    boss = build_asteroid_mining_boss(world.rail.sample(world.player.s))
     boss.approach_age = 20.0
     world.active_boss = boss
     world.update(0.02, InputState())

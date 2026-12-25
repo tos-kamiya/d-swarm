@@ -13,21 +13,15 @@ from typing import TYPE_CHECKING
 
 from dswarm.input import InputState
 from dswarm.planet import ballistic_position
-from dswarm.world import (
-    AIM_STICK_DEFLECT_X,
-    AIM_STICK_DEFLECT_Y,
-    PLAYER_RADIUS,
-    PLAYER_STRAFE_SPEED,
-    STAGE_ORDER,
-    GameWorld,
-    StageId,
-)
+from dswarm.tuning import AIM_STICK_DEFLECT_X, AIM_STICK_DEFLECT_Y, PLAYER_RADIUS, PLAYER_STRAFE_SPEED, STAGE_ORDER
+from dswarm.world import GameWorld
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
 
     from pyglet.math import Vec3
 
+    from dswarm.entities import StageId
     from dswarm.squadron import SquadronState
 
 TIME_STEP = 1.0 / 30.0
