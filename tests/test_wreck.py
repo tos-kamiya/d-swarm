@@ -379,7 +379,7 @@ def test_squadron_watches_the_boss_of_a_room_fall_apart_before_it_dives() -> Non
     wreck = world.wrecks[-1]
     for _ in range(round(60 * STRONGHOLD_DESCENT_DELAY)):
         world.update(1 / 60, InputState())
-        assert world.is_point_on_screen(wreck.position)
+        assert world.enemy_motion.is_point_on_screen(wreck.position)
     assert abs(world.stronghold_pitch) < 0.01
     for _ in range(60):
         world.update(1 / 60, InputState())

@@ -18,6 +18,7 @@ from dswarm.cover import (
     raycast_cover,
     tower_exit_shift,
 )
+from dswarm.enemies import EnemyMotion
 from dswarm.entities import (
     Beacon,
     BossPod,
@@ -86,7 +87,6 @@ from dswarm.placement import (
     build_station_turrets,
     build_stronghold_layers,
     build_v_wingmen,
-    sample_chain_path,
     station_hull_radius_at,
 )
 from dswarm.planet import (
@@ -153,18 +153,8 @@ from dswarm.tuning import (
     CAMERA_BACK_DIST,
     CAMERA_LOOK_AHEAD,
     CAMERA_LOOK_DOWN_OFFSET,
-    CHARGER_BRAKE_BAND,
-    CHARGER_HOLD_DIST,
-    CHARGER_LUNGE_SPEED,
     CHOKE_WIDTH_THRESHOLD,
-    CRAB_LEAP_CLOSING_SPEED,
-    CRAB_LEAP_TTL,
-    CRAB_MIN_SEPARATION_SPEED,
-    CRAB_ONSCREEN_NDC_X,
-    CRAB_ONSCREEN_NDC_Y,
     END_MARGIN_S,
-    ENEMY_DESPAWN_BEHIND,
-    ENEMY_SHOT_SPEED,
     LASER_RANGE,
     LASER_SIGHT_CONE_TAN,
     LASER_SIGHT_MAX_PAD,
@@ -176,7 +166,6 @@ from dswarm.tuning import (
     LOCKON_RADIUS,
     MANUAL_AIM_DEADBAND,
     MAX_LOCKONS,
-    METEOR_CHAIN_DIAG_STEP,
     METEOR_CONTACT_RADIUS,
     METEOR_SOLID_CORE_RATIO,
     MISSILE_CAPACITY,
@@ -190,10 +179,6 @@ from dswarm.tuning import (
     MOON_BOSS_SWAY_SPEED,
     MOON_BOSS_TRIGGER_S,
     MOON_CAMERA_CLEARANCE,
-    MOON_ENEMY_MIN_ALTITUDE,
-    MOON_ENEMY_OVERLOOK_OFFSET,
-    MOON_ENEMY_PULLUP_AHEAD,
-    MOON_ENEMY_TERRAIN_CLEARANCE,
     MOON_FLOOR_CLEARANCE,
     MOON_GENERATOR_SPIN,
     MOON_TOWER_EMITTER_HEIGHT,
@@ -204,9 +189,7 @@ from dswarm.tuning import (
     PLAYER_MAX_PLANAR_OFFSET,
     PLAYER_RADIUS,
     PLAYER_STRAFE_SPEED,
-    REPAIR_BOT_ACTIVE_AHEAD,
     REPAIR_DOCK_OFFSET,
-    REPAIR_PILLAR_RADIUS,
     SHOT_TARGET_ORDER,
     SIEGE_BOSS_CORE_HEIGHT,
     SIEGE_STANDOFF_Z,
@@ -215,10 +198,8 @@ from dswarm.tuning import (
     SPACE_CAMERA_BACK_DIST,
     SPACE_CAMERA_LOOK_DOWN_OFFSET,
     SPACE_RING_RADIUS,
-    SPIRAL_EXPAND_TIME,
     STAGE_ORDER,
     START_S,
-    STATION_CHAIN_CLEARANCE,
     STATION_HULL_CLEARANCE,
     STATION_SPLIT_SLICE_COUNT,
     STRONGHOLD_BOSS_SHAPES,
@@ -228,7 +209,6 @@ from dswarm.tuning import (
     STRONGHOLD_DESCENT_SPEED,
     STRONGHOLD_ORBIT_HEIGHT,
     STRONGHOLD_ORBIT_RADIUS,
-    STRONGHOLD_SHOT_SPEED,
     SUPPLY_MARK_AHEAD,
     SUPPLY_MARK_ASIDE,
     SUPPLY_MARK_DELAY,
@@ -459,6 +439,7 @@ class GameWorld:
             self.rail = build_moon_rail()
         else:
             self.rail = build_prototype_rail()
+        self.enemy_motion = EnemyMotion(self)
         self._start_s = min(START_S, self.rail.total_length * 0.12)
         self.planet: PlanetSurface | None = PlanetSurface() if stage == "planet" else None
         self.stronghold_layers: tuple[StrongholdLayer, ...] = build_stronghold_layers() if stage == "stronghold" else ()
@@ -559,7 +540,7 @@ class GameWorld:
 
         self.obstacles: list[Obstacle] = build_prototype_obstacles(self.rail) if stage == "planet" else []
         self.meteors: list[CrossingMeteor] = build_asteroid_meteors(self.rail) if stage == "asteroid" else []
-        self._meteor_by_id: dict[int, CrossingMeteor] = {m.meteor_id: m for m in self.meteors}
+        self.meteor_by_id: dict[int, CrossingMeteor] = {m.meteor_id: m for m in self.meteors}
 
     def _create_stages(self) -> None:
         """Start the rules of the single stages. All of them are there, but do nothing in the other stages."""
@@ -813,8 +794,8 @@ class GameWorld:
         self.stronghold_stage.update(dt, frame)
         self.space_stage.update_space_boss(dt, frame)
         self.asteroid_stage.update_asteroid_boss(dt, frame)
-        self._update_enemies(dt)
-        self._measure_enemy_velocities(dt)
+        self.enemy_motion.update_enemies(dt)
+        self.enemy_motion.measure_enemy_velocities(dt)
         self._update_beacons(dt)
         self.asteroid_stage.update_boss_rocks(dt)
         self._update_player_weapons(dt, inp)
@@ -1663,26 +1644,6 @@ class GameWorld:
         self.lasers.append(LaserBeam(start=origin, end=target_pos, hit_target=True))
         return True
 
-    def _is_enemy_occluded_by_meteor(self, enemy: Enemy) -> bool:
-        """Return True if an active asteroid core lies directly between the player and enemy."""
-        to_enemy = enemy.position - self.player.world_pos
-        dist = to_enemy.length()
-        if dist < 1e-4:  # noqa: PLR2004
-            return False
-        ray_dir = to_enemy * (1.0 / dist)
-        for meteor in self.meteors:
-            if not meteor.active or meteor.passed:
-                continue
-            hit = ray_sphere_intersect(
-                self.player.world_pos,
-                ray_dir,
-                meteor.position,
-                meteor.radius * METEOR_SOLID_CORE_RATIO,
-            )
-            if hit is not None and hit.distance < dist - 0.5:
-                return True
-        return False
-
     def _lock_depth(self, point: Vec3, radius: float) -> float | None:
         p = self.player
         return is_inside_lockon_cone(self.camera.position, p.world_pos, p.lock_forward, point, radius)
@@ -1707,7 +1668,11 @@ class GameWorld:
                 and self.fleet_stage.is_enemy_occluded_by_station(enemy)
             ):
                 continue
-            if enemy.kind == "chain" and enemy.host_meteor_id > 0 and self._is_enemy_occluded_by_meteor(enemy):
+            if (
+                enemy.kind == "chain"
+                and enemy.host_meteor_id > 0
+                and self.enemy_motion.is_enemy_occluded_by_meteor(enemy)
+            ):
                 continue
             if (
                 enemy.kind == "chain"
@@ -1900,7 +1865,7 @@ class GameWorld:
                 return max(0.0, -target.close_speed)
             if target.crab_state == "leaping":
                 return max(0.0, target.crab_velocity.dot(p.forward))
-            host = self._meteor_by_id.get(target.host_meteor_id)
+            host = self.meteor_by_id.get(target.host_meteor_id)
             return max(0.0, host.vel_s) if host is not None else 0.0
         if isinstance(target, BossRock):
             return max(0.0, target.velocity.dot(p.forward))
@@ -2312,7 +2277,7 @@ class GameWorld:
                 and enemy.active
                 and ("enemy", enemy.enemy_id) not in chased
                 and not self.fleet_stage.is_enemy_occluded_by_station(enemy)
-                and not (enemy.host_meteor_id > 0 and self._is_enemy_occluded_by_meteor(enemy))
+                and not (enemy.host_meteor_id > 0 and self.enemy_motion.is_enemy_occluded_by_meteor(enemy))
             ):
                 yield enemy
         for beacon in self.beacons:
@@ -2670,7 +2635,7 @@ class GameWorld:
             enemy.crab_leap_age = 0.0
             enemy.crab_visible_time = 0.0
             if enemy.kind == "crab":
-                host = self._meteor_by_id.get(enemy.host_meteor_id)
+                host = self.meteor_by_id.get(enemy.host_meteor_id)
                 if host is not None:
                     pos, normal, tangent = compute_rock_surface_pose(
                         host.position, host.rot_x, host.rot_y, host.scale, enemy.host_face_index
@@ -2732,393 +2697,6 @@ class GameWorld:
             tank.burst_left = 0
             tank.burst_timer = 0.0
 
-    def _update_enemies(self, dt: float) -> None:
-        if self.stage == "stronghold":
-            # Descent gauntlet enemies hover along the helical descent shaft and fire as player dives past
-            for enemy in self.enemies:
-                if not enemy.alive:
-                    continue
-                if enemy.kind == "sentry":
-                    self.stronghold_stage.update_sentry(enemy, dt)
-                    continue
-                rel = enemy.position - self.player.world_pos
-                ahead = rel.dot(self.player.forward)
-                if ahead < -ENEMY_DESPAWN_BEHIND:
-                    enemy.alive = False
-                    continue
-                if 10.0 < ahead < 90.0:  # noqa: PLR2004
-                    enemy.fire_timer -= dt
-                    if enemy.fire_timer <= 0.0:
-                        self.spawn_enemy_shot(enemy)
-                        enemy.fire_timer = 2.05
-            return
-
-        for enemy in self.enemies:
-            if not enemy.alive:
-                continue
-
-            if enemy.kind == "chain":
-                self._update_chain_enemy(enemy, dt)
-                continue
-            if enemy.kind == "crab":
-                self._update_crab_enemy(enemy, dt)
-                continue
-            if enemy.kind == "hatch_drone":
-                self.fleet_stage.update_hatch_drone_enemy(enemy, dt)
-                continue
-            if enemy.kind == "repair_bot":
-                self._update_repair_bot(enemy)
-                continue
-
-            if not enemy.active:
-                if self.player.s >= enemy.trigger_s:
-                    enemy.active = True
-                    enemy.entry_t = 0.0
-                    enemy.age = 0.0
-                    enemy.hold_timer = 0.0
-                    enemy.charger_state = "rush"
-                else:
-                    continue
-
-            enemy.age += dt
-            if enemy.kind == "bomber":
-                self.planet_stage.update_bomber(enemy, dt)
-                continue
-            if enemy.kind == "howitzer":
-                self.planet_stage.update_howitzer(enemy, dt)
-                continue
-            if enemy.kind == "spiral":
-                self._update_spiral_enemy(enemy, dt)
-                continue
-            if enemy.kind == "charger":
-                self._update_charger_enemy(enemy, dt)
-                continue
-
-            prev_pos = enemy.position
-            enemy.entry_t = min(1.0, enemy.entry_t + dt * (1.45 if enemy.kind != "ambush" else 1.85))
-            ease = 1.0 - (1.0 - enemy.entry_t) ** 3
-
-            enemy.s = max(0.0, enemy.s - enemy.close_speed * dt)
-            ahead_dist = enemy.s - self.player.s
-            if ahead_dist < -ENEMY_DESPAWN_BEHIND:
-                enemy.alive = False
-                continue
-
-            frame = self.rail.sample(enemy.s)
-            if self.stage == "moon":
-                # High-altitude overlook arc: descend from high above crater walls, sweep across while
-                # looking down at the player, then pull up overhead without ever clipping terrain ridges
-                weave_u = math.sin(self.elapsed * 1.45 + enemy.phase) * 2.4 * ease
-                weave_v = math.cos(self.elapsed * 1.25 + enemy.phase) * 0.9 * ease
-                pullup_v = (
-                    ((MOON_ENEMY_PULLUP_AHEAD - ahead_dist) ** 1.35) * 0.14
-                    if ahead_dist < MOON_ENEMY_PULLUP_AHEAD
-                    else 0.0
-                )
-                enemy.u = enemy.spawn_u + (enemy.target_u - enemy.spawn_u) * ease + weave_u
-                enemy.v = enemy.spawn_v + (enemy.target_v - enemy.spawn_v) * ease + weave_v + pullup_v
-                raw_pos = frame.to_world(enemy.u, enemy.v)
-                terrain_y = moon_terrain_height(raw_pos.x, raw_pos.z, self.crater_ridges)
-                min_world_y = max(
-                    MOON_ENEMY_MIN_ALTITUDE,
-                    terrain_y + MOON_ENEMY_TERRAIN_CLEARANCE,
-                    self.player.world_pos.y + MOON_ENEMY_OVERLOOK_OFFSET,
-                )
-                if raw_pos.y < min_world_y:
-                    enemy.v += min_world_y - raw_pos.y
-                    raw_pos = frame.to_world(enemy.u, enemy.v)
-                enemy.position = raw_pos
-
-                move_delta = enemy.position - prev_pos
-                move_dir = move_delta.normalize() if move_delta.length() > 1e-3 else frame.forward * -1.0  # noqa: PLR2004
-                to_player = self.player.world_pos - enemy.position
-                if ahead_dist > 8.0 and to_player.length() > 1e-3:  # noqa: PLR2004
-                    look_dir = to_player.normalize()
-                    blended = move_dir * 0.35 + look_dir * 0.65
-                    enemy.facing = blended.normalize() if blended.length() > 1e-4 else look_dir  # noqa: PLR2004
-                else:
-                    enemy.facing = move_dir
-            else:
-                weave_amp_u = 1.15 if enemy.formation_id > 0 else 1.6
-                weave_amp_v = 0.65 if enemy.formation_id > 0 else 0.9
-                weave_u = math.sin(self.elapsed * 1.85 + enemy.phase) * weave_amp_u * ease
-                weave_v = math.cos(self.elapsed * 1.45 + enemy.phase) * weave_amp_v * ease
-                enemy.u = enemy.spawn_u + (enemy.target_u - enemy.spawn_u) * ease + weave_u
-                enemy.v = enemy.spawn_v + (enemy.target_v - enemy.spawn_v) * ease + weave_v
-                enemy.position = frame.to_world(enemy.u, enemy.v)
-
-                move_delta = enemy.position - prev_pos
-                if move_delta.length() > 1e-3:  # noqa: PLR2004
-                    enemy.facing = move_delta.normalize()
-                else:
-                    enemy.facing = frame.forward * -1.0
-
-            if enemy.entry_t > 0.55 and ahead_dist > 14.0:  # noqa: PLR2004
-                enemy.fire_timer -= dt
-                if enemy.fire_timer <= 0.0:
-                    self.spawn_enemy_shot(enemy)
-                    if self.stage == "asteroid":
-                        enemy.fire_timer = 2.65
-                    elif enemy.formation_id > 0:
-                        enemy.fire_timer = 1.95 if enemy.kind == "choke" else 2.25
-                    else:
-                        enemy.fire_timer = 1.15 if enemy.kind == "choke" else 1.55
-
-    def _update_spiral_enemy(self, enemy: Enemy, dt: float) -> None:
-        """Move a power-up carrier slowly along a smooth helix emerging from deep ahead."""
-        enemy.s = min(self.rail.total_length - 8.0, max(0.0, enemy.s - enemy.close_speed * dt))
-        ahead_dist = enemy.s - self.player.s
-        if ahead_dist < -ENEMY_DESPAWN_BEHIND:
-            enemy.alive = False
-            return
-
-        radius_scale = 0.35 + 0.65 * min(1.0, enemy.age / SPIRAL_EXPAND_TIME)
-        theta = enemy.phase + enemy.age * enemy.spiral_speed
-        enemy.u = enemy.target_u + math.cos(theta) * enemy.spiral_radius_u * radius_scale
-        enemy.v = enemy.target_v + math.sin(theta) * enemy.spiral_radius_v * radius_scale
-
-        frame = self.rail.sample(enemy.s)
-        enemy.position = frame.to_world(enemy.u, enemy.v)
-        enemy.facing = frame.forward * -1.0
-        spin_dir = 1.0 if enemy.spiral_speed >= 0.0 else -1.0
-        enemy.spin_angle += dt * 1.9 * spin_dir
-
-    def _update_charger_enemy(self, enemy: Enemy, dt: float) -> None:
-        """Rush down the formation ring axis at high speed, brake and fan out around the ring, then lunge."""
-        hold_dist = enemy.hold_dist if enemy.hold_dist > 0.0 else CHARGER_HOLD_DIST
-        ahead_dist = enemy.s - self.player.s
-
-        if enemy.charger_state == "rush":
-            if ahead_dist > hold_dist + CHARGER_BRAKE_BAND:
-                enemy.s = max(0.0, enemy.s - enemy.close_speed * dt)
-            else:
-                frac = max(0.0, (ahead_dist - hold_dist) / CHARGER_BRAKE_BAND)
-                rel_close = max(4.0, (self.player.speed + enemy.close_speed) * (frac**0.75))
-                new_ahead = max(hold_dist, ahead_dist - rel_close * dt)
-                enemy.s = min(self.rail.total_length - 6.0, self.player.s + new_ahead)
-                if new_ahead <= hold_dist + 0.35:
-                    enemy.charger_state = "hold"
-                    enemy.hold_timer = 0.0
-
-            frame = self.rail.sample(enemy.s)
-            blend = min(1.0, dt * 2.4)
-            enemy.u += (enemy.target_u - enemy.u) * blend
-            enemy.v += (enemy.target_v - enemy.v) * blend
-            enemy.spin_angle += dt * 4.5
-        elif enemy.charger_state == "hold":
-            enemy.hold_timer += dt
-            bob_s = math.sin(enemy.hold_timer * 3.6 + enemy.phase) * 1.1
-            desired_s = min(self.rail.total_length - 6.0, self.player.s + hold_dist + bob_s)
-            # Match player forward speed first so hold_dist has zero steady-state lag
-            enemy.s = min(self.rail.total_length - 6.0, enemy.s + self.player.speed * dt)
-            enemy.s += (desired_s - enemy.s) * min(1.0, dt * 8.0)
-
-            frame = self.rail.sample(enemy.s)
-            jitter_u = math.sin(enemy.hold_timer * 4.4 + enemy.phase) * 0.90
-            jitter_v = math.cos(enemy.hold_timer * 3.8 + enemy.phase) * 0.70
-            goal_u = enemy.target_u + jitter_u
-            goal_v = enemy.target_v + jitter_v
-            prev_u = enemy.u
-            blend = min(1.0, dt * 2.6)
-            enemy.u += (goal_u - enemy.u) * blend
-            enemy.v += (goal_v - enemy.v) * blend
-            lat_vel = (enemy.u - prev_u) / max(dt, 1e-4)
-            target_roll = max(-0.55, min(0.55, -lat_vel * 0.06))
-            enemy.spin_angle += (target_roll - enemy.spin_angle) * min(1.0, dt * 8.0)
-
-            enemy.fire_timer -= dt
-            if enemy.fire_timer <= 0.0:
-                self.spawn_enemy_shot(enemy)
-                enemy.fire_timer = 1.45
-
-            if enemy.hold_timer >= enemy.hold_duration:
-                enemy.charger_state = "lunge"
-        else:
-            enemy.s = max(0.0, enemy.s - CHARGER_LUNGE_SPEED * dt)
-            ahead_dist = enemy.s - self.player.s
-            if ahead_dist < -ENEMY_DESPAWN_BEHIND:
-                enemy.alive = False
-                return
-            frame = self.rail.sample(enemy.s)
-            if ahead_dist > 5.0:  # noqa: PLR2004
-                # Lunge radially outward from the ring center toward the formation rim
-                du = enemy.target_u - self.ring_center_u
-                dv = enemy.target_v - self.ring_center_v
-                rad = math.hypot(du, dv)
-                if rad > 1e-3:  # noqa: PLR2004
-                    rim_u = self.ring_center_u + (du / rad) * self.ring_radius
-                    rim_v = self.ring_center_v + (dv / rad) * self.ring_radius
-                else:
-                    rim_u = self.player.u
-                    rim_v = self.player.v
-                blend = min(1.0, dt * 2.0)
-                enemy.u += (rim_u - enemy.u) * blend
-                enemy.v += (rim_v - enemy.v) * blend
-            enemy.spin_angle += dt * 7.5
-
-        enemy.position = frame.to_world(enemy.u, enemy.v)
-        to_player = self.player.world_pos - enemy.position
-        if to_player.length() > 1e-3:  # noqa: PLR2004
-            enemy.facing = to_player.normalize()
-        else:
-            enemy.facing = frame.forward * -1.0
-
-    def _update_chain_enemy(self, enemy: Enemy, dt: float) -> None:
-        """Advance a Gaplus-style chain drone along a shared parametric curve or asteroid wake."""
-        if not enemy.chain_started:
-            if self.player.s > enemy.trigger_s + 40.0:
-                enemy.alive = False
-                return
-            if self.player.s >= enemy.trigger_s:
-                enemy.chain_started = True
-                enemy.age = 0.0
-            else:
-                return
-
-        enemy.age += dt
-        tau = enemy.age - enemy.chain_delay
-        if tau < 0.0:
-            return
-
-        if enemy.chain_pattern == "station_helix":
-            cyl = self.station_cyl_by_id.get(enemy.host_cylinder_id)
-            if cyl is None:
-                enemy.alive = False
-                enemy.active = False
-                return
-            drone_s = enemy.base_s - enemy.close_speed * tau
-            ahead = drone_s - self.player.s
-            if ahead < -ENEMY_DESPAWN_BEHIND:
-                enemy.alive = False
-                enemy.active = False
-                return
-            enemy.active = True
-            orbit_r = enemy.spiral_radius_u if enemy.spiral_radius_u > 0.0 else cyl.radius + STATION_CHAIN_CLEARANCE
-            theta = enemy.host_base_angle + enemy.spiral_speed * tau
-            axis_pt = cyl.axis_origin + cyl.axis_dir * (drone_s - cyl.s_start)
-            radial = cyl.right * math.cos(theta) + cyl.up * math.sin(theta)
-            pos = axis_pt + radial * orbit_r
-
-            tangent_circ = cyl.right * (-math.sin(theta)) + cyl.up * math.cos(theta)
-            vel_helix = tangent_circ * (orbit_r * enemy.spiral_speed) - cyl.axis_dir * enemy.close_speed
-            enemy.s = max(0.0, min(self.rail.total_length - 4.0, drone_s))
-            enemy.u = cyl.center_u + math.cos(theta) * orbit_r
-            enemy.v = cyl.center_v + math.sin(theta) * orbit_r
-            enemy.position = pos
-            enemy.facing = vel_helix.normalize() if vel_helix.length() > 1e-4 else cyl.axis_dir * -1.0  # noqa: PLR2004
-            enemy.spin_angle = 0.0
-            if ahead > 12.0 and not self.fleet_stage.is_enemy_occluded_by_station(enemy):  # noqa: PLR2004
-                enemy.fire_timer -= dt
-                if enemy.fire_timer <= 0.0:
-                    self.spawn_enemy_shot(enemy)
-                    enemy.fire_timer = 3.6
-            return
-
-        if enemy.chain_pattern == "meteor_trail":
-            host = self._meteor_by_id.get(enemy.host_meteor_id)
-            if host is None:
-                enemy.alive = False
-                enemy.active = False
-                return
-            rel_speed = max(1.0, BASE_SPEED - host.vel_s)
-            lead_s = max(12.0, host.start_s - host.trigger_s)
-            lat_spd = math.hypot(host.vel_u, host.vel_v)
-            in_u = -host.vel_u / lat_spd if lat_spd > 1e-4 else 1.0  # noqa: PLR2004
-            in_v = -host.vel_v / lat_spd if lat_spd > 1e-4 else 0.0  # noqa: PLR2004
-            diag = enemy.chain_index * METEOR_CHAIN_DIAG_STEP
-
-            ahead = (lead_s - rel_speed * tau) + diag
-            if ahead < -ENEMY_DESPAWN_BEHIND:
-                enemy.alive = False
-                enemy.active = False
-                return
-            enemy.active = True
-            u = (host.start_u + host.vel_u * tau) + in_u * diag
-            v = (host.start_v + host.vel_v * tau) + in_v * diag
-
-            frame = self.rail.sample(self.player.s)
-            pos = frame.position + frame.forward * ahead + frame.right * u + frame.up * v
-            # Point nose-to-tail along the 45-degree diagonal chain toward the lead drone / asteroid
-            chain_fwd = (frame.forward * -1.0 - frame.right * in_u - frame.up * in_v).normalize()
-            enemy.s = max(0.0, min(self.rail.total_length - 4.0, self.player.s + ahead))
-            enemy.u = u
-            enemy.v = v
-            enemy.position = pos
-            enemy.facing = chain_fwd
-            enemy.spin_angle = 0.0
-            if ahead > 12.0 and not self._is_enemy_occluded_by_meteor(enemy):  # noqa: PLR2004
-                enemy.fire_timer -= dt
-                if enemy.fire_timer <= 0.0:
-                    self.spawn_enemy_shot(enemy)
-                    enemy.fire_timer = 3.6
-            return
-
-        duration = max(0.5, enemy.chain_duration)
-        if tau >= duration:
-            enemy.alive = False
-            enemy.active = False
-            return
-
-        enemy.active = True
-        t_norm = tau / duration
-        ahead, u, v = sample_chain_path(enemy.chain_pattern, t_norm)
-        t_next = min(1.0, t_norm + 0.015)
-        ahead_n, u_n, v_n = sample_chain_path(enemy.chain_pattern, t_next)
-
-        frame = self.rail.sample(self.player.s)
-        pos = frame.position + frame.forward * ahead + frame.right * u + frame.up * v
-        pos_n = frame.position + frame.forward * ahead_n + frame.right * u_n + frame.up * v_n
-
-        enemy.s = min(self.rail.total_length - 4.0, self.player.s + ahead)
-        enemy.u = u
-        enemy.v = v
-        enemy.position = pos
-
-        tangent = pos_n - pos
-        if tangent.length() > 1e-3:  # noqa: PLR2004
-            enemy.facing = tangent.normalize()
-        else:
-            enemy.facing = frame.forward * -1.0
-        # Subtle aerodynamic bank into horizontal curves
-        enemy.spin_angle = max(-0.65, min(0.65, -(u_n - u) * 0.25))
-
-        if 0.20 < t_norm < 0.80:  # noqa: PLR2004
-            enemy.fire_timer -= dt
-            if enemy.fire_timer <= 0.0:
-                self.spawn_enemy_shot(enemy)
-                enemy.fire_timer = 3.6
-
-    def is_point_on_screen(
-        self,
-        world_pos: Vec3,
-        *,
-        max_ndc_x: float = CRAB_ONSCREEN_NDC_X,
-        max_ndc_y: float = CRAB_ONSCREEN_NDC_Y,
-        aspect: float = 16.0 / 9.0,
-        fov_deg: float = 62.0,
-    ) -> bool:
-        """Return True when world_pos projects clearly inside the active camera viewport."""
-        cam = self.camera
-        view_fwd = cam.target - cam.position
-        if view_fwd.length() < 1e-4:  # noqa: PLR2004
-            return False
-        view_fwd = view_fwd.normalize()
-        view_right = view_fwd.cross(cam.up)
-        if view_right.length() < 1e-4:  # noqa: PLR2004
-            return False
-        view_right = view_right.normalize()
-        view_up = view_right.cross(view_fwd).normalize()
-
-        rel = world_pos - cam.position
-        depth = rel.dot(view_fwd)
-        if depth <= 1.0:
-            return False
-        half_h = depth * math.tan(math.radians(fov_deg * 0.5))
-        half_w = half_h * aspect
-        ndc_x = rel.dot(view_right) / half_w
-        ndc_y = rel.dot(view_up) / half_h
-        return abs(ndc_x) <= max_ndc_x and abs(ndc_y) <= max_ndc_y
-
     def predict_player_position(self, flight_time: float, du: float = 0.0, dv: float = 0.0) -> Vec3:
         """Return where the player will be after flight_time seconds if it holds its place on the screen."""
         s = self.player.s + self.player.speed * flight_time
@@ -3131,123 +2709,6 @@ class GameWorld:
         behind = -(wingman.position - self.player.world_pos).dot(self.player.forward)
         near, far = WINGMAN_GHOST_BEHIND
         return max(0.0, min(1.0, (behind - near) / (far - near)))
-
-    def _update_repair_bot(self, enemy: Enemy) -> None:
-        """Carry an unarmed repair robot around with its pillar while it creeps up and down the shaft."""
-        cyl = self.station_cyl_by_id.get(enemy.host_cylinder_id)
-        ahead = enemy.base_s - self.player.s
-        if cyl is None or ahead < -ENEMY_DESPAWN_BEHIND:
-            enemy.alive = False
-            enemy.active = False
-            return
-        enemy.active = ahead <= REPAIR_BOT_ACTIVE_AHEAD
-        angle = enemy.host_base_angle + cyl.angle
-        outward = cyl.right * math.cos(angle) + cyl.up * math.sin(angle)
-        height = enemy.spiral_radius_u + math.sin(self.elapsed * 0.9 + enemy.phase) * 1.2
-        # Cling to the side of the pillar that faces the approaching player
-        enemy.surface_normal = cyl.axis_dir * -1.0
-        enemy.position = (
-            cyl.axis_origin
-            + cyl.axis_dir * (enemy.base_s - cyl.s_start - REPAIR_PILLAR_RADIUS * 0.8)
-            + outward * height
-        )
-        enemy.facing = outward
-        enemy.u = cyl.center_u + math.cos(angle) * height
-        enemy.v = cyl.center_v + math.sin(angle) * height
-
-    def _update_crab_enemy(self, enemy: Enemy, dt: float) -> None:
-        """Ride a spinning asteroid facet or station drum until visible, then leap in zero-G."""
-        if enemy.crab_state == "perched":
-            if enemy.host_cylinder_id > 0:
-                self.fleet_stage.update_station_crab_perched(enemy, dt)
-                return
-            meteor = self._meteor_by_id.get(enemy.host_meteor_id)
-            if meteor is None or meteor.passed:
-                enemy.alive = False
-                enemy.active = False
-                return
-            if not meteor.active:
-                return
-
-            enemy.active = True
-            pos, normal, tangent = compute_rock_surface_pose(
-                meteor.position, meteor.rot_x, meteor.rot_y, meteor.scale, enemy.host_face_index
-            )
-            enemy.position = pos
-            enemy.surface_normal = normal
-            enemy.s = meteor.s
-            enemy.u = meteor.u
-            enemy.v = meteor.v
-            enemy.spin_angle = 0.0
-
-            to_player = self.player.world_pos - pos
-            dist = to_player.length()
-            face_aim = to_player - normal * to_player.dot(normal)
-            enemy.facing = face_aim.normalize() if face_aim.length() > 1e-4 else tangent  # noqa: PLR2004
-
-            rel = pos - self.player.world_pos
-            ahead = rel.dot(self.player.forward)
-            facing_player = dist > 1e-4 and normal.dot(to_player * (1.0 / dist)) > 0.15  # noqa: PLR2004
-            if ahead >= 5.0 and facing_player and self.is_point_on_screen(pos):  # noqa: PLR2004
-                enemy.crab_visible_time += dt
-                leap_delay = 0.16 + (enemy.host_face_index % 3) * 0.10
-                if enemy.crab_visible_time >= leap_delay:
-                    flight_time = max(0.50, min(1.35, dist / CRAB_LEAP_CLOSING_SPEED))
-                    future_s = min(self.rail.total_length - 2.0, self.player.s + self.player.speed * flight_time)
-                    intercept = self.rail.sample(future_s).to_world(self.player.u, self.player.v)
-                    v_crab = (intercept - pos) * (1.0 / flight_time)
-                    m_frame = self.rail.sample(meteor.s)
-                    v_meteor = m_frame.right * meteor.vel_u + m_frame.up * meteor.vel_v + m_frame.forward * meteor.vel_s
-                    if (v_crab - v_meteor).dot(normal) >= CRAB_MIN_SEPARATION_SPEED:
-                        enemy.crab_state = "leaping"
-                        enemy.crab_velocity = v_crab
-                        enemy.crab_leap_age = 0.0
-                        enemy.position = pos + normal * 0.25
-                        rel_vel = v_crab - self.player.forward * self.player.speed
-                        enemy.facing = (
-                            rel_vel.normalize() if rel_vel.length() > 1e-4 else (to_player * (1.0 / dist))  # noqa: PLR2004
-                        )
-            return
-
-        # Zero-G ballistic flight: sail straight at constant velocity toward the player's path
-        enemy.crab_leap_age += dt
-        enemy.position = enemy.position + enemy.crab_velocity * dt
-        rel = enemy.position - self.player.world_pos
-        ahead = rel.dot(self.player.forward)
-        enemy.s = max(0.0, self.player.s + ahead)
-        enemy.spin_angle += dt * 3.6
-        if ahead < -ENEMY_DESPAWN_BEHIND or enemy.crab_leap_age > CRAB_LEAP_TTL:
-            enemy.alive = False
-            enemy.active = False
-
-    def spawn_enemy_shot(self, enemy: Enemy) -> None:
-        if self.stage == "asteroid":
-            # Looser non-homing scatter in the asteroid belt so enemies don't focus-fire the player
-            spread_u = math.sin(enemy.phase * 2.3 + self.elapsed) * 5.0
-            spread_v = math.cos(enemy.phase * 1.7 + self.elapsed) * 3.0
-            lead_target = (
-                self.player.world_pos
-                + self.player.forward * (self.player.speed * 0.25)
-                + self.player.right * spread_u
-                + self.player.up * spread_v
-            )
-        else:
-            lead_target = self.player.world_pos + self.player.forward * (self.player.speed * 0.30)
-        to_target = lead_target - enemy.position
-        dist = to_target.length()
-        if dist < 1e-4:  # noqa: PLR2004
-            return
-        direction = to_target * (1.0 / dist)
-        self.projectiles.append(
-            Projectile(
-                position=enemy.position + direction * (enemy.radius + 0.5),
-                velocity=direction * (STRONGHOLD_SHOT_SPEED if self.stage == "stronghold" else ENEMY_SHOT_SPEED),
-                friendly=False,
-                ttl=3.8,
-                radius=0.45,
-                source=f"{enemy.kind} shot",
-            )
-        )
 
     def _update_projectiles(self, dt: float) -> None:
         remaining: list[Projectile] = []
@@ -3337,15 +2798,6 @@ class GameWorld:
                     self.fleet_stage.mount_on_hull(burst, wreck.hull_mount.cylinder_id, wreck.hull_mount.piece_id)
                 self.bursts.append(burst)
         self.wrecks = [wreck for wreck in self.wrecks if not wreck.is_over]
-
-    def _measure_enemy_velocities(self, dt: float) -> None:
-        for enemy in self.enemies:
-            if not enemy.alive or not enemy.active:
-                enemy.last_position = None
-                continue
-            if enemy.last_position is not None:
-                enemy.velocity = (enemy.position - enemy.last_position) * (1.0 / dt)
-            enemy.last_position = enemy.position
 
     def _add_enemy_wreck(self, enemy: Enemy) -> None:
         shape = wreck_shape(enemy.kind)

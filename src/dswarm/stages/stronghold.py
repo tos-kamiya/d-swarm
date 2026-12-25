@@ -558,7 +558,7 @@ class StrongholdStage:
         if sentry.fire_timer <= 0.0 and (
             cover_between(sentry.position, world.player.world_pos, world.cover_pillars) is None
         ):
-            world.spawn_enemy_shot(sentry)
+            world.enemy_motion.spawn_enemy_shot(sentry)
             sentry.fire_timer = SENTRY_FIRE_INTERVAL
 
     def _find_sweep_shelter(self) -> CoverPillar | None:

@@ -787,7 +787,7 @@ class FleetStage:
         if enemy.hatch_launch_age > 0.35 and ahead_dist > 14.0:  # noqa: PLR2004
             enemy.fire_timer -= dt
             if enemy.fire_timer <= 0.0:
-                world.spawn_enemy_shot(enemy)
+                world.enemy_motion.spawn_enemy_shot(enemy)
                 enemy.fire_timer = 2.45
 
     def update_station_crab_perched(self, enemy: Enemy, dt: float) -> None:
@@ -826,7 +826,7 @@ class FleetStage:
         facing_player = dist > 1e-4 and normal.dot(to_player * (1.0 / dist)) > 0.15  # noqa: PLR2004
         if not (8.0 <= ahead <= STATION_CRAB_LEAP_AHEAD and facing_player):  # noqa: PLR2004
             return
-        if self.is_enemy_occluded_by_station(enemy) or not world.is_point_on_screen(pos):
+        if self.is_enemy_occluded_by_station(enemy) or not world.enemy_motion.is_point_on_screen(pos):
             return
 
         enemy.crab_visible_time += dt

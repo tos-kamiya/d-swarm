@@ -638,7 +638,7 @@ def test_asteroid_stage_crabs_perch_on_meteors_leap_in_zero_g_and_ram_without_sh
         world.update(0.05, InputState())
         if first_crab.crab_state == "leaping" and leap_vel is None:
             leap_vel = first_crab.crab_velocity
-            leap_on_screen = world.is_point_on_screen(first_crab.position, max_ndc_x=0.84, max_ndc_y=0.82)
+            leap_on_screen = world.enemy_motion.is_point_on_screen(first_crab.position, max_ndc_x=0.84, max_ndc_y=0.82)
             break
     assert leap_vel is not None
     assert leap_on_screen is True
@@ -709,7 +709,7 @@ def test_asteroid_stage_second_pause_and_asteroid_shielded_chains() -> None:
     world.update(0.05, InputState())
     # Shielded asteroid MUST enter smoothly from off-screen (never pop into view in front of the player!)
     assert host.active is True
-    assert world.is_point_on_screen(host.position, max_ndc_x=1.0, max_ndc_y=1.0) is False
+    assert world.enemy_motion.is_point_on_screen(host.position, max_ndc_x=1.0, max_ndc_y=1.0) is False
 
     saw_occluded = False
     saw_lock_blocked = False
@@ -728,7 +728,7 @@ def test_asteroid_stage_second_pause_and_asteroid_shielded_chains() -> None:
             d_ahead = d1.s - d0.s
             d_lat = math.hypot(d1.u - d0.u, d1.v - d0.v)
             assert math.isclose(d_lat, d_ahead, rel_tol=0.05)
-        occluded = [e for e in active_chain if world._is_enemy_occluded_by_meteor(e)]  # noqa: SLF001
+        occluded = [e for e in active_chain if world.enemy_motion.is_enemy_occluded_by_meteor(e)]
         if occluded:
             saw_occluded = True
             # Aim straight through the asteroid at an occluded drone -> lock-on is blocked by the asteroid cover
@@ -785,7 +785,7 @@ def test_asteroid_stage_mining_boss_offscreen_entry_rocks_and_pyramid_barrier() 
     assert boss.kind == "asteroid_mining"
     assert boss.is_approaching is True
     assert boss.has_active_barrier is True
-    assert world.is_point_on_screen(boss.asteroid_pos, max_ndc_x=1.0, max_ndc_y=1.0) is False
+    assert world.enemy_motion.is_point_on_screen(boss.asteroid_pos, max_ndc_x=1.0, max_ndc_y=1.0) is False
 
     # 2 separate boss installations (Mining Robot & Mass Driver), each wrapped in a 5-vertex pyramid barrier (10 total)
     robot = next(p for p in boss.pods if p.pod_kind == "mining_robot")
