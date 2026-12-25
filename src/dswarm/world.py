@@ -98,12 +98,16 @@ from dswarm.wreck import (
     WRECK_MAX_SPEED,
     WRECK_SEQUENCES,
     WRECK_SLOWDOWN,
+    HullMount,
     Wreck,
+    basis_orientation,
     beacon_orientation,
     carrier_orientation,
     flying_orientation,
     generator_orientation,
+    leech_orientation,
     mining_orientation,
+    mounted_orientation,
     perched_orientation,
     wreck_shape,
 )
@@ -1092,6 +1096,7 @@ class MoonTank:
 
 LAUNCHED_BEACON_TINT = (1.9, 0.75, 0.38)
 WORN_TINT = (1.35, 0.70, 0.60)  # Of boss parts that are about to break
+TOUGH_TURRET_TINT = (1.25, 0.78, 0.66)
 WRECK_BLAST_TIME = 0.75  # Of the further explosions of large wrecks
 WRECK_BLAST_COLOR = (1.0, 0.62, 0.25, 1.0)
 BLAST_MIN_DURATION = 0.28  # Shorter bursts are hits
@@ -1110,6 +1115,7 @@ class BurstEffect:
     velocity: Vec3 = field(default_factory=lambda: Vec3(0.0, 0.0, 0.0))
     is_ring: bool = False  # Never a ball, however long it lasts
     mount: Vec3 | None = None  # Place on the giant asteroid that carries it along, instead of a velocity
+    hull_mount: HullMount | None = None  # The same on a ship of the fleet
 
     @property
     def is_blast(self) -> bool:
@@ -4016,6 +4022,25 @@ def tower_part_placement(pod: BossPod) -> tuple[Vec3, Mat4]:
     return pod.position, Mat4()
 
 
+def turret_placement(turret: StationTurret) -> tuple[str, Vec3, Mat4, tuple[float, float, float]]:
+    """Return the shape of a gun, where its model stands, how it is turned and scaled, and its tint."""
+    plain = (1.0, 1.0, 1.0)
+    if turret.is_heavy:
+        return "heavy_turret", turret.pillar_base, mounted_orientation(turret.normal), plain
+    if turret.is_cut_turret:
+        tint = TOUGH_TURRET_TINT if turret.max_hp > 1 else plain
+        return "small_turret", turret.pillar_base, mounted_orientation(turret.normal), tint
+    scale = 1.25 if turret.cylinder_id != 0 or turret.host_pillar_id != 0 else 1.65
+    foot = turret.position - turret.normal * STATION_TURRET_HEIGHT
+    return "turret", foot, mounted_orientation(turret.normal, scale), plain
+
+
+def leech_placement(boss: DomeBoss) -> tuple[Vec3, Mat4]:
+    """Return where the model of the boss of the fleet stands on the hull, and how it is turned and scaled."""
+    foot = boss.position - boss.surface_normal * FLEET_BOSS_MOUNT_HEIGHT
+    return foot, leech_orientation(boss.surface_normal, boss.surface_forward, FLEET_BOSS_MODEL_SCALE)
+
+
 def _wreck_velocity(enemy: Enemy) -> Vec3:
     """Return the speed that the wreck of an enemy and its explosion start with."""
     speed = enemy.velocity.length()
@@ -6103,6 +6128,12 @@ class GameWorld:
             pts = 340 if turret.is_heavy else 180
             self.player.score += pts if not from_wingman else pts // 2
             self.bursts.append(BurstEffect(position=turret.position, color=(1.0, 0.58, 0.22, 1.0)))
+            # The supply carrier falls apart into voxels, and the guns of the shaft drop down it in one piece
+            falls_down = self.stage == "stronghold" and self._cover_layer_idx == 2  # noqa: PLR2004
+            if not falls_down and (turret is not self.supply_carrier or self.stage_cleared):
+                shape, foot, orientation, tint = turret_placement(turret)
+                self._add_wreck(shape, foot, orientation, Vec3(0.0, 0.0, 0.0), tint=tint)
+                self._mount_last_wreck_on_hull(turret.cylinder_id, turret.split_piece_id)
             self._count_kill(turret, turret.normal)
         else:
             self.bursts.append(BurstEffect(position=turret.position, duration=0.18, color=(0.55, 0.95, 1.0, 1.0)))
@@ -7841,6 +7872,9 @@ class GameWorld:
                         )
             elif boss.kind == "hull_parasite":
                 self.fleet_cleared = True
+                self._add_wreck("leech", *leech_placement(boss), Vec3(0.0, 0.0, 0.0))
+                host = next((c for c in self.station_cylinders if c.carries_boss), None)
+                self._mount_last_wreck_on_hull(host.cylinder_id if host is not None else 0)
             elif boss.kind == "siege_mortar":
                 self.projectiles = [proj for proj in self.projectiles if proj.friendly]
             elif self.stronghold_layer_idx + 1 < len(self.stronghold_layers):
@@ -9972,6 +10006,7 @@ class GameWorld:
         return False
 
     def _update_bursts(self, dt: float) -> None:
+        self._carry_effects_on_hulls()
         alive_bursts: list[BurstEffect] = []
         for burst in self.bursts:
             burst.age += dt
@@ -9985,6 +10020,8 @@ class GameWorld:
                 burst = BurstEffect(spot, duration=WRECK_BLAST_TIME, velocity=wreck.velocity, color=WRECK_BLAST_COLOR)
                 if wreck.mount is not None:
                     self._mount_on_asteroid(burst)
+                if wreck.hull_mount is not None:
+                    self._mount_on_hull(burst, wreck.hull_mount.cylinder_id, wreck.hull_mount.piece_id)
                 self.bursts.append(burst)
         self.wrecks = [wreck for wreck in self.wrecks if not wreck.is_over]
 
@@ -10001,6 +10038,13 @@ class GameWorld:
         shape = wreck_shape(enemy.kind)
         if shape is not None:
             self._add_wreck(shape, enemy.position, enemy_orientation(enemy), _wreck_velocity(enemy))
+            is_attached = (
+                enemy.kind == "repair_bot"
+                or (enemy.kind == "hatch_drone" and not enemy.hatch_launched)
+                or (enemy.kind == "crab" and enemy.crab_state == "perched")
+            )
+            if is_attached:
+                self._mount_last_wreck_on_hull(enemy.host_cylinder_id)
 
     def _add_beacon_wreck(self, beacon: Beacon) -> None:
         self._add_wreck(
@@ -10044,6 +10088,44 @@ class GameWorld:
         if self.active_boss is not None:
             offset, frame = effect.position - self.active_boss.asteroid_pos, self._frame
             effect.mount = Vec3(offset.dot(frame.right), offset.dot(frame.up), offset.dot(frame.forward))
+
+    def _hull_frame(self, cylinder_id: int, piece_id: int) -> Mat4 | None:
+        """Return the axis and the rotation of a ship, or of a piece of the one that splits."""
+        hull = self._station_split_by_id.get(piece_id) if piece_id > 0 else self._station_cyl_by_id.get(cylinder_id)
+        if hull is None:
+            return None
+        cos_a, sin_a = math.cos(hull.angle), math.sin(hull.angle)
+        turned = basis_orientation(
+            hull.right * cos_a + hull.up * sin_a, hull.up * cos_a - hull.right * sin_a, hull.right.cross(hull.up)
+        )
+        return Mat4.from_translation(hull.axis_origin) @ turned
+
+    def _mount_last_wreck_on_hull(self, cylinder_id: int, piece_id: int = 0) -> None:
+        """Let the wreck that was added last and its explosion turn with the ship, if there is one under them."""
+        self._mount_on_hull(self.wrecks[-1], cylinder_id, piece_id)
+        self._mount_on_hull(self.bursts[-1], cylinder_id, piece_id)
+
+    def _mount_on_hull(self, effect: Wreck | BurstEffect, cylinder_id: int, piece_id: int) -> None:
+        frame = self._hull_frame(cylinder_id, piece_id)
+        if frame is None:
+            return
+        place = Mat4.from_translation(effect.position)
+        if isinstance(effect, Wreck):
+            place = place @ effect.orientation
+        effect.velocity = Vec3(0.0, 0.0, 0.0)
+        effect.hull_mount = HullMount(cylinder_id, piece_id, ~frame @ place)
+
+    def _carry_effects_on_hulls(self) -> None:
+        effects: list[Wreck | BurstEffect] = [*self.wrecks, *self.bursts]
+        for effect in effects:
+            mount = effect.hull_mount
+            frame = self._hull_frame(mount.cylinder_id, mount.piece_id) if mount is not None else None
+            if mount is None or frame is None:
+                continue
+            place = frame @ mount.place
+            effect.position = Vec3(place[12], place[13], place[14])
+            if isinstance(effect, Wreck):
+                effect.orientation = Mat4(*place[:12], 0.0, 0.0, 0.0, 1.0)
 
     def _carry_mounted_effects(self, boss: DomeBoss, frame: RailFrame) -> None:
         effects: list[Wreck | BurstEffect] = [*self.wrecks, *self.bursts]

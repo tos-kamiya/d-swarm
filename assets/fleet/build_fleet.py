@@ -30,6 +30,7 @@ from model_kit import (
     around_up,
     block,
     box,
+    broken_block,
     cage,
     place,
     render_previews,
@@ -139,9 +140,16 @@ def build_hatch_drone():
     cage([(0, 1.34, 0.12), (-0.94, -0.72, 0.05), (0.94, -0.72, 0.05), (0, -0.35, 0.56)])
 
 
-def build_repair_bot():
-    """An unarmed worker of bare metal that clings to a pillar, with two tool arms toward the front."""
-    box("steel", (0, -0.25, 0.75), (1.20, 1.36, 0.62))
+def build_broken_repair_bot():
+    build_repair_bot(body_cuts=(((0.15, 1, 0.2), -0.097),))
+
+
+def build_repair_bot(body_cuts=()):
+    """An unarmed worker of bare metal that clings to a pillar, with two tool arms toward the front.
+
+    Its body is cut into chunks by planes.
+    """
+    broken_block("steel", [(x, y, z) for x in (-0.6, 0.6) for y in (-0.93, 0.43) for z in (0.44, 1.06)], body_cuts)
     for y in (-0.62, 0.12):
         box("tarnish", (0, y, 0.75), (1.28, 0.16, 0.70))
     box("steel", (0, 0.70, 0.95), (0.62, 0.44, 0.46))
@@ -156,11 +164,19 @@ def build_repair_bot():
     cage([(x, y, z) for x in (-0.72, 0.72) for y in (-1.02, 1.0) for z in (0.3, 1.26)])
 
 
-def build_leech():
-    """The boss: a crab grown huge, whose body is a cube of eight ceramic corners around a lit core."""
+def build_broken_leech():
+    build_leech(core_cuts=(((1, 0.25, 0.2), 0.4),))
+
+
+def build_leech(core_cuts=()):
+    """The boss: a crab grown huge, whose body is a cube of eight ceramic corners around a lit core.
+
+    The dark core is cut into chunks by planes.
+    """
     low, high = 0.3, 3.9
     mid = (low + high) / 2
-    box("machine", (0, 0, mid), (3.0, 3.0, 3.0))
+    core = [(x, y, mid + z) for x in (-1.5, 1.5) for y in (-1.5, 1.5) for z in (-1.5, 1.5)]
+    broken_block("machine", core, core_cuts)
     for sx in (-1, 1):
         for sy in (-1, 1):
             for sz in (-1, 1):
@@ -831,4 +847,20 @@ CENTERS = {
     )
 }
 
-run(FLEET, centers=CENTERS, reach={n: 2.5 for n, m in FLEET.items() if m[1] == SHIP}, preview=preview)
+# Shapes with sequences in dswarm.wreck, and what their wrecks are built from
+WRECKS = {
+    "turret": build_turret,
+    "small_turret": build_small_turret,
+    "heavy_turret": build_heavy_turret,
+    "hatch_drone": build_hatch_drone,
+    "repair_bot": build_broken_repair_bot,
+    "leech": build_broken_leech,
+}
+
+run(
+    FLEET,
+    centers=CENTERS,
+    reach={n: 2.5 for n, m in FLEET.items() if m[1] == SHIP},
+    wrecks=WRECKS,
+    preview=preview,
+)

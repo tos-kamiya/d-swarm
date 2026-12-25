@@ -24,6 +24,7 @@ SEQUENCE_TIME = 1.1  # Length of the sequences below, on their own clock
 WRECK_PACE = 0.6  # Share of that time in which they are played
 WRECK_TIME = SEQUENCE_TIME * WRECK_PACE  # Bosses take longer
 BOSS_WRECK_PACE = 1.7
+HEAVY_WRECK_PACE = 1.0  # Of the triple gun
 TOWER_WRECK_PACE = 2.7  # As tall as it is, it takes even longer to come down
 PANEL_WRECK_PACE = 1.1  # The weak point behind a panel must come into view soon
 BOSS_WRECK_SLOWDOWN = 0.6  # The squadron must not catch up with it before it is gone
@@ -34,7 +35,7 @@ FLASH_TIME = 0.13  # This and the following are on the clock of the sequences
 LAMP_FLICKER_START = 0.2
 LAMP_OUT = 0.6  # Dark from then on, so that no wreck looks like an enemy shot
 # Enemies with models of their own that do not break up yet. All others not named in WRECK_SEQUENCES look like fighters
-WHOLE_KINDS = frozenset(("repair_bot", "hatch_drone", "sentry", "bomber", "howitzer"))
+WHOLE_KINDS = frozenset(("sentry", "bomber", "howitzer"))
 
 Drift: TypeAlias = Callable[[Vec3], Vec3]  # Velocity of a piece from its center
 
@@ -75,6 +76,15 @@ class WreckPart:
     release: Break | None
 
 
+@dataclass(frozen=True, slots=True)
+class HullMount:
+    """Place on a ship of the fleet, or on a piece of the one that splits, which carries an effect along as it turns."""
+
+    cylinder_id: int
+    piece_id: int  # 0 on a whole ship
+    place: Mat4  # Relative to the axis of the ship
+
+
 @dataclass(slots=True)
 class Wreck:
     """An enemy that comes apart where it was shot down."""
@@ -87,6 +97,7 @@ class Wreck:
     velocity: Vec3 = field(default_factory=lambda: Vec3(0.0, 0.0, 0.0))
     age: float = 0.0
     mount: Vec3 | None = None  # Place on the giant asteroid that carries it along, instead of a velocity
+    hull_mount: HullMount | None = None  # The same on a ship of the fleet
 
     @property
     def sequence(self) -> WreckSequence:
@@ -160,6 +171,19 @@ def perched_orientation(normal: Vec3, facing: Vec3) -> Mat4:
         front = ref - up * ref.dot(up)
     front = front.normalize()
     return basis_orientation(up.cross(front).normalize(), up, front)
+
+
+def mounted_orientation(normal: Vec3, scale: float = 1.0) -> Mat4:
+    """Stand a gun on a surface."""
+    up = normal.normalize() if normal.length() > 1e-6 else Vec3(0.0, 1.0, 0.0)  # noqa: PLR2004
+    ref = Vec3(0.0, 0.0, -1.0) if abs(up.z) < 0.9 else Vec3(1.0, 0.0, 0.0)  # noqa: PLR2004
+    right = ref.cross(up).normalize()
+    return basis_orientation(right, up, right.cross(up), scale)
+
+
+def leech_orientation(normal: Vec3, forward: Vec3, scale: float) -> Mat4:
+    """Stand the boss of the fleet on the hull, turned against the direction in which the ship points."""
+    return basis_orientation(forward.cross(normal).normalize(), normal, forward * -1.0, scale)
 
 
 def beacon_orientation(spin: float) -> Mat4:
@@ -428,10 +452,78 @@ def _side(index: int, reach: float) -> Vec3:
     return Vec3(math.cos(math.pi / 2 * index) * reach, math.sin(math.pi / 2 * index) * reach, 0.0)
 
 
+# Parts of the units on the ships of the fleet
+def _corner_shell(index: int) -> Callable[[str, Vec3], bool]:
+    """Choose one of the four shells of the turret, in the order of QUARTERS as the signs of X and Z."""
+    x, z = QUARTERS[index]
+    return lambda material, center: material == "ceramic" and center.x * x > 0.0 and center.z * z > 0.0
+
+
+def _side_shell(index: int) -> Callable[[str, Vec3], bool]:
+    """Choose one of the three shells of the small turret, which are at 30, 150, and 270 degrees."""
+
+    def chosen(material: str, center: Vec3) -> bool:
+        third = int((math.degrees(math.atan2(center.z, center.x)) + 30.0) % 360.0 // 120.0)
+        return material == "ceramic" and third == index
+
+    return chosen
+
+
+def _gun(index: int) -> Callable[[str, Vec3], bool]:
+    """Choose one of the three guns of the heavy turret from the left to the right."""
+    return lambda _material, center: center.y > 1.5 and round(center.x / 0.54) + 1 == index  # noqa: PLR2004
+
+
+def _engine(_material: str, center: Vec3) -> bool:
+    return center.z < -0.6  # noqa: PLR2004
+
+
+def _bot_arm(*, right: bool) -> Callable[[str, Vec3], bool]:
+    return lambda _material, center: abs(center.x) > 0.4 and center.z > 0.3 and (center.x > 0.0) == right  # noqa: PLR2004
+
+
+def _bot_legs(*, right: bool) -> Callable[[str, Vec3], bool]:
+    return lambda _material, center: abs(center.x) > 0.4 and center.z < 0.3 and (center.x > 0.0) == right  # noqa: PLR2004
+
+
+def _hoop_drift(center: Vec3) -> Vec3:
+    return Vec3(0.0, 2.2, center.z * 2.0)
+
+
+def _bot_hoops(material: str, center: Vec3) -> bool:
+    return material == "tarnish" and abs(center.x) < 0.4  # noqa: PLR2004
+
+
+def _leech_leg(index: int) -> Callable[[str, Vec3], bool]:
+    """Choose one of the six legs: those on the right from the front to the rear, then those on the left."""
+
+    def chosen(_material: str, center: Vec3) -> bool:
+        row = 0 if center.z > 0.8 else 2 if center.z < -0.8 else 1  # noqa: PLR2004
+        return abs(center.x) > 2.0 and row + (0 if center.x > 0.0 else 3) == index  # noqa: PLR2004
+
+    return chosen
+
+
+def _cube_corner(index: int) -> Callable[[str, Vec3], bool]:
+    """Choose one of the eight corners of the leech. The bits of the index are the sides in X, Y, and Z."""
+
+    def chosen(material: str, center: Vec3) -> bool:
+        bits = (center.x > 0.0) + 2 * (center.y > CUBE_CENTER.y) + 4 * (center.z > 0.0)
+        return material == "ceramic" and abs(center.x) < 2.0 and bits == index  # noqa: PLR2004
+
+    return chosen
+
+
+def _from_cube(speed: float) -> Drift:
+    """Drift away from the center of the leech."""
+    return lambda center: (center - CUBE_CENTER).normalize() * speed
+
+
 FRONT = Vec3(0.0, 0.0, 1.5)  # Where the squadron sees the explosions on large wrecks
 BARREL_JOINTS = (1.9, 3.4, 5.2, 7.0, 9.0)  # Of the mass driver
 CLAW_SPOTS = (Vec3(1.1, 0.65, 1.7), Vec3(-1.1, 0.65, 1.7), Vec3(0.0, -1.3, 1.7))
 TOWER_JOINTS = (0.5, 14.45, 22.65, 30.65, 38.5, 50.0)  # Storeys of the laser tower, just above its decks
+CUBE_CENTER = Vec3(0.0, 2.1, 0.0)  # Of the body of the leech
 QUARTERS = ((1, 1), (-1, 1), (-1, -1), (1, -1))  # Signs of X and Y, counterclockwise
 X, Y, Z = Vec3(1.0, 0.0, 0.0), Vec3(0.0, 1.0, 0.0), Vec3(0.0, 0.0, 1.0)
 
@@ -1142,6 +1234,232 @@ WRECK_SEQUENCES: dict[str, tuple[WreckSequence, ...]] = {
             ),
             pace=TOWER_WRECK_PACE,
             fall=55.0,
+        ),
+    ),
+    "turret": (
+        # The ammunition goes off: the barrel shoots up, the shells open like petals, and the mount stays behind bare
+        WreckSequence(
+            (
+                Break(0.05, _above(0.6), _toward(0.5, 4.8, 0.3), Vec3(1.0, 0.2, 0.4), -6.0),
+                *(
+                    Break(0.10, _corner_shell(i), _around_up(1.7, 0.9), Vec3(z, 0.0, -x), 2.6)
+                    for i, (x, z) in enumerate(QUARTERS)
+                ),
+            ),
+            flashes=((0.03, Vec3(0.0, 0.9, 0.0)), (0.10, Vec3(0.0, 0.5, 0.6))),
+        ),
+        # It is torn off its mount in one piece and tumbles away, short of the shell where it was hit
+        WreckSequence(
+            (
+                Break(0.05, _corner_shell(0), _around_up(3.0, 1.6), Vec3(0.5, 1.0, 0.0), 6.0),
+                Break(0.12, lambda _material, c: c.y > 0.33, _toward(-1.7, 2.3, 0.6), Vec3(0.3, 0.2, 1.0), 4.2),  # noqa: PLR2004
+            ),
+            flashes=((0.03, Vec3(0.5, 0.5, 0.5)), (0.12, Vec3(-0.2, 0.2, 0.5))),
+        ),
+        # It splits down the middle, and the halves fall over to the sides while the barrel drops between them
+        WreckSequence(
+            (
+                Break(0.06, _right(0.1), _toward(1.9, 0.9, 0.0), Z, -2.8),
+                Break(0.06, _left(0.1), _toward(-1.9, 0.9, 0.0), Z, 2.8),
+                Break(0.24, _above(0.6), _toward(0.2, 0.7, 1.6), X, 3.4),
+                Break(0.40, _rest, _toward(0.0, 1.0, -0.7), Vec3(1.0, 0.0, 0.5), -2.0),
+            ),
+            flashes=((0.03, Vec3(0.0, 0.8, 0.4)), (0.24, Vec3(0.0, 0.9, 0.3))),
+        ),
+    ),
+    "small_turret": (
+        # The three shells are blown off all around, and the bare emitter stays behind until it snaps
+        WreckSequence(
+            (
+                Break(0.05, _shells, _around_up(2.3, 0.9), Vec3(0.4, 1.0, 0.0), 5.0, together=False),
+                Break(0.36, _above(0.5), _toward(0.7, 0.8, 0.3), Vec3(0.3, 0.0, 1.0), -3.4),
+            ),
+            flashes=((0.03, Vec3(0.0, 0.4, 0.5)), (0.36, Vec3(0.0, 0.5, 0.0))),
+        ),
+        # The emitter shoots up like a cork, and the shells fold down where they stand
+        WreckSequence(
+            (
+                Break(0.05, _above(0.5), _toward(-0.3, 4.2, 0.2), Vec3(1.0, 0.0, 0.4), 7.0),
+                *(
+                    Break(0.12, _side_shell(i), _around_up(0.7, 0.1), Vec3(z, 0.0, -x), 1.7)
+                    for i, (x, z) in enumerate(((0.87, 0.5), (-0.87, 0.5), (0.0, -1.0)))
+                ),
+            ),
+            flashes=((0.03, Vec3(0.0, 0.7, 0.0)), (0.12, Vec3(0.0, 0.5, 0.2))),
+        ),
+        # It comes off the wall in one piece and tumbles away
+        WreckSequence(
+            (
+                Break(0.05, _side_shell(1), _around_up(2.6, 1.2), Vec3(0.2, 1.0, 0.0), -5.0),
+                Break(0.10, _rest, _toward(1.5, 2.0, 0.4), Vec3(0.2, 0.3, 1.0), -4.4),
+            ),
+            flashes=((0.03, Vec3(-0.4, 0.4, 0.3)), (0.10, Vec3(0.2, 0.1, 0.4))),
+        ),
+    ),
+    "heavy_turret": (
+        # The guns are thrown out one after another, and then the slopes fall open
+        WreckSequence(
+            (
+                *(
+                    Break(
+                        0.05 + 0.10 * i,
+                        _gun(gun),
+                        _toward(2.4 * (gun - 1), 5.0 - i, 0.8),
+                        Vec3(1.0, 0.0, 0.6),
+                        4.0 * (-1) ** i,
+                    )
+                    for i, gun in enumerate((2, 0, 1))
+                ),
+                Break(0.36, _right(0.1), _toward(2.4, 0.9, 0.0), Z, -1.9),
+                Break(0.36, _left(0.1), _toward(-2.4, 0.9, 0.0), Z, 1.9),
+            ),
+            flashes=tuple((0.04 + 0.10 * i, Vec3(0.54 * (gun - 1), 1.7, 0.3)) for i, gun in enumerate((2, 0, 1))),
+            blasts=((0.34, Vec3(0.0, 1.0, 0.8)),),
+            pace=HEAVY_WRECK_PACE,
+        ),
+        # The magazine bursts: it splits in two, and the middle gun shoots up between the halves
+        WreckSequence(
+            (
+                Break(0.05, _gun(1), _toward(0.2, 6.5, 0.0), Vec3(1.0, 0.0, 0.3), 3.6),
+                Break(0.10, _right(0.1), _toward(3.0, 1.5, 0.5), Vec3(0.0, 0.4, 1.0), -2.4),
+                Break(0.10, _left(0.1), _toward(-3.0, 1.5, -0.5), Vec3(0.0, 0.4, 1.0), 2.4),
+                Break(0.46, _above(0.8), _toward(0.6, 1.6, 0.8), X, 2.2),
+            ),
+            flashes=((0.03, Vec3(0.0, 1.5, 0.6)),),
+            blasts=((0.10, Vec3(0.0, 1.2, 0.8)), (0.44, Vec3(0.3, 0.8, 0.8))),
+            pace=HEAVY_WRECK_PACE,
+        ),
+        # One slope is blown away, and everything above the mount keels over on the other side
+        WreckSequence(
+            (
+                Break(0.05, _shells_beside(0.9, right=True), _toward(3.8, 1.9, 0.6), Vec3(0.3, 0.4, 1.0), -4.0),
+                Break(0.16, _above(0.8), _toward(-2.5, 1.5, 0.3), Vec3(0.1, 0.0, 1.0), 1.9),
+                Break(0.40, _shells, _toward(-1.6, 2.2, 0.8), Vec3(0.4, 0.0, 1.0), 2.4),
+            ),
+            flashes=((0.03, Vec3(1.2, 0.8, 0.5)), (0.40, Vec3(-0.9, 0.7, 0.5))),
+            blasts=((0.14, Vec3(0.8, 0.9, 0.8)),),
+            pace=HEAVY_WRECK_PACE,
+        ),
+    ),
+    "hatch_drone": (
+        # Both wings snap off, and the bare dart rolls on
+        WreckSequence(
+            (
+                Break(0.06, _right(0.4), _toward(1.9, 0.3, -0.5), Vec3(0.2, 0.5, 1.0), -6.0),
+                Break(0.12, _left(0.4), _toward(-1.9, 0.3, -0.5), Vec3(0.2, 0.5, 1.0), 6.0),
+            ),
+            Z,
+            4.5,
+            ((0.04, Vec3(0.35, 0.1, -0.2)), (0.12, Vec3(-0.35, 0.1, -0.2))),
+        ),
+        # It splits along its nose into halves that keep their wings, and the spine drops out
+        WreckSequence(
+            (
+                Break(0.06, _right(0.05), _toward(1.3, 0.5, 0.4), Vec3(0.2, 0.6, 1.0), -3.2),
+                Break(0.06, _left(0.05), _toward(-1.3, 0.5, 0.4), Vec3(0.2, -0.6, 1.0), 3.2),
+                Break(0.18, _rest, _toward(0.0, -0.6, -0.9), X, 5.0),
+            ),
+            flashes=((0.03, Vec3(0.0, 0.4, 0.2)), (0.18, Vec3(0.0, 0.2, -0.4))),
+        ),
+        # The engine blows up, and the rest cartwheels on with one wing
+        WreckSequence(
+            (
+                Break(0.04, _engine, _toward(0.2, 0.4, -2.6), Vec3(1.0, 0.4, 0.0), 7.0),
+                Break(0.10, _left(0.4), _toward(-1.7, 0.9, -1.2), Vec3(0.5, 1.0, 0.0), 6.5),
+                Break(0.44, lambda material, c: material == "ceramic" and c.x < 0.0, _toward(-0.9, 0.7, 0.3), Y, 3.0),
+            ),
+            Vec3(0.4, 1.0, 0.2),
+            -4.6,
+            ((0.03, Vec3(0.0, 0.2, -0.7)), (0.10, Vec3(-0.35, 0.1, -0.3))),
+        ),
+    ),
+    "repair_bot": (
+        # The arms are torn off along with the head, the hoops slip off, and the body lets go of the pillar
+        WreckSequence(
+            (
+                Break(0.05, _bot_arm(right=True), _toward(1.8, 0.8, 0.8), Vec3(0.3, 1.0, 0.4), -4.5),
+                Break(0.12, _bot_arm(right=False), _toward(-1.8, 1.0, 0.7), Vec3(0.3, 1.0, -0.4), 4.5),
+                Break(0.20, lambda _material, c: c.z > 0.5, _toward(0.2, 1.8, 1.6), Vec3(1.0, 0.3, 0.0), -5.0),  # noqa: PLR2004
+                Break(0.24, _bot_hoops, _hoop_drift, Vec3(1.0, 0.0, 0.5), 3.5, together=False),
+                Break(0.26, _rest, _toward(0.0, 0.7, -0.9), Vec3(1.0, 0.0, 0.3), -2.2),
+            ),
+            flashes=((0.03, Vec3(0.7, 0.7, 0.4)), (0.11, Vec3(-0.7, 0.7, 0.4)), (0.20, Vec3(0.0, 1.0, 0.6))),
+        ),
+        # The body breaks in the middle, and its halves drift apart along the pillar
+        WreckSequence(
+            (
+                Break(0.06, lambda _material, c: c.z > -0.2, _toward(0.2, 0.9, 1.7), Vec3(1.0, 0.2, 0.0), 2.4),  # noqa: PLR2004
+                Break(0.06, _rest, _toward(-0.2, 0.9, -1.7), Vec3(1.0, -0.2, 0.0), -2.4),
+            ),
+            flashes=((0.03, Vec3(0.0, 1.1, -0.2)), (0.12, Vec3(0.3, 0.9, -0.3))),
+        ),
+        # The legs snap, and it tumbles off the pillar with its arms flailing
+        WreckSequence(
+            (
+                Break(0.04, _bot_legs(right=True), _toward(1.7, 0.6, -0.4), Vec3(0.2, 0.3, 1.0), -5.0),
+                Break(0.10, _bot_legs(right=False), _toward(-1.7, 0.6, 0.4), Vec3(0.2, 0.3, 1.0), 5.0),
+                Break(0.14, _rest, _toward(0.7, 2.3, -0.4), Vec3(0.3, 0.4, 1.0), 4.0),
+            ),
+            flashes=((0.03, Vec3(0.6, 0.3, 0.2)), (0.10, Vec3(-0.6, 0.3, 0.2))),
+        ),
+    ),
+    "leech": (
+        # The shells of the cube burst off corner by corner; the bare core stands on its legs until they give way
+        WreckSequence(
+            (
+                *(
+                    Break(0.05 + 0.055 * i, _cube_corner(corner), _from_cube(5.5), Vec3(0.7, 1.0, 0.4), 3.0 * (-1) ** i)
+                    for i, corner in enumerate((7, 2, 5, 0, 6, 3, 4, 1))
+                ),
+                *(
+                    Break(0.58 + 0.02 * i, _leech_leg(i), _sideways(2.6, 0.8), Z, -1.6 if i < 3 else 1.6)  # noqa: PLR2004
+                    for i in range(6)
+                ),
+                Break(0.62, _rest, _toward(0.0, 1.6, 0.0), Vec3(0.4, 0.2, 1.0), 0.9),
+            ),
+            blasts=(
+                *(
+                    (0.04 + 0.055 * i, Vec3(1.5 * x, 2.1 + 1.5 * y, 1.5 * z))
+                    for i, (x, y, z) in enumerate(((1, 1, 1), (-1, 1, -1), (1, -1, 1), (-1, 1, 1), (1, 1, -1)))
+                ),
+                (0.58, Vec3(2.6, 1.6, 0.6)),
+                (0.64, Vec3(-2.6, 1.6, 0.6)),
+            ),
+            pace=BOSS_WRECK_PACE,
+        ),
+        # The legs on one side snap one by one, and it is thrown off the hull over the legs that are left
+        WreckSequence(
+            (
+                *(
+                    Break(0.05 + 0.07 * i, _leech_leg(i), _toward(4.4, 1.6, 1.6 - 1.6 * i), Vec3(0.3, 0.6, 1.0), -3.4)
+                    for i in range(3)
+                ),
+                Break(0.28, _rest, _toward(-3.6, 6.5, 0.6), Vec3(0.2, 0.15, 1.0), 2.5),
+            ),
+            blasts=(
+                *((0.04 + 0.07 * i, Vec3(2.9, 1.7, 1.6 - 1.6 * i)) for i in range(3)),
+                (0.27, Vec3(0.9, 0.2, 1.2)),
+                (0.44, Vec3(0.3, 3.6, 1.6)),
+                (0.60, Vec3(-1.0, 4.6, 1.2)),
+            ),
+            pace=BOSS_WRECK_PACE,
+        ),
+        # The cannon blows out of the top, and the cube breaks in two, each half with its three legs
+        WreckSequence(
+            (
+                Break(0.06, _above(3.5), _toward(0.6, 9.0, 0.8), Vec3(1.0, 0.0, 0.5), 3.6),
+                Break(0.18, _right(0.1), _toward(4.6, 1.5, 0.7), Vec3(0.1, 0.3, 1.0), -1.7),
+                Break(0.18, _left(0.1), _toward(-4.6, 1.5, -0.7), Vec3(0.1, 0.3, 1.0), 1.7),
+                Break(0.20, _rest, _from_cube(2.4), Vec3(1.0, 0.5, 0.0), 2.0, together=False),
+            ),
+            blasts=(
+                (0.04, Vec3(0.0, 4.2, 0.6)),
+                (0.17, Vec3(0.0, 2.6, 1.8)),
+                (0.24, Vec3(0.2, 1.0, -1.6)),
+                (0.42, Vec3(2.8, 2.6, 0.8)),
+                (0.50, Vec3(-2.8, 2.6, 0.8)),
+            ),
+            pace=BOSS_WRECK_PACE,
         ),
     ),
 }

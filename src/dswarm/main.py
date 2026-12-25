@@ -57,8 +57,6 @@ from dswarm.world import (
     AIM_AHEAD_DIST,
     BALLISTIC_EXTRA_TTL,
     BASE_SPEED,
-    FLEET_BOSS_MODEL_SCALE,
-    FLEET_BOSS_MOUNT_HEIGHT,
     FLEET_GUN_BEAM_RADIUS,
     LAUNCHED_BEACON_TINT,
     LOCKON_RADIUS,
@@ -72,7 +70,6 @@ from dswarm.world import (
     STAGE_ORDER,
     STATION_RADIUS,
     STATION_SPLIT_SLICE_COUNT,
-    STATION_TURRET_HEIGHT,
     STATION_VIS_RANGE,
     STRONGHOLD_OCULUS_RADIUS,
     STRONGHOLD_POD_TURN,
@@ -82,6 +79,7 @@ from dswarm.world import (
     StageId,
     StationCylinder,
     StationSplitPiece,
+    StationTurret,
     StrongholdLayer,
     SupplyCarrier,
     VoxelBurst,
@@ -91,7 +89,9 @@ from dswarm.world import (
     compute_outward_ship_frame,
     compute_station_hatch_frame,
     enemy_orientation,
+    leech_placement,
     tower_part_placement,
+    turret_placement,
     worn_tint,
 )
 from dswarm.wreck import (
@@ -334,6 +334,8 @@ BLAST_LAYERS = ((1.0, 0.0, 0.45), (0.78, 0.35, 0.55), (0.5, 0.9, 0.9))
 OBJECT_FOG = (OBJECT_FOG_MAX, FOG_FAR)
 MOON_GROUND_FOG = (0.72, 440.0)
 MOON_TOWER_FOG = (0.56, 1800.0)
+FLEET_FOG = (1.0, STATION_VIS_RANGE)
+FLEET_GUN_SHAPES = ("turret", "small_turret", "heavy_turret")  # The other units have the fog of the enemies
 MOON_TOWER_SHAPES = ("moon_tower", "tower_panel", "tower_pillar", "laser_cannon", "generator")
 WRECK_NEAR = (2.0, 8.0)  # Distances ahead of the player between which wrecks fade in
 WRECK_FLASH_SIZE = 0.28  # Kept small, where the pieces break off
@@ -342,7 +344,6 @@ FLEET_SHIP_MODELS = ("gunship", "repair_ship", "mining_ship", "carrier", "ironcl
 REPAIR_PILLAR_ROOT = 16.5  # Distance of the foot of a pillar from the axis of the repair ship, under its plates
 SPLIT_NEAR_ALPHA = 0.26  # Hull pieces between the camera and the player are see-through
 SOLID_GUIDE_ALPHA = 0.75  # Opaque lines would hide the white shells of distant enemies
-TOUGH_TURRET_TINT = (1.25, 0.78, 0.66)
 SIEGE_ARMOR_SINK_DEPTH = 7.4  # Takes the armor of the core out of sight inside the tower of the fortress
 ENERGY_TOWER_HALF_WIDTH = 2.4  # That of the model
 HALL_ROOF_THICKNESS = 2.0
@@ -468,9 +469,7 @@ class GameWindow(pyglet.window.Window):
         self._rock_gpu = _GpuMesh(build_rock_mesh(), self._lit_program, self._unlit_program)
         self._box_gpu = _GpuMesh(build_box_mesh(), self._lit_program, self._unlit_program)
         self._beacon_gpu = self._load_solid("beacon")
-        self._turret_gpu = self._load_solid("turret")
-        self._small_turret_gpu = self._load_solid("small_turret")
-        self._heavy_turret_gpu = self._load_solid("heavy_turret")
+        self._turret_gpus = {name: self._load_solid(name) for name in ("turret", "small_turret", "heavy_turret")}
         self._moon_tower_gpu = self._load_solid("moon_tower")
         self._moon_laser_cannon_gpu = self._load_solid("laser_cannon")
         self._moon_tower_panel_gpu = self._load_solid("tower_panel")
@@ -1673,6 +1672,18 @@ class GameWindow(pyglet.window.Window):
         gl.glDepthMask(gl.GL_TRUE)
         gl.glDisable(gl.GL_BLEND)
 
+    def _turret_draw(self, turret: StationTurret) -> _SolidDraw:
+        shape, foot, turned, tint = turret_placement(turret)
+        return _SolidDraw(self._turret_gpus[shape], Mat4.from_translation(foot) @ turned, tint=tint)
+
+    def _wreck_fog(self, shape: str) -> tuple[float, float]:
+        """Return the fog of the live ones of a shape, into which their wrecks fade too."""
+        if self.world.stage == "moon" and shape in MOON_TOWER_SHAPES:
+            return MOON_TOWER_FOG
+        if self.world.stage == "fleet" and shape in FLEET_GUN_SHAPES:
+            return FLEET_FOG
+        return MOON_GROUND_FOG if shape == "tank" else OBJECT_FOG
+
     def _draw_wrecks(self) -> None:
         """Draw the enemies that come apart, without the guide lines, which only mark live ones."""
         if not self.world.wrecks:
@@ -1682,12 +1693,8 @@ class GameWindow(pyglet.window.Window):
         gl.glBlendFunc(gl.GL_SRC_ALPHA, gl.GL_ONE_MINUS_SRC_ALPHA)
         with self._solid_program:
             self._configure_solid_program()
-            on_moon = self.world.stage == "moon"
             for wreck in self.world.wrecks:
-                # On the moon, wrecks fade into the haze like the live ones
-                is_tower_part = on_moon and wreck.shape in MOON_TOWER_SHAPES
-                fog = MOON_TOWER_FOG if is_tower_part else MOON_GROUND_FOG if wreck.shape == "tank" else OBJECT_FOG
-                self._solid_program["fog_max"], self._solid_program["fog_far"] = fog
+                self._solid_program["fog_max"], self._solid_program["fog_far"] = self._wreck_fog(wreck.shape)
                 # Those that the player catches up with must not cover the view
                 near = ((wreck.position - p.world_pos).dot(p.forward) - WRECK_NEAR[0]) / (WRECK_NEAR[1] - WRECK_NEAR[0])
                 opacity = wreck.opacity * max(0.0, min(1.0, near))
@@ -2350,20 +2357,10 @@ class GameWindow(pyglet.window.Window):
             and (t.cylinder_id == 0 or t.cylinder_id in visible_cyl_ids)
         ]
         # Guns on other ground are drawn with the enemies around them
-        turret_draws = [
-            _SolidDraw(
-                self._turret_gpu,
-                build_surface_matrix(
-                    t.position - t.normal * STATION_TURRET_HEIGHT,
-                    t.normal,
-                    scale=1.25 if t.cylinder_id != 0 or t.host_pillar_id != 0 else 1.65,
-                ),
-            )
-            for t in alive_turrets
-        ]
+        turret_draws = [self._turret_draw(t) for t in alive_turrets]
         turret_draws.extend(
             _SolidDraw(
-                self._turret_gpu,
+                self._turret_gpus["turret"],
                 build_surface_matrix(
                     gun.position,
                     gun.normal * math.cos(gun.spin) + Vec3(0.0, 1.0, 0.0) * math.sin(gun.spin),
@@ -2375,16 +2372,8 @@ class GameWindow(pyglet.window.Window):
         for t in self.world.turrets:
             if not t.alive or t.cylinder_id not in visible_cyl_by_id:
                 continue
-            if t.is_heavy:
-                turret_draws.append(_SolidDraw(self._heavy_turret_gpu, build_surface_matrix(t.pillar_base, t.normal)))
-            elif t.is_cut_turret and visible_cyl_by_id[t.cylinder_id].split_triggered:
-                turret_draws.append(
-                    _SolidDraw(
-                        self._small_turret_gpu,
-                        build_surface_matrix(t.pillar_base, t.normal),
-                        tint=TOUGH_TURRET_TINT if t.max_hp > 1 else (1.0, 1.0, 1.0),
-                    )
-                )
+            if t.is_heavy or (t.is_cut_turret and visible_cyl_by_id[t.cylinder_id].split_triggered):
+                turret_draws.append(self._turret_draw(t))
         # The tower and its parts stay visible from afar, but plants and tanks fade into the haze with the ground
         moon_solid_draws: list[_SolidDraw] = []
         moon_ground_draws = [
@@ -2451,13 +2440,8 @@ class GameWindow(pyglet.window.Window):
                     lamp = 2.0 + math.sin(self.world.elapsed * 8.0) if exposed else 1.0
                     solid_draws.append(_SolidDraw(self._beacon_carrier_gpu, carrier_model, lamp=lamp))
                 elif boss_is_parasite:
-                    leech_model = build_basis_matrix(
-                        boss.position - boss.surface_normal * FLEET_BOSS_MOUNT_HEIGHT,
-                        boss.surface_forward.cross(boss.surface_normal).normalize(),
-                        boss.surface_normal,
-                        boss.surface_forward,
-                        Vec3(FLEET_BOSS_MODEL_SCALE, FLEET_BOSS_MODEL_SCALE, FLEET_BOSS_MODEL_SCALE),
-                    )
+                    foot, turned = leech_placement(boss)
+                    leech_model = Mat4.from_translation(foot) @ turned
                     # The lamps pulse while the boss is on the near side of the hull and can be attacked
                     exposed = boss.surface_normal.dot(cam.position - boss.position) > 0.0
                     lamp = 2.0 + math.sin(self.world.elapsed * 8.0) if exposed else 1.0
@@ -2609,7 +2593,7 @@ class GameWindow(pyglet.window.Window):
             self._draw_roof_cover()
             self._draw_shaft_glow()
         self._draw_solids(solid_draws)
-        self._draw_solids(fleet_solid_draws, fog_max=1.0, fog_far=STATION_VIS_RANGE)
+        self._draw_solids(fleet_solid_draws, fog_max=FLEET_FOG[0], fog_far=FLEET_FOG[1])
         self._draw_solids(split_piece_draws, fog_max=1.0, fog_far=STATION_VIS_RANGE, clip_mode=1.0)
         self._draw_solids(cover_draws, fog_max=0.78, fog_far=200.0, clip_mode=1.0)
         self._draw_solids(moon_ground_draws, fog_max=MOON_GROUND_FOG[0], fog_far=MOON_GROUND_FOG[1])

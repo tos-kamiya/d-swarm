@@ -15,6 +15,7 @@ from dswarm.world import (
     BLAST_MAX_RADIUS,
     BurstEffect,
     GameWorld,
+    StationCylinder,
     _build_asteroid_mining_boss,
     _build_space_beacon_carrier,
 )
@@ -43,10 +44,11 @@ def test_every_enemy_breaks_up_as_the_shape_it_is_drawn_with() -> None:
         set(WRECK_SEQUENCES)
         - {"fighter", "beacon", "generator", "boss", "mining_robot", "mass_driver", "tank"}
         - {"laser_cannon", "tower_panel", "tower_pillar", "moon_tower"}
+        - {"turret", "small_turret", "heavy_turret", "leech"}
     )
     assert wreck_shape("flank") == wreck_shape("swoop") == "fighter"
     assert wreck_shape("chain") == "chain"
-    assert wreck_shape("repair_bot") is None
+    assert wreck_shape("sentry") is None
 
 
 def test_wrecks_start_as_the_intact_enemy_and_come_apart() -> None:
@@ -261,6 +263,110 @@ def test_laser_tower_comes_apart_with_what_is_left_of_it() -> None:
     # The other pillars were hidden behind their panels, and the lowest one is part of the tower
     left = sorted(wreck.shape for wreck in world.wrecks)
     assert left == ["generator"] * 4 + ["laser_cannon"] * 4 + ["moon_tower"] + ["tower_panel"] * 5 + ["tower_pillar"]
+
+
+def test_wrecks_of_the_fleet_turn_with_the_ship_under_them() -> None:
+    world = GameWorld(stage="fleet")
+    world.invincible = True
+    world.update(0.02, InputState())
+    whole = [
+        t for t in world.turrets if not t.is_cut_turret and not world.station_cylinders[t.cylinder_id - 1].split_age
+    ]
+    gun, heavy = next(t for t in whole if not t.is_heavy), next(t for t in whole if t.is_heavy)
+    bot = next(e for e in world.enemies if e.kind == "repair_bot")
+    world.player.s = bot.base_s - 40.0
+    world.update(0.02, InputState())
+    for turret in (gun, heavy):
+        world._apply_damage_to_turret(turret, damage=turret.hp, from_wingman=False)  # noqa: SLF001
+    world._apply_damage_to_enemy(bot, damage=bot.hp, from_wingman=False)  # noqa: SLF001
+    assert [wreck.shape for wreck in world.wrecks] == ["turret", "heavy_turret", "repair_bot"]
+    assert len(world.bursts) == 3
+    ships = {c.cylinder_id: c for c in world.station_cylinders}
+    hosts = [ships[gun.cylinder_id], ships[heavy.cylinder_id], ships[bot.host_cylinder_id]]
+    effects: list[tuple[Wreck | BurstEffect, StationCylinder]] = [
+        *zip(world.wrecks, hosts, strict=True),
+        *zip(world.bursts, hosts, strict=True),
+    ]
+
+    def seen_from(ship: StationCylinder, point: Vec3) -> tuple[float, float, float]:
+        offset = point - ship.axis_origin
+        x, y = offset.dot(ship.right), offset.dot(ship.up)
+        return math.atan2(y, x) - ship.angle, math.hypot(x, y), offset.dot(ship.axis_dir)
+
+    before = [(effect.position, seen_from(ship, effect.position)) for effect, ship in effects]
+    ups = [wreck.orientation @ Vec4(0.0, 1.0, 0.0, 0.0) for wreck in world.wrecks]
+    for _ in range(10):
+        world.update(0.02, InputState())
+    for (effect, ship), (start, place) in zip(effects, before, strict=True):
+        assert (effect.position - start).length() > 0.3
+        turned, radius, along = seen_from(ship, effect.position)
+        assert math.isclose(math.cos(turned - place[0]), 1.0, abs_tol=1e-6)
+        assert math.isclose(radius, place[1], abs_tol=1e-2)
+        assert math.isclose(along, place[2], abs_tol=1e-2)
+    # The guns still stand upright on the hull
+    for wreck, ship, up in zip(world.wrecks[:2], hosts[:2], ups[:2], strict=True):
+        now = wreck.orientation @ Vec4(0.0, 1.0, 0.0, 0.0)
+        outward = wreck.position - ship.axis_origin
+        outward -= ship.axis_dir * outward.dot(ship.axis_dir)
+        assert Vec3(now.x, now.y, now.z).normalize().dot(outward.normalize()) > 0.95
+        assert (Vec3(now.x, now.y, now.z) - Vec3(up.x, up.y, up.z)).length() > 0.01
+
+
+def test_wrecks_on_the_ship_that_splits_drift_off_with_its_pieces() -> None:
+    world = GameWorld(stage="fleet")
+    world.invincible = True
+    ship = next(c for c in world.station_cylinders if c.is_splittable)
+    world.player.s = ship.s_start - 40.0
+    for _ in range(5):
+        world.update(0.02, InputState())
+    gun = next(t for t in world.turrets if t.is_cut_turret and t.cylinder_id == ship.cylinder_id)
+    world._apply_damage_to_turret(gun, damage=gun.hp, from_wingman=False)  # noqa: SLF001
+    wreck = world.wrecks[-1]
+    assert wreck.shape == "small_turret"
+    piece = next(p for p in world.station_split_pieces if p.piece_id == gun.split_piece_id)
+    distance = (wreck.position - piece.axis_origin).length()
+    start, origin = wreck.position, piece.axis_origin
+    for _ in range(10):
+        world.update(0.02, InputState())
+    assert (piece.axis_origin - origin).length() > 0.05
+    assert (wreck.position - start).length() > 0.05
+    assert math.isclose((wreck.position - piece.axis_origin).length(), distance, abs_tol=1e-2)
+
+
+def test_hull_leech_leaves_a_wreck_on_its_ship() -> None:
+    world = GameWorld(stage="fleet")
+    world.update(0.02, InputState())
+    boss = world.active_boss
+    assert boss is not None
+    world._apply_damage_to_boss(boss, damage=boss.hp, from_wingman=False)  # noqa: SLF001
+    assert world.fleet_cleared
+    wreck = world.wrecks[-1]
+    assert wreck.shape == "leech"
+    assert wreck.hull_mount is not None
+    assert (wreck.locate(Vec3(0.0, 1.0, 0.0)) - wreck.position).normalize().dot(boss.surface_normal) > 0.999
+    world.bursts.clear()
+    for _ in range(20):
+        world._update_bursts(0.02)  # noqa: SLF001
+    assert any(burst.is_blast and burst.hull_mount is not None for burst in world.bursts)
+
+
+def test_guns_of_the_shaft_and_supply_carriers_leave_no_wreck() -> None:
+    world = GameWorld(stage="fleet")
+    gun = world.turrets[0]
+    world.supply_carrier = gun
+    world._apply_damage_to_turret(gun, damage=gun.hp, from_wingman=False)  # noqa: SLF001
+    assert world.wrecks == []
+    assert len(world.voxel_bursts) == 1
+
+    world = GameWorld(stage="stronghold")
+    world._build_room_cover(0, 0.0)  # noqa: SLF001
+    tower_gun = world.turrets[0]
+    world._apply_damage_to_turret(tower_gun, damage=tower_gun.hp, from_wingman=False)  # noqa: SLF001
+    assert [wreck.shape for wreck in world.wrecks] == ["turret"]
+    world._build_room_cover(2, 0.0)  # noqa: SLF001
+    shaft_gun = world.turrets[0]
+    world._apply_damage_to_turret(shaft_gun, damage=shaft_gun.hp, from_wingman=False)  # noqa: SLF001
+    assert len(world.wrecks) == 1
 
 
 def test_claws_of_the_mining_robot_come_off_whole_and_one_by_one() -> None:
