@@ -9,7 +9,7 @@ import random
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Literal, TypeAlias
 
-from pyglet.math import Vec3
+from pyglet.math import Mat4, Vec3
 
 from dswarm.cover import (
     COVER_RISE_TIME,
@@ -94,7 +94,17 @@ from dswarm.squadron import (
     StageDebrief,
     needs_wingman_repair,
 )
-from dswarm.wreck import WRECK_MAX_SPEED, WRECK_SEQUENCES, WRECK_SLOWDOWN, WRECK_TIME, Wreck, wreck_shape
+from dswarm.wreck import (
+    WRECK_MAX_SPEED,
+    WRECK_SEQUENCES,
+    WRECK_SLOWDOWN,
+    Wreck,
+    beacon_orientation,
+    carrier_orientation,
+    flying_orientation,
+    generator_orientation,
+    wreck_shape,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Iterator, Sequence
@@ -1074,6 +1084,9 @@ class MoonTank:
     aim_player: bool = True
 
 
+LAUNCHED_BEACON_TINT = (1.9, 0.75, 0.38)
+WRECK_BLAST_TIME = 0.75  # Of the further explosions of large wrecks
+WRECK_BLAST_COLOR = (1.0, 0.62, 0.25, 1.0)
 BLAST_MIN_DURATION = 0.28  # Shorter bursts are hits
 BLAST_MAX_RADIUS = 2.7
 BLAST_PACE = 2.0 / 3.0  # Explosions take this share of the duration of their burst
@@ -7692,7 +7705,11 @@ class GameWorld:
                     self.bursts.append(BurstEffect(position=boss.position, duration=0.70, color=(1.0, 0.86, 0.5, 1.0)))
             elif boss is not None and boss.alive and boss.kind == "beacon_carrier":
                 self.player.score += 250 if not from_wingman else 120
-                self.bursts.append(BurstEffect(position=pod.position, duration=0.45, color=(0.45, 0.96, 1.0, 1.0)))
+                drift = self.player.forward * self.player.speed  # The boss keeps its distance from the squadron
+                self.bursts.append(
+                    BurstEffect(position=pod.position, duration=0.45, color=(0.45, 0.96, 1.0, 1.0), velocity=drift)
+                )
+                self._add_generator_wreck(pod, boss, drift)
                 if not boss.has_active_barrier and not boss.barrier_broken:
                     boss.barrier_broken = True
                     boss.beacon_launch_timer = 0.85
@@ -7739,12 +7756,20 @@ class GameWorld:
 
             if boss.kind == "beacon_carrier":
                 self.space_cleared = True
+                p = self.player
+                self._add_wreck(
+                    "boss",
+                    boss.position,
+                    carrier_orientation(p.right, p.up, p.forward, boss.spin, boss.radius),
+                    p.forward * p.speed,  # It kept its distance from the squadron
+                )
                 for beacon in self.beacons:
                     if beacon.is_launched and beacon.alive:
                         beacon.alive = False
                         self.bursts.append(
                             BurstEffect(position=beacon.position, duration=0.40, color=(1.0, 0.72, 0.28, 1.0))
                         )
+                        self._add_beacon_wreck(beacon)
             elif boss.kind == "asteroid_mining":
                 self.asteroid_cleared = True
                 for rock in self.boss_rocks:
@@ -8294,7 +8319,12 @@ class GameWorld:
             beacon.alive = False
             self.player.beacons_destroyed += 1
             self.player.score += 200 if not from_wingman else 100
-            self.bursts.append(BurstEffect(position=beacon.position, color=(1.0, 0.80, 0.30, 1.0)))
+            # Large enough to show around the rock
+            burst = BurstEffect(position=beacon.position, duration=0.6, color=(1.0, 0.80, 0.30, 1.0))
+            self.bursts.append(burst)
+            if beacon is not self.supply_carrier or self.stage_cleared:
+                burst.velocity = beacon.velocity
+                self._add_beacon_wreck(beacon)
             self._count_kill(beacon, self.player.forward * -1.0)
         else:
             self.bursts.append(BurstEffect(position=beacon.position, duration=0.20, color=(0.55, 0.95, 1.0, 1.0)))
@@ -8411,7 +8441,7 @@ class GameWorld:
             self.bursts.append(burst)
             if enemy is not self.supply_carrier or self.stage_cleared:  # That one falls apart into voxels on the spot
                 burst.velocity = _wreck_velocity(enemy)
-                self._add_wreck(enemy)
+                self._add_enemy_wreck(enemy)
             self._count_kill(enemy, enemy.facing)
         else:
             self.bursts.append(BurstEffect(position=enemy.position, duration=0.18, color=(0.55, 0.95, 1.0, 1.0)))
@@ -9884,8 +9914,11 @@ class GameWorld:
                 alive_bursts.append(burst)
         self.bursts = alive_bursts
         for wreck in self.wrecks:
-            wreck.advance(dt)
-        self.wrecks = [wreck for wreck in self.wrecks if wreck.age < WRECK_TIME]
+            self.bursts.extend(
+                BurstEffect(position=spot, duration=WRECK_BLAST_TIME, velocity=wreck.velocity, color=WRECK_BLAST_COLOR)
+                for spot in wreck.advance(dt)
+            )
+        self.wrecks = [wreck for wreck in self.wrecks if not wreck.is_over]
 
     def _measure_enemy_velocities(self, dt: float) -> None:
         for enemy in self.enemies:
@@ -9896,24 +9929,37 @@ class GameWorld:
                 enemy.velocity = (enemy.position - enemy.last_position) * (1.0 / dt)
             enemy.last_position = enemy.position
 
-    def _add_wreck(self, enemy: Enemy) -> None:
-        """Let an enemy come apart, never twice in a row in the same way."""
+    def _add_enemy_wreck(self, enemy: Enemy) -> None:
         shape = wreck_shape(enemy.kind)
-        if shape is None:
-            return
+        if shape is not None:
+            spin = 0.0 if shape == "fighter" else enemy.spin_angle  # Fighters are never drawn rolled
+            self._add_wreck(shape, enemy.position, flying_orientation(enemy.facing, spin), _wreck_velocity(enemy))
+
+    def _add_beacon_wreck(self, beacon: Beacon) -> None:
+        self._add_wreck(
+            "beacon",
+            beacon.position,
+            beacon_orientation(beacon.spin),
+            beacon.velocity,
+            tint=LAUNCHED_BEACON_TINT if beacon.is_launched else (1.0, 1.0, 1.0),
+        )
+
+    def _add_generator_wreck(self, pod: BossPod, boss: DomeBoss, velocity: Vec3) -> None:
+        self._add_wreck("generator", pod.position, generator_orientation(boss.spin, pod.radius), velocity)
+
+    def _add_wreck(
+        self,
+        shape: str,
+        position: Vec3,
+        orientation: Mat4,
+        velocity: Vec3,
+        tint: tuple[float, float, float] = (1.0, 1.0, 1.0),
+    ) -> None:
+        """Let something come apart, never twice in a row in the same way."""
         count = len(WRECK_SEQUENCES[shape])
         variant = (self._wreck_variants.get(shape, 0) + self._wreck_rng.randint(1, count - 1)) % count
         self._wreck_variants[shape] = variant
-        self.wrecks.append(
-            Wreck(
-                shape=shape,
-                variant=variant,
-                position=enemy.position,
-                facing=enemy.facing,
-                spin_angle=0.0 if shape == "fighter" else enemy.spin_angle,  # Fighters are never drawn rolled
-                velocity=_wreck_velocity(enemy),
-            )
-        )
+        self.wrecks.append(Wreck(shape, variant, position, orientation, tint, velocity))
 
     def _hits_obstacle(self, point: Vec3, radius: float) -> bool:
         if any(point_hits_obstacle(point, radius, obs) for obs in self.obstacles):

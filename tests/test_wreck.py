@@ -11,7 +11,7 @@ from pyglet.math import Mat4, Vec3, Vec4
 from dswarm.input import InputState
 from dswarm.main import SOLID_ENEMY_MODELS
 from dswarm.models import load_model
-from dswarm.world import BLAST_MAX_RADIUS, BurstEffect, GameWorld
+from dswarm.world import BLAST_MAX_RADIUS, BurstEffect, GameWorld, _build_space_beacon_carrier
 from dswarm.wreck import (
     LAMP_OUT,
     SEQUENCE_TIME,
@@ -33,7 +33,7 @@ def _place(matrix: Mat4, point: Vec3) -> Vec3:
 
 
 def test_every_enemy_breaks_up_as_the_shape_it_is_drawn_with() -> None:
-    assert set(SOLID_ENEMY_MODELS) == WHOLE_KINDS | (set(WRECK_SEQUENCES) - {"fighter"})
+    assert set(SOLID_ENEMY_MODELS) == WHOLE_KINDS | (set(WRECK_SEQUENCES) - {"fighter", "beacon", "generator", "boss"})
     assert wreck_shape("flank") == wreck_shape("swoop") == "fighter"
     assert wreck_shape("chain") == "chain"
     assert wreck_shape("crab") is None
@@ -101,7 +101,7 @@ def test_supply_carrier_leaves_voxels_instead_of_a_wreck() -> None:
 
 
 def test_lamps_of_wrecks_go_out_and_they_fade() -> None:
-    wreck = Wreck("fighter", 0, Vec3(0.0, 0.0, 0.0), Vec3(0.0, 0.0, 1.0), velocity=Vec3(1.0, 0.0, 0.0))
+    wreck = Wreck("fighter", 0, Vec3(0.0, 0.0, 0.0), Mat4(), velocity=Vec3(1.0, 0.0, 0.0))
     assert wreck.lamp == wreck.opacity == 1.0
     wreck.advance(LAMP_OUT * WRECK_PACE + 0.01)
     assert wreck.lamp == 0.0
@@ -122,3 +122,29 @@ def test_only_destruction_explodes() -> None:
     assert 1.0 < world.bursts[-1].blast_radius <= BLAST_MAX_RADIUS
     assert world.bursts[-1].lifetime < WRECK_TIME / 2  # The pieces outlast the light
     assert not BurstEffect(Vec3(0.0, 0.0, 0.0), duration=0.8, is_ring=True).is_blast
+
+
+def test_beacons_and_the_carrier_of_the_space_stage_leave_wrecks() -> None:
+    world = GameWorld(stage="space")
+    beacon = world.beacons[0]
+    world._apply_damage_to_beacon(beacon, damage=beacon.hp, from_wingman=False)  # noqa: SLF001
+    assert [wreck.shape for wreck in world.wrecks] == ["beacon"]
+
+    boss = _build_space_beacon_carrier(world.player.world_pos + world.player.forward * 48.0, world.rail.sample(0.0))
+    world.active_boss = boss
+    for pod in boss.pods:
+        world._apply_damage_to_boss_pod(pod, damage=pod.hp, from_wingman=False)  # noqa: SLF001
+    assert [wreck.shape for wreck in world.wrecks[1:]] == ["generator"] * len(boss.pods)
+    world._apply_damage_to_boss(boss, damage=boss.hp, from_wingman=False)  # noqa: SLF001
+    assert not boss.alive
+    wreck = world.wrecks[-1]
+    assert wreck.shape == "boss"
+    # Further explosions go off all over the wreck
+    world.bursts.clear()
+    blasts = 0
+    while not wreck.is_over:
+        known = len(world.bursts)
+        world._update_bursts(0.02)  # noqa: SLF001
+        blasts += max(0, len(world.bursts) - known)
+    assert wreck.age > 2 * WRECK_TIME
+    assert blasts >= 4

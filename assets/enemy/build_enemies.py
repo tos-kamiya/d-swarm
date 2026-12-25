@@ -35,6 +35,7 @@ from model_kit import (
     around_up,
     block,
     box,
+    broken_rock,
     cage,
     octahedron,
     place,
@@ -190,6 +191,15 @@ def build_spiral():
 def build_beacon():
     """A small asteroid as it is, with a mast, a dish, and a thruster bolted on."""
     rock((0, 0, 0), 1.45)
+    add_beacon_gear()
+
+
+def build_broken_beacon():
+    broken_rock((0, 0, 0), 1.45, (((1, 0.25, 0.2), 0.05), ((-0.2, 1, 0.35), -0.08), ((0.15, -0.3, 1), 0.04)))
+    add_beacon_gear()
+
+
+def add_beacon_gear():
     # Mast on top
     tube("machine", (0, 0, 0.95), (0, 0, 1.38), 0.46, 0.36)
     box("machine", (0.34, 0.05, 1.30), (0.34, 0.34, 0.34))
@@ -713,7 +723,15 @@ CENTERS = {  # Where the previews look
 # Distance at which surfaces darken each other, where the default is too small for the size of the model
 OCCLUSION_REACH = {"laser_cannon": 1.0, "moon_tower": 4.0, "tower_panel": 1.0, "tower_pillar": 1.0}
 
-# Shapes with sequences in dswarm.wreck
-WRECKS = ("fighter", "chain", "charger", "spiral")
+# Shapes with sequences in dswarm.wreck, and what their wrecks are built from
+WRECKS = {
+    "fighter": build_fighter,
+    "chain": build_chain,
+    "charger": build_charger,
+    "spiral": build_spiral,
+    "beacon": build_broken_beacon,
+    "generator": build_generator,
+    "boss": build_boss,
+}
 
 run(ENEMIES, centers=CENTERS, preview_only=PREVIEW_ONLY, reach=OCCLUSION_REACH, wrecks=WRECKS)

@@ -13,7 +13,7 @@ from __future__ import annotations
 import math
 import os
 import sys
-from itertools import pairwise
+from itertools import pairwise, product
 from pathlib import Path
 
 import bmesh
@@ -162,15 +162,42 @@ def polar(radius, degrees, y):
     return (radius * math.cos(t), y, radius * math.sin(t))
 
 
-def rock(center, radius, turn=0.0):
-    """Add an asteroid of the game."""
+def rock_mesh(center, radius, turn):
     bm = bmesh.new()
     spin = Matrix.Rotation(turn, 3, Vector((0.4, 0.3, 1)).normalized())
     verts = [bm.verts.new(Vector(center) + spin @ Vector((v.x, -v.z, v.y)) * radius) for v in ROCK_VERTICES]
     for face in ROCK_FACES:
         bm.faces.new([verts[i] for i in face])
     bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
-    link("rock", bm, "rock")
+    return bm
+
+
+def rock(center, radius, turn=0.0):
+    """Add an asteroid of the game."""
+    link("rock", rock_mesh(center, radius, turn), "rock")
+
+
+def broken_rock(center, radius, cuts, turn=0.0):
+    """Add an asteroid cut into chunks by planes, each given by its normal and its distance from the center."""
+    for sides in product((1, -1), repeat=len(cuts)):
+        bm = rock_mesh(center, radius, turn)
+        for (normal, distance), side in zip(cuts, sides, strict=True):
+            across = Vector(normal).normalized()
+            cut = bmesh.ops.bisect_plane(
+                bm,
+                geom=[*bm.verts, *bm.edges, *bm.faces],
+                plane_co=Vector(center) + across * distance,
+                plane_no=across * side,
+                clear_outer=True,
+            )
+            rim = [e for e in cut["geom_cut"] if isinstance(e, bmesh.types.BMEdge)]
+            if rim:
+                bmesh.ops.edgenet_fill(bm, edges=rim)
+        if bm.faces:
+            bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+            link("rock", bm, "rock")
+        else:
+            bm.free()
 
 
 def add_pipe(points, radius):
@@ -299,7 +326,7 @@ def run(
     preview_only=(),
     reach=None,
     rooms=(),
-    wrecks=(),
+    wrecks=None,
     preview=render_previews,
     lamps=None,
     axes=toward_plus_z,
@@ -311,8 +338,8 @@ def run(
     centers tells where the previews look. reach is the distance at which surfaces darken each other, for models
     whose size makes the default too small. rooms names the models seen from the inside, which keep all their faces.
     lamps maps names of glowing materials to (color, strength), in addition to the common ones or in place of them.
-    axes and part_of are those of export_model. wrecks names the models that are exported once more as NAME_wreck, with
-    every block a part of its own that keeps its hidden faces, so that the game can break them up.
+    axes and part_of are those of export_model. wrecks maps names of models to the builders of NAME_wreck,
+    in which every block is a part of its own that keeps its hidden faces, so that the game can break them up.
     """
     mode, out_name, *only = sys.argv[sys.argv.index("--") + 1 :]
     out = Path(out_name).resolve()
@@ -348,12 +375,16 @@ def run(
             reach=(reach or {}).get(name, AO_DISTANCE),
             is_room=name in rooms,
         )
-        if name in wrecks:
+        if name in (wrecks or {}):
+            STATE.collection = bpy.data.collections.new(f"{name}_wreck")
+            STATE.stage[0].collection.children.link(STATE.collection)
+            wrecks[name]()
             export_model(
                 out / f"{name}_wreck.model",
-                model,
+                STATE.collection,
                 [M[n] for n in EXPORTED],
                 axes=axes,
                 part_of=lambda block_name, _x: block_name,
+                reach=(reach or {}).get(name, AO_DISTANCE),
                 is_room=True,
             )

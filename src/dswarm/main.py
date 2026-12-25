@@ -60,6 +60,7 @@ from dswarm.world import (
     FLEET_BOSS_MODEL_SCALE,
     FLEET_BOSS_MOUNT_HEIGHT,
     FLEET_GUN_BEAM_RADIUS,
+    LAUNCHED_BEACON_TINT,
     LOCKON_RADIUS,
     MAX_LOCKONS,
     MISSILE_CAPACITY,
@@ -90,7 +91,18 @@ from dswarm.world import (
     compute_outward_ship_frame,
     compute_station_hatch_frame,
 )
-from dswarm.wreck import FLASH_TIME, WRECK_SEQUENCES, WreckPart, WreckSequence, build_wreck_parts, wreck_part_matrix
+from dswarm.wreck import (
+    FLASH_TIME,
+    WRECK_SEQUENCES,
+    WreckPart,
+    WreckSequence,
+    beacon_orientation,
+    build_wreck_parts,
+    carrier_orientation,
+    flying_orientation,
+    generator_orientation,
+    wreck_part_matrix,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -325,7 +337,6 @@ SOLID_GUIDE_ALPHA = 0.75  # Opaque lines would hide the white shells of distant 
 TOUGH_TURRET_TINT = (1.25, 0.78, 0.66)
 SIEGE_ARMOR_SINK_DEPTH = 7.4  # Takes the armor of the core out of sight inside the tower of the fortress
 ENERGY_TOWER_HALF_WIDTH = 2.4  # That of the model
-LAUNCHED_BEACON_TINT = (1.9, 0.75, 0.38)
 HALL_ROOF_THICKNESS = 2.0
 HALL_ROOF_HALF = 104.0  # Covers the tops of the walls too
 HALL_ROOF_TINT = (0.42, 0.36, 0.40)  # In the dark outside
@@ -1195,11 +1206,7 @@ class GameWindow(pyglet.window.Window):
         )
 
     def _beacon_model_matrix(self, pos: Vec3, spin: float) -> Mat4:
-        return (
-            Mat4.from_translation(pos)
-            @ Mat4.from_rotation(spin, Vec3(0.0, 1.0, 0.0))
-            @ Mat4.from_rotation(spin * 0.4, Vec3(1.0, 0.0, 0.0))
-        )
+        return Mat4.from_translation(pos) @ beacon_orientation(spin)
 
     def _meteor_model_matrix(self, pos: Vec3, rot_x: float, rot_y: float, scale: Vec3) -> Mat4:
         return (
@@ -1300,17 +1307,9 @@ class GameWindow(pyglet.window.Window):
             return basis @ Mat4.from_rotation(enemy.spin_angle, Vec3(0.0, 0.0, 1.0))
 
         rolls = enemy.kind in ("spiral", "charger", "chain", "hatch_drone")
-        return self._flying_matrix(enemy.position, enemy.facing, enemy.spin_angle if rolls else 0.0)
-
-    @staticmethod
-    def _flying_matrix(position: Vec3, facing: Vec3, spin_angle: float) -> Mat4:
-        """Place a model that faces +Z, rolled around the direction it faces."""
-        fwd = facing.normalize() if facing.length() > 1e-4 else Vec3(0.0, 0.0, 1.0)  # noqa: PLR2004
-        ref_up = Vec3(0.0, 1.0, 0.0) if abs(fwd.y) < 0.9 else Vec3(1.0, 0.0, 0.0)  # noqa: PLR2004
-        right = ref_up.cross(fwd).normalize()
-        up = fwd.cross(right).normalize()
-        basis = build_basis_matrix(position, right, up, fwd * -1.0)
-        return basis @ Mat4.from_rotation(spin_angle, Vec3(0.0, 0.0, 1.0))
+        return Mat4.from_translation(enemy.position) @ flying_orientation(
+            enemy.facing, enemy.spin_angle if rolls else 0.0
+        )
 
     def _current_fog_color(self) -> tuple[float, float, float]:
         if self.world.stage == "stronghold":
@@ -1703,7 +1702,8 @@ class GameWindow(pyglet.window.Window):
                     continue
                 self._solid_program["opacity"] = opacity
                 self._solid_program["lamp"] = wreck.lamp
-                place = self._flying_matrix(wreck.position, wreck.facing, wreck.spin_angle)
+                self._solid_program["tint"] = wreck.tint
+                place = Mat4.from_translation(wreck.position) @ wreck.orientation
                 for part, gpu in self._wreck_parts[wreck.shape][wreck.variant]:
                     self._solid_program["model"] = place @ wreck_part_matrix(wreck.sequence, part, wreck.clock)
                     gpu.triangles.draw(gl.GL_TRIANGLES)
@@ -1711,7 +1711,7 @@ class GameWindow(pyglet.window.Window):
             self._configure_fog_uniforms(self._unlit_program, fog_on=False)
             self._unlit_program["tint_color"] = WRECK_FLASH_COLOR
             for wreck in self.world.wrecks:
-                place = self._flying_matrix(wreck.position, wreck.facing, wreck.spin_angle)
+                place = Mat4.from_translation(wreck.position) @ wreck.orientation
                 for start, spot in wreck.sequence.flashes:
                     left = 1.0 - (wreck.clock - start) / FLASH_TIME
                     if 0.0 < left <= 1.0:
@@ -2458,14 +2458,9 @@ class GameWindow(pyglet.window.Window):
                 )
             if boss.alive:
                 if boss_is_carrier:
-                    b_scale = boss.radius * 0.65
-                    carrier_model = build_basis_matrix(
-                        boss.position,
-                        p_cur.right,
-                        p_cur.up,
-                        p_cur.forward,
-                        Vec3(b_scale, b_scale, b_scale),
-                    ) @ Mat4.from_rotation(math.sin(boss.spin * 0.5) * 0.22, Vec3(0.0, 0.0, 1.0))
+                    carrier_model = Mat4.from_translation(boss.position) @ carrier_orientation(
+                        p_cur.right, p_cur.up, p_cur.forward, boss.spin, boss.radius
+                    )
                     # The lamps pulse once the hull is open to attack
                     exposed = not boss.has_active_barrier
                     lamp = 2.0 + math.sin(self.world.elapsed * 8.0) if exposed else 1.0
@@ -2535,11 +2530,7 @@ class GameWindow(pyglet.window.Window):
                                 solid_draws.append(_SolidDraw(self._mass_driver_gpu, p_mat, lamp=lamp))
                         else:
                             p_scale = pod.radius * 0.78
-                            p_mat = (
-                                Mat4.from_translation(pod.position)
-                                @ Mat4.from_rotation(-boss.spin * 1.4, Vec3(0.0, 1.0, 0.0))
-                                @ Mat4.from_scale(Vec3(p_scale, p_scale, p_scale))
-                            )
+                            p_mat = Mat4.from_translation(pod.position) @ generator_orientation(boss.spin, pod.radius)
                             solid_draws.append(_SolidDraw(self._barrier_gen_gpu, p_mat))
                     else:
                         p_scale = pod.radius * 0.78
@@ -2548,11 +2539,7 @@ class GameWindow(pyglet.window.Window):
                             solid_draws.append(_SolidDraw(gpu, Mat4.from_translation(pod.position), tint=worn_tint))
                             continue
                         if boss_is_carrier:
-                            p_mat = (
-                                Mat4.from_translation(pod.position)
-                                @ Mat4.from_rotation(-boss.spin * 1.4, Vec3(0.0, 1.0, 0.0))
-                                @ Mat4.from_scale(Vec3(p_scale, p_scale, p_scale))
-                            )
+                            p_mat = Mat4.from_translation(pod.position) @ generator_orientation(boss.spin, pod.radius)
                             solid_draws.append(_SolidDraw(self._barrier_gen_gpu, p_mat))
                         else:
                             p_mat = self._facing_player_matrix(pod.position)

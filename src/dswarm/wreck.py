@@ -15,14 +15,16 @@ from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, TypeAlias
 
-from pyglet.math import Mat4, Vec3
+from pyglet.math import Mat4, Vec3, Vec4
 
 if TYPE_CHECKING:
     from dswarm.models import SolidModel
 
 SEQUENCE_TIME = 1.1  # Length of the sequences below, on their own clock
 WRECK_PACE = 0.6  # Share of that time in which they are played
-WRECK_TIME = SEQUENCE_TIME * WRECK_PACE
+WRECK_TIME = SEQUENCE_TIME * WRECK_PACE  # Bosses take longer
+BOSS_WRECK_PACE = 1.7
+BOSS_WRECK_SLOWDOWN = 0.6  # The squadron must not catch up with it before it is gone
 SEQUENCE_FADE_TIME = 0.25  # At the end of SEQUENCE_TIME
 WRECK_MAX_SPEED = 25.0  # That a wreck keeps of the flight of the enemy
 WRECK_SLOWDOWN = 2.5  # Per second
@@ -56,6 +58,9 @@ class WreckSequence:
     axis: Vec3 = field(default_factory=lambda: Vec3(0.0, 0.0, 1.0))  # Of the wreck as a whole
     spin: float = 0.0
     flashes: tuple[tuple[float, Vec3], ...] = ()  # Time and place
+    blasts: tuple[tuple[float, Vec3], ...] = ()  # The same for further explosions of a large wreck
+    pace: float = WRECK_PACE
+    slowdown: float = WRECK_SLOWDOWN
 
 
 @dataclass(frozen=True, slots=True)
@@ -74,8 +79,8 @@ class Wreck:
     shape: str  # A key of WRECK_SEQUENCES
     variant: int
     position: Vec3
-    facing: Vec3
-    spin_angle: float = 0.0
+    orientation: Mat4  # With the scale of the model
+    tint: tuple[float, float, float] = (1.0, 1.0, 1.0)
     velocity: Vec3 = field(default_factory=lambda: Vec3(0.0, 0.0, 0.0))
     age: float = 0.0
 
@@ -86,7 +91,11 @@ class Wreck:
     @property
     def clock(self) -> float:
         """Return the time within the sequence."""
-        return self.age / WRECK_PACE
+        return self.age / self.sequence.pace
+
+    @property
+    def is_over(self) -> bool:
+        return self.clock >= SEQUENCE_TIME
 
     @property
     def opacity(self) -> float:
@@ -99,10 +108,18 @@ class Wreck:
             return 0.0
         return 0.0 if self.clock > LAMP_FLICKER_START and int(self.clock * 20.0) % 3 == 0 else 1.0
 
-    def advance(self, dt: float) -> None:
+    def advance(self, dt: float) -> list[Vec3]:
+        """Move on by dt seconds, and return the places of the explosions that go off meanwhile."""
+        before = self.clock
         self.age += dt
         self.position += self.velocity * dt
-        self.velocity *= math.exp(-WRECK_SLOWDOWN * dt)
+        self.velocity *= math.exp(-self.sequence.slowdown * dt)
+        return [self.locate(spot) for start, spot in self.sequence.blasts if before <= start < self.clock]
+
+    def locate(self, spot: Vec3) -> Vec3:
+        """Return where a point of the model is in the world."""
+        moved = self.orientation @ Vec4(spot.x, spot.y, spot.z, 1.0)
+        return self.position + Vec3(moved.x, moved.y, moved.z)
 
 
 def wreck_shape(kind: str) -> str | None:
@@ -110,6 +127,39 @@ def wreck_shape(kind: str) -> str | None:
     if kind in WHOLE_KINDS:
         return None
     return kind if kind in WRECK_SEQUENCES else "fighter"
+
+
+# --- Orientation of the models, which their wrecks take over ---
+
+
+def basis_orientation(right: Vec3, up: Vec3, front: Vec3, scale: float = 1.0) -> Mat4:
+    """Turn a model so that its +X, +Y, and +Z point along the given directions."""
+    x, y, z = right * scale, up * scale, front * scale
+    return Mat4(x.x, x.y, x.z, 0.0, y.x, y.y, y.z, 0.0, z.x, z.y, z.z, 0.0, 0.0, 0.0, 0.0, 1.0)
+
+
+def flying_orientation(facing: Vec3, spin_angle: float) -> Mat4:
+    """Turn a model toward the direction it faces, and roll it around that."""
+    front = facing.normalize() if facing.length() > 1e-4 else Vec3(0.0, 0.0, 1.0)  # noqa: PLR2004
+    ref_up = Vec3(0.0, 1.0, 0.0) if abs(front.y) < 0.9 else Vec3(1.0, 0.0, 0.0)  # noqa: PLR2004
+    right = ref_up.cross(front).normalize()
+    basis = basis_orientation(right, front.cross(right).normalize(), front)
+    return basis @ Mat4.from_rotation(spin_angle, Vec3(0.0, 0.0, 1.0))
+
+
+def beacon_orientation(spin: float) -> Mat4:
+    return Mat4.from_rotation(spin, Vec3(0.0, 1.0, 0.0)) @ Mat4.from_rotation(spin * 0.4, Vec3(1.0, 0.0, 0.0))
+
+
+def generator_orientation(boss_spin: float, radius: float) -> Mat4:
+    size = radius * 0.78
+    return Mat4.from_rotation(-boss_spin * 1.4, Vec3(0.0, 1.0, 0.0)) @ Mat4.from_scale(Vec3(size, size, size))
+
+
+def carrier_orientation(right: Vec3, up: Vec3, forward: Vec3, boss_spin: float, radius: float) -> Mat4:
+    """Turn the beacon carrier toward the squadron, which flies forward."""
+    sway = Mat4.from_rotation(math.sin(boss_spin * 0.5) * 0.22, Vec3(0.0, 0.0, 1.0))
+    return basis_orientation(right, up, forward * -1.0, radius * 0.65) @ sway
 
 
 # --- Sequences ---
@@ -129,6 +179,10 @@ def _outward(speed: float, forward: float = 0.0) -> Drift:
         return Vec3(center.x / reach * speed, center.y / reach * speed, forward)
 
     return drift
+
+
+def _from_center(speed: float) -> Drift:
+    return lambda center: center.normalize() * speed if center.length() > 1e-4 else Vec3(0.0, 0.0, 0.0)  # noqa: PLR2004
 
 
 def _apart(speed: float, forward: float) -> Drift:
@@ -174,6 +228,52 @@ def _ring_segment(index: int) -> Callable[[str, Vec3], bool]:
     return chosen
 
 
+def _rocks(material: str, _center: Vec3) -> bool:
+    return material == "rock"
+
+
+# Gear of the beacon
+def _mast(material: str, center: Vec3) -> bool:
+    return material != "rock" and center.y > 0.9  # noqa: PLR2004
+
+
+def _thruster(material: str, center: Vec3) -> bool:
+    return material != "rock" and center.y < -0.9  # noqa: PLR2004
+
+
+def _dish(material: str, center: Vec3) -> bool:
+    return material != "rock" and center.x > 0.3  # noqa: PLR2004
+
+
+def _instruments(material: str, center: Vec3) -> bool:
+    return material != "rock" and center.x < -0.3  # noqa: PLR2004
+
+
+def _plate(index: int) -> Callable[[str, Vec3], bool]:
+    """Choose one of the eight plates of the generator: around the upper half first, then around the lower one."""
+
+    def chosen(material: str, center: Vec3) -> bool:
+        quarter = int(math.degrees(math.atan2(center.z, center.x)) % 360.0 // 90.0)
+        return material == "ceramic" and quarter + (0 if center.y > 0.0 else 4) == index
+
+    return chosen
+
+
+def _quarter(index: int, *, least: float, most: float = math.inf) -> Callable[[str, Vec3], bool]:
+    """Choose what surrounds the core of the carrier on one of its four sides, at some distances from the axis."""
+
+    def chosen(material: str, center: Vec3) -> bool:
+        side = int((math.degrees(math.atan2(center.y, center.x)) + 405.0) % 360.0 // 90.0)
+        return material != "rock" and least < _off_axis(center) < most and side == index
+
+    return chosen
+
+
+def _side(index: int, reach: float) -> Vec3:
+    return Vec3(math.cos(math.pi / 2 * index) * reach, math.sin(math.pi / 2 * index) * reach, 0.0)
+
+
+FRONT = Vec3(0.0, 0.0, 1.5)  # Of the carrier, where the squadron sees the explosions
 X, Y, Z = Vec3(1.0, 0.0, 0.0), Vec3(0.0, 1.0, 0.0), Vec3(0.0, 0.0, 1.0)
 
 WRECK_SEQUENCES: dict[str, tuple[WreckSequence, ...]] = {
@@ -342,8 +442,131 @@ WRECK_SEQUENCES: dict[str, tuple[WreckSequence, ...]] = {
             ((0.03, Vec3(0.0, 0.0, 0.0)),),
         ),
     ),
+    "beacon": (
+        # The rock shatters, and the gear flies off in all directions
+        WreckSequence(
+            (
+                Break(0.05, _rocks, _from_center(1.5), Vec3(0.4, 1.0, 0.2), 3.5, together=False),
+                Break(0.05, _mast, _toward(0.3, 2.2, 0.0), Vec3(1.0, 0.0, 0.4), 3.0),
+                Break(0.08, _thruster, _toward(-0.2, -2.2, 0.0), Vec3(1.0, 0.0, 0.0), -4.0),
+                Break(0.08, _dish, _toward(1.7, 0.6, 1.4), Y, 4.0),
+                Break(0.08, _instruments, _toward(-2.0, 0.0, 0.8), Z, 4.0),
+            ),
+            Y,
+            0.8,
+            ((0.03, Vec3(0.0, 0.0, 1.2)),),
+        ),
+        # The rock splits down the middle, and each half keeps its gear
+        WreckSequence(
+            (
+                Break(0.06, lambda _material, c: c.x > 0.0, _toward(2.4, 0.5, 0.3), Vec3(0.3, 0.2, 1.0), -2.2),
+                Break(0.06, _rest, _toward(-2.4, -0.5, -0.2), Vec3(0.3, -0.2, 1.0), 2.2),
+            ),
+            flashes=((0.03, Vec3(0.0, 1.0, 0.8)), (0.12, Vec3(0.0, -1.0, 0.8))),
+        ),
+        # The gear is swept off first; the bare rock spins on and then cracks
+        WreckSequence(
+            (
+                Break(0.05, _mast, _toward(0.6, 1.8, 0.6), Vec3(0.3, 0.0, 1.0), 6.0),
+                Break(0.12, _dish, _toward(1.8, 0.6, 1.0), Y, 6.0),
+                Break(0.19, _instruments, _toward(-1.9, 0.2, 0.6), Y, -6.0),
+                Break(0.26, _thruster, _toward(-0.4, -1.9, 0.3), X, 5.0),
+                Break(0.52, _rocks, _from_center(1.3), Vec3(0.2, 1.0, 0.5), -3.0, together=False),
+            ),
+            Vec3(0.2, 1.0, 0.0),
+            4.0,
+            ((0.03, Vec3(0.0, 1.3, 0.0)), (0.52, Vec3(0.0, 0.0, 0.0))),
+        ),
+    ),
+    "generator": (
+        # All eight plates fly off and bare the core
+        WreckSequence(
+            (Break(0.05, _shells, _from_center(1.8), Vec3(0.3, 1.0, 0.0), 4.0, together=False),),
+            Vec3(1.0, 0.0, 0.5),
+            2.5,
+            ((0.03, Vec3(0.0, 0.0, 0.0)),),
+        ),
+        # The octahedron breaks into its upper and lower half around the core
+        WreckSequence(
+            (
+                Break(0.05, lambda _material, c: c.y > 0.05, _toward(0.3, 1.4, 0.0), Vec3(1.0, 0.0, 0.3), 2.6),  # noqa: PLR2004
+                Break(0.05, lambda _material, c: c.y < -0.05, _toward(-0.3, -1.4, 0.0), Vec3(1.0, 0.0, 0.3), 2.6),  # noqa: PLR2004
+            ),
+            Z,
+            5.0,
+            ((0.03, Vec3(0.0, 0.0, 0.0)),),
+        ),
+        # The plates come off one after another around the axis
+        WreckSequence(
+            tuple(Break(0.05 + 0.07 * i, _plate(i), _from_center(2.0), Vec3(0.0, 1.0, 0.4), 6.0) for i in range(8)),
+            Y,
+            4.0,
+            ((0.03, Vec3(0.4, 0.4, 0.4)), (0.33, Vec3(0.4, -0.4, 0.4))),
+        ),
+    ),
+    "boss": (
+        # The four hulls tear away from the core one by one, and the beacons drift out of the racks
+        WreckSequence(
+            (
+                *(
+                    Break(
+                        0.10 + 0.08 * i,
+                        _quarter(i, least=1.05),
+                        _outward(2.3, 0.3 * (-1) ** i),
+                        Vec3(1.0, 1.0, 0.0),
+                        1.8,
+                    )
+                    for i in range(4)
+                ),
+                Break(0.36, _rocks, _outward(1.6, 0.8), Vec3(0.3, 1.0, 0.2), 2.5, together=False),
+            ),
+            Z,
+            0.5,
+            blasts=(*((0.08 + 0.08 * i, _side(i, 1.2) + FRONT) for i in range(4)), (0.50, FRONT)),
+            pace=BOSS_WRECK_PACE,
+            slowdown=BOSS_WRECK_SLOWDOWN,
+        ),
+        # The hull breaks in two, and the front tumbles off the core
+        WreckSequence(
+            (
+                Break(0.16, lambda _material, c: c.z > 0.05, _toward(1.9, 1.2, 1.4), Vec3(1.0, -0.5, 0.0), 2.2),  # noqa: PLR2004
+                Break(0.40, _rocks, _outward(1.7), X, 3.0, together=False),
+                Break(0.46, _shells, _outward(1.8, -0.3), Y, 2.5, together=False),
+            ),
+            Vec3(0.4, 1.0, 0.0),
+            -0.55,
+            blasts=(
+                (0.04, Vec3(1.2, 0.6, 1.4)),
+                (0.10, Vec3(-1.0, -0.8, 1.4)),
+                (0.16, Vec3(0.3, 1.3, 1.4)),
+                (0.40, Vec3(0.0, 0.0, 1.2)),
+                (0.48, Vec3(-0.7, 0.5, 1.0)),
+            ),
+            pace=BOSS_WRECK_PACE,
+            slowdown=BOSS_WRECK_SLOWDOWN,
+        ),
+        # The horns are blown off, then the shells, until the bare core is left
+        WreckSequence(
+            (
+                *(
+                    Break(0.06 + 0.06 * i, _quarter(i, least=1.55), _outward(2.8, 0.3), Vec3(1.0, 0.5, 1.0), 3.0)
+                    for i in range(4)
+                ),
+                Break(0.36, _shells, _outward(2.2, 0.2), Vec3(0.3, 1.0, 0.0), 2.8, together=False),
+                Break(0.44, _rocks, _outward(1.4, 0.9), X, 3.0, together=False),
+            ),
+            Z,
+            1.1,
+            blasts=(
+                *((0.06 + 0.06 * i, _side(i, 1.7) + FRONT * 0.5) for i in range(4)),
+                (0.34, Vec3(0.6, 0.6, 1.4)),
+                (0.42, Vec3(-0.6, -0.5, 1.4)),
+            ),
+            pace=BOSS_WRECK_PACE,
+            slowdown=BOSS_WRECK_SLOWDOWN,
+        ),
+    ),
 }
-
 
 # --- Pieces and their motion ---
 
