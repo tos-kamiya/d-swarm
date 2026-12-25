@@ -9,6 +9,9 @@ from pyglet.math import Mat4, Vec3, Vec4
 
 import dswarm
 from dswarm.geometry import (
+    PLANET_RADII,
+    PLANET_SPHERE_CENTER,
+    PLANET_SPHERE_RADIUS,
     ROCK_FACES,
     ROCK_PERCHES,
     ROCK_VERTICES,
@@ -253,3 +256,17 @@ def test_crab_mesh_is_compact_and_rotate_euler_xy_matches_mat4() -> None:
     assert math.isclose(rv.x, mv.x, abs_tol=1e-5)
     assert math.isclose(rv.y, mv.y, abs_tol=1e-5)
     assert math.isclose(rv.z, mv.z, abs_tol=1e-5)
+
+
+def test_planet_continues_around_its_curve_beyond_the_horizon() -> None:
+    mesh = build_planet_mesh(PlanetSurface())
+    corners = [Vec3(*mesh.positions[i : i + 3]) for i in range(0, len(mesh.positions), 3)]
+    distances = [math.hypot(c.x - PLANET_SPHERE_CENTER.x, c.z - PLANET_SPHERE_CENTER.z) for c in corners]
+    curve = [c for c, d in zip(corners, distances, strict=True) if d > PLANET_RADII[-1] + 1.0]
+    assert curve
+    assert all(abs((c - PLANET_SPHERE_CENTER).length() - PLANET_SPHERE_RADIUS) < 1.0 for c in curve)
+
+    start = build_prototype_rail().sample(0.0).position
+    horizon = PLANET_SPHERE_RADIUS * math.sin(math.acos(PLANET_SPHERE_RADIUS / (start - PLANET_SPHERE_CENTER).length()))
+    # The curve reaches past the horizon in every direction, also as seen from the start of the route
+    assert max(distances) > horizon + math.hypot(start.x - PLANET_SPHERE_CENTER.x, start.z - PLANET_SPHERE_CENTER.z)

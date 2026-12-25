@@ -41,7 +41,9 @@ PLANET_RADII = (
     1450.0,
 )
 PLANET_SECTORS = 36
-PLANET_SPHERE_RADIUS = 18000.0  # Small, so that the planet looks round from orbit
+# The rest of the planet, only seen from afar. The plains bulge a little out of it, and it meets their outer edge
+PLANET_SPHERE_RADIUS = 100000.0
+PLANET_SPHERE_CENTER = Vec3(PLANET_CENTER_X, -37.0 - PLANET_SPHERE_RADIUS, PLANET_CENTER_Z)
 
 
 @dataclass(frozen=True, slots=True)
@@ -490,7 +492,7 @@ def _planet_elevation(r: float, theta: float) -> float:
 def meadow_share(x: float, z: float) -> float:
     """Return a value that is positive where the plains are covered with grass, and negative where they are sand.
 
-    Both cover half of the planet, in patches about 150 m wide. The ground shader has the same formula.
+    Both cover half of the land, in patches about 150 m wide. The ground shader has the same formula.
     """
     return (
         math.sin(0.021 * x + 0.9 * math.sin(0.013 * z) + 0.6)

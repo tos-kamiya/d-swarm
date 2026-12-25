@@ -18,6 +18,7 @@ from dswarm.geometry import (
     CRATER_WALL_TOP_Z_RATIO,
     PLANET_RADII,
     PLANET_SECTORS,
+    PLANET_SPHERE_CENTER,
     PLANET_SPHERE_RADIUS,
     ROCK_FACES,
     ROCK_VERTICES,
@@ -35,8 +36,8 @@ if TYPE_CHECKING:
 
 GRASS_REACH = 75.0  # Distance from the route up to which tufts of grass stand
 GRASS_AREA_PER_TUFT = 11.0  # Square meters
-PLANET_CURVE_RINGS = 22
-PLANET_CURVE_ANGLE = math.radians(76.0)  # Beyond the horizon of the highest point of the route
+PLANET_CURVE_RINGS = 30
+PLANET_CURVE_ANGLE = math.radians(32.0)  # Beyond the horizon of the highest point of the route
 PLANET_CURVE_SPLIT = 4  # Sectors of the curve per sector of the ground
 GRASS_FREE_RADIUS = 52.0  # Around the shaft of the base
 
@@ -475,6 +476,7 @@ uniform float fog_near;
 uniform float fog_far;
 uniform float fog_max;
 uniform float fog_enabled;
+uniform vec3 planet_center;
 uniform float orbit;  // 1 = seen from so high that only deserts, green plains, and clouds can be told apart
 """
     + DAWN_GLSL
@@ -488,6 +490,18 @@ float meadow(vec2 p)
     return sin(0.021 * p.x + 0.9 * sin(0.013 * p.y) + 0.6) + 0.8 * sin(0.017 * p.y + 1.1 * sin(0.012 * p.x) + 2.0)
         + 0.9 * sin(0.0093 * p.x + 0.0071 * p.y + sin(0.0041 * p.y) + 1.0)
         + 0.8 * sin(0.0052 * p.x - 0.0083 * p.y + 4.0) + 0.6 * sin(0.0150 * p.y - 0.0130 * p.x + 2.7);
+}
+
+// Positive on the sea. Its coast runs along the left side of the route, and the rest of the planet has its own seas
+float sea_depth(vec2 p)
+{
+    float ragged = layered_noise(p * 0.0021) - 0.5;
+    float far = layered_noise(p * 0.000085 + 5.3) - 0.49 + ragged * 0.05;
+    // Bays and capes, except beside the plains, which must stay dry
+    float bays = (layered_noise(vec2(p.y * 0.00042 + 1.7, p.x * 0.00012)) - 0.5) * 7000.0;
+    bays *= smoothstep(1300.0, 3200.0, abs(p.y));
+    float near = (-640.0 - p.x + ragged * 700.0 + bays) * 0.0002;
+    return mix(near, far, smoothstep(2500.0, 7000.0, length(p)));
 }
 
 vec2 hash(vec2 p)
@@ -513,9 +527,13 @@ void main()
 
     float share = mix(meadow(p), meadow(center) + (random.x - 0.5) * 0.35, detail);
     float grass = mix(smoothstep(-0.12, 0.12, share), step(0.0, share), detail);
-    float ragged = (layered_noise(p * 0.009) - 0.5) * 0.30;
-    float region = smoothstep(-0.03, 0.03, layered_noise(p * 0.0007 + 11.0) - 0.5 + ragged);
+    float ragged = (layered_noise(p * 0.0045) - 0.5) * 0.30;
+    float region = smoothstep(-0.03, 0.03, layered_noise(p * 0.00028 + 11.0) - 0.46 + ragged);
     grass = mix(grass, region, orbit);
+    float depth = sea_depth(p);
+    float edge = fwidth(depth) + 0.0004;
+    float sea = smoothstep(-edge, edge, depth) * (1.0 - v_color.a);
+    grass *= 1.0 - smoothstep(-0.012, -0.004, depth);  // Beach
     vec3 sand_color = vec3(0.84, 0.74, 0.55) * (1.0 + (random.y - 0.5) * 0.10 * detail);
     vec3 grass_color = mix(vec3(0.27, 0.40, 0.17), vec3(0.38, 0.45, 0.19), mix(0.5, random.y, detail));
     vec3 base = mix(mix(sand_color, grass_color, grass), v_color.rgb, v_color.a);
@@ -525,15 +543,33 @@ void main()
     tilt.x += sin(center.x * 0.16 + sin(center.y * 0.05) * 2.0) * 0.16 * (1.0 - grass);
     vec3 n = normalize(v_normal + vec3(tilt.x, 0.0, tilt.y) * detail * (1.0 - v_color.a));
 
+    // The gentle slopes of the plains would show up as a disk from orbit
+    vec3 level = normalize(v_world_pos - planet_center);
+    n = normalize(mix(n, level, orbit));
+
     float sun = max(dot(n, normalize(light_dir)), 0.0);
     vec3 color = base * (vec3(0.29, 0.29, 0.37) + vec3(0.80, 0.63, 0.45) * sun);
 
+    vec3 view = v_world_pos - camera_pos;
+    vec3 to_camera = normalize(-view);
+
+    // The sea mirrors the sky, and the low sun glitters on its waves
+    if (sea > 0.0) {
+        vec2 wave = vec2(noise(p * 0.11), noise(p * 0.11 + 31.0)) - 0.5;
+        vec3 surface = normalize(level + vec3(wave.x, 0.0, wave.y) * 0.10 * detail);
+        vec3 mirrored = reflect(-to_camera, surface);
+        float fresnel = 0.04 + 0.80 * pow(1.0 - max(dot(to_camera, surface), 0.0), 4.0);
+        vec3 water = mix(vec3(0.12, 0.34, 0.38), vec3(0.045, 0.13, 0.25), smoothstep(0.0, 0.03, depth));
+        water = mix(water, dawn(mirrored, max(dot(mirrored, level), 0.0)), fresnel);
+        water += vec3(1.0, 0.62, 0.30) * pow(max(dot(mirrored, normalize(sun_dir)), 0.0), 40.0) * 0.55;
+        color = mix(color, water, sea);
+    }
+
     // Clouds far below, and the bright air at the edge of the planet
-    float cloud = smoothstep(0.52, 0.68, layered_noise(p * vec2(0.0008, 0.0013) + 3.0) + ragged * 0.8) * orbit;
+    float cloud = smoothstep(0.52, 0.68, layered_noise(p * vec2(0.00022, 0.00036) + 3.0) + ragged * 0.8) * orbit;
     color = mix(color, vec3(0.42, 0.38, 0.48) + vec3(0.62, 0.42, 0.32) * sun, cloud * 0.85);
 
-    vec3 view = v_world_pos - camera_pos;
-    float grazing = 1.0 - max(dot(normalize(-view), normalize(v_normal)), 0.0);
+    float grazing = 1.0 - max(dot(to_camera, level), 0.0);
     float fog = clamp((length(view) - fog_near) / max(fog_far - fog_near, 0.001), 0.0, 1.0);
     fog = max(fog * fog, orbit * pow(grazing, 5.0));
     fog = min(fog, fog_max) * fog_enabled;
@@ -688,10 +724,11 @@ def _planet_curve_rings() -> list[tuple[float, float]]:
     """Return the radius and the height of the rings that continue the ground around the curve of the planet."""
     rim = PLANET_RADII[-1]
     rings = [(rim, 0.0)]
+    top = PLANET_SPHERE_CENTER.y + PLANET_SPHERE_RADIUS
     first = math.asin(rim / PLANET_SPHERE_RADIUS)
     for i in range(1, PLANET_CURVE_RINGS + 1):
-        angle = first + (PLANET_CURVE_ANGLE - first) * (i / PLANET_CURVE_RINGS) ** 1.4
-        rings.append((PLANET_SPHERE_RADIUS * math.sin(angle), -PLANET_SPHERE_RADIUS * (1.0 - math.cos(angle))))
+        angle = first + (PLANET_CURVE_ANGLE - first) * (i / PLANET_CURVE_RINGS) ** 1.8
+        rings.append((PLANET_SPHERE_RADIUS * math.sin(angle), top - PLANET_SPHERE_RADIUS * (1.0 - math.cos(angle))))
     return rings
 
 
@@ -715,8 +752,8 @@ def _append_planet_curve(
                 low, high = (planet.height_at(planet.center_x + p.x, planet.center_z + p.z) for p in (start, end))
                 t = part / PLANET_CURVE_SPLIT
                 offset = start + (end - start) * t + Vec3(0.0, low + (high - low) * t, 0.0)
-            normal = (offset + Vec3(0.0, PLANET_SPHERE_RADIUS, 0.0)).normalize()
-            row.append((Vec3(planet.center_x, 0.0, planet.center_z) + offset, normal))
+            corner = Vec3(planet.center_x, 0.0, planet.center_z) + offset
+            row.append((corner, (corner - PLANET_SPHERE_CENTER).normalize()))
         rows.append(row)
     for inner, outer in pairwise(rows):
         for i in range(count):

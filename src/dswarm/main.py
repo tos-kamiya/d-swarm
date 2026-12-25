@@ -14,7 +14,7 @@ from pyglet.math import Mat4, Vec3, Vec4
 from pyglet.window import key
 
 from dswarm.cover import GUN_COLUMN_NOTCH, GUN_COLUMN_RADIUS
-from dswarm.geometry import PLANET_CENTER_X, PLANET_CENTER_Z, PLANET_SPHERE_RADIUS
+from dswarm.geometry import PLANET_SPHERE_CENTER, PLANET_SPHERE_RADIUS
 from dswarm.graphics import (
     OCTAHEDRON_EDGES,
     OCTAHEDRON_FACES,
@@ -126,10 +126,10 @@ RETRY_DELAY = 1.5  # Seconds after a failure until the fire button restarts the 
 FOG_NEAR = 28.0
 FOG_FAR = 260.0
 PLANET_FOG_FAR = 800.0
-PLANET_FOG_CLIMB = 6.0  # The thin air of high altitudes lets the view reach this much further per meter
+PLANET_FOG_CLIMB = (6.0, 0.002)  # The view reaches further by these times the altitude and its square
 PLANET_ORBIT_ALTITUDES = (300.0, 1300.0)  # Between them, the view from orbit turns into that of the plains
 PLANET_GRASS_ALTITUDE = 120.0  # Tufts stand along the route below it
-PLANET_VIEW_FAR = 30000.0
+PLANET_VIEW_FAR = 70000.0
 ENTRY_FOV_GAIN = 13.0  # Degrees by which the view widens at full entry speed
 PLANET_FOG_MAX = 1.0
 PLANET_GUIDE_FAR = 480.0  # The guide lines on the ground are gone at this distance
@@ -1258,7 +1258,8 @@ class GameWindow(pyglet.window.Window):
 
     @property
     def _planet_fog_far(self) -> float:
-        return PLANET_FOG_FAR + PLANET_FOG_CLIMB * max(0.0, self.world.camera.position.y)
+        altitude = max(0.0, self.world.camera.position.y)
+        return PLANET_FOG_FAR + (PLANET_FOG_CLIMB[0] + PLANET_FOG_CLIMB[1] * altitude) * altitude
 
     def _configure_dawn(self, program: pyglet.graphics.shader.ShaderProgram) -> None:
         """Set the uniforms that the sky and the ground of the planet share."""
@@ -1275,8 +1276,7 @@ class GameWindow(pyglet.window.Window):
         gl.glDisable(gl.GL_CULL_FACE)
         with self._sky_program:
             self._configure_dawn(self._sky_program)
-            center = Vec3(PLANET_CENTER_X, -PLANET_SPHERE_RADIUS, PLANET_CENTER_Z)
-            away = self.world.camera.position - center
+            away = self.world.camera.position - PLANET_SPHERE_CENTER
             zenith = away.normalize()
             self._sky_program["zenith_dir"] = (zenith.x, zenith.y, zenith.z)
             self._sky_program["horizon"] = -math.sqrt(1.0 - min(1.0, PLANET_SPHERE_RADIUS / away.length()) ** 2)
@@ -2349,6 +2349,8 @@ class GameWindow(pyglet.window.Window):
                 self._configure_dawn(self._ground_program)
                 self._ground_program["camera_pos"] = (cam.position.x, cam.position.y, cam.position.z)
                 self._ground_program["light_dir"] = DAWN_LIGHT_DIR
+                center = PLANET_SPHERE_CENTER
+                self._ground_program["planet_center"] = (center.x, center.y, center.z)
                 self._ground_program["fog_near"] = FOG_NEAR
                 self._ground_program["fog_far"] = self._planet_fog_far
                 low, high = PLANET_ORBIT_ALTITUDES
