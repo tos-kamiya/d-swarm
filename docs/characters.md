@@ -66,12 +66,11 @@
 
 ## ボスの部位
 
-内部名は `BossPod.pod_kind`。`pod` は既定値で、宇宙では発生装置、敵拠点では砲のポッドを指す。要塞のコアだけは部位ではなく、`siege_mortar` の本体。
+内部名は `BossPod.pod_kind`。要塞のコアだけは部位ではなく、`siege_mortar` の本体。
 
 | 外観 | 内部名 | 名称 | 登場ステージ | モデル |
 | :-: | :-- | :-- | :-- | :-- |
-| <img src="characters/generator.png" width="200" alt="バリア発生装置"> | `barrier_gen` | バリア発生装置 | 小惑星帯・月 | `generator` |
-| <img src="characters/generator.png" width="200" alt="バリア発生装置（宇宙のボスでは pod のまま）"> | `pod` | バリア発生装置（宇宙のボスでは `pod` のまま） | 宇宙 | `generator` |
+| <img src="characters/generator.png" width="200" alt="バリア発生装置"> | `barrier_gen` | バリア発生装置 | 宇宙・小惑星帯・月 | `generator` |
 | <img src="characters/mining_robot.png" width="200" alt="採掘ロボット"> | `mining_robot` | 採掘ロボット | 小惑星帯 | `mining_robot` |
 | <img src="characters/mass_driver.png" width="200" alt="マスドライバー"> | `mass_driver` | マスドライバー | 小惑星帯 | `mass_driver` |
 | <img src="characters/tower_panel.png" width="200" alt="外装パネル"> | `tower_panel` | 外装パネル | 月 | `tower_panel` |

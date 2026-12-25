@@ -1864,6 +1864,7 @@ def build_space_beacon_carrier(anchor_pos: Vec3, frame: RailFrame) -> DomeBoss:
                 max_hp=SPACE_BOSS_GEN_HP,
                 fire_timer=1.6 + idx * 0.42,
                 local_dir=local_d,
+                pod_kind="barrier_gen",
             )
         )
     return DomeBoss(
