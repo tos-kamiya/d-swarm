@@ -42,7 +42,6 @@ from dswarm.entities import (
     VoxelBurst,
 )
 from dswarm.geometry import (
-    DEBRIS_CLOSING_SPEED,
     MOON_RIDGE_WALL_THRESHOLD,
     WARSHIP_CORE_RATIO,
     Obstacle,
@@ -96,11 +95,7 @@ from dswarm.planet import (
     ENTRY_STEER_LOSS,
     PLANET_GRAVITY,
     entry_buffet_velocity,
-    entry_speed,
     entry_turbulence,
-    free_fall_time,
-    siege_curtain_rows,
-    solve_ballistic_velocity,
 )
 from dswarm.rail import (
     RailFrame,
@@ -130,6 +125,7 @@ from dswarm.squadron import (
 from dswarm.stages.asteroid import AsteroidStage
 from dswarm.stages.fleet import FleetStage
 from dswarm.stages.moon import MoonStage
+from dswarm.stages.planet import PlanetStage
 from dswarm.stages.space import SpaceStage
 from dswarm.stages.stronghold import StrongholdStage, sample_stronghold_frame
 from dswarm.tuning import (
@@ -140,11 +136,7 @@ from dswarm.tuning import (
     AIM_STICK_DEFLECT_X,
     AIM_STICK_DEFLECT_Y,
     ASTEROID_BOSS_LOOP_S,
-    BALLISTIC_EXTRA_TTL,
     BASE_SPEED,
-    BOMBER_BOMB_INTERVAL,
-    BOMBER_HOLD_AHEAD,
-    BOMBER_HOLD_TIME,
     BOSS_SURROUND_DELAY,
     BOSS_SURROUND_MOVE_TIME,
     BOSS_SURROUND_PLANET,
@@ -168,10 +160,6 @@ from dswarm.tuning import (
     ENEMY_SHOT_SPEED,
     FLEET_BOSS_MODEL_SCALE,
     FLEET_BOSS_MOUNT_HEIGHT,
-    HOWITZER_INTERVAL,
-    HOWITZER_MUZZLE_HEIGHT,
-    HOWITZER_RANGE,
-    HOWITZER_SHELL_TIME,
     LASER_RANGE,
     LASER_SIGHT_CONE_TAN,
     LASER_SIGHT_MAX_PAD,
@@ -214,21 +202,8 @@ from dswarm.tuning import (
     REPAIR_BOT_ACTIVE_AHEAD,
     REPAIR_DOCK_OFFSET,
     REPAIR_PILLAR_RADIUS,
-    SHELL_RADIUS,
     SHOT_TARGET_ORDER,
-    SIEGE_ARMOR_SINK_TIME,
     SIEGE_BOSS_CORE_HEIGHT,
-    SIEGE_CORE_INTERVAL,
-    SIEGE_CURTAIN_FIRST_DELAY,
-    SIEGE_CURTAIN_PAUSE,
-    SIEGE_CURTAIN_ROW_DELAY,
-    SIEGE_CURTAIN_SPACING,
-    SIEGE_DECK_HEIGHT,
-    SIEGE_ENGAGE_AHEAD,
-    SIEGE_MORTAR_INTERVAL,
-    SIEGE_RESERVE_DEPTH,
-    SIEGE_RESERVE_RISE_TIME,
-    SIEGE_SHELL_TIME,
     SIEGE_STANDOFF_Z,
     SPACE_BOSS_LOOP_FRAC,
     SPACE_CAMERA_ABOVE_OFFSET,
@@ -255,8 +230,6 @@ from dswarm.tuning import (
     SUPPLY_MARK_DELAY,
     SUPPLY_NEW_MARK_AHEAD,
     TOUGH_TURRET_TINT,
-    TOWER_TURRET_INTERVAL,
-    TOWER_TURRET_RANGE,
     VIEW_SWITCH_TIME,
     WINGMAN_ENGAGE_DIST,
     WINGMAN_GHOST_BEHIND,
@@ -642,6 +615,7 @@ class GameWorld:
         self.moon_stage = MoonStage(self)
         self.fleet_stage = FleetStage(self)
         self.stronghold_stage = StrongholdStage(self)
+        self.planet_stage = PlanetStage(self)
 
     def _place_enemies(self) -> None:
         """Place the enemies, guns, and bosses that wait in the scenery of the stage."""
@@ -733,14 +707,10 @@ class GameWorld:
         self._surround_timer = 0.0
         # Target Planet
         self.turbulence = 0.0  # Atmospheric entry intensity in [0, 1]
-        self._entry_age = 0.0
-        self._entry_end_s = planet_course_s(self.rail, PLANET_ENTRY_END) if self.planet is not None else 0.0
+        self.entry_end_s = planet_course_s(self.rail, PLANET_ENTRY_END) if self.planet is not None else 0.0
         self._steer_u = 0.0  # Actual strafe velocity, which lags behind the stick during the entry
         self._steer_v = 0.0
         self.planet_cleared = False
-        self._siege_curtain_timer = SIEGE_CURTAIN_FIRST_DELAY
-        self._siege_curtain_count = 0
-        self._siege_curtain_rows: list[tuple[float, list[tuple[int, Vec3]]]] = []  # (launch time, (column, target))
         self.siege_hold_s = 0.0
         if self.planet is not None:
             self.active_boss = build_siege_mortar_boss(self.planet)
@@ -867,8 +837,8 @@ class GameWorld:
 
         self._frame = frame
         self.turbulence = entry_turbulence(frame.position.y) if self.stage == "planet" else 0.0
-        if self.stage == "planet" and self.player.s < self._entry_end_s:
-            self._update_entry_debris()
+        if self.stage == "planet" and self.player.s < self.entry_end_s:
+            self.planet_stage.update_entry_debris()
         self._steer_player(dt, inp, frame)
         self._update_aim(dt, inp)
         self._update_attitude(dt, inp)
@@ -879,11 +849,14 @@ class GameWorld:
         self.update_player_frame(frame)
         if self.fleet_stage.fleet_boss_engaged:
             self.fleet_stage.regrow_fleet_hull_units()  # Before the turret update, which moves them to their current spots
-        self.fleet_stage.update_station_turrets(dt)
+        if self.stage == "stronghold":
+            self.stronghold_stage.update_tower_turrets(dt)
+        else:
+            self.fleet_stage.update_station_turrets(dt)
         self.fleet_stage.update_fleet_boss(dt)
         self.fleet_stage.update_fleet_guns(dt)
         self.moon_stage.update(dt)
-        self._update_siege_mortar(dt)
+        self.planet_stage.update_siege_mortar(dt)
         self.stronghold_stage.update(dt, frame)
         self.space_stage.update_space_boss(dt, frame)
         self.asteroid_stage.update_asteroid_boss(dt, frame)
@@ -932,7 +905,7 @@ class GameWorld:
         if self.stage == "fleet":
             self.fleet_stage.update_fleet_pace(dt)
         elif self.stage == "planet":
-            self._update_planet_pace(dt)
+            self.planet_stage.update_planet_pace(dt)
         else:
             blend = min(1.0, dt * 6.0)
             self.player.speed += (target_speed - self.player.speed) * blend
@@ -1150,7 +1123,7 @@ class GameWorld:
             return
         if self.stage in ("planet", "moon", "stronghold"):
             previous = [wm.position for wm in self.wingmen]
-            self._update_planet_v_formation(frame, dt)
+            self._update_v_formation(frame, dt)
             if self.stage != "moon" and dt > 0.0:
                 self._update_boss_surround(frame, dt, previous)
                 self.stronghold_stage.update_wingman_hiding(dt, previous)
@@ -1244,7 +1217,7 @@ class GameWorld:
         if boss is None or not boss.alive:
             return False
         if self.stage == "planet":
-            return self.siege_engaged
+            return self.planet_stage.siege_engaged
         return self.stronghold_phase == "orbit" and not self.stronghold_layers[self.stronghold_layer_idx].is_chase
 
     def _update_boss_surround(self, frame: RailFrame, dt: float, previous: list[Vec3]) -> None:
@@ -1285,7 +1258,7 @@ class GameWorld:
         angle = wm.angle_rad + math.sin(self.elapsed * 0.45 + wm.slot_index * 1.1) * 0.06
         return center + toward * (math.cos(angle) * radius) + side * (math.sin(angle) * radius) + Vec3(0.0, height, 0.0)
 
-    def _update_planet_v_formation(self, frame: RailFrame, dt: float) -> None:
+    def _update_v_formation(self, frame: RailFrame, dt: float) -> None:
         """Keep the wingmen in a gentle Blue-Impulse-style V (chevron) trailing behind the leading player."""
         self.ring_radius = 0.0
         self.player.base_u = 0.0
@@ -2051,34 +2024,6 @@ class GameWorld:
             self.count_kill(turret, turret.normal)
         else:
             self.bursts.append(BurstEffect(position=turret.position, duration=0.18, color=(0.55, 0.95, 1.0, 1.0)))
-
-    def update_tower_turrets(self, dt: float) -> None:
-        """Fire the turrets on the stronghold towers at the approaching player."""
-        if self.stronghold_phase == "descent" or self.cover_layer_idx == 2:  # noqa: PLR2004
-            return  # The laser guns in the shaft fire on their own
-        for turret in self.turrets:
-            if not turret.alive:
-                continue
-            to_player = self.player.world_pos - turret.position
-            ahead = -to_player.dot(self.player.forward)
-            if not (TOWER_TURRET_RANGE[0] < ahead and to_player.length() < TOWER_TURRET_RANGE[1]):
-                continue
-            turret.fire_timer -= dt
-            if turret.fire_timer > 0.0 or not self.is_turret_visible_to_player(turret):
-                continue
-            muzzle = turret.position + turret.normal * 2.2
-            shot_dir = (self.player.world_pos + self.player.forward * 6.0 - muzzle).normalize()
-            self.projectiles.append(
-                Projectile(
-                    position=muzzle,
-                    velocity=shot_dir * STRONGHOLD_SHOT_SPEED,
-                    friendly=False,
-                    ttl=3.6,
-                    radius=0.45,
-                    source="turret shot",
-                )
-            )
-            turret.fire_timer = TOWER_TURRET_INTERVAL
 
     def is_boss_core_targetable(self, boss: DomeBoss) -> bool:
         """Return True when the boss body itself can currently be aimed at."""
@@ -2882,10 +2827,10 @@ class GameWorld:
 
             enemy.age += dt
             if enemy.kind == "bomber":
-                self._update_bomber(enemy, dt)
+                self.planet_stage.update_bomber(enemy, dt)
                 continue
             if enemy.kind == "howitzer":
-                self._update_howitzer(enemy, dt)
+                self.planet_stage.update_howitzer(enemy, dt)
                 continue
             if enemy.kind == "spiral":
                 self._update_spiral_enemy(enemy, dt)
@@ -3219,77 +3164,10 @@ class GameWorld:
         ndc_y = rel.dot(view_up) / half_h
         return abs(ndc_x) <= max_ndc_x and abs(ndc_y) <= max_ndc_y
 
-    def _fire_ballistic(self, origin: Vec3, target: Vec3, flight_time: float, source: str) -> None:
-        """Launch a shell or bomb that gravity carries to a target in the given time."""
-        self.projectiles.append(
-            Projectile(
-                position=origin,
-                velocity=solve_ballistic_velocity(origin, target, flight_time),
-                friendly=False,
-                ttl=flight_time + BALLISTIC_EXTRA_TTL,
-                radius=SHELL_RADIUS,
-                is_ballistic=True,
-                impact_point=target,
-                source=source,
-            )
-        )
-
-    def _predict_player_position(self, flight_time: float, du: float = 0.0, dv: float = 0.0) -> Vec3:
+    def predict_player_position(self, flight_time: float, du: float = 0.0, dv: float = 0.0) -> Vec3:
         """Return where the player will be after flight_time seconds if it holds its place on the screen."""
         s = self.player.s + self.player.speed * flight_time
         return self.rail.sample(s).to_world(self.player.u + du, self.player.v + dv)
-
-    def _update_bomber(self, enemy: Enemy, dt: float) -> None:
-        """Slide in above the flight path, drop bombs that fall into the player's way, then climb off."""
-        ahead = enemy.s - self.player.s
-        leaving = enemy.age > BOMBER_HOLD_TIME
-        target_ahead = 170.0 if leaving else BOMBER_HOLD_AHEAD
-        enemy.s = min(self.rail.total_length, enemy.s + self.player.speed * dt + (target_ahead - ahead) * dt * 0.9)
-        if leaving and ahead > 130.0:  # noqa: PLR2004
-            enemy.alive = False
-            return
-        enemy.entry_t = min(1.0, enemy.entry_t + dt * 0.5)
-        ease = 1.0 - (1.0 - enemy.entry_t) ** 3
-        climb = max(0.0, enemy.age - BOMBER_HOLD_TIME) * 6.0
-        enemy.u = enemy.target_u + math.sin(enemy.age * 0.8 + enemy.phase) * 3.0
-        enemy.v = enemy.spawn_v + (enemy.target_v - enemy.spawn_v) * ease + climb
-        frame = self.rail.sample(enemy.s)
-        enemy.position = frame.to_world(enemy.u, enemy.v)
-        enemy.facing = frame.forward
-        if leaving or enemy.entry_t < 0.8 or ahead > BOMBER_HOLD_AHEAD + 14.0:  # noqa: PLR2004
-            return
-        enemy.fire_timer -= dt
-        if enemy.fire_timer <= 0.0:
-            enemy.fire_timer = BOMBER_BOMB_INTERVAL
-            origin = enemy.position - frame.up * 1.8
-            fall_time = free_fall_time(origin.y - self.player.world_pos.y)
-            if fall_time > 0.6:  # noqa: PLR2004
-                self._fire_ballistic(origin, self._predict_player_position(fall_time), fall_time, "bomb")
-
-    def _update_howitzer(self, enemy: Enemy, dt: float) -> None:
-        """Lob shells in high arcs from the ground onto the player's predicted position."""
-        ahead = enemy.s - self.player.s
-        if ahead < -ENEMY_DESPAWN_BEHIND:
-            enemy.alive = False
-            return
-        to_player = self.player.world_pos - enemy.position
-        flat = Vec3(to_player.x, 0.0, to_player.z)
-        if flat.length() > 1e-3:  # noqa: PLR2004
-            enemy.facing = flat.normalize()
-        if not (HOWITZER_RANGE[0] < ahead < HOWITZER_RANGE[1]):
-            return
-        enemy.fire_timer -= dt
-        if enemy.fire_timer <= 0.0:
-            enemy.fire_timer = HOWITZER_INTERVAL
-            # Every second shell goes wide on the side the player might dodge to
-            shots = int(enemy.age / HOWITZER_INTERVAL)
-            du = 0.0 if (shots + enemy.enemy_id) % 2 == 0 else math.copysign(4.5, math.sin(enemy.phase + shots))
-            self._fire_ballistic(
-                enemy.position + Vec3(0.0, HOWITZER_MUZZLE_HEIGHT - 1.4, 0.0),
-                self._predict_player_position(HOWITZER_SHELL_TIME, du),
-                HOWITZER_SHELL_TIME,
-                "shell",
-            )
 
     def wingman_ghosting(self, wingman: Wingman) -> float:
         """Return how see-through a wingman is drawn: 1 behind the player in V formation, 0 beside or ahead of it."""
@@ -3298,130 +3176,6 @@ class GameWorld:
         behind = -(wingman.position - self.player.world_pos).dot(self.player.forward)
         near, far = WINGMAN_GHOST_BEHIND
         return max(0.0, min(1.0, (behind - near) / (far - near)))
-
-    @property
-    def siege_engaged(self) -> bool:
-        """Return True while the squadron fights the mortar fortress in front of the shaft."""
-        boss = self.active_boss
-        return (
-            boss is not None
-            and boss.alive
-            and boss.kind == "siege_mortar"
-            and self.player.s >= self.siege_hold_s - SIEGE_ENGAGE_AHEAD
-        )
-
-    def _update_planet_pace(self, dt: float) -> None:
-        """Fall from orbit, brake to a hover in front of the fortress, and dive into the shaft once it is destroyed."""
-        p = self.player
-        if p.s < self._entry_end_s:
-            self._entry_age += dt
-            p.speed = entry_speed(self._entry_end_s - p.s, BASE_SPEED)
-            return
-        p.speed += (BASE_SPEED - p.speed) * min(1.0, dt * 1.5)
-        if self.active_boss is not None and self.active_boss.alive:
-            p.speed = min(p.speed, max(0.0, self.siege_hold_s - p.s) * 0.9)
-        elif p.s >= self.rail.total_length - END_MARGIN_S:
-            p.speed = 0.0
-
-    def _update_entry_debris(self) -> None:
-        """Move the debris that falls along with the squadron. It comes to rest once the squadron has slowed down."""
-        for idx, obs in enumerate(self.obstacles):
-            if obs.pass_time is None:
-                continue
-            s = max(0.0, self.player.s + (obs.pass_time - self._entry_age) * DEBRIS_CLOSING_SPEED)
-            self.obstacles[idx] = replace(obs, s=s, position=self.rail.sample(s).to_world(obs.u, obs.v))
-
-    @property
-    def siege_reserves_rising(self) -> bool:
-        """Return True while the reserve mortars of the fortress are coming up."""
-        boss = self.active_boss
-        return self.siege_engaged and boss is not None and any(pod.rise < 1.0 for pod in boss.pods)
-
-    def _raise_siege_reserves(self, boss: DomeBoss, dt: float) -> None:
-        """Push the reserve mortars up through the deck once the first ones are destroyed."""
-        if boss.reserve_pods and not any(pod.alive for pod in boss.pods):
-            boss.pods.extend(boss.reserve_pods)
-            boss.reserve_pods = []
-        ground = boss.position - Vec3(0.0, SIEGE_BOSS_CORE_HEIGHT, 0.0)
-        for pod in boss.pods:
-            if pod.rise >= 1.0:
-                continue
-            was_waiting = pod.rise <= 0.0
-            pod.rise = min(1.0, pod.rise + dt / SIEGE_RESERVE_RISE_TIME)
-            t = max(0.0, pod.rise)
-            depth = SIEGE_RESERVE_DEPTH * (1.0 - t * t * (3.0 - 2.0 * t))
-            pod.position = ground + pod.local_offset - Vec3(0.0, depth, 0.0)
-            if was_waiting and pod.rise > 0.0:
-                hatch = ground + Vec3(pod.local_offset.x, SIEGE_DECK_HEIGHT, pod.local_offset.z)
-                self.bursts.append(BurstEffect(position=hatch, duration=0.7, color=(0.95, 0.78, 0.55, 1.0)))
-
-    def _update_siege_curtain(self, dt: float, boss: DomeBoss) -> None:
-        """Throw volleys of shells in rows across the corridor; every volley fills more of the pattern."""
-        self._siege_curtain_timer -= dt
-        if self._siege_curtain_timer <= 0.0:
-            rows = siege_curtain_rows(self._siege_curtain_count)
-            self._siege_curtain_timer = (len(rows) - 1) * SIEGE_CURTAIN_ROW_DELAY + SIEGE_CURTAIN_PAUSE
-            # Follow the player by up to half a column: no spot between two columns stays safe, and the gaps stay in reach
-            reach = 0.5 * SIEGE_CURTAIN_SPACING
-            shift = max(-reach, min(reach, self.player.u)) - self.player.u
-            for idx, cols in enumerate(rows):
-                targets = [
-                    (col, self._predict_player_position(SIEGE_SHELL_TIME, shift + col * SIEGE_CURTAIN_SPACING))
-                    for col in cols
-                ]
-                self._siege_curtain_rows.append((self.elapsed + idx * SIEGE_CURTAIN_ROW_DELAY, targets))
-            self._siege_curtain_count += 1
-        while self._siege_curtain_rows and self._siege_curtain_rows[0][0] <= self.elapsed:
-            _, targets = self._siege_curtain_rows.pop(0)
-            for col, target in targets:
-                self._fire_ballistic(boss.position + Vec3(col * 1.8, 3.0, 2.0), target, SIEGE_SHELL_TIME, "shell")
-
-    def _update_siege_mortar(self, dt: float) -> None:
-        """Run the provisional Stage 5 boss: mortars, reserve mortars, then the core behind curtains of shells."""
-        boss = self.active_boss
-        if boss is None or boss.kind != "siege_mortar" or not boss.alive or not self.siege_engaged:
-            return
-        self.player.section_name = f"BOSS: {boss.name}"
-        boss.approach_ahead = 0.0
-        boss.approach_age += dt
-        boss.spin += dt * 0.6
-        self._raise_siege_reserves(boss, dt)
-
-        for pod in boss.pods:
-            if not pod.alive or pod.rise < 1.0:
-                continue
-            pod.fire_timer -= dt
-            if pod.fire_timer <= 0.0:
-                pod.fire_timer = SIEGE_MORTAR_INTERVAL
-                boss.volley_count += 1
-                du = (0.0, 4.0, 0.0, -4.0)[boss.volley_count % 4]
-                self._fire_ballistic(
-                    pod.position + Vec3(0.0, 2.2, 0.0),
-                    self._predict_player_position(SIEGE_SHELL_TIME, du),
-                    SIEGE_SHELL_TIME,
-                    "shell",
-                )
-
-        if not boss.has_active_barrier:
-            boss.core_exposure = min(1.0, boss.core_exposure + dt / SIEGE_ARMOR_SINK_TIME)
-            self._update_siege_curtain(dt, boss)
-
-        boss.fire_timer -= dt
-        if boss.fire_timer <= 0.0:
-            boss.fire_timer = SIEGE_CORE_INTERVAL
-            to_player = self.player.world_pos - boss.position
-            direction = to_player.normalize()
-            for speed in (ENEMY_SHOT_SPEED, ENEMY_SHOT_SPEED * 1.3):
-                self.projectiles.append(
-                    Projectile(
-                        position=boss.position + direction * (boss.radius + 0.6),
-                        velocity=direction * speed,
-                        friendly=False,
-                        ttl=4.0,
-                        radius=0.52,
-                        source="boss shot",
-                    )
-                )
 
     def _update_repair_bot(self, enemy: Enemy) -> None:
         """Carry an unarmed repair robot around with its pillar while it creeps up and down the shaft."""

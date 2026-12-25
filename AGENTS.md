@@ -14,7 +14,8 @@ Guidelines for coding agents working on `dswarm`.
 - `src/dswarm/main.py` — `GameWindow`, main loop, 3D scene pass, and 2D HUD pass.
 - `src/dswarm/graphics.py` — OpenGL 3.3 Core shaders (`WindowBlock` UBO) and CPU-side mesh builders.
 - `src/dswarm/models.py` / `src/dswarm/assets/` — Loader of the solid ship models / the exported `.model` files.
-- `src/dswarm/world.py` — `GameWorld`: headless game state and rules of all stages.
+- `src/dswarm/world.py` — `GameWorld`: headless game state, and the rules that the stages share.
+- `src/dswarm/stages/` — Rules of the single stages, a class for each (`world.moon_stage` and so on), which work on the state in `GameWorld`.
 - `src/dswarm/tuning.py` — Numbers of the game rules (speeds, sizes, HP, timings). The Blender scripts read some of them too.
 - `src/dswarm/entities.py` — Data classes of the player, enemies, ships, bosses, shots, and camera, and the names of their kinds.
 - `src/dswarm/placement.py` — Builders of the ships, enemies, guns, and bosses that wait in each stage.

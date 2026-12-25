@@ -236,12 +236,9 @@ class FleetStage:
                 piece.axis_origin = start_frame.to_world(piece.center_u, piece.center_v)
 
     def update_station_turrets(self, dt: float) -> None:
-        """Rotate station cylinder drums and fire visible hull, heavy 3-shot, or rooftop tower turrets."""
+        """Rotate station cylinder drums and fire visible hull and heavy 3-shot turrets, or those on the towers of the planet."""
         world = self.world
         if not world.turrets and not world.station_cylinders:
-            return
-        if world.stage == "stronghold":
-            world.update_tower_turrets(dt)
             return
         for cyl in world.station_cylinders:
             if not cyl.split_triggered:

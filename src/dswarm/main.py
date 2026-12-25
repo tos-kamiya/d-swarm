@@ -960,7 +960,7 @@ class GameWindow(pyglet.window.Window):
             return f"TAKE COVER BEHIND A {'TOWER' if is_square else 'PILLAR'}!"
         if world.sweep_pause is not None and world.stronghold_stage.is_pillar_ahead:
             return "MOVE LEFT OR RIGHT TO CLEAR THE WAY!"
-        if world.siege_reserves_rising:
+        if world.planet_stage.siege_reserves_rising:
             return "RESERVE MORTARS RISING!"
         if world.turbulence > 0.25:  # noqa: PLR2004
             return "ATMOSPHERIC ENTRY - CONTROLS UNSTABLE"
@@ -1061,7 +1061,7 @@ class GameWindow(pyglet.window.Window):
                 stage_info = f"Layer {self.world.stronghold_layer_idx + 1}/3"
         elif self.world.planet_cleared:
             stage_info = "STAGE 5 CLEARED! UNDERGROUND BASE ENTERED"
-        elif self.world.siege_engaged and self.world.active_boss is not None:
+        elif self.world.planet_stage.siege_engaged and self.world.active_boss is not None:
             boss = self.world.active_boss
             mortars = sum(1 for pod in boss.pods if pod.alive)
             wave = "MORTARS" if boss.reserve_pods else "RESERVE MORTARS"

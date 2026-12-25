@@ -78,6 +78,8 @@ from dswarm.tuning import (
     SWEEP_PAUSE_LOOK_AHEAD,
     SWEEP_PAUSE_MARGIN,
     SWEEP_PAUSE_TIMES,
+    TOWER_TURRET_INTERVAL,
+    TOWER_TURRET_RANGE,
     WINGMAN_HIDE_GAP,
     WINGMAN_HIDE_REACH,
     WINGMAN_HIDE_SLOTS,
@@ -1021,3 +1023,32 @@ class StrongholdStage:
         velocity = course * min(WRECK_MAX_SPEED, world.player.speed)
         world.bursts[-1].velocity = velocity
         world.add_wreck(shape, position, orientation, velocity, tint=tint)
+
+    def update_tower_turrets(self, dt: float) -> None:
+        """Fire the turrets on the stronghold towers at the approaching player."""
+        world = self.world
+        if world.stronghold_phase == "descent" or world.cover_layer_idx == 2:  # noqa: PLR2004
+            return  # The laser guns in the shaft fire on their own
+        for turret in world.turrets:
+            if not turret.alive:
+                continue
+            to_player = world.player.world_pos - turret.position
+            ahead = -to_player.dot(world.player.forward)
+            if not (TOWER_TURRET_RANGE[0] < ahead and to_player.length() < TOWER_TURRET_RANGE[1]):
+                continue
+            turret.fire_timer -= dt
+            if turret.fire_timer > 0.0 or not world.is_turret_visible_to_player(turret):
+                continue
+            muzzle = turret.position + turret.normal * 2.2
+            shot_dir = (world.player.world_pos + world.player.forward * 6.0 - muzzle).normalize()
+            world.projectiles.append(
+                Projectile(
+                    position=muzzle,
+                    velocity=shot_dir * STRONGHOLD_SHOT_SPEED,
+                    friendly=False,
+                    ttl=3.6,
+                    radius=0.45,
+                    source="turret shot",
+                )
+            )
+            turret.fire_timer = TOWER_TURRET_INTERVAL
