@@ -103,6 +103,7 @@ from dswarm.wreck import (
     carrier_orientation,
     flying_orientation,
     generator_orientation,
+    mining_orientation,
     perched_orientation,
     wreck_shape,
 )
@@ -7684,8 +7685,10 @@ class GameWorld:
                                 break
                 else:
                     self.player.score += 650 if not from_wingman else 325
-                    self.bursts.append(BurstEffect(position=pod.position, duration=0.65, color=(1.0, 0.45, 0.20, 1.0)))
+                    burst = BurstEffect(position=pod.position, duration=0.65, color=(1.0, 0.45, 0.20, 1.0))
+                    self.bursts.append(burst)
                     if pod.pod_kind == "mining_robot":
+                        self._add_mining_wreck(pod, boss, burst)
                         self._spawn_mining_robot_crabs(pod.position)
                     boss.hp = sum(
                         max(0, u.hp) for u in boss.pods if u.alive and u.pod_kind in ("mining_robot", "mass_driver")
@@ -9967,7 +9970,12 @@ class GameWorld:
 
     def _add_mining_wreck(self, pod: BossPod, boss: DomeBoss, burst: BurstEffect) -> None:
         """Let a part of the mining asteroid come apart in its place there, along with its explosion."""
-        self._add_generator_wreck(pod, boss, Vec3(0.0, 0.0, 0.0))
+        if pod.pod_kind == "barrier_gen":
+            self._add_generator_wreck(pod, boss, Vec3(0.0, 0.0, 0.0))
+        else:
+            p = self.player
+            place = mining_orientation(p.right, p.up, p.forward)
+            self._add_wreck(pod.pod_kind, pod.position, place, Vec3(0.0, 0.0, 0.0))
         self._mount_on_asteroid(self.wrecks[-1])
         self._mount_on_asteroid(burst)
 

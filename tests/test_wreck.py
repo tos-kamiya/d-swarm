@@ -39,7 +39,9 @@ def _place(matrix: Mat4, point: Vec3) -> Vec3:
 
 
 def test_every_enemy_breaks_up_as_the_shape_it_is_drawn_with() -> None:
-    assert set(SOLID_ENEMY_MODELS) == WHOLE_KINDS | (set(WRECK_SEQUENCES) - {"fighter", "beacon", "generator", "boss"})
+    assert set(SOLID_ENEMY_MODELS) == WHOLE_KINDS | (
+        set(WRECK_SEQUENCES) - {"fighter", "beacon", "generator", "boss", "mining_robot"}
+    )
     assert wreck_shape("flank") == wreck_shape("swoop") == "fighter"
     assert wreck_shape("chain") == "chain"
     assert wreck_shape("repair_bot") is None
@@ -172,3 +174,23 @@ def test_wrecks_on_the_mining_asteroid_move_with_it() -> None:
         world.update(0.02, InputState())
         assert (wreck.position - pod.position).length() < 1e-3
         assert (burst.position - pod.position).length() < 1e-3
+
+    robot = next(pod for pod in boss.pods if pod.pod_kind == "mining_robot")
+    for pod in boss.pods:
+        pod.alive = pod.alive and pod.barrier_group != robot.barrier_group
+    robot.alive = True
+    world._apply_damage_to_boss_pod(robot, damage=robot.hp, from_wingman=False)  # noqa: SLF001
+    wreck = world.wrecks[-1]
+    assert wreck.shape == "mining_robot"
+    world.bursts.clear()
+    for _ in range(10):
+        world.update(0.02, InputState())
+    assert (wreck.position - robot.position).length() < 1e-3
+    assert any(burst.is_blast and burst.mount is not None for burst in world.bursts)
+
+
+def test_claws_of_the_mining_robot_come_off_whole_and_one_by_one() -> None:
+    parts = build_wreck_parts(load_model("mining_robot_wreck"), WRECK_SEQUENCES["mining_robot"][0])
+    claws = [part for part in parts if part.release and part.pivot.z > 1.25 and math.hypot(*part.pivot.xy) > 0.4]
+    assert len({part.release.start for part in claws if part.release}) == len(claws) == 3
+    assert len({len(part.model.indices) for part in claws}) == 1

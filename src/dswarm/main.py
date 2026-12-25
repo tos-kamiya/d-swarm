@@ -101,6 +101,7 @@ from dswarm.wreck import (
     build_wreck_parts,
     carrier_orientation,
     generator_orientation,
+    mining_orientation,
     wreck_part_matrix,
 )
 
@@ -2496,7 +2497,8 @@ class GameWindow(pyglet.window.Window):
                             )
                     elif boss_is_mining:
                         if pod.pod_kind in ("mining_robot", "mass_driver"):
-                            p_mat = build_basis_matrix(pod.position, p_cur.right, p_cur.up, p_cur.forward)
+                            turned = mining_orientation(p_cur.right, p_cur.up, p_cur.forward)
+                            p_mat = Mat4.from_translation(pod.position) @ turned
                             if pod.pod_kind == "mining_robot":
                                 solid_draws.append(_SolidDraw(self._mining_robot_gpu, p_mat))
                             else:

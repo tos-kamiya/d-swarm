@@ -168,6 +168,11 @@ def generator_orientation(boss_spin: float, radius: float) -> Mat4:
     return Mat4.from_rotation(-boss_spin * 1.4, Vec3(0.0, 1.0, 0.0)) @ Mat4.from_scale(Vec3(size, size, size))
 
 
+def mining_orientation(right: Vec3, up: Vec3, forward: Vec3) -> Mat4:
+    """Turn the robot or the mass driver on the giant asteroid toward the squadron, which flies forward."""
+    return basis_orientation(right, up, forward * -1.0)
+
+
 def carrier_orientation(right: Vec3, up: Vec3, forward: Vec3, boss_spin: float, radius: float) -> Mat4:
     """Turn the beacon carrier toward the squadron, which flies forward."""
     sway = Mat4.from_rotation(math.sin(boss_spin * 0.5) * 0.22, Vec3(0.0, 0.0, 1.0))
@@ -280,6 +285,45 @@ def _legs(_material: str, center: Vec3) -> bool:
     return abs(center.x) > 0.45  # noqa: PLR2004
 
 
+# Parts of the mining robot
+def _claw(index: int) -> Callable[[str, Vec3], bool]:
+    """Choose one of the three claws around the rock, which are at 30, 150, and 270 degrees."""
+
+    def chosen(material: str, center: Vec3) -> bool:
+        third = int((math.degrees(math.atan2(center.y, center.x)) + 30.0) % 360.0 // 120.0)
+        return material != "rock" and center.z > 1.25 and _off_axis(center) > 0.4 and third == index  # noqa: PLR2004
+
+    return chosen
+
+
+def _claws(material: str, center: Vec3) -> bool:
+    return material != "rock" and center.z > 1.25  # noqa: PLR2004
+
+
+def _robot_leg(index: int) -> Callable[[str, Vec3], bool]:
+    """Choose one of the six legs: those on the right from the top down, then those on the left."""
+
+    def chosen(_material: str, center: Vec3) -> bool:
+        row = 0 if center.y > 0.6 else 2 if center.y < -0.6 else 1  # noqa: PLR2004
+        return abs(center.x) > 1.9 and row + (0 if center.x > 0.0 else 3) == index  # noqa: PLR2004
+
+    return chosen
+
+
+def _robot_legs(_material: str, center: Vec3) -> bool:
+    return abs(center.x) > 1.9  # noqa: PLR2004
+
+
+def _back(index: int) -> Callable[[str, Vec3], bool]:
+    """Choose a quarter of the armor on the back, with the empty bay in it."""
+
+    def chosen(_material: str, center: Vec3) -> bool:
+        quarter = int(math.degrees(math.atan2(center.y, center.x)) % 360.0 // 90.0)
+        return min(abs(center.x), abs(center.y)) > 0.6 and quarter == index  # noqa: PLR2004
+
+    return chosen
+
+
 def _sideways(speed: float, up: float) -> Drift:
     """Drift off to the side where the pieces are, and up from the ground."""
     return lambda center: Vec3(math.copysign(speed, center.x), up, center.z)
@@ -309,7 +353,9 @@ def _side(index: int, reach: float) -> Vec3:
     return Vec3(math.cos(math.pi / 2 * index) * reach, math.sin(math.pi / 2 * index) * reach, 0.0)
 
 
-FRONT = Vec3(0.0, 0.0, 1.5)  # Of the carrier, where the squadron sees the explosions
+FRONT = Vec3(0.0, 0.0, 1.5)  # Where the squadron sees the explosions on large wrecks
+CLAW_SPOTS = (Vec3(1.1, 0.65, 1.7), Vec3(-1.1, 0.65, 1.7), Vec3(0.0, -1.3, 1.7))
+QUARTERS = ((1, 1), (-1, 1), (-1, -1), (1, -1))  # Signs of X and Y, counterclockwise
 X, Y, Z = Vec3(1.0, 0.0, 0.0), Vec3(0.0, 1.0, 0.0), Vec3(0.0, 0.0, 1.0)
 
 WRECK_SEQUENCES: dict[str, tuple[WreckSequence, ...]] = {
@@ -633,6 +679,61 @@ WRECK_SEQUENCES: dict[str, tuple[WreckSequence, ...]] = {
             Z,
             1.5,
             ((0.03, Vec3(0.0, 0.3, 0.2)), (0.14, Vec3(0.0, 0.3, -0.3))),
+        ),
+    ),
+    "mining_robot": (
+        # The claws are torn off one after another and drop their rock, and the legs give way
+        WreckSequence(
+            (
+                *(Break(0.06 + 0.10 * i, _claw(i), _outward(4.2, 1.5), Vec3(1.0, 0.4, 0.6), 3.5) for i in range(3)),
+                Break(0.32, _rocks, _toward(-0.5, 0.9, 2.6), Vec3(0.3, 1.0, 0.0), 2.0),
+                *(
+                    Break(0.40 + 0.04 * order, _robot_leg(leg), _sideways(3.6, 0.0), Z, 2.4 * (1 if leg < 3 else -1))  # noqa: PLR2004
+                    for order, leg in enumerate((0, 4, 2, 3, 1, 5))
+                ),
+            ),
+            Z,
+            0.25,
+            blasts=(
+                *((0.04 + 0.10 * i, spot) for i, spot in enumerate(CLAW_SPOTS)),
+                (0.40, Vec3(1.9, 0.6, 1.0)),
+                (0.48, Vec3(-1.9, -0.6, 1.0)),
+            ),
+            pace=BOSS_WRECK_PACE,
+        ),
+        # The armor on its back bursts into its quarters and bares the machine, whose claws let go
+        WreckSequence(
+            (
+                *(Break(0.08 + 0.06 * i, _back(i), _outward(3.4, 1.3), Vec3(0.6, -0.6, 0.4), 2.8) for i in range(4)),
+                Break(0.42, _rocks, _toward(0.7, -0.6, 2.4), X, -2.0),
+                Break(0.46, _claws, _outward(1.6, 0.8), Vec3(1.0, 0.0, 0.5), 2.0, together=False),
+                Break(0.54, _robot_legs, _sideways(1.8, 0.0), Z, 1.5, together=False),
+            ),
+            blasts=(
+                *((0.06 + 0.06 * i, Vec3(1.0 * x, 1.0 * y, 1.2)) for i, (x, y) in enumerate(QUARTERS)),
+                (0.42, FRONT),
+            ),
+            pace=BOSS_WRECK_PACE,
+        ),
+        # The legs on one side snap; it comes off the ground, swings around, and breaks in the middle
+        WreckSequence(
+            (
+                *(
+                    Break(0.05 + 0.05 * i, _robot_leg(i), _toward(4.2, 1.2 - 1.2 * i, 0.6), Vec3(0.3, 0.5, 1.0), 3.0)
+                    for i in range(3)
+                ),
+                Break(0.22, _rocks, _toward(1.6, 0.8, 2.4), Y, 2.5),
+                Break(0.30, _right(0.5), _toward(3.0, 1.2, 2.0), Vec3(0.4, 1.0, 0.3), 1.8),
+                Break(0.30, _rest, _toward(-2.2, -0.8, 1.6), Vec3(0.2, 1.0, -0.5), -1.5),
+            ),
+            Vec3(0.0, 1.0, 0.4),
+            -0.5,
+            blasts=(
+                *((0.03 + 0.05 * i, Vec3(2.0, 1.15 - 1.15 * i, 0.8)) for i in range(3)),
+                (0.28, Vec3(0.4, 0.5, 1.5)),
+                (0.38, Vec3(0.2, -0.8, 1.5)),
+            ),
+            pace=BOSS_WRECK_PACE,
         ),
     ),
 }

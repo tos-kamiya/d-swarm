@@ -733,6 +733,7 @@ WRECKS = {
     "generator": build_generator,
     "boss": build_boss,
     "crab": build_crab,
+    "mining_robot": build_robot,
 }
 
 run(ENEMIES, centers=CENTERS, preview_only=PREVIEW_ONLY, reach=OCCLUSION_REACH, wrecks=WRECKS)
