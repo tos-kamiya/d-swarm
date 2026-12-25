@@ -71,8 +71,8 @@ from dswarm.world import (
     STATION_RADIUS,
     STATION_SPLIT_SLICE_COUNT,
     STATION_VIS_RANGE,
+    STRONGHOLD_BOSS_SHAPES,
     STRONGHOLD_OCULUS_RADIUS,
-    STRONGHOLD_POD_TURN,
     DomeBoss,
     Enemy,
     GameWorld,
@@ -352,7 +352,6 @@ HALL_ROOF_TINT = (0.42, 0.36, 0.40)  # In the dark outside
 HALL_ROOF_LAMP = 2.4  # Its hatch is all that can be seen from there
 HALL_ENTRY_DEPTH = 8.0  # Below the roof, over which the black outside gives way to the haze of the room
 SHAFT_BAND_HEIGHT = 18.0  # That of the model, which repeats down the shaft
-STRONGHOLD_BOSS_MODELS = ("warden", "crusher", "overmind")  # By layer
 
 
 class _GpuMesh:
@@ -491,7 +490,7 @@ class GameWindow(pyglet.window.Window):
             position=("f", glow_positions),
             color=("f", glow_colors),
         )
-        self._stronghold_boss_gpus = tuple(self._load_solid(name) for name in STRONGHOLD_BOSS_MODELS)
+        self._stronghold_boss_gpus = tuple(self._load_solid(name) for name in STRONGHOLD_BOSS_SHAPES)
         self._hull_parasite_gpu = self._load_solid("leech")
         self._boss_pod_gpu = self._load_solid("boss_pod")
         self._beacon_carrier_gpu = self._load_solid("boss")
@@ -1088,16 +1087,6 @@ class GameWindow(pyglet.window.Window):
             return _SolidDraw(gpu, build_basis_matrix(foot, back.cross(up), up, back))
         return _SolidDraw(gpu, Mat4.from_translation(pillar.base))
 
-    def _facing_player_matrix(self, position: Vec3, roll: float = 0.0) -> Mat4:
-        """Return the matrix of a model at some position that looks at the player and rolls about its line of sight."""
-        away = position - self.world.player.world_pos
-        away = away.normalize() if away.length() > 1e-4 else self.world.player.forward  # noqa: PLR2004
-        ref = Vec3(0.0, 1.0, 0.0) if abs(away.y) < 0.95 else self.world.player.up  # noqa: PLR2004
-        right = away.cross(ref).normalize()
-        return build_basis_matrix(position, right, right.cross(away), away) @ Mat4.from_rotation(
-            roll, Vec3(0.0, 0.0, 1.0)
-        )
-
     def _stronghold_boss_draw(self, boss: DomeBoss) -> _SolidDraw:
         """Return the boss with its shells between the pods and its eye on the player. The lamps tell what it is up to."""
         lamp = 1.0
@@ -1108,10 +1097,8 @@ class GameWindow(pyglet.window.Window):
         else:
             charges = [s.charge_progress for s in self.world.tower_strikes if s.source_turret_id == 0]
             lamp += 2.0 * max(charges, default=0.0)
-        roll = boss.spin * STRONGHOLD_POD_TURN - math.pi  # The export has turned the models half around
-        return _SolidDraw(
-            self._stronghold_boss_gpus[boss.layer_index], self._facing_player_matrix(boss.position, roll), lamp=lamp
-        )
+        place = Mat4.from_translation(boss.position) @ self.world.stronghold_boss_orientation(boss)
+        return _SolidDraw(self._stronghold_boss_gpus[boss.layer_index], place, lamp=lamp)
 
     def _wingman_model_matrix(
         self, position: Vec3, outward_dir: Vec3, bank_angle: float, surround_weight: float = 0.0
@@ -1705,7 +1692,9 @@ class GameWindow(pyglet.window.Window):
                 self._solid_program["tint"] = wreck.tint
                 place = Mat4.from_translation(wreck.position) @ wreck.orientation
                 for part, gpu in self._wreck_parts[wreck.shape][wreck.variant]:
-                    self._solid_program["model"] = place @ wreck_part_matrix(wreck.sequence, part, wreck.clock)
+                    self._solid_program["model"] = place @ wreck_part_matrix(
+                        wreck.sequence, part, wreck.clock, wreck.down
+                    )
                     gpu.triangles.draw(gl.GL_TRIANGLES)
         with self._unlit_program:
             self._configure_fog_uniforms(self._unlit_program, fog_on=False)
@@ -2496,7 +2485,8 @@ class GameWindow(pyglet.window.Window):
                             p_mat = Mat4.from_translation(pod.position) @ self.world.generator_orientation(pod, boss)
                             solid_draws.append(_SolidDraw(self._barrier_gen_gpu, p_mat))
                         else:
-                            p_mat = self._facing_player_matrix(pod.position)
+                            turned = self.world.facing_player_orientation(pod.position)
+                            p_mat = Mat4.from_translation(pod.position) @ turned
                             solid_draws.append(_SolidDraw(self._boss_pod_gpu, p_mat, tint=worn))
         if self.world.stage == "moon" and not self.world.moon_cleared:
             tower_model = Mat4.from_translation(self.world.moon_tower_base)

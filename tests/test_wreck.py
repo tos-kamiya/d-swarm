@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import math
+from dataclasses import replace
 from itertools import pairwise
 
 from pyglet.math import Mat4, Vec3, Vec4
@@ -13,6 +14,7 @@ from dswarm.main import SOLID_ENEMY_MODELS
 from dswarm.models import load_model
 from dswarm.world import (
     BLAST_MAX_RADIUS,
+    STRONGHOLD_DESCENT_DELAY,
     BurstEffect,
     GameWorld,
     StationCylinder,
@@ -22,7 +24,6 @@ from dswarm.world import (
 from dswarm.wreck import (
     LAMP_OUT,
     SEQUENCE_TIME,
-    WHOLE_KINDS,
     WRECK_MAX_SPEED,
     WRECK_PACE,
     WRECK_SEQUENCES,
@@ -40,16 +41,10 @@ def _place(matrix: Mat4, point: Vec3) -> Vec3:
 
 
 def test_every_enemy_breaks_up_as_the_shape_it_is_drawn_with() -> None:
-    assert set(SOLID_ENEMY_MODELS) == WHOLE_KINDS | (
-        set(WRECK_SEQUENCES)
-        - {"fighter", "beacon", "generator", "boss", "mining_robot", "mass_driver", "tank"}
-        - {"laser_cannon", "tower_panel", "tower_pillar", "moon_tower"}
-        - {"turret", "small_turret", "heavy_turret", "leech"}
-        - {"siege_mortar", "siege_reserve", "siege_core", "siege_fortress"}
-    )
+    assert all(wreck_shape(kind) == shape for kind, shape in SOLID_ENEMY_MODELS.items())
     assert wreck_shape("flank") == wreck_shape("swoop") == "fighter"
     assert wreck_shape("chain") == "chain"
-    assert wreck_shape("sentry") is None
+    assert wreck_shape("sentry") == "hatch_drone"
 
 
 def test_wrecks_start_as_the_intact_enemy_and_come_apart() -> None:
@@ -349,6 +344,67 @@ def test_hull_leech_leaves_a_wreck_on_its_ship() -> None:
     for _ in range(20):
         world._update_bursts(0.02)  # noqa: SLF001
     assert any(burst.is_blast and burst.hull_mount is not None for burst in world.bursts)
+
+
+def test_bosses_of_the_stronghold_leave_wrecks_with_their_pods() -> None:
+    world = GameWorld(stage="stronghold")
+    for layer, shape in enumerate(("warden", "crusher", "overmind")):
+        assert world.stronghold_layer_idx == layer
+        world.stronghold_phase = "orbit"
+        world._spawn_layer_boss(layer)  # noqa: SLF001
+        world.update(0.02, InputState())
+        boss = world.active_boss
+        assert boss is not None
+        world.wrecks.clear()
+        pod = boss.pods[0]
+        world._apply_damage_to_boss_pod(pod, damage=pod.hp, from_wingman=False)  # noqa: SLF001
+        assert [wreck.shape for wreck in world.wrecks] == ["boss_pod"]
+        assert world.wrecks[0].position == pod.position
+        turned = world.stronghold_boss_orientation(boss)
+        world._apply_damage_to_boss(boss, damage=boss.hp, from_wingman=False)  # noqa: SLF001
+        assert [wreck.shape for wreck in world.wrecks] == ["boss_pod"] * len(boss.pods) + [shape]
+        wreck = world.wrecks[-1]
+        assert wreck.orientation == turned
+        assert wreck.velocity.length() > 1.0
+        assert any(burst.position == boss.position and burst.velocity == wreck.velocity for burst in world.bursts)
+    assert world.stronghold_cleared
+
+
+def test_squadron_watches_the_boss_of_a_room_fall_apart_before_it_dives() -> None:
+    world = GameWorld(stage="stronghold")
+    world.stronghold_phase = "orbit"
+    layer = world.stronghold_layers[0]
+    world.stronghold_y, world.stronghold_radius, world.stronghold_pitch = layer.orbit_y, layer.orbit_radius, 0.0
+    world._spawn_layer_boss(0)  # noqa: SLF001
+    for _ in range(60):
+        world.update(1 / 60, InputState())
+    boss = world.active_boss
+    assert boss is not None
+    world._apply_damage_to_boss(boss, damage=boss.hp, from_wingman=False)  # noqa: SLF001
+    wreck = world.wrecks[-1]
+    for _ in range(round(60 * STRONGHOLD_DESCENT_DELAY)):
+        world.update(1 / 60, InputState())
+        assert world.is_point_on_screen(wreck.position)
+    assert abs(world.stronghold_pitch) < 0.01
+    for _ in range(60):
+        world.update(1 / 60, InputState())
+    assert world.stronghold_y < layer.orbit_y - 5.0
+
+
+def test_pieces_fall_down_however_the_enemy_was_turned() -> None:
+    model = load_model("boss_pod_wreck")
+    sequence = WRECK_SEQUENCES["boss_pod"][0]
+    turned = Mat4.from_rotation(1.1, Vec3(0.3, 0.5, 1.0).normalize())
+    wreck = Wreck("boss_pod", 0, Vec3(0.0, 0.0, 0.0), turned)
+    weightless = replace(sequence, fall=0.0)
+    for part in build_wreck_parts(model, sequence):
+        assert part.release is not None
+        since = SEQUENCE_TIME - part.release.start
+        end, floating = (
+            _place(turned @ wreck_part_matrix(s, part, SEQUENCE_TIME, wreck.down), part.pivot)
+            for s in (sequence, weightless)
+        )
+        assert (end - floating - Vec3(0.0, -0.5 * sequence.fall * since**2, 0.0)).length() < 1e-3
 
 
 def test_enemies_of_the_planet_leave_wrecks() -> None:

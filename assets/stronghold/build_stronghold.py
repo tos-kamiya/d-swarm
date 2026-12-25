@@ -244,4 +244,12 @@ CENTERS = {"column": (0, 0, HEIGHT / 2), "gun_column": (0, 0, HEIGHT / 2)}
 # Distance at which surfaces darken each other, where the default is too small for the size of the model
 OCCLUSION_REACH = {"warden": 0.8, "crusher": 0.8, "overmind": 0.9, "column": 1.0, "gun_column": 1.2}
 
-run(STRONGHOLD, centers=CENTERS, preview_only=SCENES, reach=OCCLUSION_REACH)
+# Shapes with sequences in dswarm.wreck, and what their wrecks are built from
+WRECKS = {
+    "warden": build_warden,
+    "crusher": build_crusher,
+    "overmind": build_overmind,
+    "boss_pod": build_pod,
+}
+
+run(STRONGHOLD, centers=CENTERS, preview_only=SCENES, reach=OCCLUSION_REACH, wrecks=WRECKS)

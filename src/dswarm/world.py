@@ -103,6 +103,7 @@ from dswarm.wreck import (
     basis_orientation,
     beacon_orientation,
     carrier_orientation,
+    facing_orientation,
     flying_orientation,
     generator_orientation,
     leech_orientation,
@@ -492,6 +493,7 @@ STRONGHOLD_ORBIT_RADIUS = 74.0
 STRONGHOLD_OCULUS_RADIUS = 14.0  # Inter-layer floor pit & ceiling oculus opening radius (half of 28m)
 STRONGHOLD_SHAFT_RADIUS = 5.0  # Spiral inward cleanly through the R=14 central opening during descent
 STRONGHOLD_BOSS_ARC_RATIO = 0.50  # Distance kept ahead by the boss, relative to the radius of the flight path
+STRONGHOLD_BOSS_SHAPES = ("warden", "crusher", "overmind")  # By layer
 STRONGHOLD_POD_TURN = 0.85  # Speed of the pods around a boss, relative to its spin
 STRONGHOLD_ORBIT_HEIGHT = 15.0
 STRONGHOLD_WALL_HEIGHT = 21.0
@@ -515,6 +517,7 @@ STRONGHOLD_CHASE_U_LIMITS = (-14.0, 19.5)  # Keeps the wingmen off the towers be
 TOWER_TURRET_HEIGHTS = (12.0, 18.5)  # Above the floor, on the face toward the approaching squadron
 TOWER_TURRET_RANGE = (12.0, 58.0)  # Distances ahead between which a tower turret fires
 TOWER_TURRET_INTERVAL = 3.2
+STRONGHOLD_DESCENT_DELAY = 1.3  # Seconds of level flight after a fight, in which the boss falls apart in view
 STRONGHOLD_DROP_TURNS = (5.83, 9.58)  # Angles flown from the end of a fight until the arrival in the next room
 STRONGHOLD_BOSS_START_TIME = 1.2  # For a waiting boss to settle at its usual distance ahead of the player
 # Each wave of gun columns rises at this share of the boss HP, or after this many seconds in the second room
@@ -4157,6 +4160,7 @@ class GameWorld:
         )
         self.stronghold_pitch: float = 0.0
         self._descent_start_y: float = self.stronghold_y
+        self._descent_delay = 0.0  # Seconds until the dive to the next room begins
         self._descent_start_radius: float = self.stronghold_radius
         self.stronghold_cleared: bool = False
         self.active_boss: DomeBoss | None = (
@@ -7151,6 +7155,7 @@ class GameWorld:
         self.stronghold_y = layer.ceiling_y + STRONGHOLD_ENTRY_HEIGHT
         self.stronghold_pitch = STRONGHOLD_DESCENT_PITCH
         self._descent_start_y = self.stronghold_y
+        self._descent_delay = 0.0
         self._descent_start_radius = self.stronghold_radius
         self._build_room_cover(0, STRONGHOLD_ENTRY_ANGLE - STRONGHOLD_ENTRY_TURN)
         self._place_boss(0, STRONGHOLD_ENTRY_ANGLE - STRONGHOLD_ENTRY_TURN)
@@ -7509,7 +7514,10 @@ class GameWorld:
                 )
         self.cover_pillars = []
         self.turrets = []
-        arrival_angle = self.stronghold_angle - STRONGHOLD_DROP_TURNS[next_layer_idx - 1]
+        # The squadron flies on for a moment to see the boss fall apart, and dives after that
+        self._descent_delay = STRONGHOLD_DESCENT_DELAY
+        start_angle = self.stronghold_angle - self.player.speed * STRONGHOLD_DESCENT_DELAY / self.stronghold_radius
+        arrival_angle = start_angle - STRONGHOLD_DROP_TURNS[next_layer_idx - 1]
         self._build_room_cover(next_layer_idx, arrival_angle)
         self._place_boss(next_layer_idx, arrival_angle)
         self.room_sweep = None
@@ -7542,7 +7550,7 @@ class GameWorld:
         )
         for idx, (frac, u_off, v_off, radius) in enumerate(rock_layouts):
             r_cur = shaft_r_at(frac)
-            ang = self.stronghold_angle - (horiz_arc * frac) / max(18.0, r_cur)
+            ang = start_angle - (horiz_arc * frac) / max(18.0, r_cur)
             y_pos = start_y - dy_total * frac
             f_obs = sample_stronghold_frame(ang, y_pos, pitch, radius=r_cur)
             pos = f_obs.to_world(u_off, v_off)
@@ -7566,7 +7574,7 @@ class GameWorld:
         pattern = "echelon_right" if next_layer_idx == 1 else "diamond"
         mid_frac = 0.50
         mid_r = shaft_r_at(mid_frac)
-        mid_ang = self.stronghold_angle - (horiz_arc * mid_frac) / max(18.0, mid_r)
+        mid_ang = start_angle - (horiz_arc * mid_frac) / max(18.0, mid_r)
         mid_y = start_y - dy_total * mid_frac
         f_mid = sample_stronghold_frame(mid_ang, mid_y, pitch, radius=mid_r)
         for idx, (ds, du, dv) in enumerate(ENEMY_FORMATIONS[pattern], start=1):
@@ -7619,7 +7627,10 @@ class GameWorld:
         """Advance along the current drum's horizontal circle or central-shaft descent to the next drum."""
         cur_layer = self.stronghold_layers[self.stronghold_layer_idx]
         layer_orbit_r = cur_layer.orbit_radius
-        if self.stronghold_phase == "descent":
+        if self._descent_delay > 0.0:
+            self._descent_delay = max(0.0, self._descent_delay - dt)
+            self.stronghold_pitch += (0.0 - self.stronghold_pitch) * min(1.0, dt * 5.0)
+        elif self.stronghold_phase == "descent":
             target_y = cur_layer.orbit_y
             remaining_y = self.stronghold_y - target_y
             total_dy = max(1.0, self._descent_start_y - target_y)
@@ -7811,6 +7822,10 @@ class GameWorld:
             else:
                 self.player.score += 250 if not from_wingman else 120
                 self.bursts.append(BurstEffect(position=pod.position, duration=0.45, color=(1.0, 0.65, 0.22, 1.0)))
+                if pod is not self.supply_carrier or self.stage_cleared:  # That one falls apart into voxels on the spot
+                    self._add_stronghold_wreck(
+                        "boss_pod", pod.position, self.facing_player_orientation(pod.position), worn_tint(pod)
+                    )
                 self._count_kill(pod, self.player.forward * -1.0)
                 if boss is not None and boss.alive:
                     # Destroying a Stronghold pod deals bonus stagger damage to the boss core
@@ -7845,7 +7860,18 @@ class GameWorld:
                 if pod.alive:
                     pod.alive = False
                     self.bursts.append(BurstEffect(position=pod.position, duration=0.50, color=(1.0, 0.60, 0.20, 1.0)))
+                    if boss.kind == "dome":
+                        self._add_stronghold_wreck(
+                            "boss_pod", pod.position, self.facing_player_orientation(pod.position), worn_tint(pod)
+                        )
             self.bursts.append(BurstEffect(position=boss.position, duration=0.65, color=(1.0, 0.35, 0.22, 1.0)))
+            if boss.kind == "dome":
+                self._add_stronghold_wreck(
+                    STRONGHOLD_BOSS_SHAPES[boss.layer_index],
+                    boss.position,
+                    self.stronghold_boss_orientation(boss),
+                    (1.0, 1.0, 1.0),
+                )
             self.tower_strikes.clear()
 
             if boss.kind == "beacon_carrier":
@@ -10042,15 +10068,14 @@ class GameWorld:
 
     def _add_enemy_wreck(self, enemy: Enemy) -> None:
         shape = wreck_shape(enemy.kind)
-        if shape is not None:
-            self._add_wreck(shape, enemy.position, enemy_orientation(enemy), _wreck_velocity(enemy))
-            is_attached = (
-                enemy.kind == "repair_bot"
-                or (enemy.kind == "hatch_drone" and not enemy.hatch_launched)
-                or (enemy.kind == "crab" and enemy.crab_state == "perched")
-            )
-            if is_attached:
-                self._mount_last_wreck_on_hull(enemy.host_cylinder_id)
+        self._add_wreck(shape, enemy.position, enemy_orientation(enemy), _wreck_velocity(enemy))
+        is_attached = (
+            enemy.kind == "repair_bot"
+            or (enemy.kind == "hatch_drone" and not enemy.hatch_launched)
+            or (enemy.kind == "crab" and enemy.crab_state == "perched")
+        )
+        if is_attached:
+            self._mount_last_wreck_on_hull(enemy.host_cylinder_id)
 
     def _add_beacon_wreck(self, beacon: Beacon) -> None:
         self._add_wreck(
@@ -10068,6 +10093,31 @@ class GameWorld:
 
     def _add_generator_wreck(self, pod: BossPod, boss: DomeBoss, velocity: Vec3) -> None:
         self._add_wreck("generator", pod.position, self.generator_orientation(pod, boss), velocity)
+
+    def facing_player_orientation(self, position: Vec3, roll: float = 0.0) -> Mat4:
+        """Return how a model at some position looks at the player, rolled about its line of sight."""
+        away = position - self.player.world_pos
+        away = away.normalize() if away.length() > 1e-4 else self.player.forward  # noqa: PLR2004
+        ref = Vec3(0.0, 1.0, 0.0) if abs(away.y) < 0.95 else self.player.up  # noqa: PLR2004
+        return facing_orientation(away, ref, roll)
+
+    def stronghold_boss_orientation(self, boss: DomeBoss) -> Mat4:
+        """Return how a boss of the stronghold is turned: its shells between the pods and its eye on the player."""
+        roll = boss.spin * STRONGHOLD_POD_TURN - math.pi  # The export has turned the models half around
+        return self.facing_player_orientation(boss.position, roll)
+
+    def _add_stronghold_wreck(
+        self, shape: str, position: Vec3, orientation: Mat4, tint: tuple[float, float, float]
+    ) -> None:
+        """Let a boss of the stronghold or one of its pods come apart, along with the explosion that was added last."""
+        # They flew ahead of the squadron along its circle around the shaft
+        boss = self.active_boss
+        layer = self.stronghold_layers[boss.layer_index if boss is not None else self.stronghold_layer_idx]
+        angle = self.stronghold_angle - layer.boss_arc / layer.orbit_radius
+        course = sample_stronghold_frame(angle, layer.orbit_y, 0.0, radius=layer.orbit_radius).forward
+        velocity = course * min(WRECK_MAX_SPEED, self.player.speed)
+        self.bursts[-1].velocity = velocity
+        self._add_wreck(shape, position, orientation, velocity, tint=tint)
 
     def _add_tower_part_wreck(self, pod: BossPod, boss: DomeBoss) -> None:
         still = Vec3(0.0, 0.0, 0.0)
