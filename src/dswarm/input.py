@@ -17,7 +17,6 @@ if TYPE_CHECKING:
 
 TRIGGER_FIRE_THRESHOLD = 0.25
 FIRE_KEYS = {"space": key.SPACE, "z": key.Z, "enter": key.ENTER}
-RAW_SHOULDER_BUTTONS = ("BTN_TL", "BTN_TR")  # Their numbers differ between raw joysticks, but not their names
 
 
 def clamp(value: float, low: float = -1.0, high: float = 1.0) -> float:
@@ -50,6 +49,7 @@ class InputState:
     fire: bool = False  # Any fire button is held: auto-laser on sighted targets
     fire_buttons: frozenset[str] = frozenset()  # Releasing any held button triggers a salvo
     device_name: str = "Keyboard"
+    stick_aim: bool = False
 
 
 class InputManager:
@@ -156,6 +156,8 @@ class InputManager:
             aim_y -= 1.0
         fire_buttons.update(name for name, symbol in FIRE_KEYS.items() if self._keys[symbol])
 
+        keyboard_aim = bool(aim_x or aim_y)
+
         # Game controller (left stick = move, right stick = diagonal aim)
         # Note: pyglet Controller.lefty / righty follow raw SDL/evdev sign (down = +1, up = -1),
         # so negate Y to map stick-up -> +1 (screen up) and stick-down -> -1 (screen down).
@@ -165,7 +167,8 @@ class InputManager:
             move_y += apply_deadzone(-ctrl.lefty, self.deadzone)
             aim_x += apply_deadzone(ctrl.rightx, self.deadzone)
             aim_y += apply_deadzone(-ctrl.righty, self.deadzone)
-            fire_buttons.update(name for name in ("a", "leftshoulder", "rightshoulder") if getattr(ctrl, name))
+            if ctrl.a:
+                fire_buttons.add("a")
             if ctrl.righttrigger > TRIGGER_FIRE_THRESHOLD:
                 fire_buttons.add("righttrigger")
         # Raw joystick fallback (x/y = move, rx/ry = diagonal aim)
@@ -178,9 +181,6 @@ class InputManager:
             buttons = getattr(joy, "buttons", [])
             if len(buttons) > 0 and buttons[0]:
                 fire_buttons.add("button0")
-            for control in getattr(joy, "button_controls", []):
-                if control.raw_name in RAW_SHOULDER_BUTTONS and control.value:
-                    fire_buttons.add(control.raw_name)
 
         if self.invert_y:
             move_y = -move_y
@@ -194,6 +194,7 @@ class InputManager:
             fire=bool(fire_buttons),
             fire_buttons=frozenset(fire_buttons),
             device_name=self.active_device_name,
+            stick_aim=not keyboard_aim and bool(aim_x or aim_y),
         )
 
 

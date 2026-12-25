@@ -573,7 +573,7 @@ class GameWindow(pyglet.window.Window):
             batch=self._hud_batch,
         )
         self._help_label = pyglet.text.Label(
-            "Move: L-Stick/WASD | Aim: R-Stick/Arrows | Fire (Hold:Auto-Laser / Press&Release:Missile): L1/R1/A/Space | Tab:Stage | 1:Fog 2:Shadow 3:Edges I:InvertY R:Reset Esc:Quit",
+            "Move: L-Stick/WASD | Aim: R-Stick/Arrows | Fire (Hold:Laser+Lock / Release:Missile): A/RT/Space | Tab:Stage | 1:Fog 2:Shadow 3:Edges I:InvertY R:Reset Esc:Quit",
             x=12,
             y=14,
             font_size=10,

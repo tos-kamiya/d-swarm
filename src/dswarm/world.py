@@ -551,6 +551,7 @@ AIM_STICK_DEFLECT_X = 0.48
 AIM_STICK_DEFLECT_Y = 0.42
 AIM_MOVE_LEAD_X = 0.22
 AIM_MOVE_LEAD_Y = 0.18
+AIM_RETURN_TIME = 3.0
 MANUAL_AIM_DEADBAND = 0.05
 
 
@@ -573,6 +574,9 @@ class PlayerState:
     outward_dir: Vec3 = field(default_factory=lambda: Vec3(0.0, 0.866, -0.5))
     aim_u: float = 0.0
     aim_v: float = 0.0
+    aim_return_remaining: float = 0.0
+    released_aim_u: float = 0.0
+    released_aim_v: float = 0.0
     aim_dir: Vec3 = field(default_factory=lambda: Vec3(0.0, -0.5, -0.866))
     lock_right: Vec3 = field(default_factory=lambda: Vec3(1.0, 0.0, 0.0))
     lock_up: Vec3 = field(default_factory=lambda: Vec3(0.0, 1.0, 0.0))
@@ -4583,6 +4587,13 @@ class GameWorld:
         else:
             target_aim_u = inp.move_x * AIM_MOVE_LEAD_X
             target_aim_v = inp.move_y * AIM_MOVE_LEAD_Y
+            if self.player.aim_return_remaining > 0.0:
+                self.player.aim_return_remaining = max(0.0, self.player.aim_return_remaining - dt)
+                # Ease out of the last visible aim so the thumb can reach the fire button.
+                t = self.player.aim_return_remaining / AIM_RETURN_TIME
+                weight = t * t * (3.0 - 2.0 * t)
+                target_aim_u += (self.player.released_aim_u - target_aim_u) * weight
+                target_aim_v += (self.player.released_aim_v - target_aim_v) * weight
 
         if self.turbulence > 0.0:
             shake = ENTRY_AIM_SHAKE * self.turbulence
@@ -4592,6 +4603,11 @@ class GameWorld:
         aim_blend = min(1.0, dt * 12.0)
         self.player.aim_u += (target_aim_u - self.player.aim_u) * aim_blend
         self.player.aim_v += (target_aim_v - self.player.aim_v) * aim_blend
+
+        if has_manual_aim:
+            self.player.aim_return_remaining = AIM_RETURN_TIME if inp.stick_aim else 0.0
+            self.player.released_aim_u = self.player.aim_u
+            self.player.released_aim_v = self.player.aim_v
 
         target_bank = -(inp.move_x * 0.35 + self.player.aim_u * 0.22)
         target_pitch = -inp.move_y * 0.14 + self.player.aim_v * 0.20

@@ -61,6 +61,7 @@ def test_controller_stick_down_moves_down() -> None:
         state = mgr.poll()
         assert state.move_y < -0.9
         assert state.aim_y < -0.9
+        assert state.stick_aim
         assert state.fire is True
 
         # Pushing stick UP (lefty = -1.0) moves UP (+1.0)
@@ -73,7 +74,7 @@ def test_controller_stick_down_moves_down() -> None:
         mgr.close()
 
 
-def test_each_shoulder_button_is_reported() -> None:
+def test_only_a_and_right_trigger_fire_on_controller() -> None:
     mgr = InputManager()
     try:
         pad: Any = SimpleNamespace(
@@ -90,18 +91,20 @@ def test_each_shoulder_button_is_reported() -> None:
         )
         mgr._close_devices()  # noqa: SLF001
         mgr._controller = pad  # noqa: SLF001
-        fire = []
         for left, right in ((False, False), (True, False), (True, True), (False, True), (False, False)):
             pad.leftshoulder, pad.rightshoulder = left, right
-            state = mgr.poll()
-            assert state.fire == bool(left or right)
-            fire.append(len(state.fire_buttons))
-        assert fire == [0, 1, 2, 1, 0]
+            assert not mgr.poll().fire
+        pad.a = True
+        assert mgr.poll().fire_buttons == {"a"}
+        pad.righttrigger = 1.0
+        assert mgr.poll().fire_buttons == {"a", "righttrigger"}
+        pad.a = False
+        assert mgr.poll().fire_buttons == {"righttrigger"}
     finally:
         mgr.close()
 
 
-def test_raw_joystick_shoulder_buttons_are_found_by_name() -> None:
+def test_raw_joystick_ignores_shoulders() -> None:
     mgr = InputManager()
     try:
         controls = [SimpleNamespace(raw_name=name, value=False) for name in ("BTN_A", "BTN_X", "BTN_TL", "BTN_TR")]
@@ -122,9 +125,42 @@ def test_raw_joystick_shoulder_buttons_are_found_by_name() -> None:
             control.value = True
             fire.append(mgr.poll().fire)
             control.value = False
-        assert fire == [False, True, True]
+        assert fire == [False, False, False]
+        joy.buttons[0] = True
+        assert mgr.poll().fire_buttons == {"button0"}
+        joy.rx = 1.0
+        assert mgr.poll().stick_aim
     finally:
         mgr.close()
+
+
+def test_stick_aim_returns_gradually_while_firing() -> None:
+    world = GameWorld(stage="space")
+    world.invincible = True
+    p = world.player
+    world.update(0.1, InputState(aim_x=1.0, aim_y=-1.0, stick_aim=True))
+    start_u, start_v = p.aim_u, p.aim_v
+    for step in range(1, 61):
+        world.update(0.05, InputState(fire=True))
+        if step == 4:
+            assert p.aim_u > start_u * 0.95
+        if step == 30:
+            assert math.isclose(p.aim_u, start_u / 2, abs_tol=0.02)
+            assert math.isclose(p.aim_v, start_v / 2, abs_tol=0.02)
+    assert math.isclose(p.aim_u, 0.0, abs_tol=0.001)
+    assert math.isclose(p.aim_v, 0.0, abs_tol=0.001)
+
+
+def test_new_aim_interrupts_return_and_keyboard_releases_quickly() -> None:
+    world = GameWorld(stage="space")
+    world.update(0.1, InputState(aim_x=1.0, stick_aim=True))
+    world.update(0.1, InputState())
+    assert world.player.aim_u > 0.0
+    world.update(0.1, InputState(aim_x=-1.0, stick_aim=True))
+    assert world.player.aim_u < 0.0
+    world.update(0.1, InputState(aim_x=1.0))
+    world.update(0.1, InputState())
+    assert world.player.aim_u == 0.0
 
 
 def test_missiles_follow_button_releases_and_laser_any_held_button() -> None:
@@ -136,7 +172,18 @@ def test_missiles_follow_button_releases_and_laser_any_held_button() -> None:
     world.enemies.clear()
     salvos = []
     lasers = []
-    for buttons in ((), ("l",), ("l",), ("l", "r"), ("l", "r"), ("r",), ("r",), ("l",), (), ()):
+    for buttons in (
+        (),
+        ("a",),
+        ("a",),
+        ("a", "righttrigger"),
+        ("a", "righttrigger"),
+        ("righttrigger",),
+        ("righttrigger",),
+        ("a",),
+        (),
+        (),
+    ):
         target.alive = True
         target.hp = 100
         target.position = world.player.world_pos + world.player.forward * 40.0
