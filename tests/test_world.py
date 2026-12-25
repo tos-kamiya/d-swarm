@@ -34,6 +34,7 @@ from dswarm.world import (
     SPACE_BOSS_TRIGGER_FRAC,
     SPACE_RING_RADIUS,
     SPACE_WINGMAN_COUNT,
+    STAGE_ORDER,
     START_S,
     STATION_HULL_CLEARANCE,
     STATION_RADIUS,
@@ -3004,3 +3005,53 @@ def test_stronghold_bosses_wait_in_their_rooms_and_cannot_be_hurt_before_the_fig
         world._apply_damage_to_boss(boss, damage=boss.hp, from_wingman=False)  # noqa: SLF001
         assert not boss.alive
         world.projectiles.clear()  # The last shots of this boss are still in the air
+
+
+def test_view_glides_between_far_and_close_and_survives_a_reset() -> None:
+    world = GameWorld(stage="planet")
+
+    def distance() -> float:
+        return (world.camera.position - world.player.world_pos).length()
+
+    far = distance()
+    world.close_view = True
+    steps = [far]
+    for _ in range(30):
+        world.update(1 / 60, InputState())
+        steps.append(distance())
+    assert steps[-1] < 0.7 * far
+    assert max(abs(b - a) for a, b in itertools.pairwise(steps)) < 2.0
+    world.reset()
+    assert distance() < 0.7 * far
+    world.close_view = False
+    for _ in range(30):
+        world.update(1 / 60, InputState())
+    assert math.isclose(distance(), far, rel_tol=0.05)
+
+
+def test_close_view_widens_the_lock_on_cone() -> None:
+    held = []
+    for close in (False, True):
+        world = GameWorld(stage="space", close_view=close)
+        p = world.player
+        spots = [p.world_pos + p.lock_forward * 80.0 + p.lock_right * (0.5 * i) for i in range(80)]
+        held.append(sum(world._lock_depth(spot, 0.0) is not None for spot in spots))  # noqa: SLF001
+    assert held[1] > held[0] > 0
+
+
+def test_player_stays_on_the_screen_in_the_close_view() -> None:
+    half_height = math.tan(math.radians(31.0))
+    for stage in STAGE_ORDER:
+        world = GameWorld(stage=stage, close_view=True, seed=1)
+        world.invincible = True
+        for move_x, move_y in ((1.0, 1.0), (1.0, -1.0), (-1.0, -1.0), (-1.0, 1.0)):
+            for _ in range(50):
+                world.update(1 / 30, InputState(move_x=move_x, move_y=move_y))
+            cam = world.camera
+            forward = (cam.target - cam.position).normalize()
+            right = forward.cross(cam.up).normalize()
+            rel = world.player.world_pos - cam.position
+            depth = rel.dot(forward)
+            assert depth > 0.0
+            assert abs(rel.dot(right.cross(forward))) < 0.95 * half_height * depth
+            assert abs(rel.dot(right)) < 0.95 * half_height * depth * 16.0 / 9.0

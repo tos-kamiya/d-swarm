@@ -567,6 +567,8 @@ CAMERA_LOOK_DOWN_OFFSET = -2.1
 SPACE_CAMERA_BACK_DIST = 20.0
 SPACE_CAMERA_ABOVE_OFFSET = 2.8
 SPACE_CAMERA_LOOK_DOWN_OFFSET = -1.0
+MOON_CAMERA_CLEARANCE = 1.8  # The close view would otherwise dip into the crater rims
+VIEW_SWITCH_TIME = 0.3  # Seconds between the far and the close view
 
 AIM_AHEAD_DIST = 54.0
 AIM_STICK_DEFLECT_X = 0.48
@@ -1564,6 +1566,39 @@ class RoomSweep:
     @property
     def charge_progress(self) -> float:
         return min(1.0, self.age / SWEEP_CHARGE_TIME)
+
+
+@dataclass(frozen=True, slots=True)
+class CameraView:
+    """Place of the camera behind the player, and the shares of the player's movement that it follows."""
+
+    back: float
+    above: float
+    follow_u: float
+    follow_v: float
+    look_u: float
+    look_v: float
+
+    def blend(self, other: CameraView, t: float) -> CameraView:
+        """Return the view at t (0 to 1) of the way to another one."""
+        return CameraView(
+            self.back + (other.back - self.back) * t,
+            self.above + (other.above - self.above) * t,
+            self.follow_u + (other.follow_u - self.follow_u) * t,
+            self.follow_v + (other.follow_v - self.follow_v) * t,
+            self.look_u + (other.look_u - self.look_u) * t,
+            self.look_v + (other.look_v - self.look_v) * t,
+        )
+
+
+# The far view shows more of the surroundings; the close one widens the lock-on cone, whose tip is the camera
+FAR_VIEW = CameraView(CAMERA_BACK_DIST, CAMERA_ABOVE_OFFSET, 0.42, 0.36, 0.22, 0.18)
+CLOSE_VIEW = CameraView(16.0, 4.0, 0.65, 0.65, 0.36, 0.33)
+OPEN_FAR_VIEW = CameraView(SPACE_CAMERA_BACK_DIST, SPACE_CAMERA_ABOVE_OFFSET, 0.45, 0.40, 0.25, 0.22)
+OPEN_CLOSE_VIEW = CameraView(13.0, 2.0, 0.65, 0.75, 0.36, 0.45)
+# The camera looks at the tower. look_u and look_v shift that point; the camera also rises by a height of its own
+MOON_BOSS_FAR_VIEW = CameraView(CAMERA_BACK_DIST, CAMERA_ABOVE_OFFSET + 5.4, 0.42, 0.36, 0.16, 0.14)
+MOON_BOSS_CLOSE_VIEW = CameraView(16.0, 6.0, 0.65, 0.75, 0.25, 0.25)
 
 
 @dataclass(slots=True)
@@ -4008,7 +4043,10 @@ class GameWorld:
         stage: StageId = "planet",
         squadron: SquadronState | None = None,
         seed: int | None = None,
+        close_view: bool = False,
     ) -> None:
+        self.close_view = close_view
+        self._view_t = 1.0 if close_view else 0.0  # Goes to 1 for the close view and to 0 for the far one
         self.stage: StageId = stage
         self.squadron = squadron if squadron is not None else SquadronState()  # As it entered this stage
         self._rng = random.Random(seed)  # Lunar terrain; a fixed seed repeats it  # noqa: S311
@@ -10068,23 +10106,27 @@ class GameWorld:
 
     def _update_camera(self, dt: float) -> None:
         cam_blend = min(1.0, dt * 5.0)
+        step = dt / VIEW_SWITCH_TIME
+        self._view_t = min(1.0, self._view_t + step) if self.close_view else max(0.0, self._view_t - step)
+        closeness = self._view_t * self._view_t * (3.0 - 2.0 * self._view_t)
         if self.stage in ("space", "asteroid", "fleet"):
             # Center camera on the player near the 12 o'clock arc of the giant 2x fixed ring
             # so flanking wingmen appear near screen edges while the far side extends off-screen.
             self.camera.smooth_u += (self.player.u - self.camera.smooth_u) * cam_blend
             self.camera.smooth_v += (self.player.v - self.camera.smooth_v) * cam_blend
-            cam_frame = self.rail.sample(max(0.0, self.player.s - SPACE_CAMERA_BACK_DIST))
+            view = OPEN_FAR_VIEW.blend(OPEN_CLOSE_VIEW, closeness)
+            cam_frame = self.rail.sample(max(0.0, self.player.s - view.back))
             look_frame = self.rail.sample(min(self.rail.total_length, self.player.s + CAMERA_LOOK_AHEAD))
             evade_turn = self.asteroid_evade_turn if (self.stage == "asteroid" and self.asteroid_cleared) else 0.0
             evade_look_u = self.asteroid_evade_sign * 14.0 * evade_turn
             evade_look_v = 4.5 * evade_turn
             self.camera.position = cam_frame.to_world(
-                self.camera.smooth_u * 0.45,
-                self.camera.smooth_v * 0.40 + SPACE_CAMERA_ABOVE_OFFSET,
+                self.camera.smooth_u * view.follow_u,
+                self.camera.smooth_v * view.follow_v + view.above,
             )
             self.camera.target = look_frame.to_world(
-                self.camera.smooth_u * 0.25 + evade_look_u,
-                self.camera.smooth_v * 0.22 + SPACE_CAMERA_LOOK_DOWN_OFFSET + evade_look_v,
+                self.camera.smooth_u * view.look_u + evade_look_u,
+                self.camera.smooth_v * view.look_v + SPACE_CAMERA_LOOK_DOWN_OFFSET + evade_look_v,
             )
             if evade_turn > 1e-4:  # noqa: PLR2004
                 cam_roll = -self.asteroid_evade_sign * 0.16 * evade_turn
@@ -10094,6 +10136,7 @@ class GameWorld:
                 self.camera.up = cam_frame.up
             return
 
+        view = FAR_VIEW.blend(CLOSE_VIEW, closeness)
         if self.stage == "stronghold":
             self.camera.smooth_u += (self.player.u - self.camera.smooth_u) * cam_blend
             self.camera.smooth_v += (self.player.v - self.camera.smooth_v) * cam_blend
@@ -10101,8 +10144,10 @@ class GameWorld:
             cur_r = self.stronghold_radius
             eff_r = max(18.0, cur_r)
             # The small rooms need a shorter camera arm, or the curve would carry the player off the screen
-            back_arc = min(CAMERA_BACK_DIST, 0.40 * eff_r)
+            back_arc = min(view.back, 0.40 * eff_r * view.back / CAMERA_BACK_DIST)
             look_arc = min(CAMERA_LOOK_AHEAD, 0.55 * eff_r)
+            # A short arm of the close view also needs less height, and to follow the player more closely
+            arm = 1.0 + (back_arc / view.back - 1.0) * closeness
             cam_angle = self.stronghold_angle + (back_arc * math.cos(pitch)) / eff_r
             cam_y = self.stronghold_y - back_arc * math.sin(pitch)
             look_angle = self.stronghold_angle - (look_arc * math.cos(pitch)) / eff_r
@@ -10110,12 +10155,12 @@ class GameWorld:
             cam_frame = sample_stronghold_frame(cam_angle, cam_y, pitch, radius=cur_r)
             look_frame = sample_stronghold_frame(look_angle, look_y, pitch, radius=cur_r)
             self.camera.position = cam_frame.to_world(
-                self.camera.smooth_u * 0.42,
-                self.camera.smooth_v * 0.36 + CAMERA_ABOVE_OFFSET,
+                self.camera.smooth_u * (1.0 - (1.0 - view.follow_u) * arm),
+                self.camera.smooth_v * (1.0 - (1.0 - view.follow_v) * arm) + view.above * arm,
             )
             self.camera.target = look_frame.to_world(
-                self.camera.smooth_u * 0.22 + 0.12 * cur_r,  # Look into the curve less than the path bends
-                self.camera.smooth_v * 0.18 + CAMERA_LOOK_DOWN_OFFSET,
+                self.camera.smooth_u * view.look_u + 0.12 * cur_r,  # Look into the curve less than the path bends
+                self.camera.smooth_v * view.look_v + CAMERA_LOOK_DOWN_OFFSET,
             )
             self.camera.up = cam_frame.up
             return
@@ -10127,32 +10172,38 @@ class GameWorld:
         if self.stage == "moon" and self.moon_boss_engaged:
             engage_t = min(1.0, self.moon_boss_age / 2.2)
             sway_u = math.sin(self.moon_boss_age * MOON_BOSS_SWAY_SPEED) * MOON_BOSS_SWAY_AMP * engage_t
-            base_cam = self.rail.sample(max(0.0, self.player.s - CAMERA_BACK_DIST))
+            boss_view = MOON_BOSS_FAR_VIEW.blend(MOON_BOSS_CLOSE_VIEW, closeness)
+            view = view.blend(boss_view, engage_t)
+            base_cam = self.rail.sample(max(0.0, self.player.s - view.back))
             self.camera.position = Vec3(
-                base_cam.position.x + sway_u + self.camera.smooth_u * 0.42,
-                base_cam.position.y + 5.4 * engage_t + self.camera.smooth_v * 0.36 + CAMERA_ABOVE_OFFSET,
+                base_cam.position.x + sway_u + self.camera.smooth_u * view.follow_u,
+                base_cam.position.y + self.camera.smooth_v * view.follow_v + view.above,
                 base_cam.position.z,
             )
             self.camera.target = Vec3(
-                self.moon_tower_base.x + self.camera.smooth_u * 0.16,
-                19.5 + self.camera.smooth_v * 0.14,
+                self.moon_tower_base.x + self.camera.smooth_u * boss_view.look_u,
+                19.5 + self.camera.smooth_v * boss_view.look_v,
                 self.moon_tower_base.z,
             )
             self.camera.up = base_cam.up
             return
 
-        cam_frame = self.rail.sample(max(0.0, self.player.s - CAMERA_BACK_DIST))
+        cam_frame = self.rail.sample(max(0.0, self.player.s - view.back))
         look_frame = self.rail.sample(min(self.rail.total_length, self.player.s + CAMERA_LOOK_AHEAD))
 
         self.camera.position = cam_frame.to_world(
-            self.camera.smooth_u * 0.42,
-            self.camera.smooth_v * 0.36 + CAMERA_ABOVE_OFFSET,
+            self.camera.smooth_u * view.follow_u,
+            self.camera.smooth_v * view.follow_v + view.above,
         )
         self.camera.target = look_frame.to_world(
-            self.camera.smooth_u * 0.22,
-            self.camera.smooth_v * 0.18 + CAMERA_LOOK_DOWN_OFFSET,
+            self.camera.smooth_u * view.look_u,
+            self.camera.smooth_v * view.look_v + CAMERA_LOOK_DOWN_OFFSET,
         )
         self.camera.up = cam_frame.up
+        if self.stage == "moon":
+            eye = self.camera.position
+            floor = moon_terrain_height(eye.x, eye.z, self.crater_ridges) + MOON_CAMERA_CLEARANCE
+            self.camera.position = Vec3(eye.x, max(eye.y, floor), eye.z)
         if self.turbulence > 0.0:
             shake = 0.34 * self.turbulence
             offset = cam_frame.right * (shake * math.sin(self.elapsed * 31.0) * math.sin(self.elapsed * 5.3))

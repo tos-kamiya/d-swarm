@@ -16,6 +16,7 @@ if TYPE_CHECKING:
     from pyglet.window import Window
 
 TRIGGER_FIRE_THRESHOLD = 0.25
+JOYSTICK_VIEW_BUTTON = 4  # The left shoulder of common pads
 FIRE_KEYS = {"space": key.SPACE, "z": key.Z, "enter": key.ENTER}
 
 
@@ -50,6 +51,7 @@ class InputState:
     fire_buttons: frozenset[str] = frozenset()  # Releasing any held button triggers a salvo
     device_name: str = "Keyboard"
     stick_aim: bool = False
+    switch_view: bool = False  # Held; a new press switches between the far and the close camera
 
 
 class InputManager:
@@ -136,6 +138,7 @@ class InputManager:
         aim_x = 0.0
         aim_y = 0.0
         fire_buttons: set[str] = set()
+        switch_view = bool(self._keys[key.V])
 
         # Keyboard: WASD moves across screen plane, Arrow keys aim diagonally into depth
         if self._keys[key.D]:
@@ -171,6 +174,7 @@ class InputManager:
                 fire_buttons.add("a")
             if ctrl.righttrigger > TRIGGER_FIRE_THRESHOLD:
                 fire_buttons.add("righttrigger")
+            switch_view = switch_view or bool(ctrl.leftshoulder)
         # Raw joystick fallback (x/y = move, rx/ry = diagonal aim)
         elif self._joystick is not None:
             joy: Any = self._joystick
@@ -181,6 +185,8 @@ class InputManager:
             buttons = getattr(joy, "buttons", [])
             if len(buttons) > 0 and buttons[0]:
                 fire_buttons.add("button0")
+            if len(buttons) > JOYSTICK_VIEW_BUTTON and buttons[JOYSTICK_VIEW_BUTTON]:
+                switch_view = True
 
         if self.invert_y:
             move_y = -move_y
@@ -195,6 +201,7 @@ class InputManager:
             fire_buttons=frozenset(fire_buttons),
             device_name=self.active_device_name,
             stick_aim=not keyboard_aim and bool(aim_x or aim_y),
+            switch_view=switch_view,
         )
 
 

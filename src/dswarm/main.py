@@ -655,7 +655,7 @@ class GameWindow(pyglet.window.Window):
             batch=self._hud_batch,
         )
         self._help_label = pyglet.text.Label(
-            "Move: L-Stick/WASD | Aim: R-Stick/Arrows | Fire (Hold:Laser+Lock / Release:Missile): A/RT/Space | Tab:Stage | 1:Fog 2:Shadow 3:Edges I:InvertY R:Reset Esc:Quit",
+            "Move: L-Stick/WASD | Aim: R-Stick/Arrows | Fire (Hold:Laser+Lock / Release:Missile): A/RT/Space | LB/V:View | Tab:Stage | 1:Fog 2:Shadow 3:Edges I:InvertY R:Reset Esc:Quit",
             x=12,
             y=14,
             font_size=10,
@@ -690,6 +690,7 @@ class GameWindow(pyglet.window.Window):
         )
         self._layout_hud(width, height)
         self._prev_fire_buttons: frozenset[str] = frozenset()
+        self._prev_switch_view = False
         self._far_reticle_lines = [
             pyglet.shapes.Line(0, 0, 0, 0, thickness=2, color=(75, 165, 255, 215), batch=self._hud_batch)
             for _ in range(4)
@@ -790,7 +791,7 @@ class GameWindow(pyglet.window.Window):
         return draws
 
     def _load_stage(self, stage: StageId, squadron: SquadronState | None = None) -> None:
-        self.world = GameWorld(stage=stage, squadron=squadron)
+        self.world = GameWorld(stage=stage, squadron=squadron, close_view=self.world.close_view)
         self._planet_gpu = None
         self._grass_gpu = None
         self._energy_tower_draws = []
@@ -926,6 +927,9 @@ class GameWindow(pyglet.window.Window):
     def update(self, dt: float) -> None:
         clamped_dt = min(dt, MAX_DT)
         inp = self.input_manager.poll()
+        if inp.switch_view and not self._prev_switch_view:
+            self.world.close_view = not self.world.close_view
+        self._prev_switch_view = inp.switch_view
         self.world.update(clamped_dt, inp)
         self._handle_stage_flow(fire_pressed=bool(inp.fire_buttons - self._prev_fire_buttons))
         self._prev_fire_buttons = inp.fire_buttons
@@ -1041,6 +1045,7 @@ class GameWindow(pyglet.window.Window):
         self._message_label.text = self._hud_message()
         self._visual_label.text = (
             f"[Tab] Stage: {self.world.stage.upper()}  "
+            f"[V] View: {'CLOSE' if self.world.close_view else 'FAR'}  "
             f"[1] Fog: {'ON' if self.fog_enabled else 'OFF'}  "
             f"[2] Shadow: {'ON' if self.shadow_enabled else 'OFF'}  "
             f"[3] Edges: {'ON' if self.edges_enabled else 'OFF'}  "

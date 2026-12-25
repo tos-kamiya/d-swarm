@@ -7,6 +7,8 @@ import math
 from types import SimpleNamespace
 from typing import Any
 
+from pyglet.window import key
+
 from dswarm.input import InputManager, InputState, apply_deadzone, clamp
 from dswarm.world import MISSILE_CAPACITY, MISSILE_RELOAD_TIME, GameWorld, LockedTarget
 
@@ -38,6 +40,7 @@ def test_input_state_defaults() -> None:
     assert state.aim_x == 0.0
     assert state.aim_y == 0.0
     assert state.fire is False
+    assert state.switch_view is False
     assert state.device_name == "Keyboard"
 
 
@@ -259,3 +262,32 @@ def test_laser_still_fires_without_missiles() -> None:
     world.update(0.02, InputState(fire=True))
     assert world.missiles == []
     assert world.lasers
+
+
+def test_left_shoulder_and_v_switch_the_view() -> None:
+    mgr = InputManager()
+    try:
+        mgr._close_devices()  # noqa: SLF001
+        assert not mgr.poll().switch_view
+        mgr._keys.on_key_press(key.V, 0)  # noqa: SLF001
+        assert mgr.poll().switch_view
+        mgr._keys.on_key_release(key.V, 0)  # noqa: SLF001
+        axes = {"x": 0.0, "y": 0.0, "rx": 0.0, "ry": 0.0}
+        joy: Any = SimpleNamespace(
+            device=SimpleNamespace(name="FakeStick"), **axes, buttons=[False] * 4, close=lambda: None
+        )
+        mgr._joystick = joy  # noqa: SLF001
+        assert not mgr.poll().switch_view  # Too few buttons
+        joy.buttons = [False] * 4 + [True]
+        state = mgr.poll()
+        assert state.switch_view
+        assert not state.fire
+        mgr._joystick = None  # noqa: SLF001
+        sticks = {"leftx": 0.0, "lefty": 0.0, "rightx": 0.0, "righty": 0.0, "righttrigger": 0.0}
+        pad: Any = SimpleNamespace(name="FakePad", **sticks, a=False, leftshoulder=True, close=lambda: None)
+        mgr._controller = pad  # noqa: SLF001
+        state = mgr.poll()
+        assert state.switch_view
+        assert not state.fire
+    finally:
+        mgr.close()
