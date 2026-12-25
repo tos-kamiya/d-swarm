@@ -41,7 +41,6 @@ from dswarm.graphics import (
     build_howitzer_mesh,
     build_hull_parasite_mesh,
     build_lockon_rect_mesh,
-    build_mass_driver_mesh,
     build_mesh_voxels,
     build_missile_mesh,
     build_moon_collector_mesh,
@@ -449,7 +448,7 @@ class GameWindow(pyglet.window.Window):
         self._boss_asteroid_gpu = _GpuMesh(build_boss_asteroid_mesh(), self._lit_program, self._unlit_program)
         self._boss_pyramid_gpu = _GpuMesh(build_boss_pyramid_mesh(), self._lit_program, self._unlit_program)
         self._mining_robot_gpu = self._load_solid("mining_robot")
-        self._mass_driver_gpu = _GpuMesh(build_mass_driver_mesh(), self._lit_program, self._unlit_program)
+        self._mass_driver_gpu = self._load_solid("mass_driver")
         self._repair_bot_gpu = _GpuMesh(build_repair_bot_mesh(), self._lit_program, self._unlit_program)
         self._hatch_drone_gpu = _GpuMesh(build_hatch_drone_mesh(), self._lit_program, self._unlit_program)
         self._hatch_bay_single_gpu = _GpuMesh(
@@ -2265,15 +2264,14 @@ class GameWindow(pyglet.window.Window):
                                 c_mat = Mat4.from_translation(pod.position)
                             moon_tower_pod_draws.append((c_mat, self._moon_laser_cannon_gpu, c_tint))
                     elif boss_is_mining:
-                        if pod.pod_kind == "mining_robot":
+                        if pod.pod_kind in ("mining_robot", "mass_driver"):
                             p_mat = build_basis_matrix(pod.position, p_cur.right, p_cur.up, p_cur.forward)
-                            solid_draws.append(_SolidDraw(self._mining_robot_gpu, p_mat))
-                            continue
-                        if pod.pod_kind == "mass_driver":
-                            pod_gpu = self._mass_driver_gpu
-                            chg = boss.mass_driver_charge
-                            p_tint = (1.0 + 0.35 * chg, 1.0 + 0.25 * chg, 1.0 + 0.40 * chg, 1.0)
-                            p_mat = build_basis_matrix(pod.position, p_cur.right, p_cur.up, p_cur.forward)
+                            if pod.pod_kind == "mining_robot":
+                                solid_draws.append(_SolidDraw(self._mining_robot_gpu, p_mat))
+                            else:
+                                # The lamps light up while the next shot charges
+                                lamp = 1.0 + 3.0 * boss.mass_driver_charge
+                                solid_draws.append(_SolidDraw(self._mass_driver_gpu, p_mat, lamp=lamp))
                         else:
                             p_scale = pod.radius * 0.78
                             p_mat = (
@@ -2282,8 +2280,6 @@ class GameWindow(pyglet.window.Window):
                                 @ Mat4.from_scale(Vec3(p_scale, p_scale, p_scale))
                             )
                             solid_draws.append(_SolidDraw(self._barrier_gen_gpu, p_mat))
-                            continue
-                        boss_pod_draws.append((p_mat, pod_gpu, p_tint))
                     else:
                         p_scale = pod.radius * 0.78
                         if boss_is_siege:

@@ -42,7 +42,18 @@ def test_ship_models_face_forward_with_glowing_engines_at_the_rear() -> None:
 
 
 def test_enemy_models_are_well_formed_and_carry_guide_lines() -> None:
-    for name in ("fighter", "chain", "charger", "spiral", "beacon", "generator", "boss", "crab", "mining_robot"):
+    for name in (
+        "fighter",
+        "chain",
+        "charger",
+        "spiral",
+        "beacon",
+        "generator",
+        "boss",
+        "crab",
+        "mining_robot",
+        "mass_driver",
+    ):
         model = load_model(name)
         _check_model(model)
         assert model.line_positions
@@ -50,7 +61,7 @@ def test_enemy_models_are_well_formed_and_carry_guide_lines() -> None:
         assert len(model.line_positions) % 6 == 0
         names = {model.palette[slot].name for slot in model.slots}
         assert {"ceramic", "machine", "lamp"} <= names
-        assert ("rock" in names) == (name in ("beacon", "boss", "mining_robot"))
+        assert ("rock" in names) == (name in ("beacon", "boss", "mining_robot", "mass_driver"))
 
 
 def test_attacking_enemies_face_backward_with_engines_behind() -> None:

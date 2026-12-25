@@ -39,7 +39,6 @@ from dswarm.graphics import (
     build_hull_parasite_mesh,
     build_impact_marker_mesh,
     build_lockon_rect_mesh,
-    build_mass_driver_mesh,
     build_missile_mesh,
     build_moon_collector_mesh,
     build_moon_floor_mesh,
@@ -164,7 +163,6 @@ def test_low_poly_meshes_have_unit_normals_and_edges() -> None:
         build_boss_pod_mesh(),
         build_boss_asteroid_mesh(),
         build_boss_pyramid_mesh(),
-        build_mass_driver_mesh(),
     ):
         assert mesh.vertex_count > 0
         assert mesh.vertex_count % 3 == 0

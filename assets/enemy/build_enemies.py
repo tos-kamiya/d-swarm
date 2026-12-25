@@ -22,6 +22,7 @@ import math
 import os
 import sys
 from functools import partial
+from itertools import pairwise
 from pathlib import Path
 
 import bmesh
@@ -424,6 +425,76 @@ def build_robot():
         add_leg((1.5, 0.05, z), (3.05, 0.95, z * 1.26), (3.75, -1.65, z * 1.48), 0.24)
 
 
+def add_pipe(points, radius):
+    """Run a dark pipe through some points, with a flange at every bend."""
+    for a, b in pairwise(points):
+        tube("machine", a, b, radius, sides=6)
+    for p in points[1:-1]:
+        box("black", p, (radius * 2.6,) * 3)
+
+
+def build_mass_driver():
+    """An ore plant on the ground at the rear, with tanks, stacks, and a hopper around the rails that point forward."""
+    ground = -2.0
+    pad = [(3.5, 1.7), (2.3, 2.9)]
+    block("machine", [(a * x, y, b * z) for x, z in pad for a in (-1, 1) for b in (-1, 1) for y in (-2.7, ground)])
+    # Breech house between two shells
+    box("machine", (0, -0.3, 0), (2.1, 3.4, 1.5))
+    shell = [(x, y, z) for x, y in ((1.15, -1.9), (1.15, 0.9), (0.8, 1.6)) for x in (-x, x) for z in (0.55,)]
+    block("ceramic", [*shell, *((x, y, 1.15) for y in (-1.7, 0.6) for x in (-0.8, 0.8))], FLIP)
+    box("lamp", (1.06, 0.1, 0), (0.06, 1.8, 0.22), MIRROR)
+    rock((0, 1.75, 0), 0.55, 0.4)
+    # Rails, coil frames, and their scaffold
+    box("machine", (0.92, 4.9, 0), (0.30, 7.2, 0.55), MIRROR)
+    for y0, y1 in ((1.7, 3.0), (3.5, 4.8), (5.3, 6.6), (7.1, 8.5)):
+        rail = [(1.02, y, z) for y in (y0, y1) for z in (-0.42, 0.42)]
+        block("ceramic", [*rail, *((1.36, y, z) for y in (y0 + 0.15, y1 - 0.15) for z in (-0.24, 0.24))], MIRROR)
+    for y in (3.25, 5.05, 6.85):
+        box("machine", (0, y, 0.92), (2.7, 0.34, 0.26), FLIP)
+        box("machine", (1.34, y, 0), (0.24, 0.34, 1.9), MIRROR)
+        box("lamp", (0, y + 0.18, 0.92), (1.3, 0.03, 0.12), FLIP)
+    for y0, y1, w0, w1 in ((ground, 3.25, 2.3, 1.34), (3.25, 5.05, 1.34, 1.34), (5.05, 6.85, 1.34, 1.34)):
+        tube("machine", (w0, y0, w0 * 0.70), (w1, y1, 0.92), 0.08, sides=4, copies=QUAD)
+    # Storage tanks
+    for z, top in ((1.35, 0.9), (0.05, 0.4), (-1.25, 0.9)):
+        tube("ceramic", (-2.45, ground + 0.2, z), (-2.45, top, z), 0.58, sides=10)
+        tube("ceramic", (-2.45, top, z), (-2.45, top + 0.28, z), 0.58, 0.26, sides=10)
+        tube("machine", (-2.45, ground, z), (-2.45, ground + 0.3, z), 0.66, sides=10)
+        tube("machine", (-2.45, top - 0.75, z), (-2.45, top - 0.55, z), 0.62, sides=10)
+        tube("black", (-2.45, top + 0.2, z), (-2.45, top + 0.42, z), 0.14, sides=6)
+    add_pipe([(-2.45, 1.2, 1.35), (-2.45, 1.65, 1.35), (-2.45, 1.65, -1.25), (-2.45, 1.2, -1.25)], 0.09)
+    add_pipe([(-2.45, 1.65, 0.05), (-1.6, 1.65, 0.05), (-1.6, 0.4, 0.05), (-1.0, 0.4, 0.05)], 0.09)
+    # Exhaust stacks and a gas sphere
+    for x, z, top in ((1.75, 2.0, 3.3), (2.55, 1.75, 2.6)):
+        tube("machine", (x, ground, z), (x, top, z), 0.30, 0.20)
+        tube("ceramic", (x, top - 1.3, z), (x, top - 0.5, z), 0.33, 0.29)
+        tube("lamp", (x, top - 0.02, z), (x, top + 0.03, z), 0.13)
+    for a, b, r0, r1 in ((-0.62, -0.25, 0.36, 0.62), (-0.25, 0.25, 0.62, 0.62), (0.25, 0.62, 0.62, 0.36)):
+        tube("ceramic", (2.65, -0.9 + a, 0.35), (2.65, -0.9 + b, 0.35), r0, r1, sides=8)
+    tube("machine", (2.65, ground, 0.35), (2.65, -1.4, 0.35), 0.44, 0.40)
+    tube("machine", (2.65, -0.98, 0.35), (2.65, -0.82, 0.35), 0.66)
+    add_pipe([(2.65, -0.3, 0.35), (2.65, 0.55, 0.35), (1.0, 0.55, 0.35)], 0.09)
+    # Pipe rack from the stacks to the tanks, with a valve house
+    for i, z in enumerate((2.5, 2.22, 1.94)):
+        add_pipe([(1.75, -1.55, z), (-1.5 - 0.3 * i, -1.55, z), (-1.5 - 0.3 * i, -1.55, 1.2)], 0.10)
+    for x in (-0.9, 1.0):
+        box("black", (x, -1.72, 2.22), (0.16, 0.56, 1.0))
+    box("ceramic", (0.05, -1.35, 2.22), (0.9, 0.7, 0.95))
+    box("lamp", (0.05, -0.98, 2.22), (0.5, 0.03, 0.12))
+    # Hopper with ore, and the conveyor into the breech
+    tube("machine", (2.2, ground, -1.6), (2.2, -0.6, -1.6), 0.45, 0.50, sides=4)
+    tube("ceramic", (2.2, -0.7, -1.6), (2.2, 0.15, -1.6), 0.55, 1.15, sides=4)
+    tube("black", (2.2, 0.15, -1.6), (2.2, 0.17, -1.6), 1.0, sides=4)
+    for x, y, z, r in ((2.0, 0.22, -1.75, 0.40), (2.5, 0.20, -1.4, 0.34), (2.35, 0.18, -1.95, 0.28)):
+        rock((x, y, z), r, x * 3)
+    belt = [(1.9, -0.9), (1.9, -0.55), (0.7, 0.55), (0.7, 0.9)]
+    block("machine", [(x, y, -1.15 + d + (1.9 - x) * 0.4) for x, y in belt for d in (-0.2, 0.2)])
+    # Control hut
+    box("machine", (0, -1.4, -2.05), (1.5, 1.2, 0.9))
+    box("ceramic", (0, -0.72, -2.05), (1.6, 0.18, 1.0))
+    box("lamp", (0, -0.62, -2.05), (0.9, 0.03, 0.12))
+
+
 # Builder, radius that the preview has to show, and color of the guide lines as displayed
 ENEMIES = {
     "fighter": (build_fighter, 1.25, (0.95, 0.30, 0.24)),
@@ -435,7 +506,9 @@ ENEMIES = {
     "boss": (build_boss, 2.40, (0.44, 0.50, 0.62)),
     "crab": (build_crab, 0.82, (0.94, 0.56, 0.24)),
     "mining_robot": (build_robot, 3.40, (0.98, 0.78, 0.22)),
+    "mass_driver": (build_mass_driver, 5.0, (0.36, 0.56, 1.0)),
 }
+CENTERS = {"beacon": (0, 0, 0.25), "crab": (0, 0, 0.2), "mass_driver": (0, 2.6, 0)}  # Where the previews look
 
 
 # --- Export for the game ---
@@ -545,15 +618,16 @@ def render_previews():
         for other, (model, _, lines) in MODELS.items():
             model.hide_render = other != enemy_name
             lines.hide_render = True
+        center = Vector(CENTERS.get(enemy_name, (0, 0, 0)))
         for lamp, place, power, width in LIGHTS:
-            lamp.location = place * size / 1.8
+            lamp.location = center + place * size / 1.8
             lamp.data.energy = power * (size / 1.8) ** 2
             lamp.data.size = width * size / 1.8
-            aim(lamp, (0, 0, 0))
+            aim(lamp, center)
         CAM.data.lens = 60
         for view, direction in VIEWS.items():
-            CAM.location = Vector(direction).normalized() * size * 5.0
-            aim(CAM, (0, 0, {"beacon": 0.25, "crab": 0.2}.get(enemy_name, 0)))
+            CAM.location = center + Vector(direction).normalized() * size * 5.0
+            aim(CAM, center)
             SCENE.render.filepath = str(OUT / f"{enemy_name}_{view}.png")
             bpy.ops.render.render(write_still=True)
             if view == "hero":
