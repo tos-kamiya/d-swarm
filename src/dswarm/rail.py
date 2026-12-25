@@ -373,18 +373,32 @@ def build_space_rail() -> RailPath:
     return RailPath(nodes, closed=False, samples_per_segment=18)
 
 
+PLANET_COURSE_LENGTH = 1674.85  # Fractions of the course below refer to this length, counted back from its end
+
+
+def planet_course_s(rail: RailPath, fraction: float) -> float:
+    """Return the distance of a fraction of the planet course, whatever the length of the descent before it."""
+    return rail.total_length - (1.0 - fraction) * PLANET_COURSE_LENGTH
+
+
 def build_prototype_rail() -> RailPath:
     """Create the Target Planet rail: turbulent atmospheric entry, plains battle, and underground base dive.
 
-    1) High Orbit & Atmospheric Entry (steep descent from y ~ 260m through the turbulent atmosphere)
+    1) High Orbit & Atmospheric Entry (from y ~ 4500m through the turbulent atmosphere, first shallow and then steep)
     2) Vast Planetary Plains (low-altitude cruise: air defense zone, then ground defense line)
     3) Fortress Approach & Underground Base (diving into the central subterranean shaft at z = -760)
     """
     course: tuple[tuple[float, float, float, float, float, str], ...] = (
         # (x, y, z, u_half, v_half, section); the first node leads in for a smooth initial camera tangent
-        (0.0, 300.0, 806.0, 12.0, 7.0, "HIGH ORBIT"),
-        (0.0, 262.0, 760.0, 12.0, 7.0, "HIGH ORBIT"),
-        (8.0, 206.0, 680.0, 11.5, 6.8, "ATMOSPHERE ENTRY"),
+        (0.0, 4640.0, 6700.0, 12.0, 7.0, "HIGH ORBIT"),
+        (0.0, 4500.0, 6300.0, 12.0, 7.0, "HIGH ORBIT"),
+        (0.0, 4060.0, 5300.0, 12.0, 7.0, "HIGH ORBIT"),
+        (0.0, 3480.0, 4300.0, 12.0, 7.0, "ATMOSPHERE ENTRY"),
+        (-20.0, 2780.0, 3350.0, 12.0, 7.0, "ATMOSPHERE ENTRY"),
+        (-30.0, 2010.0, 2480.0, 12.0, 7.0, "ATMOSPHERE ENTRY"),
+        (0.0, 1250.0, 1720.0, 12.0, 7.0, "ATMOSPHERE ENTRY"),
+        (20.0, 640.0, 1100.0, 12.0, 7.0, "ATMOSPHERE ENTRY"),
+        (20.0, 300.0, 760.0, 11.5, 6.8, "ATMOSPHERE ENTRY"),
         (14.0, 150.0, 600.0, 11.0, 6.6, "ATMOSPHERE ENTRY"),
         (4.0, 98.0, 515.0, 11.0, 6.4, "ATMOSPHERE ENTRY"),
         (-8.0, 54.0, 425.0, 11.0, 6.2, "LOWER ATMOSPHERE"),

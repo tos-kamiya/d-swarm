@@ -25,6 +25,7 @@ from dswarm.cover import (
     tower_exit_shift,
 )
 from dswarm.geometry import (
+    DEBRIS_CLOSING_SPEED,
     MOON_RIDGE_WALL_THRESHOLD,
     WARSHIP_CORE_RATIO,
     WARSHIP_FACETS,
@@ -58,6 +59,7 @@ from dswarm.planet import (
     ENTRY_STEER_LOSS,
     PLANET_GRAVITY,
     entry_buffet_velocity,
+    entry_speed,
     entry_turbulence,
     free_fall_time,
     siege_curtain_rows,
@@ -71,6 +73,7 @@ from dswarm.rail import (
     build_prototype_rail,
     build_space_rail,
     build_station_rail,
+    planet_course_s,
 )
 from dswarm.squadron import (
     ATTACK_DAMAGE,
@@ -418,6 +421,7 @@ MOON_TANK_COOLDOWN_MIN = 2.30
 MOON_TANK_COOLDOWN_MAX = 3.70
 
 # Target Planet: enemies whose bombs and shells follow gravity (provisional roster)
+PLANET_ENTRY_END = 0.275  # Fraction of the course at which the craft has slowed down to its cruising speed
 BOMBER_ALTITUDE = 15.0  # Height above the flight path while bombing
 BOMBER_HOLD_AHEAD = 46.0
 BOMBER_HOLD_TIME = 8.0
@@ -3723,7 +3727,6 @@ def _build_space_enemies(rail: RailPath) -> list[Enemy]:
 
 def _build_planet_enemies(rail: RailPath, planet: PlanetSurface) -> list[Enemy]:
     """Build the provisional Stage 5 roster: fighters and bombers first, then howitzer batteries on the ground."""
-    total = rail.total_length
     enemies: list[Enemy] = []
 
     # (pattern, kind, trig_frac, ahead, su_m, sv_m, tu_r, tv_r, close_spd); none during the atmospheric entry
@@ -3747,7 +3750,7 @@ def _build_planet_enemies(rail: RailPath, planet: PlanetSurface) -> list[Enemy]:
             formation_id=fid,
             pattern=pattern,
             kind=kind,
-            trig_frac=trig_frac,
+            trig_frac=planet_course_s(rail, trig_frac) / rail.total_length,
             ahead=ahead,
             su_m=su_m,
             sv_m=sv_m,
@@ -3766,7 +3769,7 @@ def _build_planet_enemies(rail: RailPath, planet: PlanetSurface) -> list[Enemy]:
     ]
     for trig_frac, offsets in bomber_specs:
         for slot, u in enumerate(offsets):
-            trigger_s = trig_frac * total
+            trigger_s = planet_course_s(rail, trig_frac)
             frame = rail.sample(trigger_s + 120.0)
             enemies.append(
                 Enemy(
@@ -3802,7 +3805,7 @@ def _build_planet_enemies(rail: RailPath, planet: PlanetSurface) -> list[Enemy]:
     ]
     for frac, offsets in battery_specs:
         for slot, u in enumerate(offsets):
-            frame = rail.sample(frac * total + slot * 5.0)
+            frame = rail.sample(planet_course_s(rail, frac) + slot * 5.0)
             above = frame.to_world(u, 0.0)
             hit = planet.raycast(above, Vec3(0.0, -1.0, 0.0), max_distance=120.0)
             ground = hit.point if hit is not None else Vec3(above.x, planet.height_at(above.x, above.z), above.z)
@@ -4273,6 +4276,8 @@ class GameWorld:
         self._surround_timer = 0.0
         # Target Planet
         self.turbulence = 0.0  # Atmospheric entry intensity in [0, 1]
+        self._entry_age = 0.0
+        self._entry_end_s = planet_course_s(self.rail, PLANET_ENTRY_END) if self.planet is not None else 0.0
         self._steer_u = 0.0  # Actual strafe velocity, which lags behind the stick during the entry
         self._steer_v = 0.0
         self.planet_cleared = False
@@ -4552,6 +4557,8 @@ class GameWorld:
         # Move player strictly in the (u, v) plane
         self._frame = frame
         self.turbulence = entry_turbulence(frame.position.y) if self.stage == "planet" else 0.0
+        if self.stage == "planet" and self.player.s < self._entry_end_s:
+            self._update_entry_debris()
         steer_u = inp.move_x * PLAYER_STRAFE_SPEED
         steer_v = inp.move_y * PLAYER_STRAFE_SPEED
         if self.turbulence > 0.0:
@@ -9403,13 +9410,25 @@ class GameWorld:
         )
 
     def _update_planet_pace(self, dt: float) -> None:
-        """Brake to a hover in front of the mortar fortress, and dive into the shaft once it is destroyed."""
+        """Fall from orbit, brake to a hover in front of the fortress, and dive into the shaft once it is destroyed."""
         p = self.player
+        if p.s < self._entry_end_s:
+            self._entry_age += dt
+            p.speed = entry_speed(self._entry_end_s - p.s, BASE_SPEED)
+            return
         p.speed += (BASE_SPEED - p.speed) * min(1.0, dt * 1.5)
         if self.active_boss is not None and self.active_boss.alive:
             p.speed = min(p.speed, max(0.0, self.siege_hold_s - p.s) * 0.9)
         elif p.s >= self.rail.total_length - END_MARGIN_S:
             p.speed = 0.0
+
+    def _update_entry_debris(self) -> None:
+        """Move the debris that falls along with the squadron. It comes to rest once the squadron has slowed down."""
+        for idx, obs in enumerate(self.obstacles):
+            if obs.pass_time is None:
+                continue
+            s = max(0.0, self.player.s + (obs.pass_time - self._entry_age) * DEBRIS_CLOSING_SPEED)
+            self.obstacles[idx] = replace(obs, s=s, position=self.rail.sample(s).to_world(obs.u, obs.v))
 
     @property
     def siege_reserves_rising(self) -> bool:

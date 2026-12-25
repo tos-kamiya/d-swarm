@@ -12,7 +12,9 @@ from pyglet.math import Vec3
 PLANET_GRAVITY = Vec3(0.0, -20.0, 0.0)
 
 # Entry turbulence fades in between the first two altitudes and out between the last two
-ENTRY_ALTITUDES = (238.0, 200.0, 85.0, 48.0)
+ENTRY_ALTITUDES = (3950.0, 3000.0, 330.0, 90.0)
+ENTRY_SPEED = 520.0  # Speed of the fall from orbit (u/s)
+ENTRY_BRAKING = 60.0  # The air slows the craft down by this much per second at the end of the entry
 ENTRY_STEER_LOSS = 0.50  # Fraction of the strafe speed lost at full turbulence
 ENTRY_STEER_LAG = 0.55  # Time constant (s) with which the craft answers the stick at full turbulence
 ENTRY_BUFFET_U = 8.5  # Peak drift speed forced on the craft (u/s)
@@ -23,6 +25,11 @@ ENTRY_AIM_SHAKE = 0.16
 def _smooth_step(value: float, start: float, end: float) -> float:
     t = max(0.0, min(1.0, (value - start) / (end - start)))
     return t * t * (3.0 - 2.0 * t)
+
+
+def entry_speed(remaining: float, cruise_speed: float) -> float:
+    """Return the speed at a distance before the end of the entry, where the craft has slowed down to cruise_speed."""
+    return min(ENTRY_SPEED, math.sqrt(cruise_speed**2 + 2.0 * ENTRY_BRAKING * max(0.0, remaining)))
 
 
 def entry_turbulence(altitude: float) -> float:

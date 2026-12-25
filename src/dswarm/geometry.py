@@ -11,12 +11,15 @@ from typing import TYPE_CHECKING, Literal
 
 from pyglet.math import Vec3
 
+from dswarm.rail import planet_course_s
+
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
     from dswarm.rail import RailPath
 
 EPSILON = 1e-6
+DEBRIS_CLOSING_SPEED = 24.0  # At which the craft catches up with the debris of the entry
 PLANET_CENTER_X = 0.0
 PLANET_CENTER_Z = -760.0
 PLANET_RADII = (
@@ -38,6 +41,7 @@ PLANET_RADII = (
     1450.0,
 )
 PLANET_SECTORS = 36
+PLANET_SPHERE_RADIUS = 18000.0  # Small, so that the planet looks round from orbit
 
 
 @dataclass(frozen=True, slots=True)
@@ -77,6 +81,7 @@ class Obstacle:
     color: tuple[float, float, float, float]
     yaw: float = 0.0
     has_turret: bool = False
+    pass_time: float | None = None  # Debris falls along with the craft, and passes it at this time of the entry
 
 
 def compute_face_normal(a: Vec3, b: Vec3, c: Vec3) -> Vec3:
@@ -487,8 +492,13 @@ def meadow_share(x: float, z: float) -> float:
 
     Both cover half of the planet, in patches about 150 m wide. The ground shader has the same formula.
     """
-    return math.sin(0.021 * x + 0.9 * math.sin(0.013 * z) + 0.6) + 0.8 * math.sin(
-        0.017 * z + 1.1 * math.sin(0.012 * x) + 2.0
+    return (
+        math.sin(0.021 * x + 0.9 * math.sin(0.013 * z) + 0.6)
+        + 0.8 * math.sin(0.017 * z + 1.1 * math.sin(0.012 * x) + 2.0)
+        # Waves in other directions, so that no pattern repeats in the view from above
+        + 0.9 * math.sin(0.0093 * x + 0.0071 * z + math.sin(0.0041 * z) + 1.0)
+        + 0.8 * math.sin(0.0052 * x - 0.0083 * z + 4.0)
+        + 0.6 * math.sin(0.0150 * z - 0.0130 * x + 2.7)
     )
 
 
@@ -647,31 +657,31 @@ class PlanetSurface:
 
 def build_prototype_obstacles(rail: RailPath) -> list[Obstacle]:
     """Place atmospheric entry debris, plains defense towers, and pylons around the base entrance."""
-    total = rail.total_length
     obstacles: list[Obstacle] = []
 
-    # 1) Falling debris throughout the turbulent entry; gaps are wide because the craft barely answers the stick
+    # 1) Debris that falls along with the craft, so that it can be dodged although both are fast. Gaps are wide
+    # because the craft barely answers the stick
     rock_specs: list[tuple[float, float, float, float]] = [
-        # (rail_frac, u_ratio, v_ratio, radius)
-        (0.085, -0.50, 0.25, 2.6),
-        (0.110, 0.48, -0.20, 2.8),
-        (0.135, -0.12, -0.45, 2.5),
-        (0.158, 0.40, 0.42, 2.9),
-        (0.180, -0.52, -0.05, 2.7),
-        (0.203, 0.10, 0.40, 2.6),
-        (0.226, 0.55, -0.25, 2.8),
-        (0.250, -0.35, 0.10, 2.7),
+        # (seconds until it passes, u_ratio, v_ratio, radius)
+        (5.3, -0.50, 0.25, 2.6),
+        (7.1, 0.48, -0.20, 2.8),
+        (8.8, -0.12, -0.45, 2.5),
+        (10.4, 0.40, 0.42, 2.9),
+        (12.0, -0.52, -0.05, 2.7),
+        (13.6, 0.10, 0.40, 2.6),
+        (15.2, 0.55, -0.25, 2.8),
+        (16.9, -0.35, 0.10, 2.7),
         # Spread silhouettes across the open sky above and below the entry formation.
-        (0.081, -5.6, -2.9, 3.4),
-        (0.102, 4.2, 1.7, 2.8),
-        (0.149, -3.8, 2.2, 3.1),
-        (0.171, 6.4, -3.2, 3.7),
-        (0.209, -6.7, -2.0, 3.9),
-        (0.238, 4.6, 0.9, 2.7),
-        (0.276, -4.1, 1.2, 3.3),
+        (5.1, -5.6, -2.9, 3.4),
+        (6.5, 4.2, 1.7, 2.8),
+        (9.8, -3.8, 2.2, 3.1),
+        (11.3, 6.4, -3.2, 3.7),
+        (14.0, -6.7, -2.0, 3.9),
+        (16.0, 4.6, 0.9, 2.7),
+        (18.7, -4.1, 1.2, 3.3),
     ]
-    for idx, (frac, u_ratio, v_ratio, radius) in enumerate(rock_specs):
-        s = frac * total
+    for idx, (pass_time, u_ratio, v_ratio, radius) in enumerate(rock_specs):
+        s = pass_time * DEBRIS_CLOSING_SPEED
         frame = rail.sample(s)
         u = u_ratio * frame.u_half
         v = v_ratio * frame.v_half
@@ -688,6 +698,7 @@ def build_prototype_obstacles(rail: RailPath) -> list[Obstacle]:
                 kind="rock",
                 color=(0.56, 0.47, 0.40, 1.0),
                 yaw=idx * 0.85,
+                pass_time=pass_time,
             )
         )
 
@@ -718,7 +729,7 @@ def build_prototype_obstacles(rail: RailPath) -> list[Obstacle]:
         (0.867, 86.0, 42.0, False),
     ]
     for frac, u_off, top_y, has_turret in plains_tower_specs:
-        s = frac * total
+        s = planet_course_s(rail, frac)
         frame = rail.sample(s)
         base_pt = frame.to_world(u_off, 0.0)
         base_y = -34.0
@@ -752,7 +763,7 @@ def build_prototype_obstacles(rail: RailPath) -> list[Obstacle]:
         half_ext = Vec3(2.8, height * 0.5, 2.8)
         obstacles.append(
             Obstacle(
-                s=total * 0.95,
+                s=planet_course_s(rail, 0.95),
                 u=0.0,
                 v=0.0,
                 position=Vec3(wx, base_y + height * 0.5, wz),

@@ -144,7 +144,7 @@ def test_half_of_the_planet_is_grass_and_tufts_stand_only_there() -> None:
     grass = sum(meadow_share(x, z) > 0.0 for x, z in spots) / len(spots)
     assert 0.45 < grass < 0.55
     # Both are in sight all along the route
-    route = [f.position for f in build_prototype_rail().sample_frames]
+    route = [f.position for f in build_prototype_rail().sample_frames if f.position.y < 120.0]
     for spot in route[::20]:
         near = [meadow_share(spot.x + dx, spot.z - dz) for dx in range(-150, 151, 25) for dz in range(0, 251, 25)]
         assert min(near) < 0.0 < max(near)

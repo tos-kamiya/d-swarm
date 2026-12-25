@@ -14,6 +14,7 @@ from pyglet.math import Mat4, Vec3, Vec4
 from pyglet.window import key
 
 from dswarm.cover import GUN_COLUMN_NOTCH, GUN_COLUMN_RADIUS
+from dswarm.geometry import PLANET_CENTER_X, PLANET_CENTER_Z, PLANET_SPHERE_RADIUS
 from dswarm.graphics import (
     OCTAHEDRON_EDGES,
     OCTAHEDRON_FACES,
@@ -57,11 +58,12 @@ from dswarm.graphics import (
 )
 from dswarm.input import InputManager
 from dswarm.models import SolidModel, build_model_voxels, build_pillar_rows, load_model
-from dswarm.planet import ballistic_position
+from dswarm.planet import ENTRY_SPEED, ballistic_position
 from dswarm.squadron import DEBRIEF_TIME, SquadronState, repair_voxel_motion, wrap_around
 from dswarm.world import (
     AIM_AHEAD_DIST,
     BALLISTIC_EXTRA_TTL,
+    BASE_SPEED,
     FLEET_BOSS_MODEL_SCALE,
     FLEET_BOSS_MOUNT_HEIGHT,
     FLEET_GUN_BEAM_RADIUS,
@@ -107,7 +109,7 @@ if TYPE_CHECKING:
 
 FOG_COLOR = (0.02, 0.04, 0.08)
 PLANET_ATMO_FOG_COLOR = (0.44, 0.33, 0.41)  # Haze at dawn
-PLANET_AIR_ALTITUDES = (60.0, 230.0)  # Inside the atmosphere below the first, and in orbit above the second
+PLANET_AIR_ALTITUDES = (150.0, 2800.0)  # Inside the atmosphere below the first, and in orbit above the second
 PLANET_UNDERGROUND_ALTITUDE = 6.0  # The light of the dawn fades below it
 STRONGHOLD_FOG_COLOR = (0.06, 0.025, 0.035)
 SHELTER_TINT = (0.62, 1.15, 1.25, 1.0)  # Pillar or tower that shields the player from the sweep
@@ -123,7 +125,12 @@ MISSILE_RELOAD_COLOR = (84, 112, 146, 215)  # The one being reloaded
 RETRY_DELAY = 1.5  # Seconds after a failure until the fire button restarts the stage
 FOG_NEAR = 28.0
 FOG_FAR = 260.0
-PLANET_FOG_FAR = 900.0
+PLANET_FOG_FAR = 800.0
+PLANET_FOG_CLIMB = 6.0  # The thin air of high altitudes lets the view reach this much further per meter
+PLANET_ORBIT_ALTITUDES = (300.0, 1300.0)  # Between them, the view from orbit turns into that of the plains
+PLANET_GRASS_ALTITUDE = 120.0  # Tufts stand along the route below it
+PLANET_VIEW_FAR = 30000.0
+ENTRY_FOV_GAIN = 13.0  # Degrees by which the view widens at full entry speed
 PLANET_FOG_MAX = 1.0
 PLANET_GUIDE_FAR = 480.0  # The guide lines on the ground are gone at this distance
 OBJECT_FOG_MAX = 0.90
@@ -708,7 +715,8 @@ class GameWindow(pyglet.window.Window):
         if self.world.planet is not None:
             planet = self.world.planet
             self._planet_gpu = _GpuMesh(build_planet_mesh(planet), self._ground_program, self._unlit_program)
-            route = [f.position for f in self.world.rail.sample_frames]
+            frames = self.world.rail.sample_frames
+            route = [f.position for f in frames if f.position.y < PLANET_GRASS_ALTITUDE]
             self._grass_gpu = _GpuMesh(build_grass_mesh(planet, route), self._lit_program, self._unlit_program)
             self._energy_tower_draws = self._build_energy_towers()
             self.set_caption("dswarm - Planet Descent Stage")
@@ -1248,6 +1256,10 @@ class GameWindow(pyglet.window.Window):
         t = max(0.0, min(1.0, (high - self.world.camera.position.y) / (high - low)))
         return t * t * (3.0 - 2.0 * t)
 
+    @property
+    def _planet_fog_far(self) -> float:
+        return PLANET_FOG_FAR + PLANET_FOG_CLIMB * max(0.0, self.world.camera.position.y)
+
     def _configure_dawn(self, program: pyglet.graphics.shader.ShaderProgram) -> None:
         """Set the uniforms that the sky and the ground of the planet share."""
         underground = (PLANET_UNDERGROUND_ALTITUDE - self.world.player.world_pos.y) / 22.0
@@ -1263,8 +1275,11 @@ class GameWindow(pyglet.window.Window):
         gl.glDisable(gl.GL_CULL_FACE)
         with self._sky_program:
             self._configure_dawn(self._sky_program)
-            # The ground ends about 2000 m away, and 55 m lower than here
-            self._sky_program["horizon"] = -(self.world.camera.position.y + 55.0) / 2000.0
+            center = Vec3(PLANET_CENTER_X, -PLANET_SPHERE_RADIUS, PLANET_CENTER_Z)
+            away = self.world.camera.position - center
+            zenith = away.normalize()
+            self._sky_program["zenith_dir"] = (zenith.x, zenith.y, zenith.z)
+            self._sky_program["horizon"] = -math.sqrt(1.0 - min(1.0, PLANET_SPHERE_RADIUS / away.length()) ** 2)
             self._sky_vlist.draw(gl.GL_TRIANGLES)
 
     def _configure_fog_uniforms(
@@ -1626,7 +1641,11 @@ class GameWindow(pyglet.window.Window):
                 along = 46.0 - ((idx * 0.381 + time * (1.5 + (idx % 5) * 0.16)) % 1.0) * 66.0
                 center = p.world_pos + p.right * (math.cos(angle) * spread) + p.up * (math.sin(angle) * spread)
                 head = center + p.forward * along
-                self._draw_line(head, head + p.forward * (5.0 + idx % 4), (1.0, 0.55, 0.22, 0.42 * heat))
+                self._draw_line(
+                    head,
+                    head + p.forward * ((5.0 + idx % 4) * (1.0 + 3.0 * p.speed / ENTRY_SPEED)),
+                    (1.0, 0.55, 0.22, 0.42 * heat),
+                )
         gl.glLineWidth(1.2)
         gl.glDepthMask(gl.GL_TRUE)
         gl.glDisable(gl.GL_BLEND)
@@ -1997,7 +2016,14 @@ class GameWindow(pyglet.window.Window):
         self.clear()
 
         aspect = self.width / max(self.height, 1)
-        projection = Mat4.perspective_projection(aspect, z_near=0.2, z_far=2200.0, fov=62.0)
+        on_planet = self.world.stage == "planet"
+        rush = max(0.0, self.world.player.speed - BASE_SPEED) / (ENTRY_SPEED - BASE_SPEED) if on_planet else 0.0
+        projection = Mat4.perspective_projection(
+            aspect,
+            z_near=0.2,
+            z_far=PLANET_VIEW_FAR if on_planet else 2200.0,
+            fov=62.0 + ENTRY_FOV_GAIN * min(1.0, rush),
+        )
         cam = self.world.camera
         view = Mat4.look_at(cam.position, cam.target, cam.up)
         self.projection = projection
@@ -2324,7 +2350,9 @@ class GameWindow(pyglet.window.Window):
                 self._ground_program["camera_pos"] = (cam.position.x, cam.position.y, cam.position.z)
                 self._ground_program["light_dir"] = DAWN_LIGHT_DIR
                 self._ground_program["fog_near"] = FOG_NEAR
-                self._ground_program["fog_far"] = PLANET_FOG_FAR
+                self._ground_program["fog_far"] = self._planet_fog_far
+                low, high = PLANET_ORBIT_ALTITUDES
+                self._ground_program["orbit"] = max(0.0, min(1.0, (cam.position.y - low) / (high - low)))
                 self._ground_program["fog_max"] = PLANET_FOG_MAX
                 self._ground_program["fog_enabled"] = 1.0 if self.fog_enabled else 0.0
                 self._planet_gpu.triangles.draw(gl.GL_TRIANGLES)
@@ -2334,7 +2362,7 @@ class GameWindow(pyglet.window.Window):
 
             if self._grass_gpu is not None:
                 self._configure_fog_uniforms(
-                    self._lit_program, fog_on=self.fog_enabled, fog_max=PLANET_FOG_MAX, fog_far=PLANET_FOG_FAR
+                    self._lit_program, fog_on=self.fog_enabled, fog_max=PLANET_FOG_MAX, fog_far=self._planet_fog_far
                 )
                 self._lit_program["model"] = Mat4()
                 self._lit_program["tint_color"] = (1.0, 0.92, 0.82, 1.0)

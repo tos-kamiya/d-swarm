@@ -16,6 +16,9 @@ from dswarm.geometry import (
     CRATER_WALL_BASE_Z_RATIO,
     CRATER_WALL_PROFILE,
     CRATER_WALL_TOP_Z_RATIO,
+    PLANET_RADII,
+    PLANET_SECTORS,
+    PLANET_SPHERE_RADIUS,
     ROCK_FACES,
     ROCK_VERTICES,
     build_broken_sphere,
@@ -32,6 +35,9 @@ if TYPE_CHECKING:
 
 GRASS_REACH = 75.0  # Distance from the route up to which tufts of grass stand
 GRASS_AREA_PER_TUFT = 11.0  # Square meters
+PLANET_CURVE_RINGS = 22
+PLANET_CURVE_ANGLE = math.radians(76.0)  # Beyond the horizon of the highest point of the route
+PLANET_CURVE_SPLIT = 4  # Sectors of the curve per sector of the ground
 GRASS_FREE_RADIUS = 52.0  # Around the shaft of the base
 
 # --- Shaders (OpenGL 3.3 Core, WindowBlock UBO) ---
@@ -340,17 +346,36 @@ void main()
 """
 
 
+NOISE_GLSL = """
+float grain(vec2 p)
+{
+    return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+}
+
+float noise(vec2 p)
+{
+    vec2 i = floor(p);
+    vec2 f = p - i;
+    f = f * f * (3.0 - 2.0 * f);
+    return mix(mix(grain(i), grain(i + vec2(1, 0)), f.x), mix(grain(i + vec2(0, 1)), grain(i + vec2(1, 1)), f.x), f.y);
+}
+
+float layered_noise(vec2 p)
+{
+    return noise(p) * 0.55 + noise(p * 2.3 + 7.0) * 0.30 + noise(p * 5.1 + 3.0) * 0.15;
+}
+"""
+
 # Color of the dawn sky in a direction. The ground fades into the same color, so that no seam shows at the horizon
 DAWN_GLSL = """
 uniform vec3 sun_dir;
 uniform float air;      // 0 = seen from orbit, 1 = inside the atmosphere
-uniform float horizon;  // Height of the horizon in view directions; it sinks as the camera climbs
 uniform vec3 veil_color;
 uniform float veil;  // How far glowing or underground air hides the sky
 
-vec3 dawn(vec3 dir)
+// h is the height above the horizon
+vec3 dawn(vec3 dir, float h)
 {
-    float h = max(dir.y - horizon, 0.0);
     float side = dot(normalize(dir.xz + vec2(1e-5)), normalize(sun_dir.xz)) * 0.5 + 0.5;
     float depth = mix(0.07, 0.34, air);
     vec3 zenith = mix(vec3(0.012, 0.02, 0.05), vec3(0.07, 0.11, 0.25), air);
@@ -382,33 +407,24 @@ SKY_FRAGMENT_SHADER = (
     """#version 330 core
 in vec3 v_dir;
 out vec4 frag_color;
+
+uniform vec3 zenith_dir;  // Away from the center of the planet
+uniform float horizon;    // Height of the horizon in view directions; it sinks as the camera climbs
 """
     + DAWN_GLSL
+    + NOISE_GLSL
     + """
-float hash(vec2 p)
-{
-    return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
-}
-
-float noise(vec2 p)
-{
-    vec2 i = floor(p);
-    vec2 f = p - i;
-    f = f * f * (3.0 - 2.0 * f);
-    return mix(mix(hash(i), hash(i + vec2(1, 0)), f.x), mix(hash(i + vec2(0, 1)), hash(i + vec2(1, 1)), f.x), f.y);
-}
-
 void main()
 {
     vec3 dir = normalize(v_dir);
-    vec3 color = dawn(dir);
-    float h = dir.y - horizon;
+    float h = dot(dir, zenith_dir) - horizon;
+    vec3 color = dawn(dir, max(h, 0.0));
     float facing = max(dot(dir, normalize(sun_dir)), 0.0);
 
     // Long thin clouds, lit from below by the sun
     vec2 p = dir.xz / (max(h, 0.0) + 0.16);
     p = vec2(p.x * 0.55, p.y * 1.9);
-    float cloud = noise(p) * 0.55 + noise(p * 2.3 + 7.0) * 0.30 + noise(p * 5.1 + 3.0) * 0.15;
+    float cloud = layered_noise(p);
     cloud = smoothstep(0.52, 0.74, cloud) * smoothstep(0.02, 0.10, h) * (1.0 - smoothstep(0.35, 0.75, h)) * air;
     vec3 lit = mix(vec3(0.42, 0.30, 0.42), vec3(0.96, 0.56, 0.38), facing * facing);
     color = mix(color, lit, cloud * 0.55);
@@ -459,15 +475,19 @@ uniform float fog_near;
 uniform float fog_far;
 uniform float fog_max;
 uniform float fog_enabled;
+uniform float orbit;  // 1 = seen from so high that only deserts, green plains, and clouds can be told apart
 """
     + DAWN_GLSL
+    + NOISE_GLSL
     + """
 const float FACET = 9.0;  // Size of the small facets in meters
 
 // The same as meadow_share() in geometry.py
 float meadow(vec2 p)
 {
-    return sin(0.021 * p.x + 0.9 * sin(0.013 * p.y) + 0.6) + 0.8 * sin(0.017 * p.y + 1.1 * sin(0.012 * p.x) + 2.0);
+    return sin(0.021 * p.x + 0.9 * sin(0.013 * p.y) + 0.6) + 0.8 * sin(0.017 * p.y + 1.1 * sin(0.012 * p.x) + 2.0)
+        + 0.9 * sin(0.0093 * p.x + 0.0071 * p.y + sin(0.0041 * p.y) + 1.0)
+        + 0.8 * sin(0.0052 * p.x - 0.0083 * p.y + 4.0) + 0.6 * sin(0.0150 * p.y - 0.0130 * p.x + 2.7);
 }
 
 vec2 hash(vec2 p)
@@ -493,6 +513,9 @@ void main()
 
     float share = mix(meadow(p), meadow(center) + (random.x - 0.5) * 0.35, detail);
     float grass = mix(smoothstep(-0.12, 0.12, share), step(0.0, share), detail);
+    float ragged = (layered_noise(p * 0.009) - 0.5) * 0.30;
+    float region = smoothstep(-0.03, 0.03, layered_noise(p * 0.0007 + 11.0) - 0.5 + ragged);
+    grass = mix(grass, region, orbit);
     vec3 sand_color = vec3(0.84, 0.74, 0.55) * (1.0 + (random.y - 0.5) * 0.10 * detail);
     vec3 grass_color = mix(vec3(0.27, 0.40, 0.17), vec3(0.38, 0.45, 0.19), mix(0.5, random.y, detail));
     vec3 base = mix(mix(sand_color, grass_color, grass), v_color.rgb, v_color.a);
@@ -505,11 +528,16 @@ void main()
     float sun = max(dot(n, normalize(light_dir)), 0.0);
     vec3 color = base * (vec3(0.29, 0.29, 0.37) + vec3(0.80, 0.63, 0.45) * sun);
 
+    // Clouds far below, and the bright air at the edge of the planet
+    float cloud = smoothstep(0.52, 0.68, layered_noise(p * vec2(0.0008, 0.0013) + 3.0) + ragged * 0.8) * orbit;
+    color = mix(color, vec3(0.42, 0.38, 0.48) + vec3(0.62, 0.42, 0.32) * sun, cloud * 0.85);
+
     vec3 view = v_world_pos - camera_pos;
+    float grazing = 1.0 - max(dot(normalize(-view), normalize(v_normal)), 0.0);
     float fog = clamp((length(view) - fog_near) / max(fog_far - fog_near, 0.001), 0.0, 1.0);
-    fog = min(fog * fog, fog_max) * fog_enabled;
-    vec3 flat_view = normalize(vec3(view.x, 0.0, view.z));
-    vec3 haze = mix(dawn(vec3(flat_view.x, horizon, flat_view.z)), veil_color, veil);
+    fog = max(fog * fog, orbit * pow(grazing, 5.0));
+    fog = min(fog, fog_max) * fog_enabled;
+    vec3 haze = mix(dawn(normalize(view), 0.0), veil_color, veil);
     frag_color = vec4(mix(color, haze, fog), 1.0);
 }
 """
@@ -656,8 +684,51 @@ def _pack_flat_triangles(
     )
 
 
+def _planet_curve_rings() -> list[tuple[float, float]]:
+    """Return the radius and the height of the rings that continue the ground around the curve of the planet."""
+    rim = PLANET_RADII[-1]
+    rings = [(rim, 0.0)]
+    first = math.asin(rim / PLANET_SPHERE_RADIUS)
+    for i in range(1, PLANET_CURVE_RINGS + 1):
+        angle = first + (PLANET_CURVE_ANGLE - first) * (i / PLANET_CURVE_RINGS) ** 1.4
+        rings.append((PLANET_SPHERE_RADIUS * math.sin(angle), -PLANET_SPHERE_RADIUS * (1.0 - math.cos(angle))))
+    return rings
+
+
+def _append_planet_curve(
+    planet: PlanetSurface, positions: list[float], normals: list[float], colors: list[float]
+) -> None:
+    """Continue the ground around the planet. This part is only seen from afar, and nothing collides with it."""
+    count = PLANET_SECTORS * PLANET_CURVE_SPLIT
+    rows: list[list[tuple[Vec3, Vec3]]] = []
+    for index, (radius, height) in enumerate(_planet_curve_rings()):
+        row: list[tuple[Vec3, Vec3]] = []
+        for i in range(count):
+            angle = math.tau * i / count
+            offset = Vec3(math.cos(angle) * radius, height, math.sin(angle) * radius)
+            if index == 0:
+                # Meet the straight outer edges of the ground without gaps
+                sector, part = divmod(i, PLANET_CURVE_SPLIT)
+                a, b = (math.tau * n / PLANET_SECTORS for n in (sector, sector + 1))
+                start = Vec3(math.cos(a) * radius, 0.0, math.sin(a) * radius)
+                end = Vec3(math.cos(b) * radius, 0.0, math.sin(b) * radius)
+                low, high = (planet.height_at(planet.center_x + p.x, planet.center_z + p.z) for p in (start, end))
+                t = part / PLANET_CURVE_SPLIT
+                offset = start + (end - start) * t + Vec3(0.0, low + (high - low) * t, 0.0)
+            normal = (offset + Vec3(0.0, PLANET_SPHERE_RADIUS, 0.0)).normalize()
+            row.append((Vec3(planet.center_x, 0.0, planet.center_z) + offset, normal))
+        rows.append(row)
+    for inner, outer in pairwise(rows):
+        for i in range(count):
+            j = (i + 1) % count
+            for corner, normal in (inner[i], inner[j], outer[j], inner[i], outer[j], outer[i]):
+                positions.extend((corner.x, corner.y, corner.z))
+                normals.extend((normal.x, normal.y, normal.z))
+                colors.extend((0.56, 0.47, 0.34, 0.0))
+
+
 def build_planet_mesh(planet: PlanetSurface) -> FlatMeshData:
-    """Convert a PlanetSurface into flat-shaded triangles and edge-highlight lines."""
+    """Convert a PlanetSurface into flat-shaded triangles and edge-highlight lines, and add the rest of the planet."""
     positions: list[float] = []
     normals: list[float] = []
     colors: list[float] = []
@@ -667,6 +738,7 @@ def build_planet_mesh(planet: PlanetSurface) -> FlatMeshData:
             positions.extend((v.x, v.y, v.z))
             normals.extend((tri.normal.x, tri.normal.y, tri.normal.z))
             colors.extend(tri.color)
+    _append_planet_curve(planet, positions, normals, colors)
 
     edge_color = (0.45, 0.68, 0.92, 1.0)
     edge_positions: list[float] = []

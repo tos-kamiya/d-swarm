@@ -12,6 +12,7 @@ from dswarm.cover import arc_ahead, point_hits_cover
 from dswarm.geometry import compute_rock_surface_pose, moon_terrain_height
 from dswarm.input import InputState
 from dswarm.main import compute_edge_warning, compute_ring_projection_segment, enemy_lamp_level
+from dswarm.rail import planet_course_s
 from dswarm.world import (
     ASTEROID_BOSS_TRIGGER_S,
     BASE_SPEED,
@@ -71,7 +72,7 @@ def test_world_descends_toward_planet() -> None:
 
 def test_world_projects_shadow_onto_planet_at_mid_altitude() -> None:
     world = GameWorld()
-    world.player.s = world.rail.total_length * 0.72
+    world.player.s = planet_course_s(world.rail, 0.72)
     world.update(0.05, InputState())
     assert world.player.shadow_hit is not None
     assert world.below_distance is not None

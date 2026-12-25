@@ -18,19 +18,49 @@ from dswarm.planet import (
     siege_curtain_rows,
     solve_ballistic_velocity,
 )
-from dswarm.world import GameWorld
+from dswarm.rail import planet_course_s
+from dswarm.world import BASE_SPEED, GameWorld
 
 
 def _planet_world(rail_fraction: float) -> GameWorld:
     world = GameWorld(stage="planet")
     world.invincible = True
-    world.player.s = world.rail.total_length * rail_fraction
+    world.player.s = planet_course_s(world.rail, rail_fraction)
     return world
 
 
+def _entry_world(altitude: float) -> GameWorld:
+    world = _planet_world(0.5)
+    world.player.s = next(f.s for f in world.rail.sample_frames if f.position.y <= altitude)
+    return world
+
+
+def test_squadron_falls_fast_from_orbit_and_slows_down_before_the_plains() -> None:
+    world = GameWorld(stage="planet")
+    world.invincible = True
+    assert world.player.world_pos.y > 4000.0
+    debris = [o for o in world.obstacles if o.pass_time is not None]
+    near_misses: dict[float, float] = {}
+    fastest = 0.0
+    entry_end = planet_course_s(world.rail, 0.275)
+    while world.player.s < entry_end:
+        world.update(1.0 / 60.0, InputState())
+        fastest = max(fastest, world.player.speed)
+        for o in world.obstacles:
+            if o.pass_time is not None and abs(o.s - world.player.s) < 1.0:
+                near_misses.setdefault(o.pass_time, world.elapsed)
+        assert all((wm.position - world.player.world_pos).length() < 60.0 for wm in world.wingmen)
+    assert fastest > 500.0
+    assert 15.0 < world.elapsed < 22.0
+    assert world.player.speed < BASE_SPEED * 1.3
+    # The debris falls along, so that it passes one after the other, and slowly enough to dodge
+    assert len(near_misses) >= len(debris) - 1
+    assert all(abs(passed - planned) < 0.3 for planned, passed in near_misses.items())
+
+
 def test_turbulence_is_limited_to_the_atmospheric_entry() -> None:
-    assert entry_turbulence(262.0) == 0.0
-    assert entry_turbulence(150.0) == 1.0
+    assert entry_turbulence(4500.0) == 0.0
+    assert entry_turbulence(1500.0) == 1.0
     assert entry_turbulence(20.0) == 0.0
     assert entry_buffet_velocity(3.0, 0.0) == (0.0, 0.0)
 
@@ -42,11 +72,11 @@ def test_controls_answer_poorly_during_the_entry() -> None:
         return world.player.u
 
     # Compare flying with and without the stick, which cancels out the buffeting itself
-    entry_answer = drift(_planet_world(0.15), 1.0) - drift(_planet_world(0.15), 0.0)
+    entry_answer = drift(_entry_world(2500.0), 1.0) - drift(_entry_world(2500.0), 0.0)
     plains_answer = drift(_planet_world(0.45), 1.0) - drift(_planet_world(0.45), 0.0)
     assert 0.0 < entry_answer < plains_answer * 0.5
     # The craft is pushed off course even though nobody touches the stick
-    idle = _planet_world(0.12)
+    idle = _entry_world(3000.0)
     offsets = []
     for _ in range(90):
         idle.update(1.0 / 30.0, InputState())
@@ -55,7 +85,7 @@ def test_controls_answer_poorly_during_the_entry() -> None:
 
 
 def test_no_enemy_appears_before_the_entry_is_over() -> None:
-    world = _planet_world(0.0)
+    world = _entry_world(4500.0)
     entry_end = next(f.s for f in world.rail.sample_frames if f.section_name == "AIR DEFENSE ZONE")
     assert all(e.trigger_s > entry_end * 0.95 for e in world.enemies)
     kinds = [e.kind for e in sorted(world.enemies, key=lambda e: e.trigger_s)]

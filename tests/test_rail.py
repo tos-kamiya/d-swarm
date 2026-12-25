@@ -7,7 +7,7 @@ import math
 
 from pyglet.math import Vec3
 
-from dswarm.rail import RailNode, RailPath, build_asteroid_rail, build_prototype_rail, build_space_rail
+from dswarm.rail import RailNode, RailPath, build_asteroid_rail, build_prototype_rail, build_space_rail, planet_course_s
 
 
 def test_space_and_asteroid_rails_are_smooth_and_orthonormal() -> None:
@@ -36,16 +36,16 @@ def test_rail_frames_are_orthonormal_and_three_act_profile() -> None:
         assert frame.forward.z < -0.45
 
     # Act 1: Atmospheric entry descends steeply from high orbit
-    entry = rail.sample(rail.total_length * 0.16)
+    entry = rail.sample(planet_course_s(rail, 0.05))
     assert entry.forward.y < -0.35
 
     # Act 2: Extended cruise across the vast near-flat planetary plains is nearly level
-    plains_mid = rail.sample(rail.total_length * 0.62)
+    plains_mid = rail.sample(planet_course_s(rail, 0.62))
     assert abs(plains_mid.forward.y) < 0.12
     assert 12.0 < plains_mid.position.y < 26.0
 
     # Act 3: Final plunge dives down into the underground base shaft
-    dive = rail.sample(rail.total_length * 0.985)
+    dive = rail.sample(planet_course_s(rail, 0.985))
     assert dive.forward.y < -0.35
 
 
@@ -68,7 +68,7 @@ def test_prototype_rail_descends_from_orbit_to_planet_pit() -> None:
     rail = build_prototype_rail()
     first = rail.sample(0.0)
     last = rail.sample(rail.total_length)
-    assert first.position.y > 200.0
+    assert first.position.y > 4000.0
     assert last.position.y < -15.0
     assert last.position.z < -700.0
     u_halves = [f.u_half for f in rail.sample_frames]
