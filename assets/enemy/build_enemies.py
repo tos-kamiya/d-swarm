@@ -516,6 +516,42 @@ def build_tank():
         strokes([(0.75, y * 0.78, 0.80), (1.05, y * 1.04, 0.0)], MIRROR)
 
 
+# Heights of the discs of the spring trap, half extended
+SPRINGER_DISCS = (0.13, 0.80, 1.47)
+
+
+def build_springer():
+    """A trap on the ground at the origin's height: three discs stacked on two coil springs, with an eye on top."""
+    rim = [(math.cos(math.radians(a)), math.sin(math.radians(a))) for a in (-37, -13, 13, 37)]
+    for z in SPRINGER_DISCS:
+        tube("machine", (0, 0, z - 0.10), (0, 0, z + 0.07), 0.86)
+        shell = [
+            (x * r, y * r, z + dz) for x, y in rim for r, dz in ((0.52, 0.13), (1.0, 0.10), (1.14, 0.0), (1.0, -0.09))
+        ]
+        block("ceramic", shell, around_up(4, 45))
+        for turn in around_up(4):
+            block("lamp", [turn @ Vector((x, y, z + h)) for x in (0.8, 0.98) for y in (-0.05, 0.05) for h in (0, 0.09)])
+    for low, high in pairwise(SPRINGER_DISCS):
+        turns, steps = 2.5, 20
+        bottom, top = low + 0.08, high - 0.10
+        path = [
+            (0.60 * math.cos(math.tau * turns * i / steps), 0.60 * math.sin(math.tau * turns * i / steps))
+            for i in range(steps + 1)
+        ]
+        coil = [(x, y, bottom + (top - bottom) * i / steps) for i, (x, y) in enumerate(path)]
+        for a, b in pairwise(coil):
+            tube("steel", a, b, 0.055, sides=4)
+    top = SPRINGER_DISCS[-1]
+    tube("black", (0, 0, top + 0.05), (0, 0, top + 0.18), 0.44, 0.36)
+    tube("lamp", (0, 0, top + 0.17), (0, 0, top + 0.26), 0.26, 0.16)
+    # Guide lines
+    hexagon = [(1.25 * math.cos(math.tau * i / 6), 1.25 * math.sin(math.tau * i / 6)) for i in range(6)]
+    for z in SPRINGER_DISCS:
+        strokes([(x, y, z) for x, y in hexagon], closed=True)
+    for x, y in hexagon[::2]:
+        strokes([(x, y, z) for z in SPRINGER_DISCS])
+
+
 def build_laser_cannon():
     """A cannon that fires to all sides: a lit emitter inside four ceramic petals on a dark pedestal."""
     tube("machine", (0, 0, -2.8), (0, 0, -0.7), 3.3, 2.9)
@@ -754,6 +790,7 @@ ENEMIES = {
     "mining_robot": (build_robot, 3.40, (0.98, 0.78, 0.22)),
     "mass_driver": (build_mass_driver, 5.0, (0.36, 0.56, 1.0)),
     "tank": (build_tank, 1.25, (0.84, 0.88, 0.50)),
+    "springer": (build_springer, 1.45, (1.0, 0.42, 0.78)),
     "refinery": (build_refinery, 2.7, (0.72, 0.82, 0.92)),
     "collector": (build_collector, 2.7, (0.72, 0.82, 0.92)),
     "laser_cannon": (build_laser_cannon, 4.0, (1.0, 0.36, 0.30)),
@@ -768,6 +805,7 @@ CENTERS = {  # Where the previews look
     "crab": (0, 0, 0.2),
     "mass_driver": (0, 2.6, 0),
     "tank": (0, 0, 0.55),
+    "springer": (0, 0, 0.8),
     "refinery": (0, 0, 1.1),
     "collector": (0, 0, 1.0),
     "moon_tower": (0, 0, 23.0),
@@ -793,6 +831,7 @@ WRECKS = {
     "mining_robot": build_robot,
     "mass_driver": build_broken_mass_driver,
     "tank": build_tank,
+    "springer": build_springer,
     "laser_cannon": build_laser_cannon,
     "moon_tower": build_broken_moon_tower,
     "tower_panel": build_broken_tower_panel,

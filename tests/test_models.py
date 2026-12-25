@@ -77,6 +77,7 @@ def test_enemy_models_are_well_formed_and_carry_guide_lines() -> None:
         "mining_robot",
         "mass_driver",
         "tank",
+        "springer",
         "laser_cannon",
         "moon_tower",
         "turret",
@@ -119,7 +120,8 @@ def test_unarmed_models_are_bare_metal_and_tower_parts_fit_their_targets() -> No
         assert model.line_positions
         assert math.isclose(max(model.positions[0::3]), half_width, abs_tol=0.2)
         assert math.isclose(max(model.positions[1::3]), half_height, abs_tol=0.1)
-    assert min(load_model("tank").positions[1::3]) > -0.01  # Stands on the ground
+    for name in ("tank", "springer"):
+        assert min(load_model(name).positions[1::3]) > -0.01  # Stands on the ground
 
 
 def test_energy_towers_fill_their_obstacles() -> None:

@@ -63,7 +63,19 @@ CATALOG_BACKDROP = 200.0  # The asteroid of a boss reaches this far behind it
 FRONT_VIEW = Vec3(0.62, 0.42, 1.0)  # From the model to the camera. Enemies face +Z
 LOW_VIEW = Vec3(0.55, -0.35, 1.0)  # Shows the belly
 CATALOG_MODELS = (
-    *("fighter", "chain", "charger", "spiral", "crab", "hatch_drone", "repair_bot", "howitzer", "tank", "beacon"),
+    *(
+        "fighter",
+        "chain",
+        "charger",
+        "spiral",
+        "crab",
+        "hatch_drone",
+        "repair_bot",
+        "howitzer",
+        "tank",
+        "springer",
+        "beacon",
+    ),
     *("turret", "small_turret", "heavy_turret"),
     *("boss", "generator", "mining_robot", "mass_driver", "leech", "siege_mortar", "siege_reserve", "siege_core"),
     *("laser_cannon", "tower_panel", "tower_pillar", "warden", "crusher", "overmind", "boss_pod"),
