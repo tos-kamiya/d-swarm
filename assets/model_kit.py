@@ -76,6 +76,7 @@ def make_material(name, color, *, metallic=0.0, rough=0.5, glow=0.0, coat=0.0):
 def make_palette():
     return {
         "ceramic": make_material("ceramic", (0.80, 0.79, 0.76), rough=0.32, coat=0.4),
+        "armor": make_material("armor", (0.17, 0.185, 0.21), metallic=0.2, rough=0.5),
         "machine": make_material("machine", (0.075, 0.080, 0.090), metallic=0.5, rough=0.45),
         "black": make_material("black", (0.018, 0.019, 0.022), metallic=0.4, rough=0.55),
         "rock": make_material("rock", (0.27, 0.25, 0.23), rough=0.95),
@@ -283,7 +284,7 @@ def render_previews(models, centers, out):
 
 # --- Command line ---
 
-EXPORTED = ("ceramic", "machine", "black", "rock", "steel", "tarnish", "lamp")
+EXPORTED = ("ceramic", "machine", "black", "rock", "steel", "tarnish", "lamp", "armor")
 
 
 def run(table, *, centers=None, preview_only=(), reach=None, preview=render_previews):

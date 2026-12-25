@@ -8,7 +8,8 @@ The command line and the axes are those of assets/enemy/build_enemies.py.
 
 All ships share one build: a dark drum with twelve facets, clad in rows of plates that follow WARSHIP_PLATES of the
 game, because the units on the hull stand on them. What a ship is for shows in its front and in the parts on its facets.
-Parts on the plates stay low, since the squadron flies close to the hull. Unarmed ships are bare metal without ceramic.
+Parts on the plates stay low, since the squadron flies close to the hull. The plates are a dark
+armor, so that the pale ceramic of the units stands out against them. Unarmed ships are bare metal.
 Units stand on z = 0 with +Z away from the hull.
 """
 
@@ -318,18 +319,18 @@ def build_gunship():
     """The ship with the main guns: four muzzles in the front, each fed by a line of lit coils along the hull."""
     core()
     feeds = (1, 4, 7, 10)
-    plates(lambda _i, f: "machine" if f in feeds else "ceramic")
+    plates(lambda _i, f: "machine" if f in feeds else "armor")
     joints([f for f in range(WARSHIP_FACETS) if f not in feeds])
     for f in feeds:
         for _, s0, s1, _ in sections():
             for t in (-2.4, 1.5):
-                slab("ceramic", f, (t, t + 0.9), (s0 + 0.6, s1 - 0.6), (-0.1, 0.45), 0.15)
+                slab("armor", f, (t, t + 0.9), (s0 + 0.6, s1 - 0.6), (-0.1, 0.45), 0.15)
             count = max(1, round((s1 - s0) / 4.5))
             for k in range(count):
                 middle = s0 + (k + 0.5) * (s1 - s0) / count
                 slab("black", f, (-1.3, 1.3), (middle - 1.5, middle + 1.5), (0.0, 0.16))
                 slab("lamp", f, (-0.95, 0.95), (middle - 0.35, middle + 0.35), (0.0, 0.26))
-    rim("ceramic")
+    rim("armor")
     for mount in (45, 135, 225, 315):
         c = at(math.radians(mount), 11.0, 0)
         for turn in range(8):
@@ -337,13 +338,13 @@ def build_gunship():
             for a in (turn * 45 + 1.5, turn * 45 + 43.5):
                 d = Vector((math.cos(math.radians(a)), 0, math.sin(math.radians(a))))
                 points += [c + d * r + Vector((0, y, 0)) for r, y in ((3.0, 0.5), (3.6, 0.7), (4.1, -1.2), (3.0, -1.2))]
-            block("ceramic", points)
+            block("armor", points)
         disc("black", c, 3.1, 1.0, 1.4)
         disc("machine", c, 2.3, 0.75, 1.1)
         disc("lamp", c, 1.75, 0.7, 1.0)
         # Shoulder between two muzzles
-        ring_part("ceramic", 5.6, 14.6, 0.35, 1.3, mount + 45 - 13, mount + 45 + 13, 0.4)
-    disc("ceramic", (0, 0, 0), 4.9, 0.0, 1.3, sides=8)
+        ring_part("armor", 5.6, 14.6, 0.35, 1.3, mount + 45 - 13, mount + 45 + 13, 0.4)
+    disc("armor", (0, 0, 0), 4.9, 0.0, 1.3, sides=8)
     disc("machine", (0, 0, 0), 2.6, -0.4, 1.0, sides=8)
     hull_guides()
 
@@ -413,7 +414,7 @@ def build_mining_ship():
     tanks = (0, 3, 6, 9)
     pipes = (2, 5, 8, 11)
     bins = {(3, 0), (5, 6), (6, 3), (3, 6), (8, 0), (1, 9), (6, 9), (8, 3)}
-    plates(lambda _i, f: None if f in tanks else "machine" if f in pipes else "ceramic")
+    plates(lambda _i, f: None if f in tanks else "machine" if f in pipes else "armor")
     for i, s0, s1, _ in sections():
         for f in tanks:
             if (i, f) in bins:
@@ -445,7 +446,7 @@ def build_mining_ship():
                 rod(m, f, (t, t), (s0 + 0.2, s1 - 0.2), 0.12, r, 6)
             slab("tarnish", f, (-3.2, 2.7), (s0 + 1.2, s0 + 1.9), (0.0, 0.5), 0.1)
             if i % 3 == 1:
-                slab("ceramic", f, (-0.9, 1.0), (s0 + 3, s0 + 5.5), (0.0, 0.55), 0.2)
+                slab("armor", f, (-0.9, 1.0), (s0 + 3, s0 + 5.5), (0.0, 0.55), 0.2)
                 slab("lamp", f, (-0.5, 0.6), (s0 + 3.6, s0 + 3.9), (0.4, 0.62))
     # Jaws around the next asteroid
     rim("tarnish", 0.4)
@@ -464,8 +465,8 @@ def build_mining_ship():
             (7.0, -8.0, 0.25),
             (6.4, -7.4, 0.25),
         ]
-        block("ceramic", [at(base + d * w * n, r, s) for r, s, n in claw[:4] for d in (-1, 1)])
-        block("ceramic", [at(base + d * w * n, r, s) for r, s, n in claw[2:] for d in (-1, 1)])
+        block("armor", [at(base + d * w * n, r, s) for r, s, n in claw[:4] for d in (-1, 1)])
+        block("armor", [at(base + d * w * n, r, s) for r, s, n in claw[2:] for d in (-1, 1)])
         mid = base + math.radians(30)
         tube("machine", at(mid, 14.0, 3.0), at(mid, 10.2, -0.6), 1.0, 0.7, sides=6)
         tube("lamp", at(mid, 10.4, -0.4), at(mid, 10.0, -0.8), 0.45, sides=6)
@@ -476,30 +477,30 @@ def build_carrier():
     """The carrier: hangar mouths in the front, and flight decks with lit edges along the hull."""
     core(front=3.0)
     decks = (0, 3, 6, 9)
-    plates(lambda _i, f: "machine" if f in decks else "ceramic")
+    plates(lambda _i, f: "machine" if f in decks else "armor")
     for i, s0, s1, _ in sections():
         for f in decks:
             slab("black", f, (-2.9, 2.9), (s0 + 0.35, s1 - 0.35), (-0.1, 0.05))
             for sign in (-1, 1):
-                slab("ceramic", f, tuple(sorted((sign * 3.45, sign * 4.35))), (s0 + 0.5, s1 - 0.5), (-0.1, 0.24), 0.08)
+                slab("armor", f, tuple(sorted((sign * 3.45, sign * 4.35))), (s0 + 0.5, s1 - 0.5), (-0.1, 0.24), 0.08)
             count = max(2, round((s1 - s0) / 3.2))
             for k in range(count):
                 s = s0 + (k + 0.5) * (s1 - s0) / count
                 for t in (-3.15, 3.15):
                     slab("lamp", f, (t - 0.12, t + 0.12), (s - 0.55, s + 0.55), (0.0, 0.10))
-                slab("ceramic", f, (-0.12, 0.12), (s - 0.8, s + 0.8), (0.0, 0.08))
+                slab("armor", f, (-0.12, 0.12), (s - 0.8, s + 0.8), (0.0, 0.08))
         # Blast shields folded into the plates beside the decks
         for f in range(WARSHIP_FACETS):
             if f not in decks and (i + f) % 3 == 0:
                 slab("machine", f, (-2.6, 2.6), (s0 + 1.6, s0 + 3.4), (-0.1, 0.10))
-                slab("ceramic", f, (-2.2, 2.2), (s0 + 1.9, s0 + 3.1), (0.0, 0.30), 0.12)
+                slab("armor", f, (-2.2, 2.2), (s0 + 1.9, s0 + 3.1), (0.0, 0.30), 0.12)
     joints([f for f in range(WARSHIP_FACETS) if f not in decks])
-    rim("ceramic")
+    rim("armor")
     disc("black", (0, 0, 0), 15.0, 2.6, 3.0)
     for k in range(6):
         middle = k * 60 + 15
-        # Mouth with its lit runway, between two ceramic jambs
-        ring_part("ceramic", 5.4, 14.9, 0.0, 2.8, middle + 21, middle + 39, 0.45)
+        # Mouth with its lit runway, between two armored jambs
+        ring_part("armor", 5.4, 14.9, 0.0, 2.8, middle + 21, middle + 39, 0.45)
         a = math.radians(middle)
         for r0 in (6.6, 8.8, 11.0, 13.2):
             for d in (-1, 1):
@@ -510,7 +511,7 @@ def build_carrier():
                 )
         ring_part("machine", 14.0, 15.0, 0.6, 2.8, middle - 20, middle + 20)
         place(build_hatch_drone, at(a, 10.0, 2.55), 1.6, launch_turn(a))
-    disc("ceramic", (0, 0, 0), 5.2, 0.0, 2.8, sides=6)
+    disc("armor", (0, 0, 0), 5.2, 0.0, 2.8, sides=6)
     disc("machine", (0, 0, 0), 3.0, -0.4, 1.0, sides=6)
     disc("lamp", (0, 0, 0), 1.0, -0.5, 0.0, sides=6)
     hull_guides()
@@ -525,22 +526,22 @@ def launch_turn(angle):
 def build_ironclad():
     """The heavily armed ship: a second layer of thick wedges on the plates, and a front of stacked shields."""
     core()
-    plates(lambda _i, f: "ceramic" if f % 2 == 0 else "machine")
+    plates(lambda _i, f: "armor" if f % 2 == 0 else "machine")
     for i, s0, s1, _ in sections():
         for f in range(WARSHIP_FACETS):
             if f % 2:
                 middle = (s0 + s1) / 2
                 for a, b in ((s0 + 0.5, middle - 0.3), (middle + 0.3, s1 - 0.5)):
                     for sign in (-1, 1):
-                        slab("ceramic", f, tuple(sorted((sign * 0.35, sign * 4.1))), (a, b), (-0.1, 0.42), 0.32)
+                        slab("armor", f, tuple(sorted((sign * 0.35, sign * 4.1))), (a, b), (-0.1, 0.42), 0.32)
                 slab("black", f, (-0.3, 0.3), (s0 + 0.5, s1 - 0.5), (0.0, 0.08))
             elif i % 2:
                 slab("black", f, (-3.4, 3.4), (s0 + 1.0, s0 + 1.5), (-0.1, 0.06))
                 slab("black", f, (-3.4, 3.4), (s0 + 2.0, s0 + 2.5), (-0.1, 0.06))
-    rim("ceramic", -0.2)
+    rim("armor", -0.2)
     for k in range(6):
-        ring_part("ceramic", 9.0, 14.7, -0.9, 1.4, k * 60 + 2, k * 60 + 58, 0.7)
-        ring_part("ceramic", 3.6, 8.7, -1.9, 1.4, k * 60 + 34, k * 60 + 86, 0.6)
+        ring_part("armor", 9.0, 14.7, -0.9, 1.4, k * 60 + 2, k * 60 + 58, 0.7)
+        ring_part("armor", 3.6, 8.7, -1.9, 1.4, k * 60 + 34, k * 60 + 86, 0.6)
     disc("black", (0, 0, 0), 3.3, 0.2, 1.4, sides=6)
     disc("lamp", (0, 0, 0), 1.5, 0.0, 0.6, sides=6)
     for k in range(3):
@@ -557,10 +558,10 @@ def build_split_wedge(index=0):
     middle = (first + 1.5) * STEP
     known = set(STATE.collection.objects)
     core(facets)
-    plates(lambda i, f: "machine" if (i * 2 + f) % 5 == 0 else "ceramic", facets)
+    plates(lambda i, f: "machine" if (i * 2 + f) % 5 == 0 else "armor", facets)
     for f in facets:
-        ring_part("ceramic", 1.2, 14.6, 0.2, 1.3, f * 30 + 1, f * 30 + 29, 0.4)
-        ring_part("ceramic", 15.0, 17.7, -0.25, 1.6, f * 30 + 0.6, f * 30 + 29.4, 0.3)
+        ring_part("armor", 1.2, 14.6, 0.2, 1.3, f * 30 + 1, f * 30 + 29, 0.4)
+        ring_part("armor", 15.0, 17.7, -0.25, 1.6, f * 30 + 0.6, f * 30 + 29.4, 0.3)
     for edge, side in ((first * STEP, -1), ((first + 3) * STEP, 1)):
         normal = Vector((math.sin(edge), 0, math.cos(edge))) * side
 
@@ -570,7 +571,7 @@ def build_split_wedge(index=0):
         wall("lamp", 0.15, 0.50, 1.5, LENGTH - 1.5, 0.10)
         for deck in (5.6, 11.3):
             wall("steel", deck - 0.2, deck + 0.2, 1.4, LENGTH - 1.4, 0.16)
-        wall("ceramic", 15.9, 16.9, 0.8, LENGTH - 0.8, 0.12)
+        wall("armor", 15.9, 16.9, 0.8, LENGTH - 0.8, 0.12)
         for i, s0, s1, _ in sections():
             wall("steel", 0.6, 16.0, s0 + 0.0 + (1.2 if i == 0 else 0), s0 + 0.35 + (1.2 if i == 0 else 0), 0.16)
             cells = max(1, round((s1 - s0) / 6))
@@ -610,7 +611,7 @@ def hatch_block(material, phi, r, z):
 
 
 def build_hatch_bay(depth=7.2, rows=2):
-    """The launch bay under a hatch: a dark well with a lit line per row of fighters, in a ceramic frame."""
+    """The launch bay under a hatch: a dark well with a lit line per row of fighters, in an armored frame."""
     parts = 6
     half = depth / 2
     for k in range(parts):
@@ -619,19 +620,19 @@ def build_hatch_bay(depth=7.2, rows=2):
         inner = (phi[0] + 0.012, phi[1] - 0.012)
         for sign in (-1, 1):
             hatch_block(
-                "ceramic", inner, (HATCH_RADIUS - 2.3, HATCH_RADIUS + 0.18), sorted((sign * half, sign * (half + 0.35)))
+                "armor", inner, (HATCH_RADIUS - 2.3, HATCH_RADIUS + 0.18), sorted((sign * half, sign * (half + 0.35)))
             )
         for z in (0.0,) if rows == 1 else (-0.23 * depth, 0.23 * depth):
             hatch_block("lamp", inner, (HATCH_RADIUS - 0.2, HATCH_RADIUS - 0.09), (z - 0.1, z + 0.1))
     hatch_block(
-        "ceramic",
+        "armor",
         (HATCH_ARC, HATCH_ARC + 0.018),
         (HATCH_RADIUS - 2.3, HATCH_RADIUS + 0.18),
         (-half - 0.35, half + 0.35),
     )
     box("machine", (0.18, 0, 0.06), (0.8, depth + 0.3, 0.82))
     for y in (-half * 0.6, half * 0.6):
-        box("ceramic", (0.18, y, 0.12), (0.95, depth * 0.18, 0.95))
+        box("armor", (0.18, y, 0.12), (0.95, depth * 0.18, 0.95))
     strokes(
         [
             hatch_point(HATCH_ARC, HATCH_RADIUS + 0.3, half + 0.4),
@@ -641,7 +642,7 @@ def build_hatch_bay(depth=7.2, rows=2):
 
 
 def build_hatch_door(depth=7.2, rows=2):
-    """The door: curved ceramic plates outside, and dark rails with clamps for the fighters inside."""
+    """The door: curved armor plates outside, and dark rails with clamps for the fighters inside."""
     parts = 6
     half = depth / 2
     for k in range(parts):
@@ -649,7 +650,7 @@ def build_hatch_door(depth=7.2, rows=2):
         hatch_block("machine", phi, (HATCH_RADIUS, HATCH_RADIUS + 0.3), (-half + 0.05, half - 0.05))
         inner = (phi[0] + 0.006, phi[1] - 0.006)
         for z in ((-half, -0.08), (0.08, half)):
-            hatch_block("ceramic", inner, (HATCH_RADIUS + 0.22, HATCH_RADIUS + 0.58), z)
+            hatch_block("armor", inner, (HATCH_RADIUS + 0.22, HATCH_RADIUS + 0.58), z)
     for k in range(5):
         a = HATCH_ARC * (0.14 + 0.72 * k / 4)
         for z in (0.0,) if rows == 1 else (-0.23 * depth, 0.23 * depth):

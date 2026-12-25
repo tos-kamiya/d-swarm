@@ -9,6 +9,18 @@ from dswarm.geometry import WARSHIP_FACETS, WARSHIP_PLATES, warship_hull_radius
 from dswarm.models import SolidModel, build_model_voxels, build_pillar_rows, load_model, parse_model
 from dswarm.world import STATION_RADIUS, STATION_SEGMENT_LENGTH
 
+ARMORED_SHIPS = (
+    "gunship",
+    "mining_ship",
+    "carrier",
+    "ironclad",
+    *(f"split_wedge_{i}" for i in range(4)),
+    "hatch_bay",
+    "hatch_bay_single",
+    "hatch_door",
+    "hatch_door_single",
+)
+
 
 def test_ship_models_are_well_formed() -> None:
     for name in ("player", "wingman"):
@@ -63,15 +75,7 @@ def test_enemy_models_are_well_formed_and_carry_guide_lines() -> None:
         "heavy_turret",
         "hatch_drone",
         "leech",
-        "gunship",
-        "mining_ship",
-        "carrier",
-        "ironclad",
-        *(f"split_wedge_{i}" for i in range(4)),
-        "hatch_bay",
-        "hatch_bay_single",
-        "hatch_door",
-        "hatch_door_single",
+        *ARMORED_SHIPS,
     ):
         model = load_model(name)
         _check_model(model)
@@ -79,7 +83,9 @@ def test_enemy_models_are_well_formed_and_carry_guide_lines() -> None:
         assert len(model.line_positions) == len(model.line_colors)
         assert len(model.line_positions) % 6 == 0
         names = {model.palette[slot].name for slot in model.slots}
-        assert {"ceramic", "machine", "lamp"} <= names
+        assert {"armor" if name in ARMORED_SHIPS else "ceramic", "machine", "lamp"} <= names
+        # Only the fighters parked in the carrier are pale, so that units stand out against the hulls
+        assert name not in ARMORED_SHIPS or ("ceramic" in names) == (name == "carrier")
         assert ("rock" in names) == (name in ("beacon", "boss", "mining_robot", "mass_driver", "mining_ship"))
 
 
