@@ -90,6 +90,7 @@ from dswarm.world import (
     compute_moon_beam_geometry,
     compute_outward_ship_frame,
     compute_station_hatch_frame,
+    enemy_orientation,
 )
 from dswarm.wreck import (
     FLASH_TIME,
@@ -99,7 +100,6 @@ from dswarm.wreck import (
     beacon_orientation,
     build_wreck_parts,
     carrier_orientation,
-    flying_orientation,
     generator_orientation,
     wreck_part_matrix,
 )
@@ -1285,31 +1285,6 @@ class GameWindow(pyglet.window.Window):
     def _load_wreck(self, shape: str, sequence: WreckSequence) -> list[tuple[WreckPart, _GpuModel]]:
         parts = build_wreck_parts(load_model(f"{shape}_wreck"), sequence)
         return [(part, _GpuModel(part.model, self._solid_program, self._unlit_program)) for part in parts]
-
-    def _enemy_model_matrix(self, enemy: Enemy) -> Mat4:
-        if enemy.kind in ("crab", "repair_bot", "howitzer") or (
-            enemy.kind == "hatch_drone" and not enemy.hatch_launched
-        ):
-            if enemy.kind != "crab" or enemy.crab_state == "perched":
-                up = enemy.surface_normal.normalize() if enemy.surface_normal.length() > 1e-4 else Vec3(0.0, 1.0, 0.0)  # noqa: PLR2004
-                fwd = enemy.facing - up * enemy.facing.dot(up)
-                if fwd.length() < 1e-4:  # noqa: PLR2004
-                    ref = Vec3(0.0, 0.0, 1.0) if abs(up.z) < 0.9 else Vec3(1.0, 0.0, 0.0)  # noqa: PLR2004
-                    fwd = ref - up * ref.dot(up)
-                fwd = fwd.normalize()
-                right = up.cross(fwd).normalize()
-                return build_basis_matrix(enemy.position, right, up, fwd * -1.0)
-            fwd = enemy.facing.normalize() if enemy.facing.length() > 1e-4 else Vec3(0.0, 0.0, 1.0)  # noqa: PLR2004
-            ref_up = Vec3(0.0, 1.0, 0.0) if abs(fwd.y) < 0.9 else Vec3(1.0, 0.0, 0.0)  # noqa: PLR2004
-            right = ref_up.cross(fwd).normalize()
-            up = fwd.cross(right).normalize()
-            basis = build_basis_matrix(enemy.position, right, up, fwd * -1.0)
-            return basis @ Mat4.from_rotation(enemy.spin_angle, Vec3(0.0, 0.0, 1.0))
-
-        rolls = enemy.kind in ("spiral", "charger", "chain", "hatch_drone")
-        return Mat4.from_translation(enemy.position) @ flying_orientation(
-            enemy.facing, enemy.spin_angle if rolls else 0.0
-        )
 
     def _current_fog_color(self) -> tuple[float, float, float]:
         if self.world.stage == "stronghold":
@@ -2561,7 +2536,9 @@ class GameWindow(pyglet.window.Window):
         for enemy in alive_enemies:
             gpu = self._solid_enemy_gpus.get(enemy.kind, self._solid_enemy_gpus["fighter"])
             lamp = enemy_lamp_level(enemy, self.world.elapsed)
-            solid_draws.append(_SolidDraw(gpu, self._enemy_model_matrix(enemy), lamp=lamp))
+            solid_draws.append(
+                _SolidDraw(gpu, Mat4.from_translation(enemy.position) @ enemy_orientation(enemy), lamp=lamp)
+            )
 
         if self._planet_gpu is not None:
             with self._ground_program:

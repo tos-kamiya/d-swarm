@@ -42,7 +42,7 @@ def test_every_enemy_breaks_up_as_the_shape_it_is_drawn_with() -> None:
     assert set(SOLID_ENEMY_MODELS) == WHOLE_KINDS | (set(WRECK_SEQUENCES) - {"fighter", "beacon", "generator", "boss"})
     assert wreck_shape("flank") == wreck_shape("swoop") == "fighter"
     assert wreck_shape("chain") == "chain"
-    assert wreck_shape("crab") is None
+    assert wreck_shape("repair_bot") is None
 
 
 def test_wrecks_start_as_the_intact_enemy_and_come_apart() -> None:

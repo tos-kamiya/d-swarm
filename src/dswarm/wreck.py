@@ -32,7 +32,7 @@ FLASH_TIME = 0.13  # This and the following are on the clock of the sequences
 LAMP_FLICKER_START = 0.2
 LAMP_OUT = 0.6  # Dark from then on, so that no wreck looks like an enemy shot
 # Enemies with models of their own that do not break up yet. All others not named in WRECK_SEQUENCES look like fighters
-WHOLE_KINDS = frozenset(("crab", "repair_bot", "hatch_drone", "sentry", "bomber", "howitzer"))
+WHOLE_KINDS = frozenset(("repair_bot", "hatch_drone", "sentry", "bomber", "howitzer"))
 
 Drift: TypeAlias = Callable[[Vec3], Vec3]  # Velocity of a piece from its center
 
@@ -148,6 +148,17 @@ def flying_orientation(facing: Vec3, spin_angle: float) -> Mat4:
     return basis @ Mat4.from_rotation(spin_angle, Vec3(0.0, 0.0, 1.0))
 
 
+def perched_orientation(normal: Vec3, facing: Vec3) -> Mat4:
+    """Stand a model on a surface, turned as far as possible toward the direction it faces."""
+    up = normal.normalize() if normal.length() > 1e-4 else Vec3(0.0, 1.0, 0.0)  # noqa: PLR2004
+    front = facing - up * facing.dot(up)
+    if front.length() < 1e-4:  # noqa: PLR2004
+        ref = Vec3(0.0, 0.0, 1.0) if abs(up.z) < 0.9 else Vec3(1.0, 0.0, 0.0)  # noqa: PLR2004
+        front = ref - up * ref.dot(up)
+    front = front.normalize()
+    return basis_orientation(up.cross(front).normalize(), up, front)
+
+
 def beacon_orientation(spin: float) -> Mat4:
     return Mat4.from_rotation(spin, Vec3(0.0, 1.0, 0.0)) @ Mat4.from_rotation(spin * 0.4, Vec3(1.0, 0.0, 0.0))
 
@@ -199,6 +210,11 @@ def _middle_shells(width: float) -> Callable[[str, Vec3], bool]:
     return lambda material, center: material == "ceramic" and abs(center.x) < width
 
 
+def _shells_beside(width: float, *, right: bool) -> Callable[[str, Vec3], bool]:
+    """Choose the shells of the body on one side, but not those of the legs further out."""
+    return lambda material, center: material == "ceramic" and abs(center.x) < width and (center.x > 0.0) == right
+
+
 def _sides(width: float) -> Callable[[str, Vec3], bool]:
     return lambda _material, center: abs(center.x) > width
 
@@ -248,6 +264,25 @@ def _dish(material: str, center: Vec3) -> bool:
 
 def _instruments(material: str, center: Vec3) -> bool:
     return material != "rock" and center.x < -0.3  # noqa: PLR2004
+
+
+def _leg(index: int) -> Callable[[str, Vec3], bool]:
+    """Choose one of the six legs of the crab: those on its right from the front to the rear, then those on its left."""
+
+    def chosen(_material: str, center: Vec3) -> bool:
+        row = 0 if center.z > 0.15 else 2 if center.z < -0.15 else 1  # noqa: PLR2004
+        return abs(center.x) > 0.45 and row + (0 if center.x > 0.0 else 3) == index  # noqa: PLR2004
+
+    return chosen
+
+
+def _legs(_material: str, center: Vec3) -> bool:
+    return abs(center.x) > 0.45  # noqa: PLR2004
+
+
+def _sideways(speed: float, up: float) -> Drift:
+    """Drift off to the side where the pieces are, and up from the ground."""
+    return lambda center: Vec3(math.copysign(speed, center.x), up, center.z)
 
 
 def _plate(index: int) -> Callable[[str, Vec3], bool]:
@@ -565,6 +600,39 @@ WRECK_SEQUENCES: dict[str, tuple[WreckSequence, ...]] = {
             ),
             pace=BOSS_WRECK_PACE,
             slowdown=BOSS_WRECK_SLOWDOWN,
+        ),
+    ),
+    "crab": (
+        # The legs come off one after another, and the body tumbles on
+        WreckSequence(
+            tuple(
+                Break(0.04 + 0.05 * order, _leg(leg), _sideways(1.7, 0.5), Vec3(0.3, 0.4, 1.0), 6.0)
+                for order, leg in enumerate((0, 4, 2, 3, 1, 5))
+            ),
+            Vec3(1.0, 0.3, 0.0),
+            3.5,
+            ((0.03, Vec3(0.4, 0.2, 0.3)), (0.17, Vec3(-0.4, 0.2, 0.0))),
+        ),
+        # The two shells spring open like wings and bare the body
+        WreckSequence(
+            (
+                Break(0.05, _shells_beside(0.45, right=True), _toward(1.3, 1.5, 0.0), Z, -5.0),
+                Break(0.05, _shells_beside(0.45, right=False), _toward(-1.3, 1.5, 0.0), Z, 5.0),
+                Break(0.32, _legs, _sideways(1.2, -0.4), Vec3(0.0, 0.3, 1.0), 4.0, together=False),
+            ),
+            X,
+            -1.5,
+            ((0.03, Vec3(0.0, 0.4, 0.0)),),
+        ),
+        # It splits lengthwise, and each half spins off with its three legs
+        WreckSequence(
+            (
+                Break(0.06, _right(0.1), _toward(1.3, 0.5, 0.3), Vec3(0.2, 1.0, 0.5), 4.5),
+                Break(0.06, _left(0.1), _toward(-1.3, 0.3, -0.3), Vec3(-0.2, 1.0, 0.5), -4.5),
+            ),
+            Z,
+            1.5,
+            ((0.03, Vec3(0.0, 0.3, 0.2)), (0.14, Vec3(0.0, 0.3, -0.3))),
         ),
     ),
 }

@@ -103,6 +103,7 @@ from dswarm.wreck import (
     carrier_orientation,
     flying_orientation,
     generator_orientation,
+    perched_orientation,
     wreck_shape,
 )
 
@@ -3924,6 +3925,18 @@ def _build_siege_mortar_boss(planet: PlanetSurface) -> DomeBoss:
 
 
 SupplyCarrier: TypeAlias = Enemy | Beacon | StationTurret | MoonTank | BossPod
+
+
+def enemy_orientation(enemy: Enemy) -> Mat4:
+    """Return how the model of an enemy is turned, alive or as a wreck."""
+    if (
+        enemy.kind in ("repair_bot", "howitzer")
+        or (enemy.kind == "crab" and enemy.crab_state == "perched")
+        or (enemy.kind == "hatch_drone" and not enemy.hatch_launched)
+    ):
+        return perched_orientation(enemy.surface_normal, enemy.facing)
+    rolls = enemy.kind in ("spiral", "charger", "chain", "hatch_drone", "crab")
+    return flying_orientation(enemy.facing, enemy.spin_angle if rolls else 0.0)
 
 
 def _wreck_velocity(enemy: Enemy) -> Vec3:
@@ -9938,8 +9951,7 @@ class GameWorld:
     def _add_enemy_wreck(self, enemy: Enemy) -> None:
         shape = wreck_shape(enemy.kind)
         if shape is not None:
-            spin = 0.0 if shape == "fighter" else enemy.spin_angle  # Fighters are never drawn rolled
-            self._add_wreck(shape, enemy.position, flying_orientation(enemy.facing, spin), _wreck_velocity(enemy))
+            self._add_wreck(shape, enemy.position, enemy_orientation(enemy), _wreck_velocity(enemy))
 
     def _add_beacon_wreck(self, beacon: Beacon) -> None:
         self._add_wreck(
