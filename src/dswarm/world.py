@@ -392,9 +392,6 @@ MOON_BOSS_SWAY_AMP = 6.5
 MOON_BOSS_SWAY_SPEED = 0.34
 MOON_BOSS_STRIKE_INTERVAL = 3.2
 MOON_BOSS_SURROUND_RADIUS = 30.0
-# The camera stays low behind the player, so that the lock-on circle and what it locks on to line up better
-MOON_BOSS_CAMERA_ABOVE = 2.0
-MOON_BOSS_CAMERA_FOLLOW_V = 1.1  # Beyond 1, as the player looks down on the targets from high up
 MOON_TOWER_COVER_RADIUS = 9.0  # What is behind this part of the tower cannot be seen
 # Surround of the planet and stronghold bosses: radius, and heights above the boss of the front, rear, and far slots
 BOSS_SURROUND_PLANET = (36.0, (5.5, 11.5, 20.0))
@@ -565,7 +562,6 @@ WINGMAN_HIDE_GAP = 2.8  # Free space around each hidden wingman and the player's
 # Camera framing
 CAMERA_BACK_DIST = 26.5
 CAMERA_ABOVE_OFFSET = 6.7
-CAMERA_FOLLOW_V = 0.36  # Share of the vertical movement of the player
 CAMERA_LOOK_AHEAD = 52.0
 CAMERA_LOOK_DOWN_OFFSET = -2.1
 SPACE_CAMERA_BACK_DIST = 20.0
@@ -10150,7 +10146,7 @@ class GameWorld:
             look_frame = sample_stronghold_frame(look_angle, look_y, pitch, radius=cur_r)
             self.camera.position = cam_frame.to_world(
                 self.camera.smooth_u * 0.42,
-                self.camera.smooth_v * CAMERA_FOLLOW_V + CAMERA_ABOVE_OFFSET,
+                self.camera.smooth_v * 0.36 + CAMERA_ABOVE_OFFSET,
             )
             self.camera.target = look_frame.to_world(
                 self.camera.smooth_u * 0.22 + 0.12 * cur_r,  # Look into the curve less than the path bends
@@ -10167,12 +10163,9 @@ class GameWorld:
             engage_t = min(1.0, self.moon_boss_age / 2.2)
             sway_u = math.sin(self.moon_boss_age * MOON_BOSS_SWAY_SPEED) * MOON_BOSS_SWAY_AMP * engage_t
             base_cam = self.rail.sample(max(0.0, self.player.s - CAMERA_BACK_DIST))
-            lowered = engage_t * engage_t * (3.0 - 2.0 * engage_t)
-            follow_v = CAMERA_FOLLOW_V + (MOON_BOSS_CAMERA_FOLLOW_V - CAMERA_FOLLOW_V) * lowered
-            above = CAMERA_ABOVE_OFFSET + (MOON_BOSS_CAMERA_ABOVE - CAMERA_ABOVE_OFFSET) * lowered
             self.camera.position = Vec3(
                 base_cam.position.x + sway_u + self.camera.smooth_u * 0.42,
-                base_cam.position.y + 5.4 * engage_t + self.camera.smooth_v * follow_v + above,
+                base_cam.position.y + 5.4 * engage_t + self.camera.smooth_v * 0.36 + CAMERA_ABOVE_OFFSET,
                 base_cam.position.z,
             )
             self.camera.target = Vec3(
@@ -10188,7 +10181,7 @@ class GameWorld:
 
         self.camera.position = cam_frame.to_world(
             self.camera.smooth_u * 0.42,
-            self.camera.smooth_v * CAMERA_FOLLOW_V + CAMERA_ABOVE_OFFSET,
+            self.camera.smooth_v * 0.36 + CAMERA_ABOVE_OFFSET,
         )
         self.camera.target = look_frame.to_world(
             self.camera.smooth_u * 0.22,

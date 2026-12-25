@@ -3022,19 +3022,3 @@ def test_cannons_around_the_laser_tower_lock_when_seen_in_the_circle() -> None:
             world._update_missiles(1 / 60)  # noqa: SLF001
         assert cannon.hp < hp
     assert not lock_with_circle_near(cannons[3])  # Hidden behind the tower
-
-
-def test_camera_sinks_behind_the_player_for_the_laser_tower() -> None:
-    for move_y in (-1.0, 0.0, 1.0):
-        world = GameWorld(stage="moon")
-        world.invincible = True
-        world.player.s = MOON_BOSS_TRIGGER_S - 2.0
-        world.update(1 / 60, InputState())
-        heights = [world.camera.position.y]
-        for _ in range(420):
-            world.update(1 / 60, InputState(move_y=move_y))
-            heights.append(world.camera.position.y)
-        assert max(abs(b - a) for a, b in itertools.pairwise(heights)) < 1.0  # It glides there
-        eye = world.camera.position
-        assert 0.0 < eye.y - world.player.world_pos.y < 4.0
-        assert eye.y > moon_terrain_height(eye.x, eye.z, world.crater_ridges) + 3.0
