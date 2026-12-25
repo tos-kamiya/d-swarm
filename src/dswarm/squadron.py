@@ -5,8 +5,11 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from typing import Literal
+
+from pyglet.math import Vec3
 
 DamageCause = Literal["collision", "attack"]
 
@@ -19,7 +22,8 @@ COLLISION_INVULN_TIME = 1.2  # Protects against further collisions only, never a
 SQUADRON_WINGMEN = 5
 REPAIR_HP_LOSS = 40  # HP missing at the end of a stage from which a wingman is spent on repairs
 REPAIR_DOCK_TIME = 2.0  # Seconds the repairing wingman takes to come alongside the player
-REPAIR_ABSORB_TIME = 2.4  # Seconds it then takes to fall apart into voxels that the player absorbs
+REPAIR_ABSORB_TIME = 2.8  # Seconds it then takes to fall apart into voxels that wrap the player and sink into it
+REPAIR_ABSORB_START = 0.54  # Share of that time after which the first voxels sink in and HP comes back
 SUPPLY_FIRST_KILLS = (1, 3)  # Kills until the first enemy of a stage is marked as a supply carrier
 SUPPLY_KILLS = (15, 23)  # Kills from a destroyed carrier until the next one is marked
 SUPPLY_INTERVAL = 25.0  # Least seconds between them, as some stages swarm with enemies
@@ -77,15 +81,26 @@ def _smooth(t: float) -> float:
 
 
 def repair_voxel_motion(progress: float, order: float) -> tuple[float, float, float]:
-    """Return (loosening, travel, scale) of one voxel of the dissolving wingman, each in [0, 1].
+    """Return (loosening, wrapping, absorption) of one voxel of the dissolving wingman, each in [0, 1].
 
-    All voxels come loose together. Then they leave for the player one after another by their order in [0, 1],
-    shrinking on the way until they are absorbed at travel 1.
+    The voxels come loose, drift around the player until they wrap it on all sides, and then sink into it from every
+    direction. The order in [0, 1] staggers them a little, so that the cloud stays soft.
     """
-    loosening = _smooth(progress / 0.22)
-    start = 0.18 + 0.52 * order
-    travel = max(0.0, min(1.0, (progress - start) / 0.30)) ** 1.8
-    return loosening, travel, (1.0 - travel) ** 0.6
+    loosening = _smooth(progress / 0.20)
+    wrapping = _smooth((progress - 0.04 - 0.12 * order) / 0.40)
+    absorption = _smooth((progress - REPAIR_ABSORB_START - 0.14 * order) / (0.86 - REPAIR_ABSORB_START))
+    return loosening, wrapping, absorption
+
+
+def wrap_around(start: Vec3, goal: Vec3, share: float) -> Vec3:
+    """Move from start to goal, both relative to the player, by turning around the player instead of crossing it."""
+    begin, end = start.normalize(), goal.normalize()
+    side = end - begin * end.dot(begin)
+    if side.length() < 1e-4:  # noqa: PLR2004
+        side = begin.cross(Vec3(0.0, 1.0, 0.0) if abs(begin.y) < 0.9 else Vec3(1.0, 0.0, 0.0))  # noqa: PLR2004
+    angle = math.acos(max(-1.0, min(1.0, begin.dot(end)))) * share
+    distance = start.length() + (goal.length() - start.length()) * share
+    return (begin * math.cos(angle) + side.normalize() * math.sin(angle)) * distance
 
 
 def needs_wingman_repair(hp: int, wingmen: int, max_hp: int = PLAYER_MAX_HP) -> bool:

@@ -3,7 +3,10 @@
 # SPDX-License-Identifier: MIT
 from __future__ import annotations
 
+import math
 from dataclasses import replace
+
+from pyglet.math import Vec3
 
 from dswarm.input import InputState
 from dswarm.squadron import (
@@ -11,6 +14,7 @@ from dswarm.squadron import (
     COLLISION_DAMAGE,
     DEBRIEF_TIME,
     PLAYER_MAX_HP,
+    REPAIR_ABSORB_START,
     REPAIR_ABSORB_TIME,
     REPAIR_DOCK_TIME,
     REPAIR_HP_LOSS,
@@ -21,6 +25,7 @@ from dswarm.squadron import (
     SquadronState,
     needs_wingman_repair,
     repair_voxel_motion,
+    wrap_around,
 )
 from dswarm.world import STAGE_ORDER, GameWorld
 
@@ -123,13 +128,23 @@ def test_repairing_wingman_docks_alongside_then_dissolves_while_hp_returns() -> 
     assert hps[-1] == PLAYER_MAX_HP
 
 
-def test_repair_voxels_come_loose_then_vanish_into_the_player_one_by_one() -> None:
-    assert repair_voxel_motion(0.0, 0.5) == (0.0, 0.0, 1.0)
-    first, last = repair_voxel_motion(0.5, 0.0), repair_voxel_motion(0.5, 1.0)
-    assert first[0] == last[0] == 1.0
-    assert first[1] > last[1] == 0.0
-    assert first[2] < last[2]
-    assert all(repair_voxel_motion(1.0, order)[1:] == (1.0, 0.0) for order in (0.0, 0.5, 1.0))
+def test_repair_voxels_wrap_the_player_before_they_sink_in() -> None:
+    orders = (0.0, 0.5, 1.0)
+    assert all(repair_voxel_motion(0.0, order) == (0.0, 0.0, 0.0) for order in orders)
+    # The whole cloud is in place around the time at which the first voxels sink in
+    assert all(repair_voxel_motion(REPAIR_ABSORB_START, order)[2] == 0.0 for order in orders)
+    assert all(repair_voxel_motion(REPAIR_ABSORB_START, order)[1] > 0.98 for order in orders)
+    assert repair_voxel_motion(0.75, 0.0)[2] > repair_voxel_motion(0.75, 1.0)[2] > 0.0
+    assert all(math.isclose(repair_voxel_motion(1.0, order)[2], 1.0) for order in orders)
+
+
+def test_repair_voxels_go_around_the_player() -> None:
+    start = Vec3(3.6, 0.0, 0.0)
+    for goal in (Vec3(-2.7, 0.0, 0.0), Vec3(0.0, 2.7, 0.0), Vec3(2.7, 0.0, 0.0), Vec3(-1.9, 0.0, 1.9)):
+        path = [wrap_around(start, goal, i / 10) for i in range(11)]
+        assert (path[0] - start).length() < 1e-5
+        assert (path[-1] - goal).length() < 1e-5
+        assert all(p.length() > 2.6 for p in path)
 
 
 def _destroy_enemy_at(world: GameWorld, ahead: float, u: float, *, max_hp: int = 2) -> None:

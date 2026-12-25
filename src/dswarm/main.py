@@ -79,7 +79,7 @@ from dswarm.graphics import (
 from dswarm.input import InputManager
 from dswarm.models import SolidModel, build_model_voxels, load_model
 from dswarm.planet import ballistic_position
-from dswarm.squadron import DEBRIEF_TIME, SquadronState, repair_voxel_motion
+from dswarm.squadron import DEBRIEF_TIME, SquadronState, repair_voxel_motion, wrap_around
 from dswarm.world import (
     AIM_AHEAD_DIST,
     BALLISTIC_EXTRA_TTL,
@@ -298,6 +298,7 @@ def _project_to_screen(
 
 INVULNERABLE_FLASH = 0.6  # Strength of the bright blinks after a hit
 REPAIR_VOXEL_SIZE = 0.24
+REPAIR_CLOUD_RADIUS = 2.7  # Distance at which the voxels of the wingman wrap the player
 CARRIER_VOXELS_ACROSS = 11  # Voxels along the longest side of a destroyed supply carrier
 SUPPLY_MARKER_DASHES = 14
 SUPPLY_MARKER_SCALE = 1.9  # Radius of the marker relative to the enemy
@@ -1408,30 +1409,35 @@ class GameWindow(pyglet.window.Window):
         gl.glDisable(gl.GL_BLEND)
 
     def _repair_voxel_models(self, wingman: Wingman) -> list[tuple[Mat4, tuple[float, float, float, float]]]:
-        """Place the voxels of the dissolving wingman between their spot in its hull and the player."""
+        """Place the voxels of the dissolving wingman on their way around and into the player."""
         world = self.world
         if world.debrief is None:
             return []
         progress = world.debrief.absorb_progress
         ship = self._wingman_model_matrix(wingman.position, wingman.outward_dir, 0.0)
-        goal = world.player.world_pos
-        # Voxels on the player's side leave first
-        side = -world.debrief.dock_side
+        player = world.player
         placed: list[tuple[Mat4, tuple[float, float, float, float]]] = []
         for idx, (center, color) in enumerate(self._wingman_voxels):
             noise = (idx * 0.618034) % 1.0
-            order = max(0.0, min(1.0, 0.5 - 0.27 * side * center.x + 0.3 * (noise - 0.5)))
-            loosening, travel, scale = repair_voxel_motion(progress, order)
-            if travel >= 1.0:
+            loosening, wrapping, absorption = repair_voxel_motion(progress, (idx * 0.754878) % 1.0)
+            if absorption >= 1.0:
                 continue
             swirl = idx * 2.39996
             drift = Vec3(math.cos(swirl), math.sin(swirl * 1.7), math.sin(swirl)) * (0.32 * noise)
             local = center * (1.0 + 0.55 * loosening) + drift * loosening
-            start = ship @ Vec4(local.x, local.y, local.z, 1.0)
-            position = Vec3(start.x, start.y, start.z)
-            position = position + (goal - position) * travel
-            position = position + world.player.up * (math.sin(math.pi * travel) * (0.4 + 0.9 * noise))
-            size = REPAIR_VOXEL_SIZE * scale * (1.0 - 0.18 * loosening)
+            spot = ship @ Vec4(local.x, local.y, local.z, 1.0)
+            start = Vec3(spot.x, spot.y, spot.z) - player.world_pos
+            # Evenly spread directions on a sphere, which turns slowly
+            along = 1.0 - 2.0 * (idx + 0.5) / len(self._wingman_voxels)
+            across = math.sqrt(1.0 - along * along)
+            turn = swirl + 1.2 * progress
+            goal = (
+                player.right * (across * math.cos(turn))
+                + player.up * (across * math.sin(turn))
+                + player.forward * along
+            ) * (REPAIR_CLOUD_RADIUS * (0.88 + 0.24 * noise))
+            position = player.world_pos + wrap_around(start, goal, wrapping) * (1.0 - absorption)
+            size = REPAIR_VOXEL_SIZE * (1.0 - 0.18 * loosening) * (1.0 - absorption**2)
             spin = loosening * (progress * 5.0 + noise * 2.0)
             model = (
                 Mat4.from_translation(position)
@@ -1442,7 +1448,7 @@ class GameWindow(pyglet.window.Window):
         return placed
 
     def _draw_repair_voxels(self, wingman: Wingman) -> None:
-        """Draw the wingman falling apart into voxels that stream into the player."""
+        """Draw the wingman falling apart into voxels that wrap the player and sink into it."""
         self._draw_voxels(self._repair_voxel_models(wingman))
 
     @staticmethod

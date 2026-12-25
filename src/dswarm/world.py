@@ -78,6 +78,7 @@ from dswarm.squadron import (
     COLLISION_DAMAGE,
     COLLISION_INVULN_TIME,
     PLAYER_MAX_HP,
+    REPAIR_ABSORB_START,
     SUPPLY_FIRST_KILLS,
     SUPPLY_HEAL,
     SUPPLY_HEAL_SMALL,
@@ -4328,7 +4329,8 @@ class GameWorld:
             self.wingmen = [wm for wm in self.wingmen if wm is not docking]
             self.wingmen_left -= 1
         absorbed = debrief.absorb_progress
-        p.hp = debrief.hp_at_clear + int((p.max_hp - debrief.hp_at_clear) * max(0.0, absorbed - 0.3) / 0.7)
+        healed = max(0.0, absorbed - REPAIR_ABSORB_START) / (1.0 - REPAIR_ABSORB_START)
+        p.hp = debrief.hp_at_clear + int((p.max_hp - debrief.hp_at_clear) * healed)
         if absorbed >= 1.0:
             debrief.repaired = True
             self.repair_wingman = None
