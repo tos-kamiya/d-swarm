@@ -4635,22 +4635,24 @@ class GameWorld:
         self._update_enemies(dt)
         self._update_beacons(dt)
         self._update_boss_rocks(dt)
-        self._update_lockon_targets()
+        was_firing, previous_buttons = self._prev_fire
+        released = (was_firing and not inp.fire) or bool(previous_buttons - inp.fire_buttons)
+        self._prev_fire = (inp.fire, inp.fire_buttons)
+        if inp.fire or released:
+            self._update_lockon_targets(acquire=not released)
         self._update_supply_carrier(dt)
 
         sight_origin = self.player.world_pos + self.player.aim_dir * 1.4
         sight_target = self._find_laser_sight_target(sight_origin, self.player.aim_dir)
         self.laser_sight_locked = sight_target is not None
 
-        # Pressing or releasing any one of the fire buttons counts, even while another is held
-        fire_edge = (inp.fire, inp.fire_buttons) != self._prev_fire
-        self._prev_fire = (inp.fire, inp.fire_buttons)
-
         fired_missile = False
-        if fire_edge and self.player.missile_cooldown <= 0.0 and self.player.missiles_ready > 0 and self.locked_targets:
+        if released and self.player.missile_cooldown <= 0.0 and self.player.missiles_ready > 0 and self.locked_targets:
             self._fire_missile_salvo()
             self.player.missile_cooldown = MISSILE_COOLDOWN
             fired_missile = True
+        if not inp.fire:
+            self.locked_targets.clear()
 
         if inp.fire and not fired_missile and self.player.fire_cooldown <= 0.0 and sight_target is not None:
             self._fire_instant_laser()
@@ -5572,7 +5574,7 @@ class GameWorld:
                 return True
         return False
 
-    def _update_lockon_targets(self) -> None:
+    def _update_lockon_targets(self, *, acquire: bool = True) -> None:
         """Scan visible enemies, beacons, and hull turrets inside the tilted rectangular lock-on prism."""
         p = self.player
         candidates: list[LockedTarget] = []
@@ -5715,6 +5717,11 @@ class GameWorld:
             if updated is not None and key not in preserved_keys:
                 preserved.append(updated)
                 preserved_keys.add(key)
+
+        # On release, only fire at targets that were locked while holding.
+        if not acquire:
+            self.locked_targets = preserved
+            return
 
         newly_acquired = [cand for cand in candidates if (cand.target_kind, cand.target_id) not in preserved_keys]
         newly_acquired.sort(key=lambda t: t.distance)

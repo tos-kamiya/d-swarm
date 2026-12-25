@@ -104,7 +104,7 @@ def test_world_diagonal_aim_fires_instant_laser() -> None:
     assert beam_dir.dot(world.player.right) > 0.25
 
 
-def test_single_button_hold_auto_laser_and_press_or_release_missile() -> None:
+def test_single_button_hold_auto_laser_and_release_missile() -> None:
     world = GameWorld(stage="space")
     for b in world.beacons:
         b.alive = False
@@ -128,13 +128,24 @@ def test_single_button_hold_auto_laser_and_press_or_release_missile() -> None:
     world.update(0.05, InputState(fire=False))
     assert len(world.missiles) >= 1
 
-    # 2) After cooldown while released, press edge (False -> True) ALSO launches homing missiles!
+    assert not world.locked_targets
+
+    # A fresh press locks without launching, even with the cooldown reset.
     world.missiles.clear()
     world.player.missile_cooldown = 0.0
     beacon.alive = True
     beacon.position = world.player.world_pos + world.player.lock_forward * 40.0 + world.player.lock_right * 3.8
     world.update(0.05, InputState(fire=True))
-    assert len(world.missiles) >= 1
+    assert not world.missiles
+    assert world.locked_targets
+
+    beacon.position += world.player.lock_right * 100.0
+    world.update(0.05, InputState(fire=True))
+    assert not world.locked_targets
+    beacon.position = world.player.world_pos + world.player.lock_forward * 40.0
+    world.update(0.05, InputState())
+    assert not world.missiles
+    assert not world.locked_targets
 
 
 def test_instant_laser_hits_enemy_in_single_tick() -> None:

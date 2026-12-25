@@ -48,7 +48,7 @@ class InputState:
     aim_x: float = 0.0  # Diagonal aim right (+1) / left (-1)
     aim_y: float = 0.0  # Diagonal aim up (+1) / down (-1)
     fire: bool = False  # Any fire button is held: auto-laser on sighted targets
-    fire_buttons: frozenset[str] = frozenset()  # The held ones: any change launches a homing missile salvo
+    fire_buttons: frozenset[str] = frozenset()  # Releasing any held button triggers a salvo
     device_name: str = "Keyboard"
 
 

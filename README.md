@@ -60,7 +60,7 @@ hatch run types:check
 
 - **Move (Screen Plane)**: Left Stick / `W` `A` `S` `D`
 - **Diagonal Aim**: Right Stick / Arrow keys
-- **Fire**: `L1` / `R1` (shoulder buttons) / `A` / Right Trigger / `Space` / `Z` / `Enter` (hold: auto-laser on sighted targets; press or release any of them, even while holding another: homing missiles at locked targets)
+- **Fire**: `L1` / `R1` (shoulder buttons) / `A` / Right Trigger / `Space` / `Z` / `Enter` (hold: auto-laser on sighted targets and missile lock-on; release any of them, even while holding another: homing missiles at locked targets)
 - **Next Stage / Retry**: press Fire after a stage is cleared or failed
 - **Switch Demo Stage**: `Tab` (`space` → `asteroid` → `moon` → `fleet` → `planet` → `stronghold`)
 - **Visual Toggles**: `1` (Distance Fog) / `2` (Drop Shadow) / `3` (Edge Highlights) / `I` (Invert Y)

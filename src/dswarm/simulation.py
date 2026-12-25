@@ -34,7 +34,7 @@ TIME_STEP = 1.0 / 30.0
 STAGE_TIME_LIMIT = 420.0
 LOOK_AHEAD_TIMES = (0.15, 0.3, 0.45, 0.6, 0.8, 1.0, 1.25)
 RIDGE_CLIMB_DISTANCE = 32.0
-TRIGGER_HOLD_TIME = 0.9  # The trigger is released now and then, which also launches missiles
+TRIGGER_HOLD_TIME = 0.9  # The trigger is released now and then, which launches missiles
 TRIGGER_RELEASE_TIME = 0.1
 
 

@@ -127,7 +127,7 @@ def test_raw_joystick_shoulder_buttons_are_found_by_name() -> None:
         mgr.close()
 
 
-def test_missiles_follow_every_button_change_and_laser_any_held_button() -> None:
+def test_missiles_follow_button_releases_and_laser_any_held_button() -> None:
     world = GameWorld(stage="space")
     world.invincible = True
     world.update(0.02, InputState())
@@ -146,9 +146,9 @@ def test_missiles_follow_every_button_change_and_laser_any_held_button() -> None
         world.update(0.02, InputState(fire=bool(buttons), fire_buttons=frozenset(buttons)))
         salvos.append(bool(world.missiles))
         lasers.append(bool(world.lasers))
-    assert salvos == [False, True, False, True, False, True, False, True, True, False]
+    assert salvos == [False, False, False, False, False, True, False, True, True, False]
     # The laser fires while anything is held, except in the very moment of a salvo
-    assert lasers == [False, False, True, False, True, False, True, False, False, False]
+    assert lasers == [False, True, True, True, True, False, True, False, False, False]
 
 
 def test_missiles_run_out_and_reload_one_at_a_time() -> None:
