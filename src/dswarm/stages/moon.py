@@ -8,7 +8,7 @@ from __future__ import annotations
 import math
 from typing import TYPE_CHECKING
 
-from pyglet.math import Vec3
+from pyglet.math import Mat4, Vec3
 
 from dswarm.entities import BurstEffect, MoonTank, Projectile, StrikeBeamGeometry, TowerBladeLaser, TowerLaserStrike
 from dswarm.geometry import (
@@ -19,6 +19,7 @@ from dswarm.geometry import (
     point_to_segment_distance,
     raycast_moon_terrain,
 )
+from dswarm.poses import tower_part_placement, worn_tint
 from dswarm.rail import RailFrame
 from dswarm.tuning import (
     MOON_BOSS_GROUND_CANNON_INTERVAL,
@@ -54,6 +55,7 @@ from dswarm.tuning import (
 from dswarm.wreck import perched_orientation
 
 if TYPE_CHECKING:
+    from dswarm.entities import BossPod, DomeBoss
     from dswarm.geometry import CraterRidge
     from dswarm.world import GameWorld
 
@@ -755,3 +757,70 @@ class MoonStage:
                     "tank", tank.position, perched_orientation(tank.normal, tank.facing), Vec3(0.0, 0.0, 0.0)
                 )
             world.count_kill(tank, tank.facing)
+
+    def apply_damage_to_tower_part(self, pod: BossPod, boss: DomeBoss, *, damage: int, from_wingman: bool) -> None:
+        """Hurt a part of the laser tower. All of its pillars share the HP of the boss."""
+        world = self.world
+        if pod.pod_kind == "tower_pillar":
+            boss.hp = max(0, boss.hp - damage)
+            for other in boss.pods:
+                if other.pod_kind == "tower_pillar":
+                    other.hp = boss.hp
+            if boss.hp <= 0:
+                boss.alive = False
+                world.moon_cleared = True
+                world.moon_blade_laser = None
+                world.tower_strikes.clear()
+                world.player.kills += 1
+                world.player.score += 2000 if not from_wingman else 1000
+                world.add_wreck("moon_tower", world.moon_tower_base, Mat4(), Vec3(0.0, 0.0, 0.0))
+                # Pillars behind armor cannot be seen
+                visible = [rem for rem in boss.pods if rem.alive and not boss.is_pod_shielded(rem)]
+                for rem in visible:
+                    world.bursts.append(BurstEffect(position=rem.position, duration=0.55, color=(1.0, 0.56, 0.22, 1.0)))
+                    self._add_tower_part_wreck(rem, boss)
+                for rem in boss.pods:
+                    rem.alive = False
+            else:
+                world.bursts.append(BurstEffect(position=pod.position, duration=0.22, color=(1.0, 0.62, 0.22, 1.0)))
+            return
+
+        pod.hp -= damage
+        if pod.hp <= 0:
+            pod.alive = False
+            world.player.kills += 1
+            self._add_tower_part_wreck(pod, boss)
+            if pod.pod_kind == "barrier_gen":
+                world.player.score += 180 if not from_wingman else 90
+                world.bursts.append(BurstEffect(position=pod.position, duration=0.42, color=(0.45, 0.96, 1.0, 1.0)))
+                if boss.barrier_group_alive_count(0) == 0:
+                    boss.barrier_broken = True
+                    world.bursts.append(
+                        BurstEffect(
+                            position=world.moon_tower_base + Vec3(0.0, 7.8, 5.5),
+                            duration=0.70,
+                            color=(0.55, 0.98, 1.0, 1.0),
+                        )
+                    )
+            elif pod.pod_kind == "tower_panel":
+                world.player.score += 320 if not from_wingman else 160
+                world.bursts.append(BurstEffect(position=pod.position, duration=0.58, color=(1.0, 0.68, 0.28, 1.0)))
+            elif pod.pod_kind == "laser_cannon":
+                world.player.score += 400 if not from_wingman else 200
+                world.bursts.append(BurstEffect(position=pod.position, duration=0.64, color=(1.0, 0.30, 0.18, 1.0)))
+                world.tower_strikes = [s for s in world.tower_strikes if s.source_pod_id != pod.pod_id]
+                if pod.vertex_index == 0:
+                    world.moon_blade_laser = None
+        else:
+            world.bursts.append(BurstEffect(position=pod.position, duration=0.18, color=(0.72, 0.88, 1.0, 1.0)))
+
+    def _add_tower_part_wreck(self, pod: BossPod, boss: DomeBoss) -> None:
+        world = self.world
+        still = Vec3(0.0, 0.0, 0.0)
+        if pod.pod_kind == "barrier_gen":
+            world.add_generator_wreck(pod, boss, still)
+        elif pod.pod_kind != "tower_pillar":
+            position, orientation = tower_part_placement(pod)
+            world.add_wreck(pod.pod_kind, position, orientation, still, tint=worn_tint(pod))
+        elif pod.barrier_group > 0:  # The lowest pillar is part of the tower itself
+            world.add_wreck("tower_pillar", pod.position, Mat4(), still)

@@ -109,7 +109,7 @@ def _capture_siege(out: Path) -> None:
             raise TypeError(msg)
         for pod in list(boss.pods):
             if pod.alive:
-                world._apply_damage_to_boss_pod(pod, damage=pod.hp, from_wingman=False)
+                world.damage.apply_damage_to_boss_pod(pod, damage=pod.hp, from_wingman=False)
 
     world.player.s = world.siege_hold_s - 70.0
     recorder.run(8.0)

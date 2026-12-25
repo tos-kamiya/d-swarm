@@ -84,7 +84,7 @@ def test_destroyed_wall_gun_falls_down_the_shaft_and_is_replaced() -> None:
         count = len(world.turrets)
         start_y = gun.position.y
         world.falling_guns.clear()
-        world._apply_damage_to_turret(gun, damage=gun.hp, from_wingman=False)  # noqa: SLF001
+        world.damage.apply_damage_to_turret(gun, damage=gun.hp, from_wingman=False)
         _step(world)
         assert all(s.source_turret_id != gun.turret_id for s in world.tower_strikes)
         wreck = world.falling_guns[0]

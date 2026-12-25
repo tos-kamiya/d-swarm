@@ -24,6 +24,7 @@ from dswarm.cover import (
 from dswarm.entities import BurstEffect, Enemy, FallingGun, Projectile, RoomSweep, StationTurret, TowerLaserStrike
 from dswarm.geometry import Obstacle, point_to_segment_distance
 from dswarm.placement import build_dome_boss, build_shaft_lasers, build_tower_turrets
+from dswarm.poses import worn_tint
 from dswarm.rail import RailFrame
 from dswarm.stages.moon import compute_moon_beam_geometry
 from dswarm.tuning import (
@@ -93,7 +94,7 @@ if TYPE_CHECKING:
     from pyglet.math import Mat4
 
     from dswarm.cover import CoverPillar
-    from dswarm.entities import DomeBoss, StrongholdLayer, Wingman
+    from dswarm.entities import BossPod, DomeBoss, StrongholdLayer, Wingman
     from dswarm.world import GameWorld
 
 
@@ -1052,3 +1053,28 @@ class StrongholdStage:
                 )
             )
             turret.fire_timer = TOWER_TURRET_INTERVAL
+
+    def destroy_stronghold_pod(self, pod: BossPod, boss: DomeBoss | None, *, from_wingman: bool) -> None:
+        """Count a destroyed pod, which also hurts the boss."""
+        world = self.world
+        world.player.score += 250 if not from_wingman else 120
+        world.bursts.append(BurstEffect(position=pod.position, duration=0.45, color=(1.0, 0.65, 0.22, 1.0)))
+        if pod is not world.supply_carrier or world.stage_cleared:  # That one falls apart into voxels on the spot
+            self.add_stronghold_wreck(
+                "boss_pod", pod.position, world.facing_player_orientation(pod.position), worn_tint(pod)
+            )
+        world.count_kill(pod, world.player.forward * -1.0)
+        if boss is not None and boss.alive:
+            # Destroying a Stronghold pod deals bonus stagger damage to the boss core
+            world.damage.apply_damage_to_boss(boss, damage=2, from_wingman=from_wingman)
+
+    def finish_layer(self) -> None:
+        """Dive to the next room after its boss is destroyed, or clear the stage after the last one."""
+        world = self.world
+        if world.stronghold_layer_idx + 1 < len(world.stronghold_layers):
+            world.stronghold_layer_idx += 1
+            world.stronghold_phase = "descent"
+            self.spawn_descent_gauntlet(world.stronghold_layer_idx)
+        else:
+            world.stronghold_phase = "cleared"
+            world.stronghold_cleared = True

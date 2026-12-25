@@ -79,7 +79,7 @@ def test_shot_enemies_leave_wrecks_that_vary_and_vanish() -> None:
     for _ in range(12):
         enemy.alive = True
         enemy.hp = 1
-        world._apply_damage_to_enemy(enemy, damage=1, from_wingman=False)  # noqa: SLF001
+        world.damage.apply_damage_to_enemy(enemy, damage=1, from_wingman=False)
         variants.append(world.wrecks[-1].variant)
     assert all(a != b for a, b in pairwise(variants))
     assert set(variants) == {0, 1, 2}
@@ -98,7 +98,7 @@ def test_supply_carrier_leaves_voxels_instead_of_a_wreck() -> None:
     enemy = world.enemies[0]
     enemy.active = True
     world.supply_carrier = enemy
-    world._apply_damage_to_enemy(enemy, damage=enemy.hp, from_wingman=False)  # noqa: SLF001
+    world.damage.apply_damage_to_enemy(enemy, damage=enemy.hp, from_wingman=False)
     assert len(world.voxel_bursts) == 1
     assert world.wrecks == []
 
@@ -118,9 +118,9 @@ def test_only_destruction_explodes() -> None:
     enemy = world.enemies[0]
     enemy.active = True
     enemy.hp = 2
-    world._apply_damage_to_enemy(enemy, damage=1, from_wingman=False)  # noqa: SLF001
+    world.damage.apply_damage_to_enemy(enemy, damage=1, from_wingman=False)
     assert not world.bursts[-1].is_blast
-    world._apply_damage_to_enemy(enemy, damage=1, from_wingman=False)  # noqa: SLF001
+    world.damage.apply_damage_to_enemy(enemy, damage=1, from_wingman=False)
     assert world.bursts[-1].is_blast
     assert 1.0 < world.bursts[-1].blast_radius <= BLAST_MAX_RADIUS
     assert world.bursts[-1].lifetime < WRECK_TIME / 2  # The pieces outlast the light
@@ -130,15 +130,15 @@ def test_only_destruction_explodes() -> None:
 def test_beacons_and_the_carrier_of_the_space_stage_leave_wrecks() -> None:
     world = GameWorld(stage="space")
     beacon = world.beacons[0]
-    world._apply_damage_to_beacon(beacon, damage=beacon.hp, from_wingman=False)  # noqa: SLF001
+    world.damage.apply_damage_to_beacon(beacon, damage=beacon.hp, from_wingman=False)
     assert [wreck.shape for wreck in world.wrecks] == ["beacon"]
 
     boss = build_space_beacon_carrier(world.player.world_pos + world.player.forward * 48.0, world.rail.sample(0.0))
     world.active_boss = boss
     for pod in boss.pods:
-        world._apply_damage_to_boss_pod(pod, damage=pod.hp, from_wingman=False)  # noqa: SLF001
+        world.damage.apply_damage_to_boss_pod(pod, damage=pod.hp, from_wingman=False)
     assert [wreck.shape for wreck in world.wrecks[1:]] == ["generator"] * len(boss.pods)
-    world._apply_damage_to_boss(boss, damage=boss.hp, from_wingman=False)  # noqa: SLF001
+    world.damage.apply_damage_to_boss(boss, damage=boss.hp, from_wingman=False)
     assert not boss.alive
     wreck = world.wrecks[-1]
     assert wreck.shape == "boss"
@@ -162,7 +162,7 @@ def test_wrecks_on_the_mining_asteroid_move_with_it() -> None:
     world.active_boss = boss
     world.update(0.02, InputState())
     pod = next(pod for pod in boss.pods if pod.pod_kind == "barrier_gen")
-    world._apply_damage_to_boss_pod(pod, damage=pod.hp, from_wingman=False)  # noqa: SLF001
+    world.damage.apply_damage_to_boss_pod(pod, damage=pod.hp, from_wingman=False)
     wreck, burst = world.wrecks[-1], world.bursts[-1]
     assert wreck.shape == "generator"
     for _ in range(10):
@@ -174,7 +174,7 @@ def test_wrecks_on_the_mining_asteroid_move_with_it() -> None:
     for pod in boss.pods:
         pod.alive = pod.alive and pod.barrier_group != robot.barrier_group
     robot.alive = True
-    world._apply_damage_to_boss_pod(robot, damage=robot.hp, from_wingman=False)  # noqa: SLF001
+    world.damage.apply_damage_to_boss_pod(robot, damage=robot.hp, from_wingman=False)
     wreck = world.wrecks[-1]
     assert wreck.shape == "mining_robot"
     world.bursts.clear()
@@ -188,7 +188,7 @@ def test_wrecks_on_the_mining_asteroid_move_with_it() -> None:
     for pod in boss.pods:
         pod.alive = pod is driver
     known = len(world.wrecks)
-    world._apply_damage_to_boss_pod(driver, damage=driver.hp, from_wingman=False)  # noqa: SLF001
+    world.damage.apply_damage_to_boss_pod(driver, damage=driver.hp, from_wingman=False)
     assert world.asteroid_cleared
     assert [wreck.shape for wreck in world.wrecks[known:]] == ["mass_driver"]
     wreck = world.wrecks[-1]
@@ -237,7 +237,7 @@ def test_laser_tower_comes_apart_with_what_is_left_of_it() -> None:
     shapes = {"tower_panel": "tower_panel", "laser_cannon": "laser_cannon", "barrier_gen": "generator"}
     for pod in (panel, cannon, generator):
         turned = world.generator_orientation(pod, boss)
-        world._apply_damage_to_boss_pod(pod, damage=pod.hp, from_wingman=False)  # noqa: SLF001
+        world.damage.apply_damage_to_boss_pod(pod, damage=pod.hp, from_wingman=False)
         assert world.wrecks[-1].shape == shapes[pod.pod_kind]
         if pod is generator:
             assert world.wrecks[-1].orientation == turned
@@ -248,7 +248,7 @@ def test_laser_tower_comes_apart_with_what_is_left_of_it() -> None:
     pillar = next(
         pod for pod in boss.pods if pod.pod_kind == "tower_pillar" and pod.barrier_group == panel.barrier_group
     )
-    world._apply_damage_to_boss_pod(pillar, damage=pillar.hp, from_wingman=False)  # noqa: SLF001
+    world.damage.apply_damage_to_boss_pod(pillar, damage=pillar.hp, from_wingman=False)
     assert world.moon_cleared
     assert not any(pod.alive for pod in boss.pods)
     # The other pillars were hidden behind their panels, and the lowest one is part of the tower
@@ -268,8 +268,8 @@ def test_wrecks_of_the_fleet_turn_with_the_ship_under_them() -> None:
     world.player.s = bot.base_s - 40.0
     world.update(0.02, InputState())
     for turret in (gun, heavy):
-        world._apply_damage_to_turret(turret, damage=turret.hp, from_wingman=False)  # noqa: SLF001
-    world._apply_damage_to_enemy(bot, damage=bot.hp, from_wingman=False)  # noqa: SLF001
+        world.damage.apply_damage_to_turret(turret, damage=turret.hp, from_wingman=False)
+    world.damage.apply_damage_to_enemy(bot, damage=bot.hp, from_wingman=False)
     assert [wreck.shape for wreck in world.wrecks] == ["turret", "heavy_turret", "repair_bot"]
     assert len(world.bursts) == 3
     ships = {c.cylinder_id: c for c in world.station_cylinders}
@@ -311,7 +311,7 @@ def test_wrecks_on_the_ship_that_splits_drift_off_with_its_pieces() -> None:
     for _ in range(5):
         world.update(0.02, InputState())
     gun = next(t for t in world.turrets if t.is_cut_turret and t.cylinder_id == ship.cylinder_id)
-    world._apply_damage_to_turret(gun, damage=gun.hp, from_wingman=False)  # noqa: SLF001
+    world.damage.apply_damage_to_turret(gun, damage=gun.hp, from_wingman=False)
     wreck = world.wrecks[-1]
     assert wreck.shape == "small_turret"
     piece = next(p for p in world.station_split_pieces if p.piece_id == gun.split_piece_id)
@@ -329,7 +329,7 @@ def test_hull_leech_leaves_a_wreck_on_its_ship() -> None:
     world.update(0.02, InputState())
     boss = world.active_boss
     assert boss is not None
-    world._apply_damage_to_boss(boss, damage=boss.hp, from_wingman=False)  # noqa: SLF001
+    world.damage.apply_damage_to_boss(boss, damage=boss.hp, from_wingman=False)
     assert world.fleet_cleared
     wreck = world.wrecks[-1]
     assert wreck.shape == "leech"
@@ -352,11 +352,11 @@ def test_bosses_of_the_stronghold_leave_wrecks_with_their_pods() -> None:
         assert boss is not None
         world.wrecks.clear()
         pod = boss.pods[0]
-        world._apply_damage_to_boss_pod(pod, damage=pod.hp, from_wingman=False)  # noqa: SLF001
+        world.damage.apply_damage_to_boss_pod(pod, damage=pod.hp, from_wingman=False)
         assert [wreck.shape for wreck in world.wrecks] == ["boss_pod"]
         assert world.wrecks[0].position == pod.position
         turned = world.stronghold_stage.stronghold_boss_orientation(boss)
-        world._apply_damage_to_boss(boss, damage=boss.hp, from_wingman=False)  # noqa: SLF001
+        world.damage.apply_damage_to_boss(boss, damage=boss.hp, from_wingman=False)
         assert [wreck.shape for wreck in world.wrecks] == ["boss_pod"] * len(boss.pods) + [shape]
         wreck = world.wrecks[-1]
         assert wreck.orientation == turned
@@ -375,7 +375,7 @@ def test_squadron_watches_the_boss_of_a_room_fall_apart_before_it_dives() -> Non
         world.update(1 / 60, InputState())
     boss = world.active_boss
     assert boss is not None
-    world._apply_damage_to_boss(boss, damage=boss.hp, from_wingman=False)  # noqa: SLF001
+    world.damage.apply_damage_to_boss(boss, damage=boss.hp, from_wingman=False)
     wreck = world.wrecks[-1]
     for _ in range(round(60 * STRONGHOLD_DESCENT_DELAY)):
         world.update(1 / 60, InputState())
@@ -407,7 +407,7 @@ def test_enemies_of_the_planet_leave_wrecks() -> None:
     for kind in ("bomber", "howitzer"):
         enemy = next(e for e in world.enemies if e.kind == kind)
         enemy.active = True
-        world._apply_damage_to_enemy(enemy, damage=enemy.hp, from_wingman=False)  # noqa: SLF001
+        world.damage.apply_damage_to_enemy(enemy, damage=enemy.hp, from_wingman=False)
         assert world.wrecks[-1].shape == kind
 
 
@@ -417,16 +417,16 @@ def test_fortress_falls_into_the_shaft_with_its_core() -> None:
     assert boss is not None
     reserves = list(boss.reserve_pods)
     mortar = boss.pods[0]
-    world._apply_damage_to_boss_pod(mortar, damage=mortar.hp, from_wingman=False)  # noqa: SLF001
+    world.damage.apply_damage_to_boss_pod(mortar, damage=mortar.hp, from_wingman=False)
     assert [wreck.shape for wreck in world.wrecks] == ["siege_mortar"]
     assert world.wrecks[0].position == mortar.position
     boss.pods, boss.reserve_pods = reserves, []
     for pod in reserves:
         pod.rise = 1.0
-        world._apply_damage_to_boss_pod(pod, damage=pod.hp, from_wingman=False)  # noqa: SLF001
+        world.damage.apply_damage_to_boss_pod(pod, damage=pod.hp, from_wingman=False)
     assert [wreck.shape for wreck in world.wrecks[1:]] == ["siege_reserve"] * len(reserves)
     world.wrecks.clear()
-    world._apply_damage_to_boss(boss, damage=boss.hp, from_wingman=False)  # noqa: SLF001
+    world.damage.apply_damage_to_boss(boss, damage=boss.hp, from_wingman=False)
     assert [wreck.shape for wreck in world.wrecks] == ["siege_fortress", "siege_core"]
     model = load_model("siege_fortress_wreck")
     for sequence in WRECK_SEQUENCES["siege_fortress"]:
@@ -440,18 +440,18 @@ def test_guns_of_the_shaft_and_supply_carriers_leave_no_wreck() -> None:
     world = GameWorld(stage="fleet")
     gun = world.turrets[0]
     world.supply_carrier = gun
-    world._apply_damage_to_turret(gun, damage=gun.hp, from_wingman=False)  # noqa: SLF001
+    world.damage.apply_damage_to_turret(gun, damage=gun.hp, from_wingman=False)
     assert world.wrecks == []
     assert len(world.voxel_bursts) == 1
 
     world = GameWorld(stage="stronghold")
     world.stronghold_stage._build_room_cover(0, 0.0)  # noqa: SLF001
     tower_gun = world.turrets[0]
-    world._apply_damage_to_turret(tower_gun, damage=tower_gun.hp, from_wingman=False)  # noqa: SLF001
+    world.damage.apply_damage_to_turret(tower_gun, damage=tower_gun.hp, from_wingman=False)
     assert [wreck.shape for wreck in world.wrecks] == ["turret"]
     world.stronghold_stage._build_room_cover(2, 0.0)  # noqa: SLF001
     shaft_gun = world.turrets[0]
-    world._apply_damage_to_turret(shaft_gun, damage=shaft_gun.hp, from_wingman=False)  # noqa: SLF001
+    world.damage.apply_damage_to_turret(shaft_gun, damage=shaft_gun.hp, from_wingman=False)
     assert len(world.wrecks) == 1
 
 

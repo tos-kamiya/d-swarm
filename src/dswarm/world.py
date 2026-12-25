@@ -16,6 +16,7 @@ from dswarm.cover import (
     point_hits_cover,
     tower_exit_shift,
 )
+from dswarm.damage import Damage
 from dswarm.enemies import EnemyMotion
 from dswarm.entities import (
     Beacon,
@@ -89,13 +90,6 @@ from dswarm.planet import (
     entry_buffet_velocity,
     entry_turbulence,
 )
-from dswarm.poses import (
-    enemy_orientation,
-    leech_placement,
-    tower_part_placement,
-    turret_placement,
-    worn_tint,
-)
 from dswarm.rail import (
     RailFrame,
     build_asteroid_rail,
@@ -146,7 +140,6 @@ from dswarm.tuning import (
     CAMERA_LOOK_DOWN_OFFSET,
     CHOKE_WIDTH_THRESHOLD,
     END_MARGIN_S,
-    LAUNCHED_BEACON_TINT,
     LOCKON_FRAME_DIST,
     METEOR_CONTACT_RADIUS,
     MOON_BOSS_SWAY_AMP,
@@ -162,7 +155,6 @@ from dswarm.tuning import (
     PLAYER_RADIUS,
     PLAYER_STRAFE_SPEED,
     REPAIR_DOCK_OFFSET,
-    SIEGE_BOSS_CORE_HEIGHT,
     SIEGE_STANDOFF_Z,
     SPACE_BOSS_LOOP_FRAC,
     SPACE_CAMERA_ABOVE_OFFSET,
@@ -173,7 +165,6 @@ from dswarm.tuning import (
     START_S,
     STATION_HULL_CLEARANCE,
     STATION_SPLIT_SLICE_COUNT,
-    STRONGHOLD_BOSS_SHAPES,
     STRONGHOLD_CHASE_FORM_TIME,
     STRONGHOLD_CHASE_U_LIMITS,
     STRONGHOLD_CHASE_V_SCALE,
@@ -192,15 +183,11 @@ from dswarm.tuning import (
 )
 from dswarm.weapons import Weapons, compute_lockon_frame, is_aiming
 from dswarm.wreck import (
-    WRECK_MAX_SPEED,
     WRECK_SEQUENCES,
     WRECK_SLOWDOWN,
     Wreck,
-    beacon_orientation,
-    carrier_orientation,
     facing_orientation,
     generator_orientation,
-    wreck_shape,
 )
 
 if TYPE_CHECKING:
@@ -217,7 +204,6 @@ if TYPE_CHECKING:
         StrongholdLayer,
         StrongholdPhase,
         SupplyCarrier,
-        Target,
         Wingman,
     )
     from dswarm.geometry import CraterRidge, MoonPlant
@@ -253,12 +239,6 @@ def compute_outward_ship_frame(
     ship_right = ship_forward.cross(ship_up).normalize()
     ship_up = ship_right.cross(ship_forward).normalize()
     return (ship_right, ship_up, ship_forward)
-
-
-def _wreck_velocity(enemy: Enemy) -> Vec3:
-    """Return the speed that the wreck of an enemy and its explosion start with."""
-    speed = enemy.velocity.length()
-    return enemy.velocity * (min(1.0, WRECK_MAX_SPEED / speed) if speed > 0.0 else 0.0)
 
 
 def _supply_kind(source: SupplyCarrier) -> str:
@@ -306,6 +286,7 @@ class GameWorld:
             self.rail = build_prototype_rail()
         self.enemy_motion = EnemyMotion(self)
         self.weapons = Weapons(self)
+        self.damage = Damage(self)
         self._start_s = min(START_S, self.rail.total_length * 0.12)
         self.planet: PlanetSurface | None = PlanetSurface() if stage == "planet" else None
         self.stronghold_layers: tuple[StrongholdLayer, ...] = build_stronghold_layers() if stage == "stronghold" else ()
@@ -1265,291 +1246,6 @@ class GameWorld:
             self.player.shadow_hit = None
             self.player.obstacle_ahead_hit = None
 
-    def damage_target(self, target: Target, *, damage: int, from_wingman: bool) -> None:
-        if isinstance(target, Enemy):
-            self._apply_damage_to_enemy(target, damage=damage, from_wingman=from_wingman)
-        elif isinstance(target, Beacon):
-            self._apply_damage_to_beacon(target, damage=damage, from_wingman=from_wingman)
-        elif isinstance(target, StationTurret):
-            self._apply_damage_to_turret(target, damage=damage, from_wingman=from_wingman)
-        elif isinstance(target, BossRock):
-            self.asteroid_stage.apply_damage_to_boss_rock(target, damage=damage, from_wingman=from_wingman)
-        elif isinstance(target, MoonTank):
-            self.moon_stage.apply_damage_to_moon_tank(target, damage=damage)
-        elif isinstance(target, DomeBoss):
-            self._apply_damage_to_boss(target, damage=damage, from_wingman=from_wingman)
-        else:
-            self._apply_damage_to_boss_pod(target, damage=damage, from_wingman=from_wingman)
-
-    def _apply_damage_to_turret(self, turret: StationTurret, *, damage: int, from_wingman: bool) -> None:
-        turret.hp -= damage
-        if turret.hp <= 0:
-            turret.alive = False
-            self.player.turrets_destroyed += 1
-            pts = 340 if turret.is_heavy else 180
-            self.player.score += pts if not from_wingman else pts // 2
-            self.bursts.append(BurstEffect(position=turret.position, color=(1.0, 0.58, 0.22, 1.0)))
-            # The supply carrier falls apart into voxels, and the guns of the shaft drop down it in one piece
-            falls_down = self.stage == "stronghold" and self.cover_layer_idx == 2  # noqa: PLR2004
-            if not falls_down and (turret is not self.supply_carrier or self.stage_cleared):
-                shape, foot, orientation, tint = turret_placement(turret)
-                self.add_wreck(shape, foot, orientation, Vec3(0.0, 0.0, 0.0), tint=tint)
-                self.fleet_stage.mount_last_wreck_on_hull(turret.cylinder_id, turret.split_piece_id)
-            self.count_kill(turret, turret.normal)
-        else:
-            self.bursts.append(BurstEffect(position=turret.position, duration=0.18, color=(0.55, 0.95, 1.0, 1.0)))
-
-    def _apply_damage_to_boss_pod(self, pod: BossPod, *, damage: int, from_wingman: bool) -> None:
-        boss = self.active_boss
-        if boss is not None and boss.alive and (boss.waiting or boss.is_pod_shielded(pod)):
-            self.bursts.append(BurstEffect(position=pod.position, duration=0.22, color=(0.42, 0.92, 1.0, 1.0)))
-            return
-        if boss is not None and boss.alive and boss.kind == "moon_tower":
-            if pod.pod_kind == "tower_pillar":
-                boss.hp = max(0, boss.hp - damage)
-                for other in boss.pods:
-                    if other.pod_kind == "tower_pillar":
-                        other.hp = boss.hp
-                if boss.hp <= 0:
-                    boss.alive = False
-                    self.moon_cleared = True
-                    self.moon_blade_laser = None
-                    self.tower_strikes.clear()
-                    self.player.kills += 1
-                    self.player.score += 2000 if not from_wingman else 1000
-                    self.add_wreck("moon_tower", self.moon_tower_base, Mat4(), Vec3(0.0, 0.0, 0.0))
-                    # Pillars behind armor cannot be seen
-                    visible = [rem for rem in boss.pods if rem.alive and not boss.is_pod_shielded(rem)]
-                    for rem in visible:
-                        self.bursts.append(
-                            BurstEffect(position=rem.position, duration=0.55, color=(1.0, 0.56, 0.22, 1.0))
-                        )
-                        self._add_tower_part_wreck(rem, boss)
-                    for rem in boss.pods:
-                        rem.alive = False
-                else:
-                    self.bursts.append(BurstEffect(position=pod.position, duration=0.22, color=(1.0, 0.62, 0.22, 1.0)))
-                return
-
-            pod.hp -= damage
-            if pod.hp <= 0:
-                pod.alive = False
-                self.player.kills += 1
-                self._add_tower_part_wreck(pod, boss)
-                if pod.pod_kind == "barrier_gen":
-                    self.player.score += 180 if not from_wingman else 90
-                    self.bursts.append(BurstEffect(position=pod.position, duration=0.42, color=(0.45, 0.96, 1.0, 1.0)))
-                    if boss.barrier_group_alive_count(0) == 0:
-                        boss.barrier_broken = True
-                        self.bursts.append(
-                            BurstEffect(
-                                position=self.moon_tower_base + Vec3(0.0, 7.8, 5.5),
-                                duration=0.70,
-                                color=(0.55, 0.98, 1.0, 1.0),
-                            )
-                        )
-                elif pod.pod_kind == "tower_panel":
-                    self.player.score += 320 if not from_wingman else 160
-                    self.bursts.append(BurstEffect(position=pod.position, duration=0.58, color=(1.0, 0.68, 0.28, 1.0)))
-                elif pod.pod_kind == "laser_cannon":
-                    self.player.score += 400 if not from_wingman else 200
-                    self.bursts.append(BurstEffect(position=pod.position, duration=0.64, color=(1.0, 0.30, 0.18, 1.0)))
-                    self.tower_strikes = [s for s in self.tower_strikes if s.source_pod_id != pod.pod_id]
-                    if pod.vertex_index == 0:
-                        self.moon_blade_laser = None
-            else:
-                self.bursts.append(BurstEffect(position=pod.position, duration=0.18, color=(0.72, 0.88, 1.0, 1.0)))
-            return
-
-        pod.hp -= damage
-        if pod.hp <= 0:
-            pod.alive = False
-            self.player.kills += 1
-            if boss is not None and boss.alive and boss.kind == "asteroid_mining":
-                if pod.pod_kind == "barrier_gen":
-                    self.player.score += 150 if not from_wingman else 75
-                    burst = BurstEffect(position=pod.position, duration=0.40, color=(0.45, 0.96, 1.0, 1.0))
-                    self.bursts.append(burst)
-                    self.asteroid_stage.add_mining_wreck(pod, boss, burst)
-                    if boss.barrier_group_alive_count(pod.barrier_group) == 0:
-                        # Shatter burst on the newly exposed Mining Robot or Mass Driver
-                        for unit in boss.pods:
-                            if unit.pod_kind in ("mining_robot", "mass_driver") and (
-                                unit.barrier_group == pod.barrier_group
-                            ):
-                                self.bursts.append(
-                                    BurstEffect(position=unit.position, duration=0.68, color=(0.55, 0.98, 1.0, 1.0))
-                                )
-                                break
-                else:
-                    self.player.score += 650 if not from_wingman else 325
-                    burst = BurstEffect(position=pod.position, duration=0.65, color=(1.0, 0.45, 0.20, 1.0))
-                    self.bursts.append(burst)
-                    self.asteroid_stage.add_mining_wreck(pod, boss, burst)
-                    if pod.pod_kind == "mining_robot":
-                        self.asteroid_stage.spawn_mining_robot_crabs(pod.position)
-                    boss.hp = sum(
-                        max(0, u.hp) for u in boss.pods if u.alive and u.pod_kind in ("mining_robot", "mass_driver")
-                    )
-                    if boss.hp <= 0:
-                        boss.alive = False
-                        self.asteroid_cleared = True
-                        self.asteroid_clear_age = 0.0
-                        cur_f = self.rail.sample(self.player.s)
-                        rel_ast = boss.asteroid_pos - cur_f.position
-                        self.asteroid_evade_start_u = rel_ast.dot(cur_f.right)
-                        self.asteroid_evade_start_v = rel_ast.dot(cur_f.up)
-                        # Veer away from whichever side the giant asteroid currently sits on
-                        self.asteroid_evade_sign = -1.0 if self.asteroid_evade_start_u >= 0.0 else 1.0
-                        self.player.score += 1500
-                        for rem in boss.pods:
-                            if rem.alive:
-                                rem.alive = False
-                                burst = BurstEffect(rem.position, duration=0.42, color=(0.50, 0.95, 1.0, 1.0))
-                                self.bursts.append(burst)
-                                self.asteroid_stage.add_mining_wreck(rem, boss, burst)
-                        for rock in self.boss_rocks:
-                            if rock.alive:
-                                rock.alive = False
-                                self.bursts.append(
-                                    BurstEffect(position=rock.position, duration=0.42, color=(1.0, 0.64, 0.26, 1.0))
-                                )
-            elif boss is not None and boss.alive and boss.kind == "siege_mortar":
-                self.player.score += 300 if not from_wingman else 150
-                shape = "siege_reserve" if pod.pod_kind == "reserve_mortar" else "siege_mortar"
-                self.add_wreck(shape, pod.position, Mat4(), Vec3(0.0, 0.0, 0.0), tint=worn_tint(pod))
-                self.bursts.append(BurstEffect(position=pod.position, duration=0.55, color=(1.0, 0.62, 0.24, 1.0)))
-                if not boss.has_active_barrier:
-                    boss.barrier_broken = True
-                    self.bursts.append(BurstEffect(position=boss.position, duration=0.70, color=(1.0, 0.86, 0.5, 1.0)))
-            elif boss is not None and boss.alive and boss.kind == "beacon_carrier":
-                self.player.score += 250 if not from_wingman else 120
-                drift = self.player.forward * self.player.speed  # The boss keeps its distance from the squadron
-                self.bursts.append(
-                    BurstEffect(position=pod.position, duration=0.45, color=(0.45, 0.96, 1.0, 1.0), velocity=drift)
-                )
-                self.add_generator_wreck(pod, boss, drift)
-                if not boss.has_active_barrier and not boss.barrier_broken:
-                    boss.barrier_broken = True
-                    boss.beacon_launch_timer = 0.85
-                    self.bursts.append(BurstEffect(position=boss.position, duration=0.70, color=(0.55, 0.98, 1.0, 1.0)))
-            else:
-                self.player.score += 250 if not from_wingman else 120
-                self.bursts.append(BurstEffect(position=pod.position, duration=0.45, color=(1.0, 0.65, 0.22, 1.0)))
-                if pod is not self.supply_carrier or self.stage_cleared:  # That one falls apart into voxels on the spot
-                    self.stronghold_stage.add_stronghold_wreck(
-                        "boss_pod", pod.position, self.facing_player_orientation(pod.position), worn_tint(pod)
-                    )
-                self.count_kill(pod, self.player.forward * -1.0)
-                if boss is not None and boss.alive:
-                    # Destroying a Stronghold pod deals bonus stagger damage to the boss core
-                    self._apply_damage_to_boss(boss, damage=2, from_wingman=from_wingman)
-        else:
-            if boss is not None and boss.alive and boss.kind == "asteroid_mining":
-                boss.hp = sum(
-                    max(0, u.hp) for u in boss.pods if u.alive and u.pod_kind in ("mining_robot", "mass_driver")
-                )
-            self.bursts.append(BurstEffect(position=pod.position, duration=0.18, color=(0.55, 0.95, 1.0, 1.0)))
-
-    def _apply_damage_to_boss(self, boss: DomeBoss, *, damage: int, from_wingman: bool) -> None:
-        if not boss.alive:
-            return
-        if boss.waiting:
-            self.bursts.append(BurstEffect(position=boss.position, duration=0.22, color=(0.42, 0.92, 1.0, 1.0)))
-            return
-        if boss.has_active_barrier:
-            # Octahedral barrier absorbs hits to the core until all 6 vertex generators are destroyed
-            self.bursts.append(BurstEffect(position=boss.position, duration=0.22, color=(0.42, 0.92, 1.0, 1.0)))
-            return
-        boss.hp = max(0, boss.hp - damage)
-        if boss.hp <= 0:
-            boss.alive = False
-            self.player.kills += 1
-            self.player.score += (
-                1500
-                if boss.kind in ("beacon_carrier", "hull_parasite", "siege_mortar")
-                else 1000 * (boss.layer_index + 1)
-            )
-            for pod in boss.pods:
-                if pod.alive:
-                    pod.alive = False
-                    self.bursts.append(BurstEffect(position=pod.position, duration=0.50, color=(1.0, 0.60, 0.20, 1.0)))
-                    if boss.kind == "dome":
-                        self.stronghold_stage.add_stronghold_wreck(
-                            "boss_pod", pod.position, self.facing_player_orientation(pod.position), worn_tint(pod)
-                        )
-            self.bursts.append(BurstEffect(position=boss.position, duration=0.65, color=(1.0, 0.35, 0.22, 1.0)))
-            if boss.kind == "dome":
-                self.stronghold_stage.add_stronghold_wreck(
-                    STRONGHOLD_BOSS_SHAPES[boss.layer_index],
-                    boss.position,
-                    self.stronghold_stage.stronghold_boss_orientation(boss),
-                    (1.0, 1.0, 1.0),
-                )
-            self.tower_strikes.clear()
-
-            if boss.kind == "beacon_carrier":
-                self.space_cleared = True
-                p = self.player
-                self.add_wreck(
-                    "boss",
-                    boss.position,
-                    carrier_orientation(p.right, p.up, p.forward, boss.spin, boss.radius),
-                    p.forward * p.speed,  # It kept its distance from the squadron
-                )
-                for beacon in self.beacons:
-                    if beacon.is_launched and beacon.alive:
-                        beacon.alive = False
-                        self.bursts.append(
-                            BurstEffect(position=beacon.position, duration=0.40, color=(1.0, 0.72, 0.28, 1.0))
-                        )
-                        self._add_beacon_wreck(beacon)
-            elif boss.kind == "asteroid_mining":
-                self.asteroid_cleared = True
-                for rock in self.boss_rocks:
-                    if rock.alive:
-                        rock.alive = False
-                        self.bursts.append(
-                            BurstEffect(position=rock.position, duration=0.42, color=(1.0, 0.64, 0.26, 1.0))
-                        )
-            elif boss.kind == "hull_parasite":
-                self.fleet_cleared = True
-                self.add_wreck("leech", *leech_placement(boss), Vec3(0.0, 0.0, 0.0))
-                host = next((c for c in self.station_cylinders if c.carries_boss), None)
-                self.fleet_stage.mount_last_wreck_on_hull(host.cylinder_id if host is not None else 0)
-            elif boss.kind == "siege_mortar":
-                self.projectiles = [proj for proj in self.projectiles if proj.friendly]
-                # All of the fortress falls into the shaft, which it opens to the squadron
-                ground = boss.position - Vec3(0.0, SIEGE_BOSS_CORE_HEIGHT, 0.0)
-                self.add_wreck("siege_fortress", ground, Mat4(), Vec3(0.0, 0.0, 0.0))
-                self.add_wreck("siege_core", boss.position, Mat4(), Vec3(0.0, 0.0, 0.0))
-            elif self.stronghold_layer_idx + 1 < len(self.stronghold_layers):
-                self.stronghold_layer_idx += 1
-                self.stronghold_phase = "descent"
-                self.stronghold_stage.spawn_descent_gauntlet(self.stronghold_layer_idx)
-            else:
-                self.stronghold_phase = "cleared"
-                self.stronghold_cleared = True
-        else:
-            color = (0.55, 0.95, 1.0, 1.0) if not from_wingman else (0.55, 0.95, 0.72, 1.0)
-            self.bursts.append(BurstEffect(position=boss.position, duration=0.18, color=color))
-
-    def _apply_damage_to_beacon(self, beacon: Beacon, *, damage: int, from_wingman: bool) -> None:
-        beacon.hp -= damage
-        if beacon.hp <= 0:
-            beacon.alive = False
-            self.player.beacons_destroyed += 1
-            self.player.score += 200 if not from_wingman else 100
-            # Large enough to show around the rock
-            burst = BurstEffect(position=beacon.position, duration=0.6, color=(1.0, 0.80, 0.30, 1.0))
-            self.bursts.append(burst)
-            if beacon is not self.supply_carrier or self.stage_cleared:
-                burst.velocity = beacon.velocity
-                self._add_beacon_wreck(beacon)
-            self.count_kill(beacon, self.player.forward * -1.0)
-        else:
-            self.bursts.append(BurstEffect(position=beacon.position, duration=0.20, color=(0.55, 0.95, 1.0, 1.0)))
-
     def count_kill(self, source: SupplyCarrier, facing: Vec3) -> None:
         """Count an enemy shot down, and repair the player at once if it was the marked supply carrier."""
         if self.stage_cleared or self.mission_failed:
@@ -1636,36 +1332,6 @@ class GameWorld:
             for pod in boss.pods:
                 if pod.alive and ("boss_pod", pod.pod_id) not in chased and not boss.is_pod_shielded(pod):
                     yield pod
-
-    def _apply_damage_to_enemy(self, enemy: Enemy, *, damage: int, from_wingman: bool) -> None:
-        enemy.hp -= damage
-        if enemy.hp <= 0:
-            enemy.alive = False
-            self.player.kills += 1
-            if enemy.kind == "spiral":
-                bonus = 300
-                burst_col = (1.0, 0.62, 0.25, 1.0)
-            elif enemy.kind == "charger":
-                bonus = 180
-                burst_col = (1.0, 0.36, 0.16, 1.0)
-            elif enemy.kind == "chain":
-                bonus = 120
-                burst_col = (1.0, 0.62, 0.25, 1.0)
-            elif enemy.kind == "crab":
-                bonus = 140
-                burst_col = (1.0, 0.42, 0.24, 1.0)
-            else:
-                bonus = 150 if enemy.kind in ("ambush", "choke") else 100
-                burst_col = (1.0, 0.45, 0.25, 1.0)
-            self.player.score += bonus if not from_wingman else bonus // 2
-            burst = BurstEffect(position=enemy.position, color=burst_col)
-            self.bursts.append(burst)
-            if enemy is not self.supply_carrier or self.stage_cleared:  # That one falls apart into voxels on the spot
-                burst.velocity = _wreck_velocity(enemy)
-                self._add_enemy_wreck(enemy)
-            self.count_kill(enemy, enemy.facing)
-        else:
-            self.bursts.append(BurstEffect(position=enemy.position, duration=0.18, color=(0.55, 0.95, 1.0, 1.0)))
 
     def _update_beacons(self, dt: float) -> None:
         kept: list[Beacon] = []
@@ -2025,26 +1691,6 @@ class GameWorld:
                 self.bursts.append(burst)
         self.wrecks = [wreck for wreck in self.wrecks if not wreck.is_over]
 
-    def _add_enemy_wreck(self, enemy: Enemy) -> None:
-        shape = wreck_shape(enemy.kind)
-        self.add_wreck(shape, enemy.position, enemy_orientation(enemy), _wreck_velocity(enemy))
-        is_attached = (
-            enemy.kind == "repair_bot"
-            or (enemy.kind == "hatch_drone" and not enemy.hatch_launched)
-            or (enemy.kind == "crab" and enemy.crab_state == "perched")
-        )
-        if is_attached:
-            self.fleet_stage.mount_last_wreck_on_hull(enemy.host_cylinder_id)
-
-    def _add_beacon_wreck(self, beacon: Beacon) -> None:
-        self.add_wreck(
-            "beacon",
-            beacon.position,
-            beacon_orientation(beacon.spin),
-            beacon.velocity,
-            tint=LAUNCHED_BEACON_TINT if beacon.is_launched else (1.0, 1.0, 1.0),
-        )
-
     def generator_orientation(self, pod: BossPod, boss: DomeBoss) -> Mat4:
         """Return how a barrier generator is turned. Those of the laser tower turn before the fight starts."""
         spin = self.elapsed * MOON_GENERATOR_SPIN if boss.kind == "moon_tower" else boss.spin
@@ -2059,16 +1705,6 @@ class GameWorld:
         away = away.normalize() if away.length() > 1e-4 else self.player.forward  # noqa: PLR2004
         ref = Vec3(0.0, 1.0, 0.0) if abs(away.y) < 0.95 else self.player.up  # noqa: PLR2004
         return facing_orientation(away, ref, roll)
-
-    def _add_tower_part_wreck(self, pod: BossPod, boss: DomeBoss) -> None:
-        still = Vec3(0.0, 0.0, 0.0)
-        if pod.pod_kind == "barrier_gen":
-            self.add_generator_wreck(pod, boss, still)
-        elif pod.pod_kind != "tower_pillar":
-            position, orientation = tower_part_placement(pod)
-            self.add_wreck(pod.pod_kind, position, orientation, still, tint=worn_tint(pod))
-        elif pod.barrier_group > 0:  # The lowest pillar is part of the tower itself
-            self.add_wreck("tower_pillar", pod.position, Mat4(), still)
 
     def mount_on_asteroid(self, effect: Wreck | BurstEffect) -> None:
         if self.active_boss is not None:

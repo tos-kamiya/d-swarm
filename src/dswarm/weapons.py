@@ -427,7 +427,7 @@ class Weapons:
         kind, target_id, target_pos = target
         hit = self._find_target(kind, target_id)
         if hit is not None:
-            world.damage_target(hit, damage=1, from_wingman=False)
+            world.damage.damage_target(hit, damage=1, from_wingman=False)
         world.lasers.append(LaserBeam(start=origin, end=target_pos, hit_target=True))
         return True
 
@@ -703,7 +703,7 @@ class Weapons:
         distance = point_to_segment_distance(target_center(target), missile.prev_position, missile.position)
         if distance > target.radius + missile.radius + margin:
             return False
-        world.damage_target(target, damage=MISSILE_DAMAGE, from_wingman=False)
+        world.damage.damage_target(target, damage=MISSILE_DAMAGE, from_wingman=False)
         return True
 
     def update_lasers(self, dt: float) -> None:
@@ -830,7 +830,7 @@ class Weapons:
                 continue
             for _, target in self._targets_of_kind(kind):
                 if (proj.position - target_center(target)).length() <= target.radius + proj.radius:
-                    world.damage_target(target, damage=1, from_wingman=proj.from_wingman)
+                    world.damage.damage_target(target, damage=1, from_wingman=proj.from_wingman)
                     return True
         return False
 

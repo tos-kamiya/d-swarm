@@ -833,21 +833,21 @@ def test_asteroid_stage_mining_boss_offscreen_entry_rocks_and_pyramid_barrier() 
 
     # Mining Robot is shielded while any of its 5 pyramid generators survives
     robot_hp0 = robot.hp
-    world._apply_damage_to_boss_pod(robot, damage=5, from_wingman=False)  # noqa: SLF001
+    world.damage.apply_damage_to_boss_pod(robot, damage=5, from_wingman=False)
     assert robot.hp == robot_hp0
 
     for gen in robot_gens[:4]:
-        world._apply_damage_to_boss_pod(gen, damage=gen.hp, from_wingman=False)  # noqa: SLF001
+        world.damage.apply_damage_to_boss_pod(gen, damage=gen.hp, from_wingman=False)
     assert boss.is_pod_shielded(robot) is True
     assert boss.is_pod_shielded(driver) is True
 
     # Destroying the 5th generator of Pyramid #1 exposes the Mining Robot while Mass Driver stays shielded!
-    world._apply_damage_to_boss_pod(robot_gens[4], damage=robot_gens[4].hp, from_wingman=False)  # noqa: SLF001
+    world.damage.apply_damage_to_boss_pod(robot_gens[4], damage=robot_gens[4].hp, from_wingman=False)
     assert boss.is_pod_shielded(robot) is False
     assert boss.is_pod_shielded(driver) is True
 
     crabs_before = sum(1 for e in world.enemies if e.kind == "crab" and e.host_meteor_id == 0)
-    world._apply_damage_to_boss_pod(robot, damage=robot.hp, from_wingman=False)  # noqa: SLF001
+    world.damage.apply_damage_to_boss_pod(robot, damage=robot.hp, from_wingman=False)
     assert robot.alive is False
     assert boss.alive is True
     assert world.asteroid_cleared is False
@@ -859,9 +859,9 @@ def test_asteroid_stage_mining_boss_offscreen_entry_rocks_and_pyramid_barrier() 
 
     # Destroying all 5 generators of Pyramid #2 exposes the Mass Driver, and defeating it clears Stage 2!
     for gen in driver_gens:
-        world._apply_damage_to_boss_pod(gen, damage=gen.hp, from_wingman=False)  # noqa: SLF001
+        world.damage.apply_damage_to_boss_pod(gen, damage=gen.hp, from_wingman=False)
     assert boss.is_pod_shielded(driver) is False
-    world._apply_damage_to_boss_pod(driver, damage=driver.hp, from_wingman=False)  # noqa: SLF001
+    world.damage.apply_damage_to_boss_pod(driver, damage=driver.hp, from_wingman=False)
     assert driver.alive is False
     assert boss.alive is False
     assert world.asteroid_cleared is True
@@ -1234,7 +1234,7 @@ def test_fleet_stage_finale_ships_keep_pace_until_boss_dies() -> None:
     assert sighted is not None
     assert sighted[0] == "boss"
 
-    world._apply_damage_to_boss(boss, damage=boss.hp, from_wingman=False)  # noqa: SLF001
+    world.damage.apply_damage_to_boss(boss, damage=boss.hp, from_wingman=False)
     assert world.fleet_cleared
     for _ in range(400):
         world.update(0.05, InputState())
@@ -1351,7 +1351,7 @@ def test_fleet_stage_repair_bot_is_harmless_but_destructible() -> None:
     world._check_player_collisions(world.rail.sample(world.player.s))  # noqa: SLF001
     assert bot.alive is True
     assert world.player.hp == hp_before
-    world._apply_damage_to_enemy(bot, damage=1, from_wingman=False)  # noqa: SLF001
+    world.damage.apply_damage_to_enemy(bot, damage=1, from_wingman=False)
     assert bot.alive is False
 
 
@@ -1552,9 +1552,9 @@ def test_fleet_stage_wave2_drum3_arrives_just_after_drum2_with_exposed_heavy_tur
 
     # No barrier protects the turret: every hit counts from the start
     hp_before = h0.hp
-    world._apply_damage_to_turret(h0, damage=1, from_wingman=False)  # noqa: SLF001
+    world.damage.apply_damage_to_turret(h0, damage=1, from_wingman=False)
     assert h0.hp == hp_before - 1
-    world._apply_damage_to_turret(h0, damage=h0.hp, from_wingman=False)  # noqa: SLF001
+    world.damage.apply_damage_to_turret(h0, damage=h0.hp, from_wingman=False)
     assert h0.alive is False
 
 
@@ -2289,17 +2289,17 @@ def test_moon_tower_boss_barrier_pillar_and_armor_panel_routes() -> None:
 
     # Lower pillar resists damage while pyramid barrier is active
     hp0 = boss_a.hp
-    w_a._apply_damage_to_boss_pod(lower_pillar, damage=5, from_wingman=False)  # noqa: SLF001
+    w_a.damage.apply_damage_to_boss_pod(lower_pillar, damage=5, from_wingman=False)
     assert boss_a.hp == hp0
 
     # Destroy all 5 pyramid barrier generators -> barrier drops and lower pillar becomes vulnerable
     for gen in gens_a:
-        w_a._apply_damage_to_boss_pod(gen, damage=gen.hp, from_wingman=False)  # noqa: SLF001
+        w_a.damage.apply_damage_to_boss_pod(gen, damage=gen.hp, from_wingman=False)
     assert boss_a.has_active_barrier is False
     assert boss_a.is_pod_shielded(lower_pillar) is False
 
     # Attacking the exposed lower pillar destroys the tower boss and clears the stage
-    w_a._apply_damage_to_boss_pod(lower_pillar, damage=boss_a.hp, from_wingman=False)  # noqa: SLF001
+    w_a.damage.apply_damage_to_boss_pod(lower_pillar, damage=boss_a.hp, from_wingman=False)
     assert boss_a.alive is False
     assert w_a.moon_cleared is True
     assert w_a.moon_blade_laser is None
@@ -2347,7 +2347,7 @@ def test_moon_tower_boss_barrier_pillar_and_armor_panel_routes() -> None:
     assert boss_b.is_pod_shielded(hidden_pillar) is False
     # Lower barrier is still intact, yet the newly exposed upper pillar behind the stripped panel can kill the boss!
     assert boss_b.has_active_barrier is True
-    w_b._apply_damage_to_boss_pod(hidden_pillar, damage=boss_b.hp, from_wingman=False)  # noqa: SLF001
+    w_b.damage.apply_damage_to_boss_pod(hidden_pillar, damage=boss_b.hp, from_wingman=False)
     assert boss_b.alive is False
     assert w_b.moon_cleared is True
 
@@ -2409,14 +2409,14 @@ def test_moon_boss_destructible_top_and_nsew_ground_laser_cannons() -> None:
     )
     world.weapons._update_lockon_targets()  # noqa: SLF001
     assert any(t.target_kind == "boss_pod" and t.target_id == south_cannon.pod_id for t in world.locked_targets)
-    world._apply_damage_to_boss_pod(south_cannon, damage=south_cannon.hp, from_wingman=False)  # noqa: SLF001
+    world.damage.apply_damage_to_boss_pod(south_cannon, damage=south_cannon.hp, from_wingman=False)
     assert south_cannon.alive is False
     assert all(s.source_pod_id != south_cannon.pod_id for s in world.tower_strikes)
 
     # Destroying the top laser cannon immediately shuts down the 360-degree rotating searchlight beam
     assert world.moon_blade_laser is not None
     assert top_cannon.alive is True
-    world._apply_damage_to_boss_pod(top_cannon, damage=top_cannon.hp, from_wingman=False)  # noqa: SLF001
+    world.damage.apply_damage_to_boss_pod(top_cannon, damage=top_cannon.hp, from_wingman=False)
     assert top_cannon.alive is False
     assert world.moon_blade_laser is None
     for _ in range(30):
@@ -2435,7 +2435,7 @@ def _stronghold_on_track(layer_idx: int = 0) -> GameWorld:
     while world.stronghold_phase == "descent" or world.stronghold_layer_idx < layer_idx:
         boss = world.active_boss
         if world.stronghold_phase == "orbit" and boss is not None:
-            world._apply_damage_to_boss(boss, damage=boss.hp, from_wingman=False)  # noqa: SLF001
+            world.damage.apply_damage_to_boss(boss, damage=boss.hp, from_wingman=False)
         world.update(1.0 / 30.0, InputState())
         assert world.elapsed < 40.0
     return world
@@ -2514,7 +2514,7 @@ def test_stronghold_multi_layer_dome_boss_rush_and_descent() -> None:
     assert "boss" in kinds
 
     # Defeating Layer 1 boss triggers the short normal-stage descent gauntlet to Layer 2
-    world._apply_damage_to_boss(boss, damage=boss.hp, from_wingman=False)  # noqa: SLF001
+    world.damage.apply_damage_to_boss(boss, damage=boss.hp, from_wingman=False)
     assert world.stronghold_phase == "descent"
     assert world.stronghold_layer_idx == 1
     assert len(world.obstacles) >= 4
@@ -2536,7 +2536,7 @@ def test_stronghold_multi_layer_dome_boss_rush_and_descent() -> None:
     assert len(world.active_boss.pods) == 4
 
     # Defeating Boss 2 descends to Layer 3 Final Boss, and defeating Final Boss clears the stage
-    world._apply_damage_to_boss(world.active_boss, damage=world.active_boss.hp, from_wingman=False)  # noqa: SLF001
+    world.damage.apply_damage_to_boss(world.active_boss, damage=world.active_boss.hp, from_wingman=False)
     assert world.stronghold_layer_idx == 2
     assert world.stronghold_phase == "descent"
     for _ in range(260):
@@ -2567,7 +2567,7 @@ def test_stronghold_multi_layer_dome_boss_rush_and_descent() -> None:
     assert math.isclose((boss_geom.plane_hit - world.player.world_pos).dot(world.player.forward), 0.0, abs_tol=1e-4)
     assert (boss_geom.beam_end - world.player.world_pos).dot(world.player.forward) < -50.0
 
-    world._apply_damage_to_boss(world.active_boss, damage=world.active_boss.hp, from_wingman=False)  # noqa: SLF001
+    world.damage.apply_damage_to_boss(world.active_boss, damage=world.active_boss.hp, from_wingman=False)
     assert world.stronghold_cleared is True
     assert world.stronghold_phase == "cleared"
 
@@ -2748,7 +2748,7 @@ def test_space_stage_beacon_carrier_boss_octahedral_barrier_and_kinetic_beacons(
 
     # Phase 1: Core is shielded by the octahedral barrier and cannot take damage while any generator lives
     initial_hp = boss.hp
-    world._apply_damage_to_boss(boss, damage=5, from_wingman=False)  # noqa: SLF001
+    world.damage.apply_damage_to_boss(boss, damage=5, from_wingman=False)
     assert boss.hp == initial_hp
 
     # Lock-on skips the shielded core while barrier is active, and locks cleanly onto vertex generators
@@ -2770,11 +2770,11 @@ def test_space_stage_beacon_carrier_boss_octahedral_barrier_and_kinetic_beacons(
 
     # Destroying 5 generators keeps the barrier up; destroying the 6th shatters the barrier completely
     for pod in boss.pods[:5]:
-        world._apply_damage_to_boss_pod(pod, damage=pod.hp, from_wingman=False)  # noqa: SLF001
+        world.damage.apply_damage_to_boss_pod(pod, damage=pod.hp, from_wingman=False)
     assert boss.has_active_barrier is True
     assert boss.hp == initial_hp
 
-    world._apply_damage_to_boss_pod(boss.pods[5], damage=boss.pods[5].hp, from_wingman=False)  # noqa: SLF001
+    world.damage.apply_damage_to_boss_pod(boss.pods[5], damage=boss.pods[5].hp, from_wingman=False)
     assert boss.has_active_barrier is False
     assert boss.barrier_broken is True
 
@@ -2788,7 +2788,7 @@ def test_space_stage_beacon_carrier_boss_octahedral_barrier_and_kinetic_beacons(
     assert all(b.velocity.length() > 30.0 for b in launched)
 
     # Core is now vulnerable and defeating it clears Stage 1
-    world._apply_damage_to_boss(boss, damage=boss.hp, from_wingman=False)  # noqa: SLF001
+    world.damage.apply_damage_to_boss(boss, damage=boss.hp, from_wingman=False)
     assert boss.alive is False
     assert world.space_cleared is True
 
@@ -2973,8 +2973,8 @@ def test_stronghold_bosses_wait_in_their_rooms_and_cannot_be_hurt_before_the_fig
         assert boss is not None
         assert boss.layer_index == layer_idx
         assert boss.waiting
-        world._apply_damage_to_boss(boss, damage=50, from_wingman=False)  # noqa: SLF001
-        world._apply_damage_to_boss_pod(boss.pods[0], damage=50, from_wingman=False)  # noqa: SLF001
+        world.damage.apply_damage_to_boss(boss, damage=50, from_wingman=False)
+        world.damage.apply_damage_to_boss_pod(boss.pods[0], damage=50, from_wingman=False)
         fight_steps = 0
         while fight_steps < 90:
             before = boss.position
@@ -2993,7 +2993,7 @@ def test_stronghold_bosses_wait_in_their_rooms_and_cannot_be_hurt_before_the_fig
                 rel = boss.position - world.player.world_pos
                 assert 15.0 < rel.dot(world.player.forward) < 45.0
             fight_steps += world.stronghold_phase == "orbit"
-        world._apply_damage_to_boss(boss, damage=boss.hp, from_wingman=False)  # noqa: SLF001
+        world.damage.apply_damage_to_boss(boss, damage=boss.hp, from_wingman=False)
         assert not boss.alive
         world.projectiles.clear()  # The last shots of this boss are still in the air
 

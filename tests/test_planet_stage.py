@@ -189,10 +189,10 @@ def test_siege_mortar_blocks_the_shaft_until_destroyed() -> None:
     assert world.player.speed < 1.0
     # The core is armored while a mortar is left
     hp_before = boss.hp
-    world._apply_damage_to_boss(boss, damage=5, from_wingman=False)  # noqa: SLF001
+    world.damage.apply_damage_to_boss(boss, damage=5, from_wingman=False)
     assert boss.hp == hp_before
     for pod in boss.pods:
-        world._apply_damage_to_boss_pod(pod, damage=pod.hp, from_wingman=False)  # noqa: SLF001
+        world.damage.apply_damage_to_boss_pod(pod, damage=pod.hp, from_wingman=False)
     # Six reserve mortars come up, armored until they are in place, and keep the core protected
     world.wingmen.clear()
     assert boss.has_active_barrier
@@ -201,8 +201,8 @@ def test_siege_mortar_blocks_the_shaft_until_destroyed() -> None:
     assert len(reserves) == 6
     assert world.planet_stage.siege_reserves_rising
     low = [pod.position.y for pod in reserves]
-    world._apply_damage_to_boss_pod(reserves[0], damage=99, from_wingman=False)  # noqa: SLF001
-    world._apply_damage_to_boss(boss, damage=5, from_wingman=False)  # noqa: SLF001
+    world.damage.apply_damage_to_boss_pod(reserves[0], damage=99, from_wingman=False)
+    world.damage.apply_damage_to_boss(boss, damage=5, from_wingman=False)
     assert reserves[0].alive
     assert boss.hp == hp_before
     for _ in range(120):
@@ -210,13 +210,13 @@ def test_siege_mortar_blocks_the_shaft_until_destroyed() -> None:
     assert not world.planet_stage.siege_reserves_rising
     assert all(pod.position.y > y + 10.0 for pod, y in zip(reserves, low, strict=True))
     for pod in reserves:
-        world._apply_damage_to_boss_pod(pod, damage=pod.hp, from_wingman=False)  # noqa: SLF001
+        world.damage.apply_damage_to_boss_pod(pod, damage=pod.hp, from_wingman=False)
     assert not boss.has_active_barrier
     assert boss.core_exposure == 0.0
     for _ in range(40):
         world.update(1.0 / 30.0, InputState())
     assert boss.core_exposure == 1.0
-    world._apply_damage_to_boss(boss, damage=boss.hp, from_wingman=False)  # noqa: SLF001
+    world.damage.apply_damage_to_boss(boss, damage=boss.hp, from_wingman=False)
     assert not boss.alive
     assert not world.planet_cleared
     for _ in range(300):

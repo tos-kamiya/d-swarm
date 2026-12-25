@@ -9,11 +9,12 @@ import math
 from dataclasses import replace
 from typing import TYPE_CHECKING
 
-from pyglet.math import Vec3
+from pyglet.math import Mat4, Vec3
 
 from dswarm.entities import BurstEffect, Projectile
 from dswarm.geometry import DEBRIS_CLOSING_SPEED
 from dswarm.planet import entry_speed, free_fall_time, siege_curtain_rows, solve_ballistic_velocity
+from dswarm.poses import worn_tint
 from dswarm.tuning import (
     BALLISTIC_EXTRA_TTL,
     BASE_SPEED,
@@ -44,7 +45,7 @@ from dswarm.tuning import (
 )
 
 if TYPE_CHECKING:
-    from dswarm.entities import DomeBoss, Enemy
+    from dswarm.entities import BossPod, DomeBoss, Enemy
     from dswarm.world import GameWorld
 
 
@@ -255,3 +256,23 @@ class PlanetStage:
                         source="boss shot",
                     )
                 )
+
+    def destroy_mortar(self, pod: BossPod, boss: DomeBoss, *, from_wingman: bool) -> None:
+        """Count a destroyed mortar of the fortress, whose core opens after the last one."""
+        world = self.world
+        world.player.score += 300 if not from_wingman else 150
+        shape = "siege_reserve" if pod.pod_kind == "reserve_mortar" else "siege_mortar"
+        world.add_wreck(shape, pod.position, Mat4(), Vec3(0.0, 0.0, 0.0), tint=worn_tint(pod))
+        world.bursts.append(BurstEffect(position=pod.position, duration=0.55, color=(1.0, 0.62, 0.24, 1.0)))
+        if not boss.has_active_barrier:
+            boss.barrier_broken = True
+            world.bursts.append(BurstEffect(position=boss.position, duration=0.70, color=(1.0, 0.86, 0.5, 1.0)))
+
+    def finish_siege(self, boss: DomeBoss) -> None:
+        """Let the destroyed fortress fall into the shaft."""
+        world = self.world
+        world.projectiles = [proj for proj in world.projectiles if proj.friendly]
+        # All of the fortress falls into the shaft, which it opens to the squadron
+        ground = boss.position - Vec3(0.0, SIEGE_BOSS_CORE_HEIGHT, 0.0)
+        world.add_wreck("siege_fortress", ground, Mat4(), Vec3(0.0, 0.0, 0.0))
+        world.add_wreck("siege_core", boss.position, Mat4(), Vec3(0.0, 0.0, 0.0))

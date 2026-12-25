@@ -99,7 +99,7 @@ def test_tower_turrets_fire_at_the_player_and_can_be_destroyed() -> None:
         sources |= {p.source for p in world.projectiles}
     assert "turret shot" in sources
     turret = world.turrets[0]
-    world._apply_damage_to_turret(turret, damage=turret.hp, from_wingman=False)  # noqa: SLF001
+    world.damage.apply_damage_to_turret(turret, damage=turret.hp, from_wingman=False)
     assert not turret.alive
 
 
@@ -211,7 +211,7 @@ def test_second_room_starts_with_a_few_plain_columns_already_standing() -> None:
     world = _world_with_pillars_up()
     boss = world.active_boss
     assert boss is not None
-    world._apply_damage_to_boss(boss, damage=boss.hp, from_wingman=False)  # noqa: SLF001
+    world.damage.apply_damage_to_boss(boss, damage=boss.hp, from_wingman=False)
     columns = list(world.cover_pillars)
     assert len(columns) == len(COLUMN_OFFSETS) <= 6
     assert all(c.kind == "column" and c.rise == 1.0 for c in columns)
@@ -274,7 +274,7 @@ def test_gun_column_sinks_once_all_its_guns_are_destroyed() -> None:
     assert len(guns) == 2
     for gun in guns:
         assert not column.retracting
-        world._apply_damage_to_turret(gun, damage=gun.hp, from_wingman=False)  # noqa: SLF001
+        world.damage.apply_damage_to_turret(gun, damage=gun.hp, from_wingman=False)
         world.update(STEP, InputState())
     assert column.retracting
     for _ in range(75):
@@ -371,7 +371,7 @@ def test_gun_column_sinks_even_during_the_sweep_and_wingmen_look_for_another_shi
             used = {wm.hide_pillar_id for wm in world.wingmen}
             column = next((p for p in world.cover_pillars if p.kind == "gun_column" and p.pillar_id in used), None)
     for gun in [t for t in world.turrets if t.host_pillar_id == column.pillar_id]:
-        world._apply_damage_to_turret(gun, damage=gun.hp, from_wingman=False)  # noqa: SLF001
+        world.damage.apply_damage_to_turret(gun, damage=gun.hp, from_wingman=False)
     world.update(STEP, InputState())
     before = [wm.position for wm in world.wingmen]
     world.update(STEP, InputState())  # The wingmen notice it one step later

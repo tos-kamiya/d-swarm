@@ -319,3 +319,59 @@ class AsteroidStage:
             world.add_wreck(pod.pod_kind, pod.position, place, Vec3(0.0, 0.0, 0.0))
         world.mount_on_asteroid(world.wrecks[-1])
         world.mount_on_asteroid(burst)
+
+    def destroy_mining_part(self, pod: BossPod, boss: DomeBoss, *, from_wingman: bool) -> None:
+        """Count a destroyed part of the mining asteroid, and end the fight with the last machine."""
+        world = self.world
+        if pod.pod_kind == "barrier_gen":
+            world.player.score += 150 if not from_wingman else 75
+            burst = BurstEffect(position=pod.position, duration=0.40, color=(0.45, 0.96, 1.0, 1.0))
+            world.bursts.append(burst)
+            self.add_mining_wreck(pod, boss, burst)
+            if boss.barrier_group_alive_count(pod.barrier_group) == 0:
+                # Shatter burst on the newly exposed Mining Robot or Mass Driver
+                for unit in boss.pods:
+                    if unit.pod_kind in ("mining_robot", "mass_driver") and (unit.barrier_group == pod.barrier_group):
+                        world.bursts.append(
+                            BurstEffect(position=unit.position, duration=0.68, color=(0.55, 0.98, 1.0, 1.0))
+                        )
+                        break
+        else:
+            world.player.score += 650 if not from_wingman else 325
+            burst = BurstEffect(position=pod.position, duration=0.65, color=(1.0, 0.45, 0.20, 1.0))
+            world.bursts.append(burst)
+            self.add_mining_wreck(pod, boss, burst)
+            if pod.pod_kind == "mining_robot":
+                self.spawn_mining_robot_crabs(pod.position)
+            self.update_mining_boss_hp(boss)
+            if boss.hp <= 0:
+                boss.alive = False
+                world.asteroid_cleared = True
+                world.asteroid_clear_age = 0.0
+                cur_f = world.rail.sample(world.player.s)
+                rel_ast = boss.asteroid_pos - cur_f.position
+                world.asteroid_evade_start_u = rel_ast.dot(cur_f.right)
+                world.asteroid_evade_start_v = rel_ast.dot(cur_f.up)
+                # Veer away from whichever side the giant asteroid currently sits on
+                world.asteroid_evade_sign = -1.0 if world.asteroid_evade_start_u >= 0.0 else 1.0
+                world.player.score += 1500
+                for rem in boss.pods:
+                    if rem.alive:
+                        rem.alive = False
+                        burst = BurstEffect(rem.position, duration=0.42, color=(0.50, 0.95, 1.0, 1.0))
+                        world.bursts.append(burst)
+                        self.add_mining_wreck(rem, boss, burst)
+                self.clear_boss_rocks()
+
+    @staticmethod
+    def update_mining_boss_hp(boss: DomeBoss) -> None:
+        """Set the HP of the boss to those that its machines have left."""
+        boss.hp = sum(max(0, u.hp) for u in boss.pods if u.alive and u.pod_kind in ("mining_robot", "mass_driver"))
+
+    def clear_boss_rocks(self) -> None:
+        """Blow up the rocks that the boss has thrown."""
+        world = self.world
+        for rock in world.boss_rocks:
+            if rock.alive:
+                rock.alive = False
+                world.bursts.append(BurstEffect(position=rock.position, duration=0.42, color=(1.0, 0.64, 0.26, 1.0)))

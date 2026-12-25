@@ -158,7 +158,7 @@ def _destroy_enemy_at(world: GameWorld, ahead: float, u: float, *, max_hp: int =
     world.supply_carrier = None
     world._supply_mark_delay = 0.0  # noqa: SLF001
     world.update_supply_carrier(0.05)
-    world._apply_damage_to_enemy(enemy, damage=1, from_wingman=False)  # noqa: SLF001
+    world.damage.apply_damage_to_enemy(enemy, damage=1, from_wingman=False)
 
 
 def _quiet_world() -> GameWorld:
@@ -232,7 +232,7 @@ def test_supply_carrier_is_marked_before_it_is_destroyed() -> None:
     enemy.position = world.player.world_pos + world.player.forward * 60.0 + world.player.right * 30.0
     world.update_supply_carrier(0.05)
     assert world.supply_carrier is enemy
-    world._apply_damage_to_enemy(enemy, damage=enemy.hp, from_wingman=True)  # noqa: SLF001
+    world.damage.apply_damage_to_enemy(enemy, damage=enemy.hp, from_wingman=True)
     assert world.supply_carrier is None
     assert [burst.position for burst in world.voxel_bursts] == [enemy.position]
     # Even with plenty of kills, the next one is not marked right away

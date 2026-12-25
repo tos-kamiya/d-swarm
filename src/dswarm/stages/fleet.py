@@ -14,6 +14,7 @@ from pyglet.math import Mat4, Vec3
 from dswarm.entities import BurstEffect, FleetGunBeam, Projectile
 from dswarm.geometry import WARSHIP_CORE_RATIO, ray_annular_sector_prism_intersect, ray_cylinder_intersect
 from dswarm.placement import angle_diff_abs, compute_hatch_drone_pose, fleet_boss_base_angle, station_hull_radius_at
+from dswarm.poses import leech_placement
 from dswarm.tuning import (
     BASE_SPEED,
     CRAB_LEAP_CLOSING_SPEED,
@@ -887,3 +888,11 @@ class FleetStage:
             effect.position = Vec3(place[12], place[13], place[14])
             if isinstance(effect, Wreck):
                 effect.orientation = Mat4(*place[:12], 0.0, 0.0, 0.0, 1.0)
+
+    def finish_fleet_boss(self, boss: DomeBoss) -> None:
+        """Clear the stage and let the boss come apart on the hull."""
+        world = self.world
+        world.fleet_cleared = True
+        world.add_wreck("leech", *leech_placement(boss), Vec3(0.0, 0.0, 0.0))
+        host = next((c for c in world.station_cylinders if c.carries_boss), None)
+        self.mount_last_wreck_on_hull(host.cylinder_id if host is not None else 0)

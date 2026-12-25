@@ -23,9 +23,10 @@ from dswarm.tuning import (
     SPACE_BOSS_HORN_INTERVAL,
     SPACE_BOSS_TRIGGER_FRAC,
 )
+from dswarm.wreck import carrier_orientation
 
 if TYPE_CHECKING:
-    from dswarm.entities import DomeBoss
+    from dswarm.entities import BossPod, DomeBoss
     from dswarm.rail import RailFrame
     from dswarm.world import GameWorld
 
@@ -205,3 +206,34 @@ class SpaceStage:
                 )
             )
         world.bursts.append(BurstEffect(position=muzzle, duration=0.32, color=(1.0, 0.70, 0.22, 1.0)))
+
+    def destroy_generator(self, pod: BossPod, boss: DomeBoss, *, from_wingman: bool) -> None:
+        """Count a destroyed barrier generator of the mothership."""
+        world = self.world
+        world.player.score += 250 if not from_wingman else 120
+        drift = world.player.forward * world.player.speed  # The boss keeps its distance from the squadron
+        world.bursts.append(
+            BurstEffect(position=pod.position, duration=0.45, color=(0.45, 0.96, 1.0, 1.0), velocity=drift)
+        )
+        world.add_generator_wreck(pod, boss, drift)
+        if not boss.has_active_barrier and not boss.barrier_broken:
+            boss.barrier_broken = True
+            boss.beacon_launch_timer = 0.85
+            world.bursts.append(BurstEffect(position=boss.position, duration=0.70, color=(0.55, 0.98, 1.0, 1.0)))
+
+    def finish_mothership(self, boss: DomeBoss) -> None:
+        """Clear the stage and let the mothership and its beacons come apart."""
+        world = self.world
+        world.space_cleared = True
+        p = world.player
+        world.add_wreck(
+            "boss",
+            boss.position,
+            carrier_orientation(p.right, p.up, p.forward, boss.spin, boss.radius),
+            p.forward * p.speed,  # It kept its distance from the squadron
+        )
+        for beacon in world.beacons:
+            if beacon.is_launched and beacon.alive:
+                beacon.alive = False
+                world.bursts.append(BurstEffect(position=beacon.position, duration=0.40, color=(1.0, 0.72, 0.28, 1.0)))
+                world.damage.add_beacon_wreck(beacon)
