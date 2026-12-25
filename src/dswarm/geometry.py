@@ -780,17 +780,6 @@ def build_prototype_obstacles(rail: RailPath) -> list[Obstacle]:
     return obstacles
 
 
-CRATER_WALL_PROFILE: tuple[tuple[float, float], ...] = (
-    (-0.50, 0.62),
-    (-0.22, 0.84),
-    (-0.06, 1.08),
-    (0.06, 1.08),
-    (0.22, 0.84),
-    (0.50, 0.62),
-)
-CRATER_WALL_TOP_Z_RATIO = 0.18
-CRATER_WALL_BASE_Z_RATIO = 0.50
-CRATER_WALL_MAX_HEIGHT_RATIO = 1.24
 MOON_RIDGE_WALL_THRESHOLD = 1.2
 
 
@@ -894,97 +883,6 @@ def moon_terrain_normal(x: float, z: float, ridges: Sequence[CraterRidge] = (), 
     hx = (moon_terrain_height(x + eps, z, ridges) - moon_terrain_height(x - eps, z, ridges)) / (2.0 * eps)
     hz = (moon_terrain_height(x, z + eps, ridges) - moon_terrain_height(x, z - eps, ridges)) / (2.0 * eps)
     return Vec3(-hx, 1.0, -hz).normalize()
-
-
-def ray_crater_ridge_intersect(
-    origin: Vec3,
-    direction: Vec3,
-    ridge: CraterRidge,
-    *,
-    max_distance: float = 2000.0,
-) -> RayHit | None:
-    """Intersect a ray against the natural terrain elevation of a single crater rim ``ridge``."""
-    z_margin = ridge.depth * 0.85 + abs(ridge.curve_amount) * 2.5 + 8.0
-    max_h = ridge.height * CRATER_WALL_MAX_HEIGHT_RATIO + 2.0
-    broad_center = Vec3(ridge.position.x, ridge.position.y + max_h * 0.5, ridge.position.z - abs(ridge.curve_amount))
-    broad_half = Vec3(ridge.width * 0.5, max_h * 0.5, z_margin)
-
-    # Check if ray origin is already inside the broad AABB or enters it
-    in_box = (
-        abs(origin.x - broad_center.x) <= broad_half.x
-        and abs(origin.y - broad_center.y) <= broad_half.y
-        and abs(origin.z - broad_center.z) <= broad_half.z
-    )
-    if in_box:
-        t_start = 0.0
-    else:
-        aabb_hit = ray_aabb_intersect(origin, direction, broad_center, broad_half)
-        if aabb_hit is None or aabb_hit.distance > max_distance:
-            return None
-        t_start = max(0.0, aabb_hit.distance - 1.5)
-
-    # Compute exit distance along the broad bounding box
-    t_end = max_distance
-    if abs(direction.z) > EPSILON:
-        z_lo = broad_center.z - broad_half.z
-        z_hi = broad_center.z + broad_half.z
-        tz0 = (z_lo - origin.z) / direction.z
-        tz1 = (z_hi - origin.z) / direction.z
-        t_end = min(max_distance, max(tz0, tz1) + 1.5)
-    if t_end <= t_start:
-        return None
-
-    step = 1.6
-    prev_t = t_start
-    p0 = origin + direction * prev_t
-    prev_diff = p0.y - moon_ridge_elevation(p0.x, p0.z, ridge)
-    if prev_diff <= 0.0 and prev_t > EPSILON:
-        eps = 0.6
-        hx = (moon_ridge_elevation(p0.x + eps, p0.z, ridge) - moon_ridge_elevation(p0.x - eps, p0.z, ridge)) / (
-            2.0 * eps
-        )
-        hz = (moon_ridge_elevation(p0.x, p0.z + eps, ridge) - moon_ridge_elevation(p0.x, p0.z - eps, ridge)) / (
-            2.0 * eps
-        )
-        return RayHit(point=p0, normal=Vec3(-hx, 1.0, -hz).normalize(), distance=prev_t, is_obstacle=True)
-
-    t = t_start + step
-    while t <= t_end + step:
-        cur_t = min(t, t_end)
-        pt = origin + direction * cur_t
-        elev = moon_ridge_elevation(pt.x, pt.z, ridge)
-        if elev > 0.05 and pt.y <= elev:  # noqa: PLR2004
-            lo = prev_t
-            hi = cur_t
-            for _ in range(14):
-                mid = 0.5 * (lo + hi)
-                mp = origin + direction * mid
-                if mp.y <= moon_ridge_elevation(mp.x, mp.z, ridge):
-                    hi = mid
-                else:
-                    lo = mid
-            hit_pt = origin + direction * hi
-            if moon_ridge_elevation(hit_pt.x, hit_pt.z, ridge) > 0.05:  # noqa: PLR2004
-                eps = 0.6
-                hx = (
-                    moon_ridge_elevation(hit_pt.x + eps, hit_pt.z, ridge)
-                    - moon_ridge_elevation(hit_pt.x - eps, hit_pt.z, ridge)
-                ) / (2.0 * eps)
-                hz = (
-                    moon_ridge_elevation(hit_pt.x, hit_pt.z + eps, ridge)
-                    - moon_ridge_elevation(hit_pt.x, hit_pt.z - eps, ridge)
-                ) / (2.0 * eps)
-                return RayHit(
-                    point=hit_pt,
-                    normal=Vec3(-hx, 1.0, -hz).normalize(),
-                    distance=hi,
-                    is_obstacle=True,
-                )
-        prev_t = cur_t
-        if cur_t >= t_end:
-            break
-        t += step
-    return None
 
 
 def ray_moon_floor_intersect(

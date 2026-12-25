@@ -414,10 +414,6 @@ def _petal(index: int) -> Callable[[str, Vec3], bool]:
     return chosen
 
 
-def _petals(material: str, center: Vec3) -> bool:
-    return material == "ceramic" and math.hypot(center.x, center.z) > 1.5  # noqa: PLR2004
-
-
 def _above(height: float) -> Callable[[str, Vec3], bool]:
     return lambda _material, center: center.y > height
 

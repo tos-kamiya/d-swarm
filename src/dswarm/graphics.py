@@ -13,9 +13,6 @@ from pyglet.graphics.shader import Shader, ShaderProgram
 from pyglet.math import Mat4, Vec3
 
 from dswarm.geometry import (
-    CRATER_WALL_BASE_Z_RATIO,
-    CRATER_WALL_PROFILE,
-    CRATER_WALL_TOP_Z_RATIO,
     PLANET_RADII,
     PLANET_SECTORS,
     PLANET_SPHERE_CENTER,
@@ -989,38 +986,6 @@ def build_rock_mesh() -> FlatMeshData:
     return _pack_rock_triangles(triangles)
 
 
-def build_pillar_mesh() -> FlatMeshData:
-    """Build a low-poly 6-sided structural column centered at origin."""
-    sides = 6
-    half_h = 0.5
-    top_ring: list[Vec3] = []
-    bot_ring: list[Vec3] = []
-    for i in range(sides):
-        angle = (2.0 * math.pi * i) / sides
-        x = math.cos(angle) * 0.5
-        z = math.sin(angle) * 0.5
-        top_ring.append(Vec3(x, half_h, z))
-        bot_ring.append(Vec3(x, -half_h, z))
-
-    top_center = Vec3(0.0, half_h, 0.0)
-    bot_center = Vec3(0.0, -half_h, 0.0)
-    side_color = (0.84, 0.88, 0.94, 1.0)
-    cap_color = (0.68, 0.74, 0.82, 1.0)
-
-    triangles: list[tuple[Vec3, Vec3, Vec3, tuple[float, float, float, float]]] = []
-    for i in range(sides):
-        j = (i + 1) % sides
-        # Outward side quad (CCW from outside)
-        triangles.append((bot_ring[i], top_ring[i], top_ring[j], side_color))
-        triangles.append((bot_ring[i], top_ring[j], bot_ring[j], side_color))
-        # Top cap (+Y)
-        triangles.append((top_center, top_ring[j], top_ring[i], cap_color))
-        # Bottom cap (-Y)
-        triangles.append((bot_center, bot_ring[i], bot_ring[j], cap_color))
-
-    return _pack_flat_triangles(triangles, edge_color=(0.64, 0.82, 0.98, 1.0))
-
-
 def build_shot_mesh() -> FlatMeshData:
     """Build a small low-poly diamond bolt for player and enemy projectiles."""
     tip = Vec3(0.0, 0.0, -1.0)
@@ -1421,96 +1386,6 @@ def build_moon_floor_mesh(
         edge_positions=tuple(edge_positions),
         edge_colors=tuple(edge_colors),
     )
-
-
-def build_crater_wall_mesh(
-    width: float = 1.0,
-    depth: float = 1.0,
-    height: float = 1.0,
-) -> FlatMeshData:
-    """Build a simple, wide lunar crater wall with a gently raised center arch."""
-    hz_base = depth * CRATER_WALL_BASE_Z_RATIO
-    hz_top = depth * CRATER_WALL_TOP_Z_RATIO
-
-    # 5 clean symmetric segments: slightly taller broad arch near center, sloping gently toward both edges
-    profile = CRATER_WALL_PROFILE
-
-    front_base = [Vec3(rx * width, 0.0, hz_base) for rx, _ in profile]
-    front_top = [Vec3(rx * width, rh * height, hz_top) for rx, rh in profile]
-    back_top = [Vec3(rx * width, rh * height, -hz_top) for rx, rh in profile]
-    back_base = [Vec3(rx * width, 0.0, -hz_base) for rx, _ in profile]
-
-    front_col = (0.44, 0.46, 0.52, 1.0)
-    top_col = (0.62, 0.65, 0.70, 1.0)
-    back_col = (0.34, 0.36, 0.42, 1.0)
-    side_col = (0.38, 0.40, 0.46, 1.0)
-    crest_edge = (0.82, 0.88, 0.96, 1.0)
-    base_edge = (0.54, 0.58, 0.66, 1.0)
-
-    triangles: list[tuple[Vec3, Vec3, Vec3, tuple[float, float, float, float]]] = []
-    edge_positions: list[float] = []
-    edge_colors: list[float] = []
-
-    seg_count = len(profile) - 1
-    for i in range(seg_count):
-        # Front slope (+Z / +Y)
-        triangles.append((front_base[i], front_base[i + 1], front_top[i + 1], front_col))
-        triangles.append((front_base[i], front_top[i + 1], front_top[i], front_col))
-        # Sunlit crest (+Y)
-        triangles.append((front_top[i], front_top[i + 1], back_top[i + 1], top_col))
-        triangles.append((front_top[i], back_top[i + 1], back_top[i], top_col))
-        # Back slope (-Z / +Y)
-        triangles.append((back_top[i], back_top[i + 1], back_base[i + 1], back_col))
-        triangles.append((back_top[i], back_base[i + 1], back_base[i], back_col))
-
-        for p, q, col in (
-            (front_top[i], front_top[i + 1], crest_edge),
-            (back_top[i], back_top[i + 1], crest_edge),
-            (front_base[i], front_base[i + 1], base_edge),
-            (back_base[i], back_base[i + 1], base_edge),
-        ):
-            edge_positions.extend((p.x, p.y, p.z, q.x, q.y, q.z))
-            edge_colors.extend(col * 2)
-
-    # Left & right end caps
-    triangles.extend(
-        (
-            (back_base[0], front_base[0], front_top[0], side_col),
-            (back_base[0], front_top[0], back_top[0], side_col),
-            (front_base[-1], back_base[-1], back_top[-1], side_col),
-            (front_base[-1], back_top[-1], front_top[-1], side_col),
-        )
-    )
-
-    packed = _pack_flat_triangles(triangles, edge_color=base_edge)
-    return FlatMeshData(
-        positions=packed.positions,
-        normals=packed.normals,
-        colors=packed.colors,
-        edge_positions=tuple(edge_positions),
-        edge_colors=tuple(edge_colors),
-    )
-
-
-def build_impact_marker_mesh(segments: int = 24) -> LineMeshData:
-    """Build a unit-radius XY-plane warning target ring + crosshair for predicted laser impacts."""
-    ring_col = (1.0, 0.28, 0.20, 0.95)
-    tick_col = (1.0, 0.72, 0.30, 1.0)
-    positions: list[float] = []
-    colors: list[float] = []
-
-    for i in range(segments):
-        a0 = (2.0 * math.pi * i) / segments
-        a1 = (2.0 * math.pi * (i + 1)) / segments
-        positions.extend((math.cos(a0), math.sin(a0), 0.0, math.cos(a1), math.sin(a1), 0.0))
-        colors.extend(ring_col * 2)
-
-    # 4 crisp crosshair ticks extending inward & outward
-    for dx, dy in ((1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)):
-        positions.extend((dx * 0.45, dy * 0.45, 0.0, dx * 1.28, dy * 1.28, 0.0))
-        colors.extend(tick_col * 2)
-
-    return LineMeshData(positions=tuple(positions), colors=tuple(colors))
 
 
 OCTAHEDRON_VERTICES: tuple[Vec3, ...] = (

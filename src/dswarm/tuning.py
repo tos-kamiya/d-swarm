@@ -23,7 +23,6 @@ BASE_SPEED = 24.0
 PLAYER_STRAFE_SPEED = 17.0
 PLAYER_RADIUS = 0.90
 PLAYER_FIRE_INTERVAL = 0.14
-PLAYER_SHOT_SPEED = 140.0
 LASER_RANGE = 170.0
 LASER_DURATION = 0.11
 LASER_SIGHT_PADDING = 1.15
@@ -144,7 +143,6 @@ STATION_INTRA_WAVE_GAP = 195.0  # Gap between cylinders inside a wave (> STATION
 STATION_INTER_WAVE_GAP = 330.0  # Longer enemy-free quiet pause ('間') between waves (~6s empty space)
 # (wave, slot) of each ship that flies abreast of the previous one, and how much farther downrange it sits
 STATION_ABREAST_STAGGERS = {(2, 2): 25.0, (3, 3): 0.0}
-STATION_WAVE_COUNT = 3
 # What the ships of the three waves are for, which only shows in their looks
 STATION_SHIP_TYPES: tuple[ShipType, ...] = (
     *("gunship", "repair_ship", "mining_ship"),
@@ -172,7 +170,6 @@ STATION_HATCH_OPEN_DURATION = 0.85  # Smooth mechanical hinge opening duration (
 STATION_HATCH_HOLD_BEFORE_LAUNCH = 0.30  # Brief beat while open so clinging mini-fighters are clearly visible
 STATION_HATCH_ROWS = 2
 STATION_HATCH_COLS = 5
-STATION_HATCH_DRONES_PER_HATCH = STATION_HATCH_ROWS * STATION_HATCH_COLS
 STATION_HATCH_DRONE_RADIUS = 0.88
 STATION_PERCHED_DRONE_TAKEOFF_AHEAD = 76.0  # Distance at which hull-perched Wave 2 Drum 1 mini-fighters take off
 STATION_HEAVY_TURRET_HP = 5
@@ -207,7 +204,6 @@ STATION_SMALL_TURRET_RADIUS = 1.05  # Compact hitbox radius for cut-face small t
 # ship itself is still hidden in the fog, and deals no damage: the guns are meant for ships, not small fighters.
 FLEET_GUN_COUNT = 4
 FLEET_GUN_MOUNT_RADIUS = 11.0  # Distance of each gun port from the hull axis
-FLEET_GUN_PORT_RADIUS = 3.0
 FLEET_GUN_PORT_DEPTH = 1.6  # Shallow recess into the end cap
 FLEET_GUN_FIRE_AHEAD = 218.0  # Distance to the end cap at which the salvo fires (> STATION_VIS_RANGE)
 FLEET_GUN_BEAM_RADIUS = 2.2

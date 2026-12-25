@@ -95,7 +95,7 @@ def test_destroyed_wall_gun_falls_down_the_shaft_and_is_replaced() -> None:
         for _ in range(int((SHAFT_LASER_RESPAWN_TIME + SHAFT_LASER_EMERGE_TIME) / STEP) + 5):
             _step(world)
             if gun.alive and gun.emerge < 1.0:
-                assert not world._is_turret_visible_to_player(gun)  # noqa: SLF001
+                assert not world.is_turret_visible_to_player(gun)
         assert wreck not in world.falling_guns
         assert gun.alive
         assert len(world.turrets) == count

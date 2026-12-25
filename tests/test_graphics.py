@@ -29,16 +29,13 @@ from dswarm.graphics import (
     build_beam_cylinder_mesh,
     build_boss_asteroid_mesh,
     build_box_mesh,
-    build_crater_wall_mesh,
     build_dashed_segment_positions,
     build_glow_disc,
     build_grass_mesh,
     build_holed_square,
-    build_impact_marker_mesh,
     build_lockon_circle_mesh,
     build_missile_mesh,
     build_moon_floor_mesh,
-    build_pillar_mesh,
     build_planet_mesh,
     build_ring_guide_mesh,
     build_rock_mesh,
@@ -105,13 +102,11 @@ def test_low_poly_meshes_have_unit_normals_and_edges() -> None:
         build_beam_cylinder_mesh(segments=8),
         build_rock_mesh(),
         build_box_mesh(),
-        build_pillar_mesh(),
         build_missile_mesh(),
         build_sphere_mesh(),
         build_shot_mesh(),
         build_moon_floor_mesh(cols=6, rows=8),
         build_moon_floor_mesh(cols=12, rows=24, ridges=build_moon_crater_ridges(build_moon_rail())),
-        build_crater_wall_mesh(),
         build_boss_asteroid_mesh(),
     ):
         assert mesh.vertex_count > 0
@@ -213,9 +208,6 @@ def test_planet_shadow_and_starfield_meshes() -> None:
         r, g, b, a = lock_circle.colors[i : i + 4]
         assert (r, g, b) == (1.0, 1.0, 1.0)
         assert a <= 0.65
-
-    impact_marker = build_impact_marker_mesh(segments=16)
-    assert impact_marker.vertex_count == 40
 
     dust = build_spacedust_mesh((Vec3(0.0, 0.0, 0.0), Vec3(0.0, 0.0, -10.0), Vec3(0.0, 0.0, -20.0)))
     assert dust.vertex_count > 0

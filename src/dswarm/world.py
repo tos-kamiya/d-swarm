@@ -538,28 +538,6 @@ def compute_moon_beam_geometry(
     )
 
 
-def compute_strike_beam_geometry(
-    origin: Vec3,
-    target_pos: Vec3,
-    plane_origin: Vec3,
-    plane_normal: Vec3,
-    *,
-    near_extension: float = TOWER_BEAM_NEAR_EXTENSION,
-) -> tuple[Vec3, Vec3] | None:
-    """Return (plane_hit, beam_end) where a tower laser crosses the player's perpendicular plane."""
-    geom = compute_moon_beam_geometry(
-        origin,
-        target_pos,
-        plane_origin,
-        plane_normal,
-        near_extension=near_extension,
-        clip_terrain=False,
-    )
-    if geom is None or geom.plane_hit is None:
-        return None
-    return (geom.plane_hit, geom.beam_end)
-
-
 # The far view shows more of the surroundings; the close one widens the lock-on cone, whose tip is the camera
 FAR_VIEW = CameraView(CAMERA_BACK_DIST, CAMERA_ABOVE_OFFSET, 0.42, 0.36, 0.22, 0.18)
 CLOSE_VIEW = CameraView(16.0, 4.0, 0.65, 0.65, 0.36, 0.33)
@@ -2130,7 +2108,7 @@ class GameWorld:
                 nearest = p_hit.distance
         return nearest
 
-    def _is_turret_visible_to_player(self, turret: StationTurret) -> bool:
+    def is_turret_visible_to_player(self, turret: StationTurret) -> bool:
         """Return True when a hull or tower turret is in unobstructed line-of-sight of the player."""
         if self.stage == "stronghold":
             to_player = self.player.world_pos - turret.position
@@ -2241,7 +2219,7 @@ class GameWorld:
                 check_candidate("beacon", beacon.beacon_id, beacon.position, beacon.radius)
 
         for turret in self.turrets:
-            if turret.alive and self._is_turret_visible_to_player(turret):
+            if turret.alive and self.is_turret_visible_to_player(turret):
                 if turret.is_cut_turret:
                     check_grazing_candidate("turret", turret.turret_id, turret.position, turret.radius)
                 else:
@@ -2257,7 +2235,7 @@ class GameWorld:
 
         if self.active_boss is not None and self.active_boss.alive and not self.active_boss.is_approaching:
             boss = self.active_boss
-            if self._is_boss_core_targetable(boss):
+            if self.is_boss_core_targetable(boss):
                 check_boss = check_grazing_candidate if boss.kind == "hull_parasite" else check_candidate
                 check_boss("boss", boss.boss_id, boss.position, boss.radius)
             for pod in boss.pods:
@@ -2390,7 +2368,7 @@ class GameWorld:
             if not turret.alive:
                 continue
             depth = self._lock_depth(turret.position, turret.radius)
-            if depth is not None and self._is_turret_visible_to_player(turret):
+            if depth is not None and self.is_turret_visible_to_player(turret):
                 candidates.append(LockedTarget("turret", turret.turret_id, turret.position, depth, turret.hp))
 
         for rock in self.boss_rocks:
@@ -2421,7 +2399,7 @@ class GameWorld:
 
         if self.active_boss is not None and self.active_boss.alive and not self.active_boss.is_approaching:
             boss = self.active_boss
-            if self._is_boss_core_targetable(boss):
+            if self.is_boss_core_targetable(boss):
                 b_depth = self._lock_depth(boss.position, boss.radius)
                 if b_depth is not None:
                     candidates.append(LockedTarget("boss", boss.boss_id, boss.position, b_depth, boss.hp))
@@ -2736,7 +2714,7 @@ class GameWorld:
             if not (TOWER_TURRET_RANGE[0] < ahead and to_player.length() < TOWER_TURRET_RANGE[1]):
                 continue
             turret.fire_timer -= dt
-            if turret.fire_timer > 0.0 or not self._is_turret_visible_to_player(turret):
+            if turret.fire_timer > 0.0 or not self.is_turret_visible_to_player(turret):
                 continue
             muzzle = turret.position + turret.normal * 2.2
             shot_dir = (self.player.world_pos + self.player.forward * 6.0 - muzzle).normalize()
@@ -2838,7 +2816,7 @@ class GameWorld:
             # heavy turrets check facing in the cylinder cross-section so they can engage from far downrange
             if t_cyl is not None:
                 if turret.is_cut_turret:
-                    if not self._is_turret_visible_to_player(turret):
+                    if not self.is_turret_visible_to_player(turret):
                         continue
                 elif turret.is_heavy:
                     to_player_plane = to_player - t_cyl.axis_dir * to_player.dot(t_cyl.axis_dir)
@@ -2987,17 +2965,17 @@ class GameWorld:
             p.speed = min(p.speed, max(0.0, hold_s - p.s) * FLEET_BOSS_BRAKE_RATE)
         self.fleet_scroll += (BASE_SPEED - p.speed) * dt
 
-    def _is_fleet_boss_exposed(self) -> bool:
+    def is_fleet_boss_exposed(self) -> bool:
         """Return True while the rotation of the host ship leaves the boss in the player's line of sight."""
         boss = self.active_boss
         return boss is not None and not self._is_point_occluded_by_station(boss.position)
 
-    def _is_boss_core_targetable(self, boss: DomeBoss) -> bool:
+    def is_boss_core_targetable(self, boss: DomeBoss) -> bool:
         """Return True when the boss body itself can currently be aimed at."""
         if not boss.alive or boss.is_approaching or boss.kind in ("asteroid_mining", "moon_tower"):
             return False
         if boss.kind == "hull_parasite":
-            return self._is_fleet_boss_exposed()
+            return self.is_fleet_boss_exposed()
         return not boss.has_active_barrier
 
     def _update_fleet_boss(self, dt: float) -> None:
@@ -3020,7 +2998,7 @@ class GameWorld:
         )
         if not self.fleet_boss_engaged:
             return
-        if not self._is_fleet_boss_exposed():
+        if not self.is_fleet_boss_exposed():
             return
         boss.fire_timer -= dt
         if boss.fire_timer <= 0.0:
@@ -5028,11 +5006,7 @@ class GameWorld:
             if beacon.alive and ("beacon", beacon.beacon_id) not in chased:
                 yield beacon
         for turret in self.turrets:
-            if (
-                turret.alive
-                and ("turret", turret.turret_id) not in chased
-                and self._is_turret_visible_to_player(turret)
-            ):
+            if turret.alive and ("turret", turret.turret_id) not in chased and self.is_turret_visible_to_player(turret):
                 yield turret
         for tank in self.moon_tanks:
             if tank.alive and ("moon_tank", tank.tank_id) not in chased:
@@ -5129,7 +5103,7 @@ class GameWorld:
             and e is not self.supply_carrier  # Left to the player
         ]
         if self.active_boss is not None and self.active_boss.alive and not self.active_boss.is_approaching:
-            if self._is_boss_core_targetable(self.active_boss):
+            if self.is_boss_core_targetable(self.active_boss):
                 targets.append(self.active_boss.position)
             targets.extend(
                 p.position

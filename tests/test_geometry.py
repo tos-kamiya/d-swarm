@@ -24,7 +24,6 @@ from dswarm.geometry import (
     point_hits_obstacle,
     ray_aabb_intersect,
     ray_annular_sector_prism_intersect,
-    ray_crater_ridge_intersect,
     ray_moon_floor_intersect,
     ray_sphere_intersect,
     ray_triangle_intersect,
@@ -96,22 +95,19 @@ def test_moon_terrain_raycast_stops_at_crater_wall_and_floor() -> None:
 
     # Ray aimed low into the crater wall stops on the back slope of the wall
     low_dir = (Vec3(0.0, 5.0, -72.0) - origin).normalize()
-    wall_hit = ray_crater_ridge_intersect(origin, low_dir, ridge)
+    wall_hit = raycast_moon_terrain(origin, low_dir, [ridge])
     assert wall_hit is not None
     assert wall_hit.point.z < -72.0  # Hits the back (-Z) slope facing the tower
     assert 0.0 < wall_hit.point.y < ridge.height * 1.08
+    assert wall_hit.is_obstacle is True
 
     # Ray aimed over the crater wall clears the wall and terminates on the lunar ground
     high_dir = (Vec3(0.0, 14.0, -72.0) - origin).normalize()
-    assert ray_crater_ridge_intersect(origin, high_dir, ridge) is None
     floor_hit = ray_moon_floor_intersect(origin, high_dir, max_distance=900.0)
     assert floor_hit is not None
     assert math.isclose(floor_hit.point.y, moon_floor_height(floor_hit.point.x, floor_hit.point.z), abs_tol=0.05)
 
-    # Combined terrain raycast selects the nearest hit (wall when low, floor when high)
-    t_low = raycast_moon_terrain(origin, low_dir, [ridge])
-    assert t_low is not None
-    assert t_low.is_obstacle is True
+    # The combined terrain raycast finds the ground too when the ray clears the wall
     t_high = raycast_moon_terrain(origin, high_dir, [ridge])
     assert t_high is not None
     assert t_high.is_obstacle is False

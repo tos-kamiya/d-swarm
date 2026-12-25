@@ -43,7 +43,7 @@ class Pilot:
         boss = world.active_boss
         if boss is None or not boss.alive:
             return InputState()
-        if not (world.fleet_boss_engaged and world._is_fleet_boss_exposed()):  # noqa: SLF001
+        if not (world.fleet_boss_engaged and world.is_fleet_boss_exposed()):
             self.aim_x = self.aim_y = 0.0
             return InputState()
         p = world.player
@@ -81,7 +81,7 @@ def simulate(mode: str) -> None:
         world.update(TIME_STEP, pilot.poll(world) if mode == "fight" else InputState())
         now = world.elapsed - start_time
 
-        if world._is_fleet_boss_exposed() != exposed:  # noqa: SLF001
+        if world.is_fleet_boss_exposed() != exposed:
             exposed = not exposed
             offset = world.player.s - host.s_start
             sys.stdout.write(f"t={now:5.1f} s-off={offset:6.1f} exposed={exposed} hp={boss.hp}\n")
@@ -98,7 +98,7 @@ def simulate(mode: str) -> None:
         if mode == "watch" and world.elapsed % TURRET_CLEAR_INTERVAL < TIME_STEP:
             for turret in turrets:
                 in_range = TURRET_CLEAR_NEAR < turret.s - world.player.s < TURRET_CLEAR_FAR
-                if turret.alive and in_range and world._is_turret_visible_to_player(turret):  # noqa: SLF001
+                if turret.alive and in_range and world.is_turret_visible_to_player(turret):
                     turret.alive = False
 
     sys.stdout.write(

@@ -28,7 +28,7 @@
 | 3 | 標的の種類ごとの分岐の重複をまとめる | 済み。`_targets_of_kind`、`_find_target`、`_damage_target` |
 | 4 | `on_draw` をパスごとのメソッドに分ける | 済み。描くものを `_Scene` に集めてから、メソッドごとに描く |
 | 5 | `world.py` をファイルに分ける | 1と2は済み。3は分け方の確認待ち |
-| 6 | 小さな掃除 | 未着手 |
+| 6 | 小さな掃除 | 済み |
 
 ### 1. `__init__` と `reset()`
 
@@ -67,9 +67,13 @@
 
 ### 6. 小さな掃除
 
-- 使われていない定数と属性: `PLAYER_SHOT_SPEED`、`STATION_WAVE_COUNT`、`STATION_HATCH_DRONES_PER_HATCH`、`FLEET_GUN_PORT_RADIUS`、`_descent_angle_start`、`descent_enemies`
-- テストからしか使われていない関数: `build_pillar_mesh`、`build_crater_wall_mesh`、`build_impact_marker_mesh`、`ray_crater_ridge_intersect`、`compute_strike_beam_geometry`。消すなら、そのテストも一緒に消す。
-- `simulation.py` と `tools/` が使う private メソッド（`_is_turret_visible_to_player`、`_is_boss_core_targetable`、`_is_fleet_boss_exposed`）は、公開メソッドにする。
+使われていない定数と、テストからしか使われていない関数を消した。月の地形とレーザーのテストは、ゲームが使う関数（`raycast_moon_terrain`、`compute_moon_beam_geometry`）で確かめるように直した。`simulation.py` と `tools/` が使う判定（`is_turret_visible_to_player`、`is_boss_core_targetable`、`is_fleet_boss_exposed`）は、公開メソッドにした。
+
+### 次の候補
+
+- 5の3（`GameWorld` のステージ別の分割）。`GameWorld` はまだ約6,000行ある。
+- `main.py` に残る長い関数: `_draw_tower_strikes` と `GameWindow.__init__`（どちらも約300行）。
+- `GameWorld.update`（約295行）を、進む・操縦する・照準する、などのメソッドに分ける。5の3の前に済ませると分けやすい。
 
 ## 3. 挙動が変わっていないことの確認
 

@@ -53,7 +53,6 @@ from dswarm.world import (
     compute_lockon_frame,
     compute_moon_beam_geometry,
     compute_outward_ship_frame,
-    compute_strike_beam_geometry,
     is_inside_lockon_cone,
     is_inside_lockon_cylinder,
 )
@@ -992,8 +991,8 @@ def test_fleet_stage_rotates_cylinder_and_occludes_backside_turrets() -> None:
     bot_t.base_angle = -math.pi * 0.5  # 6 o'clock (bottom face, occluded by solid cylinder)
 
     world._update_station_turrets(0.01)  # noqa: SLF001
-    assert world._is_turret_visible_to_player(top_t) is True  # noqa: SLF001
-    assert world._is_turret_visible_to_player(bot_t) is False  # noqa: SLF001
+    assert world.is_turret_visible_to_player(top_t) is True
+    assert world.is_turret_visible_to_player(bot_t) is False
 
     # Rotating the station over time shifts every turret continuously around its cylinder axis
     start_pos = top_t.position
@@ -1211,7 +1210,7 @@ def test_fleet_stage_finale_ships_keep_pace_until_boss_dies() -> None:
     exposures: list[bool] = []
     for _ in range(1000):
         world.update(0.05, InputState())
-        exposed = world._is_boss_core_targetable(boss)  # noqa: SLF001
+        exposed = world.is_boss_core_targetable(boss)
         if not exposures or exposures[-1] != exposed:
             exposures.append(exposed)
         # The boss stays attached to the rolling hull
@@ -1229,7 +1228,7 @@ def test_fleet_stage_finale_ships_keep_pace_until_boss_dies() -> None:
     assert world.fleet_scroll > 900.0
     assert exposures.count(True) >= 2
 
-    while not world._is_boss_core_targetable(boss):  # noqa: SLF001
+    while not world.is_boss_core_targetable(boss):
         world.update(0.05, InputState())
     aim = (boss.position - world.player.world_pos).normalize()
     for enemy in world.enemies:
@@ -1276,7 +1275,7 @@ def test_fleet_stage_finale_turrets_and_perched_drones_regrow_out_of_sight() -> 
             for t in was_dead:
                 if t.alive:
                     revived.add(t.turret_id)
-                    assert not world._is_turret_visible_to_player(t)  # noqa: SLF001
+                    assert not world.is_turret_visible_to_player(t)
             launched.update(e.enemy_id for e in drones if e.alive and e.hatch_launched)
         assert len(revived) == len(turrets)
         assert len(launched) == len(drones)
@@ -1730,7 +1729,7 @@ def test_fleet_stage_wave3_drum2_cut_face_small_turret_formations() -> None:
     world.player.s = cyl8.s_start - 140.0
     world.update(0.05, InputState())
     assert cyl8.split_triggered is False
-    assert all(world._is_turret_visible_to_player(t) is False for t in cut_turrets)  # noqa: SLF001
+    assert all(world.is_turret_visible_to_player(t) is False for t in cut_turrets)
 
     # After splitting, steer down the canyon into the 4-way center: every group becomes visible & laser-hittable
     from dswarm.tuning import STATION_SPLIT_CANYON_OFFSET  # noqa: PLC0415
@@ -1750,7 +1749,7 @@ def test_fleet_stage_wave3_drum2_cut_face_small_turret_formations() -> None:
             world.player.offset_v = world.player.v - world.player.base_v
             world._update_player_frame(world.rail.sample(world.player.s))  # noqa: SLF001
             for t in cut_turrets:
-                if 10.0 <= t.s - world.player.s <= 85.0 and world._is_turret_visible_to_player(t):  # noqa: SLF001
+                if 10.0 <= t.s - world.player.s <= 85.0 and world.is_turret_visible_to_player(t):
                     seen_visible_groups.add(t.cut_group)
                     aim_dir = (t.position - world.player.world_pos).normalize()
                     hit = world._find_laser_sight_target(world.player.world_pos + aim_dir * 1.4, aim_dir)  # noqa: SLF001
@@ -1846,14 +1845,16 @@ def test_moon_stage_crater_cover_and_telegraphed_tower_laser() -> None:
 
     # Beam geometry projects the strike onto the plane perpendicular to travel containing the player
     # and extends the beam past that plane toward the near (camera) side
-    beam_geom = compute_strike_beam_geometry(
+    beam_geom = compute_moon_beam_geometry(
         strike.origin,
         strike.target_pos,
         world.player.world_pos,
         world.player.forward,
+        clip_terrain=False,
     )
     assert beam_geom is not None
-    plane_hit, beam_end = beam_geom
+    plane_hit, beam_end = beam_geom.plane_hit, beam_geom.beam_end
+    assert plane_hit is not None
     assert math.isclose((plane_hit - world.player.world_pos).dot(world.player.forward), 0.0, abs_tol=1e-4)
     assert (beam_end - world.player.world_pos).dot(world.player.forward) < -50.0
 
@@ -1880,15 +1881,16 @@ def test_moon_stage_crater_cover_and_telegraphed_tower_laser() -> None:
     active_strike = hit_world.tower_strikes[0]
     hp_before = hit_world.player.hp
     for _ in range(45):
-        geom = compute_strike_beam_geometry(
+        geom = compute_moon_beam_geometry(
             active_strike.origin,
             active_strike.target_pos,
             hit_world.player.world_pos,
             hit_world.player.forward,
+            clip_terrain=False,
         )
-        if geom is not None:
+        if geom is not None and geom.plane_hit is not None:
             frame = hit_world.rail.sample(hit_world.player.s)
-            rel = geom[0] - frame.position
+            rel = geom.plane_hit - frame.position
             hit_world.player.offset_u = rel.dot(frame.right) - hit_world.player.base_u
             hit_world.player.offset_v = rel.dot(frame.up) - hit_world.player.base_v
         hit_world.update(0.05, InputState())
@@ -2458,7 +2460,7 @@ def test_stronghold_starts_with_a_dive_through_the_roof_hatch() -> None:
         assert world.stronghold_phase == "descent"
         assert world.player.world_pos.y > ceiling_y + 10.0
         assert world.cover_pillars  # The towers stand before the squadron arrives
-        assert not any(world._is_turret_visible_to_player(t) for t in world.turrets)  # noqa: SLF001
+        assert not any(world.is_turret_visible_to_player(t) for t in world.turrets)
         turrets = world.turrets
         passed_hatch = False
         while world.stronghold_phase == "descent":

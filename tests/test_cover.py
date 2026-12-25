@@ -86,9 +86,9 @@ def test_every_tower_carries_turrets_on_its_surface() -> None:
         for turret in mounted:
             behind = tower.base + turret.normal * -9.0
             world.player.world_pos = Vec3(behind.x, turret.position.y, behind.z)
-            assert not world._is_turret_visible_to_player(turret)  # noqa: SLF001
+            assert not world.is_turret_visible_to_player(turret)
             world.player.world_pos = turret.position + turret.normal * 6.0
-            assert world._is_turret_visible_to_player(turret)  # noqa: SLF001
+            assert world.is_turret_visible_to_player(turret)
 
 
 def test_tower_turrets_fire_at_the_player_and_can_be_destroyed() -> None:
@@ -244,7 +244,7 @@ def test_gun_columns_rise_with_time_or_boss_damage() -> None:
         guns = [p for p in world.cover_pillars if p.kind == "gun_column"]
         assert len(guns) == 3
         assert all(g.rise < 1.0 for g in guns)
-        assert not any(world._is_turret_visible_to_player(t) for t in world.turrets)  # noqa: SLF001
+        assert not any(world.is_turret_visible_to_player(t) for t in world.turrets)
 
 
 def test_notch_opens_to_the_front_and_is_solid_from_behind() -> None:
@@ -287,7 +287,7 @@ def test_squadron_can_shoot_the_guns_in_the_notch() -> None:
     world = _world_with_gun_columns()
     destroyed = world.player.turrets_destroyed
     for _ in range(600):
-        guns = [t for t in world.turrets if world._is_turret_visible_to_player(t)]  # noqa: SLF001
+        guns = [t for t in world.turrets if world.is_turret_visible_to_player(t)]
         if guns:
             nearest = min(guns, key=lambda t: (t.position - world.player.world_pos).length())
             shot_dir = (nearest.position - world.player.world_pos).normalize()
