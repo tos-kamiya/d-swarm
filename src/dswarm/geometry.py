@@ -638,6 +638,14 @@ def build_prototype_obstacles(rail: RailPath) -> list[Obstacle]:
         (0.203, 0.10, 0.40, 2.6),
         (0.226, 0.55, -0.25, 2.8),
         (0.250, -0.35, 0.10, 2.7),
+        # Spread silhouettes across the open sky above and below the entry formation.
+        (0.081, -5.6, -2.9, 3.4),
+        (0.102, 4.2, 1.7, 2.8),
+        (0.149, -3.8, 2.2, 3.1),
+        (0.171, 6.4, -3.2, 3.7),
+        (0.209, -6.7, -2.0, 3.9),
+        (0.238, 4.6, 0.9, 2.7),
+        (0.276, -4.1, 1.2, 3.3),
     ]
     for idx, (frac, u_ratio, v_ratio, radius) in enumerate(rock_specs):
         s = frac * total
@@ -674,6 +682,17 @@ def build_prototype_obstacles(rail: RailPath) -> list[Obstacle]:
         (0.78, -11.5, 42.0, False),
         (0.81, -12.0, 22.0, True),
         (0.835, 11.5, 46.0, False),
+        # Break up the distant skyline with uneven groups of unarmed towers.
+        (0.413, -108.0, 36.0, False),
+        (0.462, 87.0, 29.0, False),
+        (0.491, 71.0, 43.0, False),
+        (0.532, -137.0, 39.0, False),
+        (0.608, 157.0, 35.0, False),
+        (0.683, -81.0, 27.0, False),
+        (0.704, -124.0, 46.0, False),
+        (0.781, 149.0, 39.0, False),
+        (0.823, -93.0, 32.0, False),
+        (0.867, 86.0, 42.0, False),
     ]
     for frac, u_off, top_y, has_turret in plains_tower_specs:
         s = frac * total
