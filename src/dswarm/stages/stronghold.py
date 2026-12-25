@@ -81,6 +81,14 @@ from dswarm.tuning import (
     SWEEP_PAUSE_TIMES,
     TOWER_TURRET_INTERVAL,
     TOWER_TURRET_RANGE,
+    WHIP_CLAW_TIP,
+    WHIP_CLAWS,
+    WHIP_CURL,
+    WHIP_FLARE,
+    WHIP_PAUSE,
+    WHIP_REACH,
+    WHIP_SHOT_INTERVAL,
+    WHIP_SHOTS,
     WINGMAN_HIDE_GAP,
     WINGMAN_HIDE_REACH,
     WINGMAN_HIDE_SLOTS,
@@ -962,9 +970,12 @@ class StrongholdStage:
 
         # Boss core burst fire
         if boss.waiting or world.room_sweep is not None or world.sweep_pause is not None:
+            boss.whip_shots_left = 0
             return
         boss.fire_timer -= dt
-        if boss.fire_timer <= 0.0:
+        if boss.layer_index == 1:
+            self._lash_whips(boss, b_frame)
+        elif boss.fire_timer <= 0.0:
             to_p = (world.player.world_pos + world.player.forward * 6.0) - boss.position
             dist = to_p.length()
             if dist > 1e-4:  # noqa: PLR2004
@@ -1006,6 +1017,47 @@ class StrongholdStage:
                 )
                 world.next_strike_id += 1
                 boss.laser_timer = 4.6
+
+    def _lash_whips(self, boss: DomeBoss, b_frame: RailFrame) -> None:
+        """Fire a chain of shots from each claw, which spreads out along the claw and curls like a whip."""
+        world = self.world
+        p = world.player
+        while boss.fire_timer <= 0.0:
+            if boss.whip_shots_left == 0:
+                boss.whip_shots_left = WHIP_SHOTS
+                boss.whip_aim = (p.u, p.v)
+            progress = 1.0 - (boss.whip_shots_left - 1) / (WHIP_SHOTS - 1)
+            reach = WHIP_REACH[0] + (WHIP_REACH[1] - WHIP_REACH[0]) * progress**WHIP_FLARE
+            # The shots are laid out around the place where they meet the player, who flies on along the circle
+            distance = (boss.position - p.world_pos).length() - WHIP_CLAW_TIP[0]
+            lead = p.speed * distance / (STRONGHOLD_SHOT_SPEED + p.speed)
+            radius = world.stronghold_radius
+            meeting = sample_stronghold_frame(
+                world.stronghold_angle - lead / radius, world.stronghold_y, 0.0, radius=radius
+            )
+            ahead = (p.world_pos - boss.position).normalize()
+            for claw in range(WHIP_CLAWS):
+                # The claws are between the pods, the first of which starts at the right
+                angle = math.tau * (claw + 0.5) / WHIP_CLAWS + boss.spin * STRONGHOLD_POD_TURN
+                side = b_frame.right * math.cos(angle) + b_frame.up * math.sin(angle)
+                tip = boss.position + ahead * WHIP_CLAW_TIP[0] + side * WHIP_CLAW_TIP[1]
+                bend = angle + WHIP_CURL * progress * progress
+                target = meeting.to_world(
+                    boss.whip_aim[0] + math.cos(bend) * reach, boss.whip_aim[1] + math.sin(bend) * reach
+                )
+                velocity = (target - tip).normalize() * STRONGHOLD_SHOT_SPEED
+                world.projectiles.append(
+                    Projectile(
+                        position=tip - velocity * boss.fire_timer,  # Even gaps at any frame rate
+                        velocity=velocity,
+                        friendly=False,
+                        ttl=3.6,
+                        radius=0.45,
+                        source="boss shot",
+                    )
+                )
+            boss.whip_shots_left -= 1
+            boss.fire_timer += WHIP_SHOT_INTERVAL if boss.whip_shots_left > 0 else WHIP_PAUSE
 
     def stronghold_boss_orientation(self, boss: DomeBoss) -> Mat4:
         """Return how a boss of the stronghold is turned: its shells between the pods and its eye on the player."""

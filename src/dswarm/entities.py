@@ -479,6 +479,8 @@ class DomeBoss:
     surface_normal: Vec3 = field(default_factory=lambda: Vec3(0.0, 1.0, 0.0))
     surface_forward: Vec3 = field(default_factory=lambda: Vec3(0.0, 0.0, -1.0))
     volley_count: int = 0
+    whip_shots_left: int = 0  # Of each claw, in the current lash
+    whip_aim: tuple[float, float] = (0.0, 0.0)  # Where the player was when the lash began
     reserve_pods: list[BossPod] = field(default_factory=list)  # Brought up once all pods are destroyed
     core_exposure: float = 0.0  # How far the armor of the mortar fortress has sunk away from its core, 0 to 1
 

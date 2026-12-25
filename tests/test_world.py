@@ -9,7 +9,7 @@ import math
 from pyglet.math import Mat4, Vec3
 
 from dswarm.cover import arc_ahead, point_hits_cover
-from dswarm.entities import Missile, MoonTank, Projectile, SpringTrap, StageId
+from dswarm.entities import Missile, MoonTank, Projectile, RoomSweep, SpringTrap, StageId
 from dswarm.geometry import compute_rock_surface_pose, moon_terrain_height
 from dswarm.input import InputState
 from dswarm.main import compute_edge_warning, compute_ring_projection_segment, enemy_lamp_level
@@ -53,6 +53,8 @@ from dswarm.tuning import (
     STRONGHOLD_OCULUS_RADIUS,
     STRONGHOLD_VAULT_HEIGHT,
     STRONGHOLD_WALL_HEIGHT,
+    WHIP_CLAWS,
+    WHIP_SHOTS,
     WINGMAN_MAX_PLANAR_OFFSET,
 )
 from dswarm.weapons import compute_lockon_frame, is_inside_lockon_cone, is_inside_lockon_cylinder
@@ -2922,7 +2924,7 @@ def test_wingmen_chase_the_first_two_stronghold_bosses_in_v_formation() -> None:
 
 
 def test_first_stronghold_boss_alternates_level_and_upright_bursts() -> None:
-    for layer_idx, expected in ((0, [False, True, False, True]), (1, [False] * 4)):
+    for layer_idx, expected in ((0, [False, True, False, True]), (2, [False] * 4)):
         world = _stronghold_on_track(layer_idx)
         world.invincible = True
         boss = world.active_boss
@@ -2940,6 +2942,59 @@ def test_first_stronghold_boss_alternates_level_and_upright_bursts() -> None:
             upright.append(abs(spread.y) > 0.9 * spread.length())
             assert upright[-1] or abs(spread.y) < 0.1 * spread.length()
         assert upright == expected
+
+
+def test_second_stronghold_boss_lashes_out_with_a_whip_of_shots_from_each_claw() -> None:
+    world = _stronghold_on_track(1)
+    boss = world.active_boss
+    assert boss is not None
+    world.stronghold_stage._sweep_timer = 99.0  # noqa: SLF001
+    world.cover_pillars.clear()
+    world.projectiles.clear()
+    p = world.player
+    aim = (p.u, p.v)
+    boss.fire_timer = 0.0
+    boss.whip_shots_left = 0
+    fired: dict[int, Projectile] = {}
+    passed: dict[int, tuple[float, float]] = {}
+    for _ in range(300):
+        boss.hp = boss.max_hp
+        world.update(1.0 / 60.0, InputState())
+        for shot in world.projectiles:
+            if shot.source != "boss shot" or (shot.shot_id not in fired and len(fired) == WHIP_CLAWS * WHIP_SHOTS):
+                continue
+            fired.setdefault(shot.shot_id, shot)
+            rel = shot.position - p.world_pos
+            if shot.shot_id not in passed and rel.dot(p.forward) <= 0.0:
+                passed[shot.shot_id] = (p.u + rel.dot(p.right) - aim[0], p.v + rel.dot(p.up) - aim[1])
+    ids = sorted(fired)
+    assert len(ids) == WHIP_CLAWS * WHIP_SHOTS
+    turns = []
+    for claw in range(WHIP_CLAWS):
+        # Nearly all of them reach the player, further and further out and around in one direction
+        chain = [passed[i] for i in ids[claw::WHIP_CLAWS] if i in passed]
+        assert len(chain) >= WHIP_SHOTS - 2
+        reaches = [math.hypot(u, v) for u, v in chain]
+        assert all(b > a for a, b in itertools.pairwise(reaches[1:]))
+        assert reaches[2] > 4.0  # They part early
+        assert reaches[-1] > 12.0
+        angles = [math.atan2(v, u) for u, v in chain[2:]]
+        steps = [(b - a + math.pi) % math.tau - math.pi for a, b in itertools.pairwise(angles)]
+        assert all(step > 0.0 for step in steps)
+        turns.append(sum(steps))
+    assert all(0.8 < turn < 2.6 for turn in turns)
+
+
+def test_room_sweep_cuts_a_lash_of_the_second_stronghold_boss_short() -> None:
+    world = _stronghold_on_track(1)
+    boss = world.active_boss
+    assert boss is not None
+    boss.whip_shots_left = 5
+    world.room_sweep = RoomSweep()
+    world.projectiles.clear()
+    world.update(1.0 / 60.0, InputState())
+    assert boss.whip_shots_left == 0
+    assert not any(shot.source == "boss shot" for shot in world.projectiles)
 
 
 def test_stronghold_bosses_wait_in_their_rooms_and_cannot_be_hurt_before_the_fight() -> None:

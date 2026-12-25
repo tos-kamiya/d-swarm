@@ -384,6 +384,15 @@ STRONGHOLD_SHAFT_RADIUS = 5.0  # Spiral inward cleanly through the R=14 central 
 STRONGHOLD_BOSS_ARC_RATIO = 0.50  # Distance kept ahead by the boss, relative to the radius of the flight path
 STRONGHOLD_BOSS_SHAPES = ("warden", "crusher", "overmind")  # By layer
 STRONGHOLD_POD_TURN = 0.85  # Speed of the pods around a boss, relative to its spin
+# The second boss lashes out with a whip of shots from each of its claws
+WHIP_CLAWS = 4
+WHIP_CLAW_TIP = (4.1, 1.2)  # In front of the boss and away from its middle, as in the model
+WHIP_SHOTS = 10  # From each claw
+WHIP_SHOT_INTERVAL = 0.07
+WHIP_REACH = (0.7, 16.0)  # Distances from the aim at which the first and the last shots pass the player
+WHIP_FLARE = 0.6  # Below 1, the whips part early, so that they can be told from each other
+WHIP_CURL = 1.0  # Angle by which the end of a whip runs ahead of its claw
+WHIP_PAUSE = 2.0  # Between the last shot of a lash and the next lash
 STRONGHOLD_ORBIT_HEIGHT = 15.0
 STRONGHOLD_WALL_HEIGHT = 21.0
 STRONGHOLD_VAULT_HEIGHT = 13.0
