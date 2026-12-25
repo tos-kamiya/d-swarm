@@ -1753,7 +1753,7 @@ def test_fleet_stage_wave3_drum2_cut_face_small_turret_formations() -> None:
     assert seen_laser_groups == {1, 2, 3, 4}
 
 
-def test_moon_stage_crater_cover_and_telegraphed_tower_laser() -> None:
+def test_moon_stage_crater_cover_and_sweeping_tower_laser() -> None:
     world = GameWorld(stage="moon")
     assert world.stage == "moon"
     assert len(world.crater_ridges) == 8
@@ -1831,67 +1831,20 @@ def test_moon_stage_crater_cover_and_telegraphed_tower_laser() -> None:
     assert world.moon_tower_active is True
     assert world.player_in_crater_cover is True
 
-    # Approaching the Wave 2 crater wall spawns a telegraphed impact prediction marker over the ridge crest
-    assert len(world.tower_strikes) >= 1
-    strike = world.tower_strikes[0]
-    assert strike.ridge_id == first_w2_ridge.ridge_id
-    assert strike.is_firing is False
-    assert strike.target_pos.y > first_w2_ridge.height
-
-    # Beam geometry projects the strike onto the plane perpendicular to travel containing the player
-    # and extends the beam past that plane toward the near (camera) side
-    beam_geom = compute_moon_beam_geometry(
-        strike.origin,
-        strike.target_pos,
-        world.player.world_pos,
-        world.player.forward,
-        clip_terrain=False,
-    )
-    assert beam_geom is not None
-    plane_hit, beam_end = beam_geom.plane_hit, beam_geom.beam_end
-    assert plane_hit is not None
-    assert math.isclose((plane_hit - world.player.world_pos).dot(world.player.forward), 0.0, abs_tol=1e-4)
-    assert (beam_end - world.player.world_pos).dot(world.player.forward) < -50.0
-
     # Climbing high above the crater ridge exposes the player to the distant tower's line of sight
     world.player.offset_v = 7.5
     world.update(0.05, InputState())
     assert world.player_in_crater_cover is False
 
-    # Steering away from the predicted impact marker cleanly avoids damage when the tower fires
-    initial_hp = world.player.hp
-    dodge_u = strike.u + 9.0 if strike.u <= 0.0 else strike.u - 9.0
-    for _ in range(45):
-        world.player.offset_u = dodge_u - world.player.base_u
-        world.update(0.05, InputState())
-    assert world.player.hp == initial_hp
-
-    # Staying inside the projected red circle on the player's plane when exposed takes laser damage
-    hit_world = GameWorld(stage="moon")
-    hit_ridge = next(r for r in hit_world.crater_ridges if r.s >= MOON_WAVE2_TRIGGER_S)
-    hit_world.player.s = hit_ridge.s - 34.0
-    hit_world.player.offset_v = 5.0
-    hit_world.update(0.05, InputState())
-    assert hit_world.tower_strikes
-    active_strike = hit_world.tower_strikes[0]
-    hp_before = hit_world.player.hp
-    for _ in range(45):
-        geom = compute_moon_beam_geometry(
-            active_strike.origin,
-            active_strike.target_pos,
-            hit_world.player.world_pos,
-            hit_world.player.forward,
-            clip_terrain=False,
-        )
-        if geom is not None and geom.plane_hit is not None:
-            frame = hit_world.rail.sample(hit_world.player.s)
-            rel = geom.plane_hit - frame.position
-            hit_world.player.offset_u = rel.dot(frame.right) - hit_world.player.base_u
-            hit_world.player.offset_v = rel.dot(frame.up) - hit_world.player.base_v
-        hit_world.update(0.05, InputState())
-        if hit_world.player.hp < hp_before:
-            break
-    assert hit_world.player.hp < hp_before
+    # The tower only sweeps its continuous beam, and never fires a telegraphed strike on the way
+    run_world = GameWorld(stage="moon")
+    run_world.invincible = True
+    run_world.player.s = MOON_WAVE2_TRIGGER_S
+    while run_world.player.s < MOON_BOSS_TRIGGER_S - 5.0:
+        run_world.player.offset_v = 5.0
+        run_world.update(0.05, InputState())
+        assert run_world.moon_blade_laser is not None
+        assert run_world.tower_strikes == []
 
     # Laser aimed into a Wave 2 crater wall stops at the wall before reaching the player plane;
     # laser clearing the wall stops cleanly at the lunar floor or a rear crater wall behind the player
@@ -2272,7 +2225,6 @@ def test_moon_tower_boss_barrier_pillar_and_armor_panel_routes() -> None:
     # Pause tower & ground laser cannons briefly to verify boss-ring tanks pepper & jolt harmlessly
     w_a.moon_blade_laser = None
     w_a.tower_strikes.clear()
-    boss_a.laser_timer = 999.0
     for cannon in boss_a.pods:
         if cannon.pod_kind == "laser_cannon":
             cannon.fire_timer = 999.0
@@ -2382,24 +2334,22 @@ def test_moon_boss_destructible_top_and_nsew_ground_laser_cannons() -> None:
         ground_y = moon_terrain_height(gc.position.x, gc.position.z, world.crater_ridges)
         assert math.isclose(gc.position.y - ground_y, 2.4, abs_tol=0.05)
 
-    # All 4 NSEW ground cannons fire intermittent telegraphed laser strikes concentrated on the player
-    world.tower_strikes.clear()
-    boss.laser_timer = 999.0
+    # All 4 NSEW ground cannons fire intermittent telegraphed laser strikes concentrated on the player,
+    # while the top cannon only sweeps its continuous beam
     fired_pod_ids: set[int] = set()
     for _ in range(90):  # 4.5s covers all 4 staggered ground cannons firing
         world.update(0.05, InputState())
         for strike in world.tower_strikes:
-            if strike.source_pod_id in {gc.pod_id for gc in ground_cannons}:
-                fired_pod_ids.add(strike.source_pod_id)
-                geom = compute_moon_beam_geometry(
-                    strike.origin,
-                    strike.target_pos,
-                    world.player.world_pos,
-                    world.player.forward,
-                    world.crater_ridges,
-                )
-                assert geom is not None
-                assert geom.reaches_player_plane is True
+            fired_pod_ids.add(strike.source_pod_id)
+            geom = compute_moon_beam_geometry(
+                strike.origin,
+                strike.target_pos,
+                world.player.world_pos,
+                world.player.forward,
+                world.crater_ridges,
+            )
+            assert geom is not None
+            assert geom.reaches_player_plane is True
     assert fired_pod_ids == {gc.pod_id for gc in ground_cannons}
 
     # Destroying a ground cannon with forward laser + homing missiles silences it immediately

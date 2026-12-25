@@ -2032,7 +2032,6 @@ def build_moon_tower_boss(tower_base: Vec3, ridges: Sequence[CraterRidge] = ()) 
         max_hp=MOON_BOSS_CORE_HP,
         pods=pods,
         kind="moon_tower",
-        laser_timer=2.4,
         approach_ahead=1.0,
     )
 

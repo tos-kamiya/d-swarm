@@ -12,8 +12,6 @@ from pyglet.math import Mat4, Vec3
 
 from dswarm.entities import BurstEffect, MoonTank, Projectile, StrikeBeamGeometry, TowerBladeLaser, TowerLaserStrike
 from dswarm.geometry import (
-    moon_floor_height,
-    moon_ridge_crest_height,
     moon_terrain_height,
     moon_terrain_normal,
     point_to_segment_distance,
@@ -26,7 +24,6 @@ from dswarm.tuning import (
     MOON_BOSS_GROUND_CANNON_MUZZLE_Y,
     MOON_BOSS_SEARCHLIGHT_SPEED,
     MOON_BOSS_STANDOFF_S,
-    MOON_BOSS_STRIKE_INTERVAL,
     MOON_BOSS_SURROUND_RADIUS,
     MOON_BOSS_SWAY_AMP,
     MOON_BOSS_SWAY_SPEED,
@@ -128,7 +125,6 @@ class MoonStage:
 
     def __init__(self, world: GameWorld) -> None:
         self.world = world
-        self._exposed_strike_cooldown: float = 1.6
 
     def advance_to_moon_boss(self, dt: float) -> RailFrame:
         """Close in on the lunar tower, and hover in front of it."""
@@ -247,33 +243,21 @@ class MoonStage:
             return
         world.player_in_crater_cover = self._is_point_sheltered_from_tower(world.player.world_pos)
 
-    def _spawn_tower_strike(
-        self,
-        ridge_id: int,
-        target_s: float,
-        target_u: float,
-        target_y: float,
-        delay: float = 0.0,
-        *,
-        origin: Vec3 | None = None,
-        source_pod_id: int = 0,
-    ) -> None:
+    def _spawn_cannon_strike(self, cannon: BossPod) -> None:
+        """Let a ground cannon announce a strike at where the player is now, and fire it a little later."""
         world = self.world
-        frame = world.rail.sample(min(world.rail.total_length - 4.0, target_s))
-        clamped_u = max(-frame.u_half * 0.78, min(frame.u_half * 0.78, target_u))
-        target_v = target_y - frame.position.y
-        target_pos = frame.to_world(clamped_u, target_v)
+        frame = world.rail.sample(min(world.rail.total_length - 4.0, world.player.s))
+        u = max(-frame.u_half * 0.78, min(frame.u_half * 0.78, world.player.u))
+        v = max(5.5, world.player.world_pos.y) - frame.position.y
         world.tower_strikes.append(
             TowerLaserStrike(
                 strike_id=world.next_strike_id,
-                ridge_id=ridge_id,
-                origin=world.moon_tower_emitter if origin is None else origin,
-                target_pos=target_pos,
-                s=target_s,
-                u=clamped_u,
-                v=target_v,
-                age=-delay,
-                source_pod_id=source_pod_id,
+                origin=cannon.position + Vec3(0.0, MOON_BOSS_GROUND_CANNON_MUZZLE_Y, 0.0),
+                target_pos=frame.to_world(u, v),
+                s=world.player.s,
+                u=u,
+                v=v,
+                source_pod_id=cannon.pod_id,
             )
         )
         world.next_strike_id += 1
@@ -621,7 +605,6 @@ class MoonStage:
             if world.player.s >= MOON_WAVE2_TRIGGER_S:
                 world.moon_tower_active = True
                 world.moon_blade_laser = self._create_moon_blade_laser(world.rail.sample(world.player.s))
-                self._exposed_strike_cooldown = 1.6
             else:
                 world.moon_blade_laser = None
                 world.tower_strikes.clear()
@@ -630,25 +613,13 @@ class MoonStage:
         self._update_moon_blade_laser(dt)
 
         if world.moon_boss_engaged and world.active_boss is not None and world.active_boss.alive:
-            # Boss standoff phase: top cannon + 4 NSEW ground cannons concentrate intermittent fire on the player
+            # Boss standoff phase: the 4 NSEW ground cannons concentrate intermittent fire on the player,
+            # while the top cannon only sweeps its continuous beam
             boss = world.active_boss
             boss.spin += dt * 1.6
             top_cannon = next((p for p in boss.pods if p.pod_kind == "laser_cannon" and p.vertex_index == 0), None)
             if top_cannon is not None and not top_cannon.alive:
                 world.moon_blade_laser = None
-            else:
-                boss.laser_timer -= dt
-                if boss.laser_timer <= 0.0:
-                    boss.laser_timer = MOON_BOSS_STRIKE_INTERVAL
-                    self._spawn_tower_strike(
-                        0,
-                        world.player.s,
-                        world.player.u,
-                        max(5.5, world.player.world_pos.y),
-                        delay=0.0,
-                        origin=world.moon_tower_emitter,
-                        source_pod_id=top_cannon.pod_id if top_cannon is not None else 0,
-                    )
 
             for cannon in boss.pods:
                 if cannon.pod_kind != "laser_cannon" or cannon.vertex_index <= 0 or not cannon.alive:
@@ -656,43 +627,9 @@ class MoonStage:
                 cannon.fire_timer -= dt
                 if cannon.fire_timer <= 0.0:
                     cannon.fire_timer = MOON_BOSS_GROUND_CANNON_INTERVAL + (cannon.vertex_index - 1) * 0.25
-                    muzzle_origin = cannon.position + Vec3(0.0, MOON_BOSS_GROUND_CANNON_MUZZLE_Y, 0.0)
-                    self._spawn_tower_strike(
-                        0,
-                        world.player.s,
-                        world.player.u,
-                        max(5.5, world.player.world_pos.y),
-                        delay=0.0,
-                        origin=muzzle_origin,
-                        source_pod_id=cannon.pod_id,
-                    )
-        else:
-            # Trigger one intermittent telegraphed strike over each Wave 2 crater rim ridge as the player approaches
-            for ridge in world.crater_ridges:
-                if ridge.s < MOON_WAVE2_TRIGGER_S or ridge.ridge_id in world.triggered_ridge_ids:
-                    continue
-                ahead = ridge.s - world.player.s
-                if 16.0 <= ahead <= 76.0:  # noqa: PLR2004
-                    world.triggered_ridge_ids.add(ridge.ridge_id)
-                    local_crest = moon_floor_height(world.player.u, ridge.position.z) + moon_ridge_crest_height(
-                        world.player.u, ridge
-                    )
-                    crest_y = max(ridge.height, local_crest) + 2.2
-                    self._spawn_tower_strike(ridge.ridge_id, ridge.s, world.player.u, crest_y, delay=0.0)
+                    self._spawn_cannon_strike(cannon)
 
-            # Punish staying exposed high above the craters between walls with a telegraphed intercept strike
-            self._exposed_strike_cooldown = max(0.0, self._exposed_strike_cooldown - dt)
-            if (
-                not world.player_in_crater_cover
-                and self._exposed_strike_cooldown <= 0.0
-                and not world.tower_strikes
-                and world.player.s < world.rail.total_length - 65.0
-            ):
-                ahead_s = min(world.rail.total_length - 20.0, world.player.s + 42.0)
-                self._spawn_tower_strike(0, ahead_s, world.player.u, max(10.5, world.player.world_pos.y), delay=0.0)
-                self._exposed_strike_cooldown = 3.2
-
-        # Advance active telegraphed tower strikes
+        # Advance the telegraphed strikes of the ground cannons
         remaining: list[TowerLaserStrike] = []
         for strike in world.tower_strikes:
             strike.age += dt

@@ -382,7 +382,6 @@ class StrongholdStage:
             world.tower_strikes.append(
                 TowerLaserStrike(
                     strike_id=world.next_strike_id,
-                    ridge_id=0,
                     origin=gun.position + gun.normal * 2.2,
                     target_pos=frame.to_world(u, v),
                     s=0.0,
@@ -994,7 +993,6 @@ class StrongholdStage:
                 world.tower_strikes.append(
                     TowerLaserStrike(
                         strike_id=world.next_strike_id,
-                        ridge_id=0,
                         origin=boss.position,
                         target_pos=t_pos,
                         s=0.0,

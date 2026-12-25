@@ -268,7 +268,6 @@ MOON_BOSS_GROUND_CANNON_MUZZLE_Y = 1.5
 MOON_BOSS_GROUND_CANNON_INTERVAL = 3.6
 MOON_BOSS_SWAY_AMP = 6.5
 MOON_BOSS_SWAY_SPEED = 0.34
-MOON_BOSS_STRIKE_INTERVAL = 3.2
 MOON_BOSS_SURROUND_RADIUS = 30.0
 MOON_TOWER_COVER_RADIUS = 9.0  # What is behind this part of the tower cannot be seen
 # Surround of the planet and stronghold bosses: radius, and heights above the boss of the front, rear, and far slots

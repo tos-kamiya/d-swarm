@@ -569,10 +569,9 @@ class BurstEffect:
 
 @dataclass(slots=True)
 class TowerLaserStrike:
-    """Telegraphed intermittent laser cannon strike from the distant lunar tower."""
+    """Telegraphed laser strike of a ground cannon of the moon, or of a gun or the last boss of the stronghold."""
 
     strike_id: int
-    ridge_id: int
     origin: Vec3
     target_pos: Vec3
     s: float

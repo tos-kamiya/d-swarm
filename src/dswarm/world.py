@@ -348,7 +348,6 @@ class GameWorld:
         self.moon_cleared: bool = False
         self.moon_blade_laser: TowerBladeLaser | None = None
         self.player_in_crater_cover: bool = False
-        self.triggered_ridge_ids: set[int] = set()
         self.next_strike_id: int = 1
         # Fleet
         self.fleet_cleared: bool = False
@@ -792,7 +791,6 @@ class GameWorld:
         self.locked_targets.clear()
         self.boss_rocks.clear()
         self.tower_strikes.clear()
-        self.triggered_ridge_ids.clear()
         self._respawn_stage_entities()
 
     def _steer_player(self, dt: float, inp: InputState, frame: RailFrame) -> None:
