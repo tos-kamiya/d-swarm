@@ -745,6 +745,18 @@ class GameWindow(pyglet.window.Window):
             color=(255, 236, 190, 255),
             batch=self._hud_batch,
         )
+        # Points of the stage and in total, below the message after a clear
+        self._result_labels = [
+            pyglet.text.Label(
+                "",
+                anchor_x="center",
+                anchor_y="center",
+                font_size=16,
+                color=(240, 246, 255, 255),
+                batch=self._hud_batch,
+            )
+            for _ in range(2)
+        ]
         self._score_label = pyglet.text.Label(
             "",
             x=width - 16,
@@ -928,6 +940,9 @@ class GameWindow(pyglet.window.Window):
             tick.y = height - 82
         self._message_label.x = width // 2
         self._message_label.y = height * 3 // 4
+        for idx, label in enumerate(self._result_labels):
+            label.x = width // 2
+            label.y = height * 3 // 4 - 38 - 28 * idx
         self._score_label.x = width - 16
         self._score_label.y = height - 64
 
@@ -992,6 +1007,13 @@ class GameWindow(pyglet.window.Window):
         if world.turbulence > 0.25:  # noqa: PLR2004
             return "ATMOSPHERIC ENTRY - CONTROLS UNSTABLE"
         return ""
+
+    def _result_lines(self) -> tuple[str, str]:
+        """Return the points of the stage and in total once it is cleared."""
+        world = self.world
+        if world.debrief is None or world.mission_failed:
+            return "", ""
+        return f"STAGE SCORE  {world.stage_score:,}", f"TOTAL SCORE  {world.player.score:,}"
 
     def on_close(self) -> None:
         self.input_manager.close()
@@ -1116,6 +1138,8 @@ class GameWindow(pyglet.window.Window):
                 tick.color = MISSILE_RELOAD_COLOR if idx == player.missiles_ready else MISSILE_EMPTY_COLOR
         self._message_label.text = self._hud_message()
         self._score_label.text = f"{player.score:,}"
+        for result_label, line in zip(self._result_labels, self._result_lines(), strict=True):
+            result_label.text = line
         self._visual_label.text = (
             f"[Tab] Stage: {self.world.stage.upper()}  "
             f"[V] View: {'CLOSE' if self.world.close_view else 'FAR'}  "
