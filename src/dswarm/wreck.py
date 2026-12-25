@@ -83,6 +83,7 @@ class Wreck:
     tint: tuple[float, float, float] = (1.0, 1.0, 1.0)
     velocity: Vec3 = field(default_factory=lambda: Vec3(0.0, 0.0, 0.0))
     age: float = 0.0
+    mount: Vec3 | None = None  # Place on the giant asteroid that carries it along, instead of a velocity
 
     @property
     def sequence(self) -> WreckSequence:

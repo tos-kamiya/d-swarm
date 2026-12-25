@@ -11,7 +11,13 @@ from pyglet.math import Mat4, Vec3, Vec4
 from dswarm.input import InputState
 from dswarm.main import SOLID_ENEMY_MODELS
 from dswarm.models import load_model
-from dswarm.world import BLAST_MAX_RADIUS, BurstEffect, GameWorld, _build_space_beacon_carrier
+from dswarm.world import (
+    BLAST_MAX_RADIUS,
+    BurstEffect,
+    GameWorld,
+    _build_asteroid_mining_boss,
+    _build_space_beacon_carrier,
+)
 from dswarm.wreck import (
     LAMP_OUT,
     SEQUENCE_TIME,
@@ -148,3 +154,21 @@ def test_beacons_and_the_carrier_of_the_space_stage_leave_wrecks() -> None:
         blasts += max(0, len(world.bursts) - known)
     assert wreck.age > 2 * WRECK_TIME
     assert blasts >= 4
+
+
+def test_wrecks_on_the_mining_asteroid_move_with_it() -> None:
+    world = GameWorld(stage="asteroid")
+    world.invincible = True
+    world.asteroid_boss_spawned = True
+    boss = _build_asteroid_mining_boss(world.rail.sample(world.player.s))
+    boss.approach_age = 20.0
+    world.active_boss = boss
+    world.update(0.02, InputState())
+    pod = next(pod for pod in boss.pods if pod.pod_kind == "barrier_gen")
+    world._apply_damage_to_boss_pod(pod, damage=pod.hp, from_wingman=False)  # noqa: SLF001
+    wreck, burst = world.wrecks[-1], world.bursts[-1]
+    assert wreck.shape == "generator"
+    for _ in range(10):
+        world.update(0.02, InputState())
+        assert (wreck.position - pod.position).length() < 1e-3
+        assert (burst.position - pod.position).length() < 1e-3

@@ -1102,6 +1102,7 @@ class BurstEffect:
     color: tuple[float, float, float, float] = (1.0, 0.78, 0.30, 1.0)
     velocity: Vec3 = field(default_factory=lambda: Vec3(0.0, 0.0, 0.0))
     is_ring: bool = False  # Never a ball, however long it lasts
+    mount: Vec3 | None = None  # Place on the giant asteroid that carries it along, instead of a velocity
 
     @property
     def is_blast(self) -> bool:
@@ -7655,7 +7656,9 @@ class GameWorld:
             if boss is not None and boss.alive and boss.kind == "asteroid_mining":
                 if pod.pod_kind == "barrier_gen":
                     self.player.score += 150 if not from_wingman else 75
-                    self.bursts.append(BurstEffect(position=pod.position, duration=0.40, color=(0.45, 0.96, 1.0, 1.0)))
+                    burst = BurstEffect(position=pod.position, duration=0.40, color=(0.45, 0.96, 1.0, 1.0))
+                    self.bursts.append(burst)
+                    self._add_mining_wreck(pod, boss, burst)
                     if boss.barrier_group_alive_count(pod.barrier_group) == 0:
                         # Shatter burst on the newly exposed Mining Robot or Mass Driver
                         for unit in boss.pods:
@@ -7688,9 +7691,9 @@ class GameWorld:
                         for rem in boss.pods:
                             if rem.alive:
                                 rem.alive = False
-                                self.bursts.append(
-                                    BurstEffect(position=rem.position, duration=0.42, color=(0.50, 0.95, 1.0, 1.0))
-                                )
+                                burst = BurstEffect(rem.position, duration=0.42, color=(0.50, 0.95, 1.0, 1.0))
+                                self.bursts.append(burst)
+                                self._add_mining_wreck(rem, boss, burst)
                         for rock in self.boss_rocks:
                             if rock.alive:
                                 rock.alive = False
@@ -7957,6 +7960,7 @@ class GameWorld:
             evade_u = self._asteroid_evade_start_u - self.asteroid_evade_sign * 210.0 * (phase**1.1)
             evade_v = self._asteroid_evade_start_v - 34.0 * (phase**1.1)
             boss.asteroid_pos = frame.position + frame.forward * ahead + frame.right * evade_u + frame.up * evade_v
+            self._carry_mounted_effects(boss, frame)
             return
 
         # Glide slowly in from off-screen right, then smoothly trace a circle on screen
@@ -7974,6 +7978,7 @@ class GameWorld:
         boss.asteroid_pos = (
             frame.position + frame.forward * ASTEROID_BOSS_CENTER_AHEAD + frame.right * cur_u + frame.up * cur_v
         )
+        self._carry_mounted_effects(boss, frame)
 
         def mount_world(off: Vec3) -> Vec3:
             return boss.asteroid_pos + frame.right * off.x + frame.up * off.y + frame.forward * off.z
@@ -9914,10 +9919,11 @@ class GameWorld:
                 alive_bursts.append(burst)
         self.bursts = alive_bursts
         for wreck in self.wrecks:
-            self.bursts.extend(
-                BurstEffect(position=spot, duration=WRECK_BLAST_TIME, velocity=wreck.velocity, color=WRECK_BLAST_COLOR)
-                for spot in wreck.advance(dt)
-            )
+            for spot in wreck.advance(dt):
+                burst = BurstEffect(spot, duration=WRECK_BLAST_TIME, velocity=wreck.velocity, color=WRECK_BLAST_COLOR)
+                if wreck.mount is not None:
+                    self._mount_on_asteroid(burst)
+                self.bursts.append(burst)
         self.wrecks = [wreck for wreck in self.wrecks if not wreck.is_over]
 
     def _measure_enemy_velocities(self, dt: float) -> None:
@@ -9946,6 +9952,26 @@ class GameWorld:
 
     def _add_generator_wreck(self, pod: BossPod, boss: DomeBoss, velocity: Vec3) -> None:
         self._add_wreck("generator", pod.position, generator_orientation(boss.spin, pod.radius), velocity)
+
+    def _add_mining_wreck(self, pod: BossPod, boss: DomeBoss, burst: BurstEffect) -> None:
+        """Let a part of the mining asteroid come apart in its place there, along with its explosion."""
+        self._add_generator_wreck(pod, boss, Vec3(0.0, 0.0, 0.0))
+        self._mount_on_asteroid(self.wrecks[-1])
+        self._mount_on_asteroid(burst)
+
+    def _mount_on_asteroid(self, effect: Wreck | BurstEffect) -> None:
+        if self.active_boss is not None:
+            offset, frame = effect.position - self.active_boss.asteroid_pos, self._frame
+            effect.mount = Vec3(offset.dot(frame.right), offset.dot(frame.up), offset.dot(frame.forward))
+
+    def _carry_mounted_effects(self, boss: DomeBoss, frame: RailFrame) -> None:
+        effects: list[Wreck | BurstEffect] = [*self.wrecks, *self.bursts]
+        for effect in effects:
+            if effect.mount is not None:
+                place = effect.mount
+                effect.position = (
+                    boss.asteroid_pos + frame.right * place.x + frame.up * place.y + frame.forward * place.z
+                )
 
     def _add_wreck(
         self,
