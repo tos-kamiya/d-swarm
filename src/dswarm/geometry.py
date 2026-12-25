@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import math
 import random
+from bisect import bisect_right
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal
 
@@ -18,6 +19,25 @@ if TYPE_CHECKING:
 EPSILON = 1e-6
 PLANET_CENTER_X = 0.0
 PLANET_CENTER_Z = -760.0
+PLANET_RADII = (
+    0.0,
+    20.0,
+    32.0,
+    46.0,
+    72.0,
+    110.0,
+    160.0,
+    225.0,
+    305.0,
+    405.0,
+    525.0,
+    665.0,
+    825.0,
+    1010.0,
+    1220.0,
+    1450.0,
+)
+PLANET_SECTORS = 36
 
 
 @dataclass(frozen=True, slots=True)
@@ -462,22 +482,23 @@ def _planet_elevation(r: float, theta: float) -> float:
     return 0.5 + rim_falloff + plains_wave + curvature
 
 
-def _planet_band_color(r: float, theta: float) -> tuple[float, float, float, float]:
-    """Color planet facets: underground base shaft, fortress rim, wide continental plains, distant seas."""
+def meadow_share(x: float, z: float) -> float:
+    """Return a value that is positive where the plains are covered with grass, and negative where they are sand.
+
+    Both cover half of the planet, in patches about 150 m wide. The ground shader has the same formula.
+    """
+    return math.sin(0.021 * x + 0.9 * math.sin(0.013 * z) + 0.6) + 0.8 * math.sin(
+        0.017 * z + 1.1 * math.sin(0.012 * x) + 2.0
+    )
+
+
+def _planet_band_color(r: float) -> tuple[float, float, float, float]:
+    """Color the planet: the base shaft and its armored rim. The alpha tells them from the natural ground."""
     if r < 22.0:  # noqa: PLR2004
         return (0.22, 0.15, 0.22, 1.0)  # Underground base entry shaft
     if r < 46.0:  # noqa: PLR2004
         return (0.48, 0.36, 0.34, 1.0)  # Armored fortress crater rim
-    if r < 120.0:  # noqa: PLR2004
-        return (0.36, 0.35, 0.38, 1.0)  # Outer fortress perimeter apron
-    # Keep approach corridor (+Z side, theta near +pi/2) as broad continental plains
-    corridor_bias = 0.55 * math.sin(theta)
-    continent = math.sin(theta * 3.0 + r * 0.0045) + math.cos(theta * 2.0 - r * 0.0038) + corridor_bias
-    if r < 720.0 or continent > -0.15:  # noqa: PLR2004
-        if continent > 0.45:  # noqa: PLR2004
-            return (0.40, 0.37, 0.32, 1.0)  # Sunlit rocky highlands
-        return (0.33, 0.35, 0.31, 1.0)  # Vast flat planetary plains
-    return (0.17, 0.27, 0.43, 1.0)  # Distant planetary ocean
+    return (0.56, 0.47, 0.34, 0.0)  # Sand and grass, which the ground shader tells apart
 
 
 class PlanetSurface:
@@ -496,26 +517,29 @@ class PlanetSurface:
         dz = z - self.center_z
         return _planet_elevation(math.hypot(dx, dz), math.atan2(dz, dx))
 
+    def surface_y(self, x: float, z: float) -> float:
+        """Return the exact elevation of the facet under a point, much faster than a ray."""
+        dx = x - self.center_x
+        dz = z - self.center_z
+        ring = max(0, bisect_right(PLANET_RADII, math.hypot(dx, dz)) - 1)
+        sector = int((math.atan2(dz, dx) % math.tau) / math.tau * PLANET_SECTORS) % PLANET_SECTORS
+        # The rings are polygons, so that a point just inside a circle may lie on the facets of the next ring
+        for idx in (ring, ring + 1):
+            first = sector if idx == 0 else PLANET_SECTORS * (2 * idx - 1) + 2 * sector
+            for tri in self.triangles[first : first + (1 if idx == 0 else 2)]:
+                corners = (tri.a, tri.b, tri.c)
+                sides = [
+                    (q.x - p.x) * (z - p.z) - (q.z - p.z) * (x - p.x)
+                    for p, q in zip(corners, (*corners[1:], corners[0]), strict=True)
+                ]
+                if min(sides) >= -EPSILON or max(sides) <= EPSILON:
+                    n = tri.normal
+                    return tri.a.y - (n.x * (x - tri.a.x) + n.z * (z - tri.a.z)) / n.y
+        return self.height_at(x, z)
+
     def _build_planet(self) -> None:
-        radii = [
-            0.0,
-            20.0,
-            32.0,
-            46.0,
-            72.0,
-            110.0,
-            160.0,
-            225.0,
-            305.0,
-            405.0,
-            525.0,
-            665.0,
-            825.0,
-            1010.0,
-            1220.0,
-            1450.0,
-        ]
-        sectors = 36
+        radii = PLANET_RADII
+        sectors = PLANET_SECTORS
 
         rings: list[list[Vec3]] = []
         for r in radii:
@@ -536,11 +560,10 @@ class PlanetSurface:
             outer = rings[r_idx + 1]
             for s_idx in range(sectors):
                 next_s = (s_idx + 1) % sectors
-                theta_mid = (2.0 * math.pi * (s_idx + 0.5)) / sectors
-                base = _planet_band_color(r_mid, theta_mid)
+                base = _planet_band_color(r_mid)
                 tint = 0.90 + 0.20 * (((r_idx * 5 + s_idx * 3) % 4) / 3.0)
-                c1 = (base[0] * tint, base[1] * tint, base[2] * tint, 1.0)
-                c2 = (base[0] * (tint * 0.92), base[1] * (tint * 0.92), base[2] * (tint * 0.92), 1.0)
+                c1 = (base[0] * tint, base[1] * tint, base[2] * tint, base[3])
+                c2 = (base[0] * (tint * 0.92), base[1] * (tint * 0.92), base[2] * (tint * 0.92), base[3])
 
                 p00 = inner[s_idx]
                 p01 = inner[next_s]

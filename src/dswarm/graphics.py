@@ -4,7 +4,9 @@
 from __future__ import annotations
 
 import math
+import random
 from dataclasses import dataclass
+from itertools import pairwise
 from typing import TYPE_CHECKING
 
 from pyglet.graphics.shader import Shader, ShaderProgram
@@ -18,6 +20,7 @@ from dswarm.geometry import (
     ROCK_VERTICES,
     build_broken_sphere,
     compute_face_normal,
+    meadow_share,
     moon_ridges_elevation,
     moon_terrain_height,
 )
@@ -26,6 +29,10 @@ if TYPE_CHECKING:
     from collections.abc import Sequence
 
     from dswarm.geometry import CraterRidge, PlanetSurface
+
+GRASS_REACH = 75.0  # Distance from the route up to which tufts of grass stand
+GRASS_AREA_PER_TUFT = 11.0  # Square meters
+GRASS_FREE_RADIUS = 52.0  # Around the shaft of the base
 
 # --- Shaders (OpenGL 3.3 Core, WindowBlock UBO) ---
 
@@ -162,6 +169,7 @@ uniform float fog_max;
 uniform float fog_enabled;
 uniform float clip_mode;
 uniform float near_alpha;
+uniform float fog_fade;  // 1 = the fog makes things see-through instead of coloring them
 
 void main()
 {
@@ -181,7 +189,8 @@ void main()
     float fog_factor = clamp((v_view_dist - fog_near) / max(fog_far - fog_near, 0.001), 0.0, 1.0);
     fog_factor = min(fog_factor * fog_factor, fog_max) * fog_enabled;
 
-    vec3 final_rgb = mix(base_rgb, fog_color, fog_factor);
+    alpha *= 1.0 - fog_factor * fog_fade;
+    vec3 final_rgb = mix(base_rgb, fog_color, fog_factor * (1.0 - fog_fade));
     frag_color = vec4(final_rgb, alpha);
 }
 """
@@ -236,6 +245,7 @@ out vec4 frag_color;
 
 uniform vec3 camera_pos;
 uniform vec3 light_dir;
+uniform vec3 sun_color;
 uniform float flash;  // 0 = normal, 1 = white-hot (blinking after a hit)
 uniform float ghost;  // 0 = solid, 1 = see-through with brighter rims
 uniform vec3 tint;
@@ -294,7 +304,7 @@ void main()
     float openness = v_surface.w;
     vec3 f0 = mix(vec3(0.04), color, metallic);
 
-    vec3 lit = shade(n, v, sun, vec3(3.6, 3.35, 3.0), color, f0, metallic, roughness) * mix(0.35, 1.0, openness);
+    vec3 lit = shade(n, v, sun, sun_color, color, f0, metallic, roughness) * mix(0.35, 1.0, openness);
     // Cool light from the far side, and a weak one from the camera so that the ship never turns into a black shape
     lit += shade(n, v, normalize(vec3(-sun.x, -0.25, -sun.z)), vec3(0.45, 0.62, 0.95), color, f0, metallic, roughness)
         * openness;
@@ -328,6 +338,182 @@ void main()
     frag_color = vec4(mix(shown, fog_color, fog_factor), alpha);
 }
 """
+
+
+# Color of the dawn sky in a direction. The ground fades into the same color, so that no seam shows at the horizon
+DAWN_GLSL = """
+uniform vec3 sun_dir;
+uniform float air;      // 0 = seen from orbit, 1 = inside the atmosphere
+uniform float horizon;  // Height of the horizon in view directions; it sinks as the camera climbs
+uniform vec3 veil_color;
+uniform float veil;  // How far glowing or underground air hides the sky
+
+vec3 dawn(vec3 dir)
+{
+    float h = max(dir.y - horizon, 0.0);
+    float side = dot(normalize(dir.xz + vec2(1e-5)), normalize(sun_dir.xz)) * 0.5 + 0.5;
+    float depth = mix(0.07, 0.34, air);
+    vec3 zenith = mix(vec3(0.012, 0.02, 0.05), vec3(0.07, 0.11, 0.25), air);
+    vec3 violet = mix(vec3(0.10, 0.10, 0.24), vec3(0.32, 0.25, 0.42), air);
+    vec3 color = mix(zenith, violet, exp(-h / depth));
+    vec3 glow = mix(vec3(0.56, 0.36, 0.43), vec3(0.98, 0.58, 0.28), side * side * side);
+    return mix(color, glow, exp(-h / (depth * 0.32)) * mix(0.55, 0.95, side * side));
+}
+"""
+
+SKY_VERTEX_SHADER = """#version 330 core
+in vec3 position;
+out vec3 v_dir;
+
+uniform WindowBlock
+{
+    mat4 projection;
+    mat4 view;
+} window;
+
+void main()
+{
+    v_dir = position;
+    gl_Position = window.projection * vec4(mat3(window.view) * position * 100.0, 1.0);
+}
+"""
+
+SKY_FRAGMENT_SHADER = (
+    """#version 330 core
+in vec3 v_dir;
+out vec4 frag_color;
+"""
+    + DAWN_GLSL
+    + """
+float hash(vec2 p)
+{
+    return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+}
+
+float noise(vec2 p)
+{
+    vec2 i = floor(p);
+    vec2 f = p - i;
+    f = f * f * (3.0 - 2.0 * f);
+    return mix(mix(hash(i), hash(i + vec2(1, 0)), f.x), mix(hash(i + vec2(0, 1)), hash(i + vec2(1, 1)), f.x), f.y);
+}
+
+void main()
+{
+    vec3 dir = normalize(v_dir);
+    vec3 color = dawn(dir);
+    float h = dir.y - horizon;
+    float facing = max(dot(dir, normalize(sun_dir)), 0.0);
+
+    // Long thin clouds, lit from below by the sun
+    vec2 p = dir.xz / (max(h, 0.0) + 0.16);
+    p = vec2(p.x * 0.55, p.y * 1.9);
+    float cloud = noise(p) * 0.55 + noise(p * 2.3 + 7.0) * 0.30 + noise(p * 5.1 + 3.0) * 0.15;
+    cloud = smoothstep(0.52, 0.74, cloud) * smoothstep(0.02, 0.10, h) * (1.0 - smoothstep(0.35, 0.75, h)) * air;
+    vec3 lit = mix(vec3(0.42, 0.30, 0.42), vec3(0.96, 0.56, 0.38), facing * facing);
+    color = mix(color, lit, cloud * 0.55);
+
+    // The sun has just come up
+    color += vec3(0.55, 0.30, 0.12) * pow(facing, 60.0) * 0.6;
+    float disc = smoothstep(0.99915, 0.99945, dot(dir, normalize(sun_dir))) * smoothstep(-0.002, 0.002, h);
+    color = mix(color, vec3(1.0, 0.90, 0.70), disc);
+    frag_color = vec4(mix(color, veil_color, veil), 1.0);
+}
+"""
+)
+
+GROUND_VERTEX_SHADER = """#version 330 core
+in vec3 position;
+in vec3 normal;
+in vec4 color;
+
+out vec3 v_world_pos;
+out vec3 v_normal;
+out vec4 v_color;
+
+uniform WindowBlock
+{
+    mat4 projection;
+    mat4 view;
+} window;
+
+void main()
+{
+    v_world_pos = position;
+    v_normal = normal;
+    v_color = color;
+    gl_Position = window.projection * window.view * vec4(position, 1.0);
+}
+"""
+
+GROUND_FRAGMENT_SHADER = (
+    """#version 330 core
+in vec3 v_world_pos;
+in vec3 v_normal;
+in vec4 v_color;  // Alpha: 1 = built surface in this color, 0 = sand and grass
+out vec4 frag_color;
+
+uniform vec3 camera_pos;
+uniform vec3 light_dir;
+uniform float fog_near;
+uniform float fog_far;
+uniform float fog_max;
+uniform float fog_enabled;
+"""
+    + DAWN_GLSL
+    + """
+const float FACET = 9.0;  // Size of the small facets in meters
+
+// The same as meadow_share() in geometry.py
+float meadow(vec2 p)
+{
+    return sin(0.021 * p.x + 0.9 * sin(0.013 * p.y) + 0.6) + 0.8 * sin(0.017 * p.y + 1.1 * sin(0.012 * p.x) + 2.0);
+}
+
+vec2 hash(vec2 p)
+{
+    vec2 q = vec2(dot(p, vec2(127.1, 311.7)), dot(p, vec2(269.5, 183.3)));
+    return fract(sin(q) * 43758.5453);
+}
+
+void main()
+{
+    // Find the triangle of a skewed grid that the point lies in. The grid is bent, so that no two facets look the same
+    vec2 p = v_world_pos.xz;
+    vec2 bent = p + 2.6 * vec2(sin(p.y * 0.19 + sin(p.x * 0.07) * 2.0), sin(p.x * 0.17 + sin(p.y * 0.09) * 2.0));
+    vec2 grid = vec2(bent.x - bent.y * 0.57735, bent.y * 1.1547) / FACET;
+    vec2 cell = floor(grid);
+    vec2 inside = grid - cell;
+    float half_cell = step(1.0, inside.x + inside.y);
+    vec2 middle = cell + mix(vec2(1.0 / 3.0), vec2(2.0 / 3.0), half_cell);
+    vec2 center = vec2(middle.x + middle.y * 0.5, middle.y * 0.866) * FACET;
+    vec2 random = hash(cell + half_cell * 0.37);
+    // Facets smaller than a few pixels would flicker
+    float detail = 1.0 - smoothstep(0.10, 0.45, max(length(dFdx(grid)), length(dFdy(grid))));
+
+    float share = mix(meadow(p), meadow(center) + (random.x - 0.5) * 0.35, detail);
+    float grass = mix(smoothstep(-0.12, 0.12, share), step(0.0, share), detail);
+    vec3 sand_color = vec3(0.84, 0.74, 0.55) * (1.0 + (random.y - 0.5) * 0.10 * detail);
+    vec3 grass_color = mix(vec3(0.27, 0.40, 0.17), vec3(0.38, 0.45, 0.19), mix(0.5, random.y, detail));
+    vec3 base = mix(mix(sand_color, grass_color, grass), v_color.rgb, v_color.a);
+
+    // Sand lies in low dunes across the wind, and grass is rougher
+    vec2 tilt = (random - 0.5) * mix(0.16, 0.24, grass);
+    tilt.x += sin(center.x * 0.16 + sin(center.y * 0.05) * 2.0) * 0.16 * (1.0 - grass);
+    vec3 n = normalize(v_normal + vec3(tilt.x, 0.0, tilt.y) * detail * (1.0 - v_color.a));
+
+    float sun = max(dot(n, normalize(light_dir)), 0.0);
+    vec3 color = base * (vec3(0.29, 0.29, 0.37) + vec3(0.80, 0.63, 0.45) * sun);
+
+    vec3 view = v_world_pos - camera_pos;
+    float fog = clamp((length(view) - fog_near) / max(fog_far - fog_near, 0.001), 0.0, 1.0);
+    fog = min(fog * fog, fog_max) * fog_enabled;
+    vec3 flat_view = normalize(vec3(view.x, 0.0, view.z));
+    vec3 haze = mix(dawn(vec3(flat_view.x, horizon, flat_view.z)), veil_color, veil);
+    frag_color = vec4(mix(color, haze, fog), 1.0);
+}
+"""
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -383,6 +569,16 @@ def create_solid_program() -> ShaderProgram:
         Shader(SOLID_VERTEX_SHADER, "vertex"),
         Shader(SOLID_FRAGMENT_SHADER, "fragment"),
     )
+
+
+def create_sky_program() -> ShaderProgram:
+    """Compile and link the shader program of the dawn sky, drawn on a cube around the camera."""
+    return ShaderProgram(Shader(SKY_VERTEX_SHADER, "vertex"), Shader(SKY_FRAGMENT_SHADER, "fragment"))
+
+
+def create_ground_program() -> ShaderProgram:
+    """Compile and link the shader program of the sand and grass of the planet."""
+    return ShaderProgram(Shader(GROUND_VERTEX_SHADER, "vertex"), Shader(GROUND_FRAGMENT_SHADER, "fragment"))
 
 
 def build_basis_matrix(
@@ -486,6 +682,36 @@ def build_planet_mesh(planet: PlanetSurface) -> FlatMeshData:
         edge_positions=tuple(edge_positions),
         edge_colors=tuple(edge_colors),
     )
+
+
+def build_grass_mesh(planet: PlanetSurface, route: Sequence[Vec3]) -> FlatMeshData:
+    """Scatter tufts of grass over the meadows on both sides of a route."""
+    rng = random.Random(5)  # noqa: S311
+    positions: list[float] = []
+    colors: list[float] = []
+    for start, end in pairwise(route):
+        area = (end - start).length() * 2.0 * GRASS_REACH
+        for _ in range(round(area / GRASS_AREA_PER_TUFT)):
+            t = rng.random()
+            x = start.x + (end.x - start.x) * t + rng.uniform(-GRASS_REACH, GRASS_REACH)
+            z = start.z + (end.z - start.z) * t
+            bare = math.hypot(x - planet.center_x, z - planet.center_z) < GRASS_FREE_RADIUS
+            if bare or meadow_share(x, z) < rng.uniform(0.05, 0.35):
+                continue
+            y = planet.surface_y(x, z)
+            size = rng.uniform(0.7, 1.5)
+            shade = rng.uniform(0.85, 1.25)
+            turn = rng.uniform(0.0, math.tau)
+            for blade in range(3):
+                angle = turn + blade * math.tau / 3.0
+                ca, sa = math.cos(angle), math.sin(angle)
+                lean, half = 0.45 * size, 0.16 * size
+                positions += (x - sa * half, y - 0.1, z + ca * half, x + sa * half, y - 0.1, z - ca * half)
+                positions += (x + ca * lean, y + size, z + sa * lean)
+                colors += (0.20 * shade, 0.32 * shade, 0.12 * shade, 1.0) * 2
+                colors += (0.52 * shade, 0.58 * shade, 0.24 * shade, 1.0)
+    # Lit like the ground, so that the tufts do not flicker as the blades turn away from the sun
+    return FlatMeshData(tuple(positions), (0.0, 1.0, 0.0) * (len(positions) // 3), tuple(colors), (), ())
 
 
 def build_box_mesh() -> FlatMeshData:

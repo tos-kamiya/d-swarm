@@ -16,6 +16,7 @@ from dswarm.geometry import (
     build_moon_crater_ridges,
     compute_face_normal,
     compute_rock_surface_pose,
+    meadow_share,
     rock_surface_distance,
     rotate_euler_xy,
 )
@@ -32,6 +33,7 @@ from dswarm.graphics import (
     build_crater_wall_mesh,
     build_dashed_segment_positions,
     build_dome_mesh,
+    build_grass_mesh,
     build_gun_column_mesh,
     build_impact_marker_mesh,
     build_lockon_circle_mesh,
@@ -50,7 +52,7 @@ from dswarm.graphics import (
     build_starfield_mesh,
 )
 from dswarm.models import load_model
-from dswarm.rail import build_moon_rail
+from dswarm.rail import build_moon_rail, build_prototype_rail
 from dswarm.world import ASTEROID_BOSS_DRIVER_OFFSET, ASTEROID_BOSS_ROBOT_OFFSET, METEOR_SOLID_CORE_RATIO
 
 
@@ -134,6 +136,33 @@ def test_low_poly_meshes_have_unit_normals_and_edges() -> None:
         for i in range(0, len(mesh.normals), 3):
             nx, ny, nz = mesh.normals[i : i + 3]
             assert math.isclose(math.sqrt(nx * nx + ny * ny + nz * nz), 1.0, abs_tol=1e-4)
+
+
+def test_half_of_the_planet_is_grass_and_tufts_stand_only_there() -> None:
+    planet = PlanetSurface()
+    spots = [(x, z) for x in range(-1400, 1401, 25) for z in range(-2160, 641, 25)]
+    grass = sum(meadow_share(x, z) > 0.0 for x, z in spots) / len(spots)
+    assert 0.45 < grass < 0.55
+    # Both are in sight all along the route
+    route = [f.position for f in build_prototype_rail().sample_frames]
+    for spot in route[::20]:
+        near = [meadow_share(spot.x + dx, spot.z - dz) for dx in range(-150, 151, 25) for dz in range(0, 251, 25)]
+        assert min(near) < 0.0 < max(near)
+
+    tufts = build_grass_mesh(planet, route)
+    assert tufts.vertex_count > 3000
+    for i in range(0, len(tufts.positions), 9 * 97):
+        x, y, z = tufts.positions[i : i + 3]
+        assert meadow_share(x, z) > -0.05
+        assert abs(planet.surface_y(x, z) - y) < 0.3
+
+
+def test_surface_height_matches_the_ground_that_rays_hit() -> None:
+    planet = PlanetSurface()
+    for x, z in ((3.0, -755.0), (-20.0, -735.0), (60.0, -700.0), (12.0, -300.0), (-130.0, 40.0), (90.0, 400.0)):
+        hit = planet.raycast(Vec3(x, 100.0, z), Vec3(0.0, -1.0, 0.0), max_distance=300.0)
+        assert hit is not None
+        assert math.isclose(hit.point.y, planet.surface_y(x, z), abs_tol=1e-3)
 
 
 def test_planet_shadow_and_starfield_meshes() -> None:

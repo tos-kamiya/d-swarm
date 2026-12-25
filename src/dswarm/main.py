@@ -32,6 +32,7 @@ from dswarm.graphics import (
     build_column_mesh,
     build_dashed_segment_positions,
     build_dome_mesh,
+    build_grass_mesh,
     build_gun_column_mesh,
     build_lockon_circle_mesh,
     build_mesh_voxels,
@@ -48,7 +49,9 @@ from dswarm.graphics import (
     build_square_room_mesh,
     build_starfield_mesh,
     build_surface_matrix,
+    create_ground_program,
     create_lit_fog_program,
+    create_sky_program,
     create_solid_program,
     create_unlit_fog_program,
 )
@@ -103,7 +106,9 @@ if TYPE_CHECKING:
     from dswarm.geometry import Obstacle
 
 FOG_COLOR = (0.02, 0.04, 0.08)
-PLANET_ATMO_FOG_COLOR = (0.05, 0.10, 0.18)
+PLANET_ATMO_FOG_COLOR = (0.44, 0.33, 0.41)  # Haze at dawn
+PLANET_AIR_ALTITUDES = (60.0, 230.0)  # Inside the atmosphere below the first, and in orbit above the second
+PLANET_UNDERGROUND_ALTITUDE = 6.0  # The light of the dawn fades below it
 STRONGHOLD_FOG_COLOR = (0.06, 0.025, 0.035)
 SHELTER_TINT = (0.62, 1.15, 1.25, 1.0)  # Pillar or tower that shields the player from the sweep
 TOWER_TINT = (0.62, 0.50, 0.58, 1.0)
@@ -118,10 +123,17 @@ MISSILE_RELOAD_COLOR = (84, 112, 146, 215)  # The one being reloaded
 RETRY_DELAY = 1.5  # Seconds after a failure until the fire button restarts the stage
 FOG_NEAR = 28.0
 FOG_FAR = 260.0
-PLANET_FOG_FAR = 560.0
-PLANET_FOG_MAX = 0.68
+PLANET_FOG_FAR = 900.0
+PLANET_FOG_MAX = 1.0
+PLANET_GUIDE_FAR = 480.0  # The guide lines on the ground are gone at this distance
 OBJECT_FOG_MAX = 0.90
 LIGHT_DIR = (0.45, 0.82, 0.35)
+SUN_COLOR = (3.6, 3.35, 3.0)
+# The sun of the planet rises ahead to the left. It lights the scene from higher up and from the side, as the machines
+# would otherwise be black shapes
+DAWN_SUN_DIR = (-0.50, 0.035, -0.86)
+DAWN_LIGHT_DIR = (-0.76, 0.52, -0.22)
+DAWN_SUN_COLOR = (4.3, 3.1, 2.1)
 MAX_DT = 0.05
 KEY_TOGGLE_FOG = ord("1")
 KEY_TOGGLE_SHADOW = ord("2")
@@ -536,6 +548,13 @@ class GameWindow(pyglet.window.Window):
 
         # Stage-dependent world & GPU buffers
         self._planet_gpu: _GpuMesh | None = None
+        self._grass_gpu: _GpuMesh | None = None
+        self._sky_program = create_sky_program()
+        self._ground_program = create_ground_program()
+        cube = build_box_mesh()
+        self._sky_vlist = self._sky_program.vertex_list(
+            cube.vertex_count, gl.GL_TRIANGLES, position=("f", cube.positions)
+        )
         self._energy_tower_draws: list[_SolidDraw] = []
         self._fleet_ship_gpus: dict[str, _GpuModel] = {}
         self._station_split_slice_gpus: tuple[_GpuModel, ...] = ()
@@ -677,6 +696,7 @@ class GameWindow(pyglet.window.Window):
     def _load_stage(self, stage: StageId, squadron: SquadronState | None = None) -> None:
         self.world = GameWorld(stage=stage, squadron=squadron)
         self._planet_gpu = None
+        self._grass_gpu = None
         self._energy_tower_draws = []
         self._fleet_ship_gpus = {}
         self._station_split_slice_gpus = ()
@@ -686,7 +706,10 @@ class GameWindow(pyglet.window.Window):
         self._dust_vlist = None
 
         if self.world.planet is not None:
-            self._planet_gpu = _GpuMesh(build_planet_mesh(self.world.planet), self._lit_program, self._unlit_program)
+            planet = self.world.planet
+            self._planet_gpu = _GpuMesh(build_planet_mesh(planet), self._ground_program, self._unlit_program)
+            route = [f.position for f in self.world.rail.sample_frames]
+            self._grass_gpu = _GpuMesh(build_grass_mesh(planet, route), self._lit_program, self._unlit_program)
             self._energy_tower_draws = self._build_energy_towers()
             self.set_caption("dswarm - Planet Descent Stage")
         elif stage == "moon":
@@ -1207,25 +1230,42 @@ class GameWindow(pyglet.window.Window):
             base[2] + (ENTRY_FOG_COLOR[2] - base[2]) * heat,
         )
 
-    @staticmethod
-    def _planet_fog_color(alt: float) -> tuple[float, float, float]:
-        if alt >= 145.0:  # noqa: PLR2004
-            return FOG_COLOR
-        if alt >= 70.0:  # noqa: PLR2004
-            t = (145.0 - alt) / 75.0
-            return (
-                FOG_COLOR[0] + (PLANET_ATMO_FOG_COLOR[0] - FOG_COLOR[0]) * t,
-                FOG_COLOR[1] + (PLANET_ATMO_FOG_COLOR[1] - FOG_COLOR[1]) * t,
-                FOG_COLOR[2] + (PLANET_ATMO_FOG_COLOR[2] - FOG_COLOR[2]) * t,
-            )
-        if alt >= 12.0:  # noqa: PLR2004
-            return PLANET_ATMO_FOG_COLOR
-        t = max(0.0, min(1.0, (12.0 - alt) / 22.0))
-        return (
-            PLANET_ATMO_FOG_COLOR[0] + (STRONGHOLD_FOG_COLOR[0] - PLANET_ATMO_FOG_COLOR[0]) * t,
-            PLANET_ATMO_FOG_COLOR[1] + (STRONGHOLD_FOG_COLOR[1] - PLANET_ATMO_FOG_COLOR[1]) * t,
-            PLANET_ATMO_FOG_COLOR[2] + (STRONGHOLD_FOG_COLOR[2] - PLANET_ATMO_FOG_COLOR[2]) * t,
-        )
+    def _planet_fog_color(self, alt: float) -> tuple[float, float, float]:
+        def mix(a: tuple[float, ...], b: tuple[float, ...], t: float) -> tuple[float, float, float]:
+            return (a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t)
+
+        underground = max(0.0, min(1.0, (PLANET_UNDERGROUND_ALTITUDE - alt) / 22.0))
+        return mix(mix(FOG_COLOR, PLANET_ATMO_FOG_COLOR, self._planet_air), STRONGHOLD_FOG_COLOR, underground)
+
+    @property
+    def _light_dir(self) -> tuple[float, float, float]:
+        return DAWN_LIGHT_DIR if self.world.stage == "planet" else LIGHT_DIR
+
+    @property
+    def _planet_air(self) -> float:
+        """Return how deep the camera is inside the atmosphere of the planet, from 0 in orbit to 1 near the ground."""
+        low, high = PLANET_AIR_ALTITUDES
+        t = max(0.0, min(1.0, (high - self.world.camera.position.y) / (high - low)))
+        return t * t * (3.0 - 2.0 * t)
+
+    def _configure_dawn(self, program: pyglet.graphics.shader.ShaderProgram) -> None:
+        """Set the uniforms that the sky and the ground of the planet share."""
+        underground = (PLANET_UNDERGROUND_ALTITUDE - self.world.player.world_pos.y) / 22.0
+        color = self._current_fog_color()
+        flash = max(0.0, self.world.hit_flash_timer) * 1.4
+        program["sun_dir"] = DAWN_SUN_DIR
+        program["air"] = self._planet_air
+        program["veil_color"] = (min(1.0, color[0] + flash), color[1], color[2])
+        program["veil"] = max(0.0, min(1.0, max(self.world.turbulence * 0.8, underground, flash)))
+
+    def _draw_dawn_sky(self) -> None:
+        gl.glDisable(gl.GL_DEPTH_TEST)
+        gl.glDisable(gl.GL_CULL_FACE)
+        with self._sky_program:
+            self._configure_dawn(self._sky_program)
+            # The ground ends about 2000 m away, and 55 m lower than here
+            self._sky_program["horizon"] = -(self.world.camera.position.y + 55.0) / 2000.0
+            self._sky_vlist.draw(gl.GL_TRIANGLES)
 
     def _configure_fog_uniforms(
         self,
@@ -1430,7 +1470,7 @@ class GameWindow(pyglet.window.Window):
 
     def _draw_voxels(self, voxels: list[tuple[Mat4, tuple[float, float, float, float]]]) -> None:
         with self._lit_program:
-            self._lit_program["light_dir"] = LIGHT_DIR
+            self._lit_program["light_dir"] = self._light_dir
             self._configure_fog_uniforms(self._lit_program, fog_on=self.fog_enabled)
             for model, color in voxels:
                 self._lit_program["model"] = model
@@ -1449,7 +1489,8 @@ class GameWindow(pyglet.window.Window):
         program = self._solid_program
         cam = self.world.camera.position
         program["camera_pos"] = (cam.x, cam.y, cam.z)
-        program["light_dir"] = LIGHT_DIR
+        program["light_dir"] = self._light_dir
+        program["sun_color"] = DAWN_SUN_COLOR if self.world.stage == "planet" else SUN_COLOR
         program["flash"] = 0.0
         program["ghost"] = 0.0
         program["tint"] = (1.0, 1.0, 1.0)
@@ -1962,6 +2003,9 @@ class GameWindow(pyglet.window.Window):
         self.projection = projection
         self.view = view
 
+        if self.world.stage == "planet":
+            self._draw_dawn_sky()
+
         # Pass 1: Infinite unfogged starfield + space parallax dust (skipped underground in Stronghold)
         if self.world.stage != "stronghold":
             gl.glDisable(gl.GL_DEPTH_TEST)
@@ -1969,8 +2013,14 @@ class GameWindow(pyglet.window.Window):
             with self._unlit_program:
                 self._configure_fog_uniforms(self._unlit_program, fog_on=False)
                 self._unlit_program["model"] = Mat4.from_translation(cam.position)
-                self._unlit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
+                # The stars add their light to the sky, and fade as it brightens
+                star = 1.0 - 0.75 * self._planet_air if self.world.stage == "planet" else 1.0
+                self._unlit_program["tint_color"] = (star, star, star, 1.0)
+                gl.glEnable(gl.GL_BLEND)
+                gl.glBlendFunc(gl.GL_ONE, gl.GL_ONE)
                 self._stars_vlist.draw(gl.GL_POINTS)
+                gl.glDisable(gl.GL_BLEND)
+                self._unlit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
 
                 if self._dust_vlist is not None:
                     gl.glPointSize(2.5)
@@ -2268,19 +2318,29 @@ class GameWindow(pyglet.window.Window):
             lamp = enemy_lamp_level(enemy, self.world.elapsed)
             solid_draws.append(_SolidDraw(gpu, self._enemy_model_matrix(enemy), lamp=lamp))
 
-        with self._lit_program:
-            self._lit_program["light_dir"] = LIGHT_DIR
+        if self._planet_gpu is not None:
+            with self._ground_program:
+                self._configure_dawn(self._ground_program)
+                self._ground_program["camera_pos"] = (cam.position.x, cam.position.y, cam.position.z)
+                self._ground_program["light_dir"] = DAWN_LIGHT_DIR
+                self._ground_program["fog_near"] = FOG_NEAR
+                self._ground_program["fog_far"] = PLANET_FOG_FAR
+                self._ground_program["fog_max"] = PLANET_FOG_MAX
+                self._ground_program["fog_enabled"] = 1.0 if self.fog_enabled else 0.0
+                self._planet_gpu.triangles.draw(gl.GL_TRIANGLES)
 
-            if self._planet_gpu is not None:
+        with self._lit_program:
+            self._lit_program["light_dir"] = self._light_dir
+
+            if self._grass_gpu is not None:
                 self._configure_fog_uniforms(
-                    self._lit_program,
-                    fog_on=self.fog_enabled,
-                    fog_max=PLANET_FOG_MAX,
-                    fog_far=PLANET_FOG_FAR,
+                    self._lit_program, fog_on=self.fog_enabled, fog_max=PLANET_FOG_MAX, fog_far=PLANET_FOG_FAR
                 )
                 self._lit_program["model"] = Mat4()
-                self._lit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
-                self._planet_gpu.triangles.draw(gl.GL_TRIANGLES)
+                self._lit_program["tint_color"] = (1.0, 0.92, 0.82, 1.0)
+                gl.glDisable(gl.GL_CULL_FACE)
+                self._grass_gpu.triangles.draw(gl.GL_TRIANGLES)
+                gl.glEnable(gl.GL_CULL_FACE)
 
             if self._moon_floor_gpu is not None:
                 self._configure_fog_uniforms(self._lit_program, fog_on=self.fog_enabled, fog_max=0.72, fog_far=440.0)
@@ -2368,14 +2428,17 @@ class GameWindow(pyglet.window.Window):
                 self._unlit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
 
                 if self._planet_gpu is not None and self._planet_gpu.edges is not None:
+                    # Fade the lines out, as they would crowd in front of the bright sky at the horizon
                     self._configure_fog_uniforms(
-                        self._unlit_program,
-                        fog_on=self.fog_enabled,
-                        fog_max=PLANET_FOG_MAX,
-                        fog_far=PLANET_FOG_FAR,
+                        self._unlit_program, fog_on=self.fog_enabled, fog_max=1.0, fog_far=PLANET_GUIDE_FAR
                     )
+                    self._unlit_program["fog_fade"] = 1.0
                     self._unlit_program["model"] = Mat4()
+                    gl.glEnable(gl.GL_BLEND)
+                    gl.glBlendFunc(gl.GL_SRC_ALPHA, gl.GL_ONE_MINUS_SRC_ALPHA)
                     self._planet_gpu.edges.draw(gl.GL_LINES)
+                    gl.glDisable(gl.GL_BLEND)
+                    self._unlit_program["fog_fade"] = 0.0
 
                 if self._moon_floor_gpu is not None:
                     self._configure_fog_uniforms(
@@ -2772,7 +2835,7 @@ class GameWindow(pyglet.window.Window):
             gl.glPolygonOffset(1.0, 1.0)
 
             with self._lit_program:
-                self._lit_program["light_dir"] = LIGHT_DIR
+                self._lit_program["light_dir"] = self._light_dir
                 if active_meteors:
                     self._configure_fog_uniforms(
                         self._lit_program,
@@ -2881,7 +2944,7 @@ class GameWindow(pyglet.window.Window):
                 missile_draws.append((model, tail_pos, flicker))
 
             with self._lit_program:
-                self._lit_program["light_dir"] = LIGHT_DIR
+                self._lit_program["light_dir"] = self._light_dir
                 self._configure_fog_uniforms(self._lit_program, fog_on=self.fog_enabled, fog_max=OBJECT_FOG_MAX)
                 self._lit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
                 for model, _, _ in missile_draws:
