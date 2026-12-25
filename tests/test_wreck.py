@@ -11,11 +11,13 @@ from pyglet.math import Mat4, Vec3, Vec4
 from dswarm.input import InputState
 from dswarm.main import SOLID_ENEMY_MODELS
 from dswarm.models import load_model
-from dswarm.world import GameWorld
+from dswarm.world import BLAST_MAX_RADIUS, BurstEffect, GameWorld
 from dswarm.wreck import (
     LAMP_OUT,
+    SEQUENCE_TIME,
     WHOLE_KINDS,
     WRECK_MAX_SPEED,
+    WRECK_PACE,
     WRECK_SEQUENCES,
     WRECK_TIME,
     Wreck,
@@ -49,7 +51,7 @@ def test_wrecks_start_as_the_intact_enemy_and_come_apart() -> None:
             assert sum(len(part.model.indices) for part in parts) == len(model.indices)
             # Every break finds pieces to take off, all of them before the wreck fades
             assert {id(part.release) for part in parts if part.release} == {id(b) for b in sequence.breaks}
-            assert all(b.start < WRECK_TIME * 0.7 for b in sequence.breaks)
+            assert all(b.start < SEQUENCE_TIME * 0.7 for b in sequence.breaks)
             for part in parts:
                 start = _place(wreck_part_matrix(sequence, part, 0.0), part.pivot)
                 assert (start - part.pivot).length() < 1e-4
@@ -58,7 +60,7 @@ def test_wrecks_start_as_the_intact_enemy_and_come_apart() -> None:
                 # No jump at the moment of the break, and a clear way off from there
                 before, after, late = (
                     _place(wreck_part_matrix(sequence, part, age), part.pivot)
-                    for age in (part.release.start, part.release.start + 1e-4, WRECK_TIME)
+                    for age in (part.release.start, part.release.start + 1e-4, SEQUENCE_TIME)
                 )
                 assert (after - before).length() < 0.01
                 assert (late - before).length() > 0.2
@@ -78,7 +80,9 @@ def test_shot_enemies_leave_wrecks_that_vary_and_vanish() -> None:
         variants.append(world.wrecks[-1].variant)
     assert all(a != b for a, b in pairwise(variants))
     assert set(variants) == {0, 1, 2}
-    assert len(world.bursts) == 12  # The rings stay
+    assert len(world.bursts) == 12
+    assert all(burst.is_blast for burst in world.bursts)
+    assert world.bursts[-1].velocity == world.wrecks[-1].velocity  # The explosion stays with the wreck
     assert world.wrecks[-1].velocity.length() <= WRECK_MAX_SPEED + 1e-6
     shot = list(world.wrecks)
     for _ in range(int(WRECK_TIME / 0.05) + 2):
@@ -99,8 +103,22 @@ def test_supply_carrier_leaves_voxels_instead_of_a_wreck() -> None:
 def test_lamps_of_wrecks_go_out_and_they_fade() -> None:
     wreck = Wreck("fighter", 0, Vec3(0.0, 0.0, 0.0), Vec3(0.0, 0.0, 1.0), velocity=Vec3(1.0, 0.0, 0.0))
     assert wreck.lamp == wreck.opacity == 1.0
-    wreck.advance(LAMP_OUT + 0.01)
+    wreck.advance(LAMP_OUT * WRECK_PACE + 0.01)
     assert wreck.lamp == 0.0
     assert wreck.position.x > 0.0
     wreck.advance(WRECK_TIME)
     assert wreck.opacity == 0.0
+
+
+def test_only_destruction_explodes() -> None:
+    world = GameWorld(stage="space")
+    enemy = world.enemies[0]
+    enemy.active = True
+    enemy.hp = 2
+    world._apply_damage_to_enemy(enemy, damage=1, from_wingman=False)  # noqa: SLF001
+    assert not world.bursts[-1].is_blast
+    world._apply_damage_to_enemy(enemy, damage=1, from_wingman=False)  # noqa: SLF001
+    assert world.bursts[-1].is_blast
+    assert 1.0 < world.bursts[-1].blast_radius <= BLAST_MAX_RADIUS
+    assert world.bursts[-1].lifetime < WRECK_TIME / 2  # The pieces outlast the light
+    assert not BurstEffect(Vec3(0.0, 0.0, 0.0), duration=0.8, is_ring=True).is_blast

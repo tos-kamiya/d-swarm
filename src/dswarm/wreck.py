@@ -20,11 +20,13 @@ from pyglet.math import Mat4, Vec3
 if TYPE_CHECKING:
     from dswarm.models import SolidModel
 
-WRECK_TIME = 1.1
-WRECK_FADE_TIME = 0.25  # At the end of WRECK_TIME
+SEQUENCE_TIME = 1.1  # Length of the sequences below, on their own clock
+WRECK_PACE = 0.6  # Share of that time in which they are played
+WRECK_TIME = SEQUENCE_TIME * WRECK_PACE
+SEQUENCE_FADE_TIME = 0.25  # At the end of SEQUENCE_TIME
 WRECK_MAX_SPEED = 25.0  # That a wreck keeps of the flight of the enemy
 WRECK_SLOWDOWN = 2.5  # Per second
-FLASH_TIME = 0.13
+FLASH_TIME = 0.13  # This and the following are on the clock of the sequences
 LAMP_FLICKER_START = 0.2
 LAMP_OUT = 0.6  # Dark from then on, so that no wreck looks like an enemy shot
 # Enemies with models of their own that do not break up yet. All others not named in WRECK_SEQUENCES look like fighters
@@ -82,15 +84,20 @@ class Wreck:
         return WRECK_SEQUENCES[self.shape][self.variant]
 
     @property
+    def clock(self) -> float:
+        """Return the time within the sequence."""
+        return self.age / WRECK_PACE
+
+    @property
     def opacity(self) -> float:
-        return max(0.0, min(1.0, (WRECK_TIME - self.age) / WRECK_FADE_TIME))
+        return max(0.0, min(1.0, (SEQUENCE_TIME - self.clock) / SEQUENCE_FADE_TIME))
 
     @property
     def lamp(self) -> float:
         """Return the brightness of the lamps, which flicker and go out."""
-        if self.age >= LAMP_OUT:
+        if self.clock >= LAMP_OUT:
             return 0.0
-        return 0.0 if self.age > LAMP_FLICKER_START and int(self.age * 20.0) % 3 == 0 else 1.0
+        return 0.0 if self.clock > LAMP_FLICKER_START and int(self.clock * 20.0) % 3 == 0 else 1.0
 
     def advance(self, dt: float) -> None:
         self.age += dt
@@ -381,15 +388,15 @@ def _pick_triangles(model: SolidModel, indices: list[int]) -> SolidModel:
     )
 
 
-def wreck_part_matrix(sequence: WreckSequence, part: WreckPart, age: float) -> Mat4:
+def wreck_part_matrix(sequence: WreckSequence, part: WreckPart, clock: float) -> Mat4:
     """Return the place of a part relative to the intact enemy."""
     release = part.release
     whole = Mat4.from_rotation(
-        sequence.spin * (age if release is None else min(age, release.start)), sequence.axis.normalize()
+        sequence.spin * (clock if release is None else min(clock, release.start)), sequence.axis.normalize()
     )
-    if release is None or age <= release.start:
+    if release is None or clock <= release.start:
         return whole
-    since = age - release.start
+    since = clock - release.start
     spin = -release.spin if release.mirrored and part.pivot.y < 0.0 else release.spin
     return (
         whole

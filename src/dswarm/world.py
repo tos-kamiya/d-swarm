@@ -94,7 +94,7 @@ from dswarm.squadron import (
     StageDebrief,
     needs_wingman_repair,
 )
-from dswarm.wreck import WRECK_MAX_SPEED, WRECK_SEQUENCES, WRECK_TIME, Wreck, wreck_shape
+from dswarm.wreck import WRECK_MAX_SPEED, WRECK_SEQUENCES, WRECK_SLOWDOWN, WRECK_TIME, Wreck, wreck_shape
 
 if TYPE_CHECKING:
     from collections.abc import Iterator, Sequence
@@ -1074,14 +1074,35 @@ class MoonTank:
     aim_player: bool = True
 
 
+BLAST_MIN_DURATION = 0.28  # Shorter bursts are hits
+BLAST_MAX_RADIUS = 2.7
+BLAST_PACE = 2.0 / 3.0  # Explosions take this share of the duration of their burst
+
+
 @dataclass(slots=True)
 class BurstEffect:
-    """Short-lived expanding low-poly burst ring when a beacon or enemy is destroyed."""
+    """Short-lived ball of light of an explosion, or an expanding ring where a shot hits without destroying."""
 
     position: Vec3
     age: float = 0.0
     duration: float = 0.42
     color: tuple[float, float, float, float] = (1.0, 0.78, 0.30, 1.0)
+    velocity: Vec3 = field(default_factory=lambda: Vec3(0.0, 0.0, 0.0))
+    is_ring: bool = False  # Never a ball, however long it lasts
+
+    @property
+    def is_blast(self) -> bool:
+        """Return True for an explosion. A ball at a mere hit would be hidden inside the target."""
+        return not self.is_ring and self.duration >= BLAST_MIN_DURATION
+
+    @property
+    def blast_radius(self) -> float:
+        """Return the final size of the explosion. Longer ones are larger."""
+        return min(BLAST_MAX_RADIUS, 0.13 + 3.33 * self.duration)
+
+    @property
+    def lifetime(self) -> float:
+        return self.duration * BLAST_PACE if self.is_blast else self.duration
 
 
 @dataclass(slots=True)
@@ -3891,6 +3912,12 @@ def _build_siege_mortar_boss(planet: PlanetSurface) -> DomeBoss:
 SupplyCarrier: TypeAlias = Enemy | Beacon | StationTurret | MoonTank | BossPod
 
 
+def _wreck_velocity(enemy: Enemy) -> Vec3:
+    """Return the speed that the wreck of an enemy and its explosion start with."""
+    speed = enemy.velocity.length()
+    return enemy.velocity * (min(1.0, WRECK_MAX_SPEED / speed) if speed > 0.0 else 0.0)
+
+
 def _supply_kind(source: SupplyCarrier) -> str:
     """Return the shape name of the voxels a supply carrier leaves."""
     if isinstance(source, Enemy):
@@ -4372,7 +4399,9 @@ class GameWorld:
             debrief.repaired = True
             self.repair_wingman = None
             p.hp = p.max_hp
-            self.bursts.append(BurstEffect(position=p.world_pos, duration=0.8, color=(0.45, 1.0, 0.72, 1.0)))
+            self.bursts.append(
+                BurstEffect(position=p.world_pos, duration=0.8, color=(0.45, 1.0, 0.72, 1.0), is_ring=True)
+            )
 
     @property
     def aim_point(self) -> Vec3:
@@ -4528,6 +4557,8 @@ class GameWorld:
                         beam.end = beam.end + shift
                     for burst in self.bursts:
                         burst.position = burst.position + shift
+                    for wreck in self.wrecks:
+                        wreck.position = wreck.position + shift
                     for beacon in self.beacons:
                         if beacon.is_launched and beacon.alive:
                             beacon.position = beacon.position + shift
@@ -8362,13 +8393,13 @@ class GameWorld:
             self.player.kills += 1
             if enemy.kind == "spiral":
                 bonus = 300
-                burst_col = (0.42, 1.0, 0.78, 1.0)
+                burst_col = (1.0, 0.62, 0.25, 1.0)
             elif enemy.kind == "charger":
                 bonus = 180
                 burst_col = (1.0, 0.36, 0.16, 1.0)
             elif enemy.kind == "chain":
                 bonus = 120
-                burst_col = (0.38, 1.0, 0.72, 1.0)
+                burst_col = (1.0, 0.62, 0.25, 1.0)
             elif enemy.kind == "crab":
                 bonus = 140
                 burst_col = (1.0, 0.42, 0.24, 1.0)
@@ -8376,8 +8407,10 @@ class GameWorld:
                 bonus = 150 if enemy.kind in ("ambush", "choke") else 100
                 burst_col = (1.0, 0.45, 0.25, 1.0)
             self.player.score += bonus if not from_wingman else bonus // 2
-            self.bursts.append(BurstEffect(position=enemy.position, color=burst_col))
-            if enemy is not self.supply_carrier or self.stage_cleared:  # That one falls apart into voxels
+            burst = BurstEffect(position=enemy.position, color=burst_col)
+            self.bursts.append(burst)
+            if enemy is not self.supply_carrier or self.stage_cleared:  # That one falls apart into voxels on the spot
+                burst.velocity = _wreck_velocity(enemy)
                 self._add_wreck(enemy)
             self._count_kill(enemy, enemy.facing)
         else:
@@ -9845,7 +9878,9 @@ class GameWorld:
         alive_bursts: list[BurstEffect] = []
         for burst in self.bursts:
             burst.age += dt
-            if burst.age < burst.duration:
+            burst.position += burst.velocity * dt
+            burst.velocity *= math.exp(-WRECK_SLOWDOWN * dt)
+            if burst.age < burst.lifetime:
                 alive_bursts.append(burst)
         self.bursts = alive_bursts
         for wreck in self.wrecks:
@@ -9869,7 +9904,6 @@ class GameWorld:
         count = len(WRECK_SEQUENCES[shape])
         variant = (self._wreck_variants.get(shape, 0) + self._wreck_rng.randint(1, count - 1)) % count
         self._wreck_variants[shape] = variant
-        speed = enemy.velocity.length()
         self.wrecks.append(
             Wreck(
                 shape=shape,
@@ -9877,7 +9911,7 @@ class GameWorld:
                 position=enemy.position,
                 facing=enemy.facing,
                 spin_angle=0.0 if shape == "fighter" else enemy.spin_angle,  # Fighters are never drawn rolled
-                velocity=enemy.velocity * (min(1.0, WRECK_MAX_SPEED / speed) if speed > 0.0 else 0.0),
+                velocity=_wreck_velocity(enemy),
             )
         )
 

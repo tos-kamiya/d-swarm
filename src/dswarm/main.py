@@ -313,8 +313,10 @@ CARRIER_MODELS = {
     "turret": "turret",
     "pod": "boss_pod",
 }
+# Balls of an explosion from the outside in: share of the radius, whiteness, and opacity
+BLAST_LAYERS = ((1.0, 0.0, 0.45), (0.78, 0.35, 0.55), (0.5, 0.9, 0.9))
 WRECK_NEAR = (2.0, 8.0)  # Distances ahead of the player between which wrecks fade in
-WRECK_FLASH_SIZE = 0.28  # Kept small: the pieces tell the story, not the fire
+WRECK_FLASH_SIZE = 0.28  # Kept small, where the pieces break off
 WRECK_FLASH_COLOR = (2.6, 1.5, 0.6, 0.9)
 FLEET_SHIP_MODELS = ("gunship", "repair_ship", "mining_ship", "carrier", "ironclad")
 REPAIR_PILLAR_ROOT = 16.5  # Distance of the foot of a pillar from the axis of the repair ship, under its plates
@@ -495,6 +497,13 @@ class GameWindow(pyglet.window.Window):
         self._energy_tower_gpus = (self._load_solid("energy_tower"), self._load_solid("energy_base"))
         self._missile_gpu = _GpuMesh(build_missile_mesh(), self._lit_program, self._unlit_program)
         flame_orb = build_sphere_mesh(radius=1.0, rings=5, segments=10)
+        blast = build_sphere_mesh(radius=1.0, rings=12, segments=20)
+        self._blast_vlist = self._unlit_program.vertex_list(
+            blast.vertex_count,
+            gl.GL_TRIANGLES,
+            position=("f", blast.positions),
+            color=("f", (1.0,) * (blast.vertex_count * 4)),
+        )
         self._flame_orb_vlist = self._unlit_program.vertex_list(
             flame_orb.vertex_count,
             gl.GL_TRIANGLES,
@@ -1646,6 +1655,37 @@ class GameWindow(pyglet.window.Window):
                 self._solid_program["lamp"] = draw.lamp
                 draw.gpu.triangles.draw(gl.GL_TRIANGLES)
 
+    def _draw_blasts(self) -> None:
+        """Draw explosions as filled balls of light with a white-hot core, which swell at once and then fade."""
+        blasts = [burst for burst in self.world.bursts if burst.is_blast]
+        if not blasts:
+            return
+        gl.glEnable(gl.GL_BLEND)
+        gl.glBlendFunc(gl.GL_SRC_ALPHA, gl.GL_ONE_MINUS_SRC_ALPHA)
+        gl.glEnable(gl.GL_CULL_FACE)
+        gl.glDepthMask(gl.GL_FALSE)
+        with self._unlit_program:
+            self._configure_fog_uniforms(self._unlit_program, fog_on=False)
+            for burst in blasts:
+                left = 1.0 - burst.age / burst.lifetime
+                radius = burst.blast_radius * (0.35 + 0.65 * (1.0 - left**3))
+                r, g, b, _ = burst.color
+                for share, whiteness, alpha in BLAST_LAYERS:
+                    size = radius * share
+                    self._unlit_program["model"] = Mat4.from_translation(burst.position) @ Mat4.from_scale(
+                        Vec3(size, size, size)
+                    )
+                    self._unlit_program["tint_color"] = (
+                        r + (1.0 - r) * whiteness,
+                        g + (1.0 - g) * whiteness,
+                        b + (0.85 - b) * whiteness,
+                        alpha * left**1.5,
+                    )
+                    self._blast_vlist.draw(gl.GL_TRIANGLES)
+            self._unlit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
+        gl.glDepthMask(gl.GL_TRUE)
+        gl.glDisable(gl.GL_BLEND)
+
     def _draw_wrecks(self) -> None:
         """Draw the enemies that come apart, without the guide lines, which only mark live ones."""
         if not self.world.wrecks:
@@ -1665,7 +1705,7 @@ class GameWindow(pyglet.window.Window):
                 self._solid_program["lamp"] = wreck.lamp
                 place = self._flying_matrix(wreck.position, wreck.facing, wreck.spin_angle)
                 for part, gpu in self._wreck_parts[wreck.shape][wreck.variant]:
-                    self._solid_program["model"] = place @ wreck_part_matrix(wreck.sequence, part, wreck.age)
+                    self._solid_program["model"] = place @ wreck_part_matrix(wreck.sequence, part, wreck.clock)
                     gpu.triangles.draw(gl.GL_TRIANGLES)
         with self._unlit_program:
             self._configure_fog_uniforms(self._unlit_program, fog_on=False)
@@ -1673,7 +1713,7 @@ class GameWindow(pyglet.window.Window):
             for wreck in self.world.wrecks:
                 place = self._flying_matrix(wreck.position, wreck.facing, wreck.spin_angle)
                 for start, spot in wreck.sequence.flashes:
-                    left = 1.0 - (wreck.age - start) / FLASH_TIME
+                    left = 1.0 - (wreck.clock - start) / FLASH_TIME
                     if 0.0 < left <= 1.0:
                         size = WRECK_FLASH_SIZE * left
                         self._unlit_program["model"] = (
@@ -2772,10 +2812,12 @@ class GameWindow(pyglet.window.Window):
                     self._unlit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
                     gl.glLineWidth(1.2)
 
-            # Expanding burst rings on destroyed beacons / enemies
+            # Expanding burst rings where shots hit
             self._configure_fog_uniforms(self._unlit_program, fog_on=False)
             p = self.world.player
             for burst in self.world.bursts:
+                if burst.is_blast:
+                    continue
                 progress = burst.age / burst.duration
                 radius = 1.2 + progress * 5.2
                 alpha = max(0.0, 1.0 - progress)
@@ -3057,6 +3099,8 @@ class GameWindow(pyglet.window.Window):
 
             gl.glDepthMask(gl.GL_TRUE)
             gl.glDisable(gl.GL_BLEND)
+
+        self._draw_blasts()
 
         for voxel_burst in self.world.voxel_bursts:
             self._draw_voxel_burst(voxel_burst)
