@@ -4078,6 +4078,8 @@ class GameWorld:
         self.stage: StageId = stage
         self.squadron = squadron if squadron is not None else SquadronState()  # As it entered this stage
         self._rng = random.Random(seed)  # Lunar terrain; a fixed seed repeats it  # noqa: S311
+        self._wreck_variants: dict[str, int] = {}  # Latest sequence of each shape
+        self._wreck_rng = random.Random(0)  # noqa: S311  (Apart from the one that decides the course of the game)
         self.invincible = False  # Record damage without losing HP (difficulty tuning)
         if rail is not None:
             self.rail = rail
@@ -4091,15 +4093,89 @@ class GameWorld:
             self.rail = build_moon_rail()
         else:
             self.rail = build_prototype_rail()
-
         self._start_s = min(START_S, self.rail.total_length * 0.12)
-        start_frame = self.rail.sample(self._start_s)
-        is_open_space = stage in ("space", "asteroid", "fleet")
-        self.ring_radius = SPACE_RING_RADIUS if is_open_space else 0.0
-        start_player_v = -2.4 if stage == "moon" else 0.0
-        self.ring_center_u = 0.0
-        self.ring_center_v = start_player_v - self.ring_radius
+        self.planet: PlanetSurface | None = PlanetSurface() if stage == "planet" else None
+        self.stronghold_layers: tuple[StrongholdLayer, ...] = (
+            _build_stronghold_layers() if stage == "stronghold" else ()
+        )
+        end_frame = self.rail.sample(self.rail.total_length)
+        self.moon_tower_base: Vec3 = Vec3(end_frame.position.x, 0.0, end_frame.position.z - 42.0)
+        self.moon_tower_emitter: Vec3 = Vec3(self.moon_tower_base.x, MOON_TOWER_EMITTER_HEIGHT, self.moon_tower_base.z)
+        self.reset()
 
+    def reset(self) -> None:
+        """Start the stage from its beginning, with the squadron as it entered. The view stays as it is.
+
+        The random numbers continue, so that the lunar terrain and the first supply carrier change with every try.
+        """
+        self.elapsed: float = 0.0
+        self.hit_flash_timer: float = 0.0
+        self._prev_fire: tuple[bool, frozenset[str]] = (False, frozenset())
+        self.laser_sight_locked: bool = False
+        self._reset_effects()
+        self._reset_boss_progress()
+        self._place_scenery()
+        self._place_enemies()
+        self._reset_mission_state()
+        self._place_player()
+
+    def _reset_effects(self) -> None:
+        """Remove everything that is flying around."""
+        self.projectiles: list[Projectile] = []
+        self.lasers: list[LaserBeam] = []
+        self.missiles: list[Missile] = []
+        self.locked_targets: list[LockedTarget] = []
+        self.bursts: list[BurstEffect] = []
+        self.wrecks: list[Wreck] = []
+        self.boss_rocks: list[BossRock] = []
+        self.tower_strikes: list[TowerLaserStrike] = []
+        self.fleet_gun_beams: list[FleetGunBeam] = []
+        self._fleet_guns_fired = False
+        self._next_beacon_id: int = 100
+        self._next_boss_rock_id: int = 1
+
+    def _reset_boss_progress(self) -> None:
+        """Forget how far the squadron got in the boss fights of the stages."""
+        self.space_boss_spawned: bool = False
+        self.space_cleared: bool = False
+        # Asteroid belt
+        self.asteroid_boss_spawned: bool = False
+        self.asteroid_cleared: bool = False
+        self.asteroid_clear_age: float = 0.0
+        self.asteroid_evade_sign: float = -1.0  # -1 = veer left around rock, +1 = veer right
+        self.asteroid_evade_turn: float = 0.0
+        self._asteroid_evade_start_u: float = 0.0
+        self._asteroid_evade_start_v: float = 0.0
+        # Moon
+        self.moon_tower_active: bool = False
+        self.moon_boss_engaged: bool = False
+        self.moon_boss_tanks_spawned: bool = False
+        self.moon_boss_age: float = 0.0
+        self.moon_cleared: bool = False
+        self.moon_blade_laser: TowerBladeLaser | None = None
+        self.player_in_crater_cover: bool = False
+        self._triggered_ridge_ids: set[int] = set()
+        self._next_strike_id: int = 1
+        self._exposed_strike_cooldown: float = 1.6
+        # Fleet
+        self.fleet_cleared: bool = False
+        self.fleet_scroll: float = 0.0  # Distance flown while the ships keep pace, for the space dust
+        # Enemy Stronghold
+        first_layer = self.stronghold_layers[0] if self.stronghold_layers else None
+        self.stronghold_layer_idx: int = 0
+        self.stronghold_phase: StrongholdPhase = "orbit"
+        self.stronghold_angle: float = 0.0
+        self.stronghold_radius: float = first_layer.orbit_radius if first_layer else STRONGHOLD_ORBIT_RADIUS
+        self.stronghold_y: float = first_layer.orbit_y if first_layer else STRONGHOLD_ORBIT_HEIGHT
+        self.stronghold_pitch: float = 0.0
+        self._descent_start_y: float = self.stronghold_y
+        self._descent_delay = 0.0  # Seconds until the dive to the next room begins
+        self._descent_start_radius: float = self.stronghold_radius
+        self.stronghold_cleared: bool = False
+
+    def _place_scenery(self) -> None:
+        """Build the ships, rocks, and terrain of the stage. The lunar terrain takes the first random numbers."""
+        stage = self.stage
         # Disjoint rotating cylindrical alien warships (bottom, upper-left, upper-right)
         self.station_cylinders: list[StationCylinder] = _build_station_cylinders(self.rail) if stage == "fleet" else []
         self.fleet_formation: list[StationCylinder] = (
@@ -4118,282 +4194,54 @@ class GameWorld:
         )
         self._station_hatch_by_id: dict[int, StationHatch] = {h.hatch_id: h for h in self.station_hatches}
 
-        # Lunar crater rim walls, unarmed valley plants, tiny patrol tanks & distant laser tower
+        # Lunar crater rim walls and unarmed valley plants
         self.crater_ridges: list[CraterRidge] = (
             build_moon_crater_ridges(self.rail, self._rng) if stage == "moon" else []
         )
         self.moon_plants: list[MoonPlant] = (
             build_moon_plants(self.rail, self.crater_ridges, self._rng) if stage == "moon" else []
         )
+
+        self.obstacles: list[Obstacle] = build_prototype_obstacles(self.rail) if stage == "planet" else []
+        self.meteors: list[CrossingMeteor] = _build_asteroid_meteors(self.rail) if stage == "asteroid" else []
+        self._meteor_by_id: dict[int, CrossingMeteor] = {m.meteor_id: m for m in self.meteors}
+
+    def _place_enemies(self) -> None:
+        """Place the enemies, guns, and bosses that wait in the scenery of the stage."""
+        stage = self.stage
+        self.beacons: list[Beacon] = _build_space_beacons(self.rail) if stage == "space" else []
         self.moon_tanks: list[MoonTank] = (
             _build_moon_tanks(self.rail, self.moon_plants, self.crater_ridges) if stage == "moon" else []
         )
-        end_frame = self.rail.sample(self.rail.total_length)
-        self.moon_tower_base: Vec3 = Vec3(end_frame.position.x, 0.0, end_frame.position.z - 42.0)
-        self.moon_tower_emitter: Vec3 = Vec3(self.moon_tower_base.x, MOON_TOWER_EMITTER_HEIGHT, self.moon_tower_base.z)
-        self.tower_strikes: list[TowerLaserStrike] = []
-        self.fleet_gun_beams: list[FleetGunBeam] = []
-        self._fleet_guns_fired = False
-        self.moon_tower_active: bool = False
-        self.moon_boss_engaged: bool = False
-        self.moon_boss_tanks_spawned: bool = False
-        self.moon_boss_age: float = 0.0
-        self.moon_cleared: bool = False
-        self.moon_blade_laser: TowerBladeLaser | None = None
-        self.player_in_crater_cover: bool = False
-        self._triggered_ridge_ids: set[int] = set()
-        self._next_strike_id: int = 1
-        self._exposed_strike_cooldown: float = 1.6
-
-        # Stronghold multi-layer dome boss rush state
-        self.stronghold_layers: tuple[StrongholdLayer, ...] = (
-            _build_stronghold_layers() if stage == "stronghold" else ()
-        )
-        self.stronghold_layer_idx: int = 0
-        self.stronghold_phase: StrongholdPhase = "orbit"
-        self.stronghold_angle: float = 0.0
-        self.stronghold_radius: float = (
-            self.stronghold_layers[0].orbit_radius if self.stronghold_layers else STRONGHOLD_ORBIT_RADIUS
-        )
-        self.stronghold_y: float = (
-            self.stronghold_layers[0].orbit_y if self.stronghold_layers else STRONGHOLD_ORBIT_HEIGHT
-        )
-        self.stronghold_pitch: float = 0.0
-        self._descent_start_y: float = self.stronghold_y
-        self._descent_delay = 0.0  # Seconds until the dive to the next room begins
-        self._descent_start_radius: float = self.stronghold_radius
-        self.stronghold_cleared: bool = False
-        self.active_boss: DomeBoss | None = (
-            _build_moon_tower_boss(self.moon_tower_base, self.crater_ridges) if stage == "moon" else None
-        )
-        if stage == "fleet":
-            self.active_boss = _build_fleet_boss(self.station_cylinders)
-        self.fleet_cleared: bool = False
-        self.fleet_scroll: float = 0.0  # Distance flown while the ships keep pace, for the space dust
-        self.descent_enemies: list[Enemy] = []
-        self._descent_angle_start: float = 0.0
-
-        self.planet: PlanetSurface | None = PlanetSurface() if stage == "planet" else None
-        self.obstacles: list[Obstacle] = build_prototype_obstacles(self.rail) if stage == "planet" else []
-        self.beacons: list[Beacon] = _build_space_beacons(self.rail) if stage == "space" else []
-        self.meteors: list[CrossingMeteor] = _build_asteroid_meteors(self.rail) if stage == "asteroid" else []
-        self._meteor_by_id: dict[int, CrossingMeteor] = {m.meteor_id: m for m in self.meteors}
-        if stage == "fleet":
-            self.turrets: list[StationTurret] = _build_station_turrets(
-                self.station_cylinders, self.station_hatches, self.station_split_pieces
-            )
-        elif stage == "planet":
-            self.turrets = _build_planet_turrets(self.obstacles)
-        else:
-            self.turrets = []
+        self.turrets: list[StationTurret] = []
+        self.enemies: list[Enemy] = []
+        self.active_boss: DomeBoss | None = None  # The planet's comes with the mission state
         if stage == "space":
             self.enemies = _build_space_enemies(self.rail)
         elif stage == "asteroid":
             self.enemies = _build_asteroid_enemies(self.rail, self.meteors)
-        elif stage == "fleet":
-            self.enemies = _build_station_enemies(self.rail, self.station_cylinders, self.station_hatches)
         elif stage == "moon":
             self.enemies = _build_moon_enemies(self.rail)
-        elif stage == "stronghold":
-            self.enemies = []
-        elif self.planet is not None:
-            self.enemies = _build_planet_enemies(self.rail, self.planet)
-        if self.stage in ("planet", "moon", "stronghold"):
-            self.wingmen: list[Wingman] = _build_v_wingmen()
-        else:
-            self.wingmen = _build_space_wingmen()
-        self._reset_mission_state()
-        self._frame = start_frame
-        self.projectiles: list[Projectile] = []
-        self.lasers: list[LaserBeam] = []
-        self.missiles: list[Missile] = []
-        self.locked_targets: list[LockedTarget] = []
-        self.bursts: list[BurstEffect] = []
-        self.wrecks: list[Wreck] = []
-        self._wreck_variants: dict[str, int] = {}  # Latest sequence of each shape
-        self._wreck_rng = random.Random(0)  # noqa: S311  (Apart from the one that decides the course of the game)
-        self.boss_rocks: list[BossRock] = []
-        self.elapsed: float = 0.0
-        self.hit_flash_timer: float = 0.0
-        self._prev_fire: tuple[bool, frozenset[str]] = (False, frozenset())
-        self.laser_sight_locked: bool = False
-        self.space_boss_spawned: bool = False
-        self.space_cleared: bool = False
-        self.asteroid_boss_spawned: bool = False
-        self.asteroid_cleared: bool = False
-        self.asteroid_clear_age: float = 0.0
-        self.asteroid_evade_sign: float = -1.0  # -1 = veer left around rock, +1 = veer right
-        self.asteroid_evade_turn: float = 0.0
-        self._asteroid_evade_start_u: float = 0.0
-        self._asteroid_evade_start_v: float = 0.0
-        self._next_beacon_id: int = 100
-        self._next_boss_rock_id: int = 1
-
-        if stage == "stronghold":
-            self._begin_stronghold_entry()
-            start_frame = sample_stronghold_frame(
-                self.stronghold_angle,
-                self.stronghold_y,
-                self.stronghold_pitch,
-                self.stronghold_layers[0].name,
-                radius=self.stronghold_radius,
-            )
-
-        self.player = PlayerState(
-            s=self._start_s,
-            base_u=0.0,
-            base_v=start_player_v,
-            offset_u=0.0,
-            offset_v=0.0,
-            u=0.0,
-            v=start_player_v,
-            world_pos=start_frame.to_world(0.0, start_player_v),
-            forward=start_frame.forward,
-            right=start_frame.right,
-            up=start_frame.up,
-            outward_dir=start_frame.up,
-            aim_dir=start_frame.forward,
-            section_name=start_frame.section_name,
-            hp=self.squadron.hp,
-        )
-
-        cam_back = SPACE_CAMERA_BACK_DIST if is_open_space else CAMERA_BACK_DIST
-        cam_above = SPACE_CAMERA_ABOVE_OFFSET if is_open_space else CAMERA_ABOVE_OFFSET
-        cam_down = SPACE_CAMERA_LOOK_DOWN_OFFSET if is_open_space else CAMERA_LOOK_DOWN_OFFSET
-        if stage == "stronghold":
-            cam_frame = sample_stronghold_frame(
-                self.stronghold_angle + cam_back / self.stronghold_radius,
-                self.stronghold_y,
-                0.0,
-                radius=self.stronghold_radius,
-            )
-            look_frame = sample_stronghold_frame(
-                self.stronghold_angle - CAMERA_LOOK_AHEAD / self.stronghold_radius,
-                self.stronghold_y,
-                0.0,
-                radius=self.stronghold_radius,
-            )
-        else:
-            cam_frame = self.rail.sample(max(0.0, self._start_s - cam_back))
-            look_frame = self.rail.sample(min(self.rail.total_length, self._start_s + CAMERA_LOOK_AHEAD))
-        self.camera = CameraState(
-            position=cam_frame.to_world(0.0, cam_above),
-            target=look_frame.to_world(0.0, cam_down),
-            up=cam_frame.up,
-            smooth_u=0.0,
-            smooth_v=0.0,
-        )
-        self._update_formation(start_frame, dt=0.0)
-        self._update_player_frame(start_frame)
-        self._update_moon_cover()
-        self._update_camera(dt=1.0)
-
-    def reset(self) -> None:
-        """Reset player, wingmen, beacons, meteors, turrets, craters, bosses, enemies, and projectiles."""
-        self.projectiles.clear()
-        self.lasers.clear()
-        self.missiles.clear()
-        self.locked_targets.clear()
-        self.bursts.clear()
-        self.wrecks.clear()
-        self.boss_rocks.clear()
-        self.tower_strikes.clear()
-        self.fleet_gun_beams.clear()
-        self._fleet_guns_fired = False
-        self._triggered_ridge_ids.clear()
-        self._next_strike_id = 1
-        self._exposed_strike_cooldown = 1.6
-        self.stronghold_layer_idx = 0
-        self.stronghold_phase = "orbit"
-        self.stronghold_angle = 0.0
-        self.stronghold_radius = (
-            self.stronghold_layers[0].orbit_radius if self.stronghold_layers else STRONGHOLD_ORBIT_RADIUS
-        )
-        self.stronghold_y = self.stronghold_layers[0].orbit_y if self.stronghold_layers else STRONGHOLD_ORBIT_HEIGHT
-        self.stronghold_pitch = 0.0
-        self._descent_start_y = self.stronghold_y
-        self._descent_start_radius = self.stronghold_radius
-        self.stronghold_cleared = False
-        self.space_boss_spawned = False
-        self.space_cleared = False
-        self.asteroid_boss_spawned = False
-        self.asteroid_cleared = False
-        self.asteroid_clear_age = 0.0
-        self.asteroid_evade_sign = -1.0
-        self.asteroid_evade_turn = 0.0
-        self._asteroid_evade_start_u = 0.0
-        self._asteroid_evade_start_v = 0.0
-        self._next_beacon_id = 100
-        self._next_boss_rock_id = 1
-        self.moon_boss_engaged = False
-        self.moon_boss_tanks_spawned = False
-        self.moon_boss_age = 0.0
-        self.moon_cleared = False
-        self.crater_ridges = build_moon_crater_ridges(self.rail, self._rng) if self.stage == "moon" else []
-        self.moon_plants = build_moon_plants(self.rail, self.crater_ridges, self._rng) if self.stage == "moon" else []
-        self.moon_tanks = (
-            _build_moon_tanks(self.rail, self.moon_plants, self.crater_ridges) if self.stage == "moon" else []
-        )
-        self.active_boss = (
-            _build_moon_tower_boss(self.moon_tower_base, self.crater_ridges) if self.stage == "moon" else None
-        )
-        self.fleet_cleared = False
-        self.fleet_scroll = 0.0
-        self.descent_enemies.clear()
-        if self.stage == "stronghold":
-            self.obstacles = []
-        self.beacons = _build_space_beacons(self.rail) if self.stage == "space" else []
-        self.meteors = _build_asteroid_meteors(self.rail) if self.stage == "asteroid" else []
-        self._meteor_by_id = {m.meteor_id: m for m in self.meteors}
-        self.station_cylinders = _build_station_cylinders(self.rail) if self.stage == "fleet" else []
-        self.fleet_formation = (
-            _build_fleet_formation(self.rail, self.station_cylinders) if self.stage == "fleet" else []
-        )
-        self._station_cyl_by_id = {c.cylinder_id: c for c in self.station_cylinders}
-        self.station_split_pieces = _build_station_split_pieces(self.station_cylinders) if self.stage == "fleet" else []
-        self._station_split_by_id = {p.piece_id: p for p in self.station_split_pieces}
-        self.station_hatches = _build_station_hatches(self.station_cylinders) if self.stage == "fleet" else []
-        self._station_hatch_by_id = {h.hatch_id: h for h in self.station_hatches}
-        if self.stage == "fleet":
-            self.active_boss = _build_fleet_boss(self.station_cylinders)
+            self.active_boss = _build_moon_tower_boss(self.moon_tower_base, self.crater_ridges)
+        elif stage == "fleet":
+            self.enemies = _build_station_enemies(self.rail, self.station_cylinders, self.station_hatches)
             self.turrets = _build_station_turrets(
                 self.station_cylinders, self.station_hatches, self.station_split_pieces
             )
-        elif self.stage == "planet":
-            self.turrets = _build_planet_turrets(self.obstacles)
-        else:
-            self.turrets = []
-        if self.stage == "space":
-            self.enemies = _build_space_enemies(self.rail)
-        elif self.stage == "asteroid":
-            self.enemies = _build_asteroid_enemies(self.rail, self.meteors)
-        elif self.stage == "fleet":
-            self.enemies = _build_station_enemies(self.rail, self.station_cylinders, self.station_hatches)
-        elif self.stage == "moon":
-            self.enemies = _build_moon_enemies(self.rail)
-        elif self.stage == "stronghold":
-            self.enemies = []
+            self.active_boss = _build_fleet_boss(self.station_cylinders)
         elif self.planet is not None:
             self.enemies = _build_planet_enemies(self.rail, self.planet)
-        if self.stage in ("planet", "moon", "stronghold"):
-            self.wingmen = _build_v_wingmen()
-        else:
-            self.wingmen = _build_space_wingmen()
-        self._reset_mission_state()
-        self._frame = self.rail.sample(self._start_s)
-        self.elapsed = 0.0
-        self.hit_flash_timer = 0.0
-        self._prev_fire = (False, frozenset())
-        self.laser_sight_locked = False
-        start_frame = self.rail.sample(self._start_s)
-        self.moon_tower_active = False
-        self.moon_blade_laser = None
-        is_open_space = self.stage in ("space", "asteroid", "fleet")
-        self.ring_radius = SPACE_RING_RADIUS if is_open_space else 0.0
-        start_player_v = -2.4 if self.stage == "moon" else 0.0
-        self.ring_center_u = 0.0
-        self.ring_center_v = start_player_v - self.ring_radius
+            self.turrets = _build_planet_turrets(self.obstacles)
 
+    def _place_player(self) -> None:
+        """Put the player, the wingmen, and the camera at the start of the stage."""
+        is_open_space = self.stage in ("space", "asteroid", "fleet")
+        start_v = -2.4 if self.stage == "moon" else 0.0
+        self.ring_radius = SPACE_RING_RADIUS if is_open_space else 0.0
+        self.ring_center_u = 0.0
+        self.ring_center_v = start_v - self.ring_radius
+        start_frame = self.rail.sample(self._start_s)
+        self._frame = start_frame
         if self.stage == "stronghold":
             self._begin_stronghold_entry()
             start_frame = sample_stronghold_frame(
@@ -4407,12 +4255,12 @@ class GameWorld:
         self.player = PlayerState(
             s=self._start_s,
             base_u=0.0,
-            base_v=start_player_v,
+            base_v=start_v,
             offset_u=0.0,
             offset_v=0.0,
             u=0.0,
-            v=start_player_v,
-            world_pos=start_frame.to_world(0.0, start_player_v),
+            v=start_v,
+            world_pos=start_frame.to_world(0.0, start_v),
             forward=start_frame.forward,
             right=start_frame.right,
             up=start_frame.up,
@@ -4421,11 +4269,11 @@ class GameWorld:
             section_name=start_frame.section_name,
             hp=self.squadron.hp,
         )
-        self.camera.smooth_u = 0.0
-        self.camera.smooth_v = 0.0
         self._update_formation(start_frame, dt=0.0)
         self._update_player_frame(start_frame)
         self._update_moon_cover()
+        # Only the smoothed offsets count, as the update sets the rest
+        self.camera = CameraState(position=start_frame.position, target=start_frame.position, up=start_frame.up)
         self._update_camera(dt=1.0)
 
     def _reset_mission_state(self) -> None:
@@ -4441,7 +4289,8 @@ class GameWorld:
         self._kills_until_supply = self._rng.randint(*SUPPLY_FIRST_KILLS)
         self.repair_wingman: Wingman | None = None  # The one falling apart next to the player
         self.wingmen_left = self.squadron.wingmen
-        self.wingmen = self.wingmen[: self.wingmen_left]
+        full_squadron = _build_v_wingmen() if self.stage in ("planet", "moon", "stronghold") else _build_space_wingmen()
+        self.wingmen: list[Wingman] = full_squadron[: self.wingmen_left]
         self.boss_surrounded = False  # Planet and stronghold; the lunar tower has its own surround
         self.surround_center = Vec3(0.0, 0.0, 0.0)
         self._surround_timer = 0.0
