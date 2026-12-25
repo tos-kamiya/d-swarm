@@ -16,7 +16,6 @@ import sys
 import zlib
 from array import array
 
-import bmesh
 import bpy
 from mathutils import Vector
 from mathutils.bvhtree import BVHTree
@@ -70,29 +69,10 @@ def bake_openness(tree, point, normal):
     return 1 - blocked / AO_RAYS, escaped
 
 
-def collect_lines(collection, tree, line_color):
-    """Return (start, end, color) of the visible edges that line_color gives a color."""
-    lines = []
-    for obj in collection.objects:
-        bm = bmesh.new()
-        bm.from_mesh(obj.data)
-        bm.normal_update()
-        for edge in bm.edges:
-            a, b = (face.normal for face in edge.link_faces)
-            color = line_color(obj.data.materials[0].name, a.dot(b))
-            if color is None:
-                continue
-            start, end = (v.co.copy() for v in edge.verts)
-            if any(bake_openness(tree, start.lerp(end, t), (a + b).normalized())[1] for t in (0.1, 0.5, 0.9)):
-                lines.append((start, end, color))
-        bm.free()
-    return lines
-
-
-def export_model(path, collection, palette, *, part_of=lambda _name, _x: "hull", axes=toward_minus_z, line_color=None):
+def export_model(path, collection, palette, *, part_of=lambda _name, _x: "hull", axes=toward_minus_z, lines=()):
     """Write a collection as indexed triangles that are grouped by part, and optionally its guide lines.
 
-    line_color takes the material of an edge and the cosine between its faces, and returns a color or None.
+    lines holds the start, the end, and the color of each guide line.
     """
     triangles = collect_triangles(collection, part_of)
     tree = BVHTree.FromPolygons(
@@ -148,7 +128,6 @@ def export_model(path, collection, palette, *, part_of=lambda _name, _x: "hull",
         )
     fields = {"vertices": len(known), "indices": len(indices), "palette": entries, "parts": ranges}
     buffers = [positions, normals, materials, occlusion, indices]
-    lines = collect_lines(collection, tree, line_color) if line_color else []
     if lines:
         fields["lines"] = len(lines)
         buffers.append(array("f", [round(c, 5) for start, end, _ in lines for p in (start, end) for c in axes(p)]))

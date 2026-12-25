@@ -21,7 +21,6 @@ from __future__ import annotations
 import math
 import os
 import sys
-from functools import partial
 from itertools import pairwise
 from pathlib import Path
 
@@ -122,6 +121,29 @@ def tube(material, start, end, r0, r1=None, *, sides=8, copies=ONE):
     block(material, points, copies)
 
 
+def cage(points, copies=ONE):
+    """Add the edges of a convex hull to the guide lines: a coarse frame around a part, not its outline in detail."""
+    for matrix in copies:
+        bm = bmesh.new()
+        for p in points:
+            bm.verts.new(matrix @ Vector(p))
+        bmesh.ops.convex_hull(bm, input=bm.verts)
+        bmesh.ops.dissolve_limit(bm, angle_limit=math.radians(1), verts=bm.verts, edges=bm.edges)
+        LINES.extend(tuple(v.co.copy() for v in e.verts) for e in bm.edges)
+        bm.free()
+
+
+def strokes(points, copies=ONE, *, closed=False):
+    """Add a chain of guide lines."""
+    path = [*points, points[0]] if closed else points
+    LINES.extend((m @ Vector(a), m @ Vector(b)) for m in copies for a, b in pairwise(path))
+
+
+def octahedron(center, radius):
+    c = Vector(center)
+    return [c + Vector(d) * radius * s for d in ((1, 0, 0), (0, 1, 0), (0, 0, 1)) for s in (-1, 1)]
+
+
 def polar(radius, degrees, y):
     t = math.radians(degrees)
     return (radius * math.cos(t), y, radius * math.sin(t))
@@ -162,6 +184,16 @@ def build_fighter():
     box("machine", (0.66, 0.42, 0), (0.17, 0.34, 0.15), MIRROR)
     tube("machine", (0.38, -0.70, 0), (0.38, -1.08, 0), 0.24, 0.19, copies=MIRROR)
     tube("lamp", (0.38, -1.05, 0), (0.38, -1.09, 0), 0.12, copies=MIRROR)
+    # Guide lines
+    cage(
+        [
+            *((x, 1.40, 0) for x in (-0.3, 0.3)),
+            *((x, -0.68, 0) for x in (-1.45, 1.45)),
+            (0, 0.05, 0.70),
+            (0, 0.05, -0.70),
+            (0, -1.0, 0),
+        ]
+    )
 
 
 def build_chain():
@@ -182,6 +214,9 @@ def build_chain():
     box("machine", (0.20, -0.34, 0), (0.26, 0.26, 0.10), MIRROR)
     blade = [(0.29, -0.12), (0.29, -0.55), (1.20, -1.02), (1.28, -0.92)]
     block("ceramic", [(x, y, z * (1.3 - x * 0.8)) for x, y in blade for z in (-0.06, 0.06)], MIRROR)
+    # Guide lines
+    cage([(0, 1.52, 0), (-0.36, 0.0, 0), (0.36, 0.0, 0), (0, 0.05, 0.37), (0, 0.05, -0.37)])
+    strokes([(0.3, -0.06, 0), (1.36, -0.98, 0), (0.3, -0.62, 0)], MIRROR)
 
 
 def build_charger():
@@ -213,6 +248,9 @@ def build_charger():
         *((1.42, -0.20, 0.0), (0.94, -0.74, 0.10), (0.94, -0.74, -0.10), (1.12, -1.05, 0.0)),
     ]
     block("ceramic", blade, MIRROR)
+    # Guide lines
+    cage([(0, 2.28, 0), (-0.47, -0.34, 0), (0.47, -0.34, 0), (0, 0.05, 0.56), (0, 0.05, -0.56)])
+    strokes([(0.86, 0.0, 0), (1.58, 1.33, 0), (1.49, -0.22, 0), (1.12, -1.13, 0)], MIRROR, closed=True)
 
 
 def build_spiral():
@@ -258,6 +296,10 @@ def build_spiral():
             )
         tube("black", (0, sign * 0.5, 0), (0, sign * 0.90, 0), 0.20)
     tube("lamp", (0, 0.89, 0), (0, 0.93, 0), 0.11)
+    # Guide lines
+    for radius in (1.24, 1.99):
+        strokes([polar(radius, 22.5 + 45 * i, 0) for i in range(8)], closed=True)
+    cage([polar(0.80, 90 * i, 0) for i in range(4)] + [(0, 1.0, 0), (0, -1.0, 0)])
 
 
 def build_beacon():
@@ -288,6 +330,10 @@ def build_beacon():
     # Thruster below
     tube("machine", (0.1, -0.1, -0.95), (0.1, -0.1, -1.45), 0.42, 0.34)
     tube("black", (0.1, -0.1, -1.42), (0.1, -0.1, -1.62), 0.20, 0.28)
+    # Guide lines
+    golden = (1 + math.sqrt(5)) / 2
+    corners = [(0, a, b * golden) for a in (-1, 1) for b in (-1, 1)]
+    cage([Vector(p[i:] + p[:i]).normalized() * 1.60 for p in corners for i in range(3)])
 
 
 def build_generator():
@@ -305,6 +351,8 @@ def build_generator():
         tube("black", tip * 1.0, tip * 1.12, 0.05, sides=4)
     tube("machine", (0, 0, -0.42), (0, 0, 0.42), 0.40)
     tube("lamp", (0, 0, -0.16), (0, 0, 0.16), 0.46)
+    # Guide lines
+    cage([tip * 1.12 for tip in tips])
 
 
 def build_boss():
@@ -370,6 +418,11 @@ def build_boss():
         x, _, z = turn @ Vector((0.50, 0, 0))
         tube("machine", (x, -1.4, z), (x, -1.85, z), 0.27, 0.35)
         tube("lamp", (x, -1.82, z), (x, -1.86, z), 0.24)
+    # Guide lines
+    cage([polar(r, 22.5 + 45 * i, y) for y, r in ((0.62, 1.72), (-0.85, 1.72)) for i in range(8)])
+    for y, r in ((1.55, 1.10), (-1.66, 1.15)):
+        strokes([polar(r, 22.5 + 45 * i, y) for i in range(8)], closed=True)
+    strokes([(1.99, 0.50, 0), (2.26, 0.0, 0), (1.99, -0.92, 0), (1.76, 0.0, 0)], around(4), closed=True)
 
 
 def add_leg(root, knee, foot, radius):
@@ -396,6 +449,11 @@ def build_crab():
     tube("lamp", (0, -0.36, 0.21), (0, -0.40, 0.21), 0.07)
     for y in (0.28, 0.0, -0.28):
         add_leg((0.32, y, 0.22), (0.72, y * 1.25, 0.38), (0.92, y * 1.45, 0.0), 0.05)
+    # Guide lines
+    hexagon = [(-0.28, 0.50), (0.28, 0.50), (0.52, 0.0), (0.28, -0.48), (-0.28, -0.48), (-0.52, 0.0)]
+    cage([*((x, y, 0.24) for x, y in hexagon), (0, 0, 0.56)])
+    for y in (0.28, 0.0, -0.28):
+        strokes([(0.80, y * 1.25, 0.42), (1.0, y * 1.45, 0.0)], MIRROR)
 
 
 def build_robot():
@@ -423,6 +481,14 @@ def build_robot():
         block("ceramic", [turn @ Vector((x, y, z)) for x, y, w in finger for z in (-w, w)])
     for z in (1.15, 0.0, -1.15):
         add_leg((1.5, 0.05, z), (3.05, 0.95, z * 1.26), (3.75, -1.65, z * 1.48), 0.24)
+    # Guide lines
+    cage(
+        [*((a * x, 0.2, b * z) for x, z in ((1.97, 1.28), (1.28, 1.97)) for a in (-1, 1) for b in (-1, 1))]
+        + [(a * 1.35, 0.98, b * 1.35) for a in (-1, 1) for b in (-1, 1)]
+    )
+    cage(octahedron((0, 1.95, 0), 1.05))
+    for z in (1.15, 0.0, -1.15):
+        strokes([(3.38, 1.0, z * 1.26), (4.0, -1.5, z * 1.48)], MIRROR)
 
 
 def add_pipe(points, radius):
@@ -493,6 +559,19 @@ def build_mass_driver():
     box("machine", (0, -1.4, -2.05), (1.5, 1.2, 0.9))
     box("ceramic", (0, -0.72, -2.05), (1.6, 0.18, 1.0))
     box("lamp", (0, -0.62, -2.05), (0.9, 0.03, 0.12))
+    # Guide lines
+    strokes(
+        [
+            (a * x, ground + 0.03, b * z)
+            for a, b, corner in ((1, 1, pad), (-1, 1, pad[::-1]), (-1, -1, pad), (1, -1, pad[::-1]))
+            for x, z in corner
+        ],
+        closed=True,
+    )
+    cage([(a * x, y, b * z) for x, y, z in ((1.52, 1.6, 1.10), (1.45, 8.55, 0.62)) for a in (-1, 1) for b in (-1, 1)])
+    cage([(x, y, z) for x in (-3.1, -1.85) for y in (-1.8, 1.25) for z in (-1.9, 2.0)])
+    cage([(x, y, z) for x in (2.0, 3.35) for y in (-1.6, -0.2) for z in (-0.35, 1.05)])
+    strokes([(x, 0.2, z) for x, z in ((1.35, -0.75), (3.05, -0.75), (3.05, -2.45), (1.35, -2.45))], closed=True)
 
 
 # Builder, radius that the preview has to show, and color of the guide lines as displayed
@@ -514,39 +593,26 @@ CENTERS = {"beacon": (0, 0, 0.25), "crab": (0, 0, 0.2), "mass_driver": (0, 2.6, 
 # --- Export for the game ---
 
 EXPORTED = ("ceramic", "machine", "black", "rock", "lamp")
-SHARP = math.cos(math.radians(40))
-
-
-def line_color(color, material, alignment):
-    """Color the guide lines of the shells and rocks. Those on rocks fade over nearly flat ground."""
-    if material == "ceramic" and alignment < SHARP:
-        return color
-    if material == "rock":
-        share = 0.5 + 0.5 * min(1.0, (1.0 - alignment) / 0.35)
-        return tuple(c * share for c in color)
-    return None
 
 
 # --- Preview renders ---
 
 
-def add_guides(collection, radius, color):
-    """Overlay the lines of the pilot's display on the edges."""
+def add_guides(lines, radius, color):
+    """Overlay the lines of the pilot's display."""
     guides = bpy.data.collections.new("guides")
     paint = make_material("guide", [c**2.2 for c in color], glow=1.2)
     bpy.context.scene.collection.children.link(guides)
-    for source in collection.objects:
-        material = source.data.materials[0].name
-        if material not in ("ceramic", "rock"):
-            continue
-        obj = bpy.data.objects.new("guide", source.data.copy())
-        obj.data.materials.clear()
-        obj.data.materials.append(paint)
-        guides.objects.link(obj)
-        wire = obj.modifiers.new("wire", "WIREFRAME")
-        wire.thickness = radius * (0.013 if material == "ceramic" else 0.009)
-        wire.offset = 0
-        wire.use_even_offset = False
+    for a, b in lines:
+        curve = bpy.data.curves.new("guide", "CURVE")
+        curve.dimensions = "3D"
+        curve.bevel_depth = radius * 0.007
+        curve.materials.append(paint)
+        spline = curve.splines.new("POLY")
+        spline.points.add(1)
+        for point, corner in zip(spline.points, (a, b), strict=True):
+            point.co = (*corner, 1)
+        guides.objects.link(bpy.data.objects.new("guide", curve))
     return guides
 
 
@@ -607,15 +673,16 @@ for enemy_name, (build, size, tone) in ENEMIES.items():
         continue
     COLLECTION = bpy.data.collections.new(enemy_name)
     SCENE.collection.children.link(COLLECTION)
+    LINES = []
     build()
     count = sum(len(p.vertices) - 2 for o in COLLECTION.objects for p in o.data.polygons)
-    sys.stdout.write(f"MODEL {enemy_name}: {count} triangles\n")
-    MODELS[enemy_name] = (COLLECTION, size, add_guides(COLLECTION, size, tone))
+    sys.stdout.write(f"MODEL {enemy_name}: {count} triangles, {len(LINES)} lines\n")
+    MODELS[enemy_name] = (COLLECTION, size, add_guides(LINES, size, tone), [(a, b, tone) for a, b in LINES])
 
 
 def render_previews():
-    for enemy_name, (_, size, _) in MODELS.items():
-        for other, (model, _, lines) in MODELS.items():
+    for enemy_name, (_, size, _, _) in MODELS.items():
+        for other, (model, _, lines, _) in MODELS.items():
             model.hide_render = other != enemy_name
             lines.hide_render = True
         center = Vector(CENTERS.get(enemy_name, (0, 0, 0)))
@@ -638,13 +705,13 @@ def render_previews():
 
 
 if MODE == "export":
-    for enemy_name, (model, _, _) in MODELS.items():
+    for enemy_name, (model, _, _, lines) in MODELS.items():
         export_model(
             OUT / f"{enemy_name}.model",
             model,
             [M[n] for n in EXPORTED],
             axes=toward_plus_z,
-            line_color=partial(line_color, ENEMIES[enemy_name][2]),
+            lines=lines,
         )
 else:
     render_previews()
