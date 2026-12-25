@@ -40,6 +40,7 @@ from dswarm.tuning import (
     SPACE_RING_RADIUS,
     SPACE_WINGMAN_COUNT,
     SPRINGER_COLUMNS,
+    SPRINGER_HP,
     SPRINGER_ROWS,
     SPRINGER_SPACING,
     SPRINGER_TRIGGER_U,
@@ -3033,6 +3034,7 @@ def test_spring_traps_lie_in_rows_with_gaps_on_the_valley_floors() -> None:
         assert len({e.enemy_id for e in world.enemies}) == len(world.enemies)
         for trap in traps:
             assert trap.active  # Seen from the start
+            assert trap.base_s > MOON_WAVE2_TRIGGER_S
             ground = moon_terrain_height(trap.position.x, trap.position.z, world.crater_ridges)
             assert math.isclose(trap.position.y, ground, abs_tol=1e-4)
             assert all((trap.position - plant.position).length() > 4.0 for plant in world.moon_plants)
@@ -3087,10 +3089,13 @@ def test_spring_trap_stretches_in_the_air_and_can_be_shot() -> None:
     trap.trap_state, trap.state_age = "leaping", 0.22
     assert trap.stretch > 1.4
     kills = world.player.kills
+    world.damage.apply_damage_to_enemy(trap, damage=SPRINGER_HP - 1, from_wingman=False)
+    assert trap.alive
     world.damage.apply_damage_to_enemy(trap, damage=1, from_wingman=False)
     assert not trap.alive
     assert world.player.kills == kills + 1
     assert [wreck.shape for wreck in world.wrecks] == ["springer"]
     trap.rearm()
     assert trap.alive
+    assert trap.hp == SPRINGER_HP
     assert trap.position == trap.home

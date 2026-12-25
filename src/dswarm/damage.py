@@ -101,7 +101,7 @@ class Damage:
                 self._add_enemy_wreck(enemy)
             world.count_kill(enemy, enemy.facing)
         else:
-            world.bursts.append(BurstEffect(position=enemy.position, duration=0.18, color=(0.55, 0.95, 1.0, 1.0)))
+            world.bursts.append(BurstEffect(position=enemy.center, duration=0.18, color=(0.55, 0.95, 1.0, 1.0)))
 
     def apply_damage_to_beacon(self, beacon: Beacon, *, damage: int, from_wingman: bool) -> None:
         world = self.world

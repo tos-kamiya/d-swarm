@@ -1800,7 +1800,7 @@ def build_spring_traps(
     all_gaps = _spring_trap_gaps()
     for (r0, r1), count in zip(valleys, SPRINGER_ROWS, strict=True):
         first_s, last_s = r0.s + r0.depth * 0.65 + 14.0, r1.s - r1.depth * 0.65 - 6.0
-        step = (last_s - first_s) / count
+        step = (last_s - first_s) / max(1, count)
         previous: frozenset[int] = frozenset()
         for row in range(count):
             choices: list[tuple[float, float, frozenset[int], dict[int, Vec3]]] = []

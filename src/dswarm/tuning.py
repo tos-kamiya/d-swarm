@@ -314,7 +314,8 @@ MOON_TANK_COOLDOWN_MAX = 3.70
 # Spring traps on the ground of the moon, which jump at the player who passes over them
 SPRINGER_RADIUS = 1.3
 SPRINGER_HEIGHT = 1.6  # Of the model, neither coiled nor stretched
-SPRINGER_ROWS = (1, 1, 2, 2, 2, 2)  # In the valleys between the crater rims, without the quiet mare
+SPRINGER_HP = 4
+SPRINGER_ROWS = (0, 0, 1, 2, 1, 2)  # In the valleys between the crater rims: none in Wave 1 and the quiet mare
 SPRINGER_COLUMNS = 9  # Places in a row across the whole course, some of which stay empty
 SPRINGER_SPACING = 3.0
 SPRINGER_GAPS = 2  # In every row

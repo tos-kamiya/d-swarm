@@ -33,6 +33,7 @@ from dswarm.tuning import (
     SPACE_BOSS_AHEAD,
     SPRINGER_CROUCH_TIME,
     SPRINGER_HEIGHT,
+    SPRINGER_HP,
     SPRINGER_RADIUS,
     START_S,
     STATION_HATCH_ARC_SPAN,
@@ -824,8 +825,8 @@ class SpringTrap(Enemy):
     close_speed: float = 0.0
     position: Vec3
     radius: float = SPRINGER_RADIUS
-    hp: int = 1
-    max_hp: int = 1
+    hp: int = SPRINGER_HP
+    max_hp: int = SPRINGER_HP
     active: bool = True
     home: Vec3  # Where it lies in wait
     home_normal: Vec3
