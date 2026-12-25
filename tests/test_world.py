@@ -2921,6 +2921,27 @@ def test_wingmen_chase_the_first_two_stronghold_bosses_in_v_formation() -> None:
         assert max(sides) > 4.0
 
 
+def test_first_stronghold_boss_alternates_level_and_upright_bursts() -> None:
+    for layer_idx, expected in ((0, [False, True, False, True]), (1, [False] * 4)):
+        world = _stronghold_on_track(layer_idx)
+        world.invincible = True
+        boss = world.active_boss
+        assert boss is not None
+        upright = []
+        for _ in expected:
+            world.stronghold_stage._sweep_timer = 99.0  # noqa: SLF001
+            world.projectiles.clear()
+            boss.fire_timer = 0.0
+            world.update(0.001, InputState())
+            shots = [p.velocity.normalize() for p in world.projectiles if p.source == "boss shot"]
+            assert len(shots) == 3
+            spread = shots[2] - shots[0]
+            assert spread.length() > 0.25
+            upright.append(abs(spread.y) > 0.9 * spread.length())
+            assert upright[-1] or abs(spread.y) < 0.1 * spread.length()
+        assert upright == expected
+
+
 def test_stronghold_bosses_wait_in_their_rooms_and_cannot_be_hurt_before_the_fight() -> None:
     world = GameWorld(stage="stronghold")
     world.invincible = True

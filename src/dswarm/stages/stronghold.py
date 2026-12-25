@@ -969,9 +969,12 @@ class StrongholdStage:
             dist = to_p.length()
             if dist > 1e-4:  # noqa: PLR2004
                 base_dir = to_p * (1.0 / dist)
-                spread_offsets = (-0.16, 0.0, 0.16) if boss.layer_index >= 1 else (-0.12, 0.12)
-                for off in spread_offsets:
-                    shot_dir = (base_dir + b_frame.right * off).normalize()
+                # The first boss turns every other burst upright
+                upright = boss.layer_index == 0 and boss.volley_count % 2 == 1
+                spread_axis = b_frame.up if upright else b_frame.right
+                boss.volley_count += 1
+                for off in (-0.16, 0.0, 0.16):
+                    shot_dir = (base_dir + spread_axis * off).normalize()
                     world.projectiles.append(
                         Projectile(
                             position=boss.position + shot_dir * (boss.radius + 0.6),
