@@ -1956,7 +1956,6 @@ class GameWindow(pyglet.window.Window):
                     PYRAMID_BARRIER_EDGES,
                     TOWER_BARRIER_STYLE,
                 )
-                gl.glEnable(gl.GL_CULL_FACE)  # Stays on for the laser circles and the shadow drawn after this
         elif boss.kind == "asteroid_mining":
             # 2 independent square pyramids shielding the Mining Robot & Mass Driver
             self._configure_fog_uniforms(self._unlit_program, fog_on=self.fog_enabled, fog_max=OBJECT_FOG_MAX)
