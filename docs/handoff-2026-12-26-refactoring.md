@@ -25,7 +25,7 @@
 |---|---|---|
 | 1 | `GameWorld` の `__init__` と `reset()` の二重管理をなくす | 済み。`__init__` が `reset()` を呼ぶ |
 | 2 | バリアの描画の3重複をまとめる | 済み。`_draw_boss_barrier` と `_draw_barrier` |
-| 3 | 標的の種類ごとの分岐の重複をまとめる | 未着手 |
+| 3 | 標的の種類ごとの分岐の重複をまとめる | 済み。`_targets_of_kind`、`_find_target`、`_damage_target` |
 | 4 | `on_draw` をパスごとのメソッドに分ける | 未着手 |
 | 5 | `world.py` をファイルに分ける | 未着手 |
 | 6 | 小さな掃除 | 未着手 |

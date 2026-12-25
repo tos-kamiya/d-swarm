@@ -156,6 +156,7 @@ MISSILE_CAPACITY = 20
 MISSILE_RELOAD_TIME = 1.0  # Seconds until one more missile is ready
 MISSILE_SPEED = 82.0 / 3.0
 MISSILE_DAMAGE = 3
+MISSILE_HIT_MARGIN = 0.65  # Added to the radii of the missile and its target
 LOCKON_FRAME_DIST = 12.0  # Distance of the tilted 3D lock-on circle ahead of the player
 LOCKON_RADIUS = 5.75  # Approximately the same area as the former 12.48 x 8.32 sight
 LOCKON_MIN_DIST = 4.0
@@ -1096,6 +1097,11 @@ class MoonTank:
     is_boss_escort: bool = False
     aim_player: bool = True
 
+    @property
+    def center(self) -> Vec3:
+        """Return the middle of the hull, as the position is on the ground."""
+        return self.position + self.normal * 0.55
+
 
 LAUNCHED_BEACON_TINT = (1.9, 0.75, 0.38)
 WORN_TINT = (1.35, 0.70, 0.60)  # Of boss parts that are about to break
@@ -1366,6 +1372,11 @@ ENEMY_FORMATIONS: dict[str, tuple[tuple[float, float, float], ...]] = {
         (3.0, 3.2, -1.4),
     ),
 }
+
+
+def target_center(target: Target) -> Vec3:
+    """Return the point to aim at."""
+    return target.center if isinstance(target, MoonTank) else target.position
 
 
 def _point_to_segment_distance(point: Vec3, seg_a: Vec3, seg_b: Vec3) -> float:
@@ -3996,7 +4007,21 @@ def _build_siege_mortar_boss(planet: PlanetSurface) -> DomeBoss:
     )
 
 
+# What a shot can hit, in the order of the checks. The first one touched takes the damage
+SHOT_TARGET_ORDER: tuple[TargetKind, ...] = (
+    "beacon",
+    "turret",
+    "boss_rock",
+    "boss_pod",
+    "boss",
+    "enemy",
+    "moon_tank",
+)
+MISSILE_HIT_MARGINS: dict[TargetKind, float] = {"boss_rock": 0.70, "boss_pod": 0.70, "boss": 0.85}  # Others than usual
+BOSSES_WITHOUT_CORE: tuple[BossKind, ...] = ("asteroid_mining", "moon_tower")  # Only their pods can be hit by shots
+
 SupplyCarrier: TypeAlias = Enemy | Beacon | StationTurret | MoonTank | BossPod
+Target: TypeAlias = SupplyCarrier | BossRock | DomeBoss  # Whatever the squadron can shoot
 
 
 def enemy_orientation(enemy: Enemy) -> Mat4:
@@ -5515,7 +5540,7 @@ class GameWorld:
 
         for tank in self.moon_tanks:
             if tank.alive:
-                check_candidate("moon_tank", tank.tank_id, tank.position + tank.normal * 0.55, tank.radius)
+                check_candidate("moon_tank", tank.tank_id, tank.center, tank.radius)
 
         if self.active_boss is not None and self.active_boss.alive and not self.active_boss.is_approaching:
             boss = self.active_boss
@@ -5537,39 +5562,9 @@ class GameWorld:
             return False
 
         kind, target_id, target_pos = target
-        if kind == "enemy":
-            for enemy in self.enemies:
-                if enemy.enemy_id == target_id and enemy.alive and enemy.active:
-                    self._apply_damage_to_enemy(enemy, damage=1, from_wingman=False)
-                    break
-        elif kind == "beacon":
-            for beacon in self.beacons:
-                if beacon.beacon_id == target_id and beacon.alive:
-                    self._apply_damage_to_beacon(beacon, damage=1, from_wingman=False)
-                    break
-        elif kind == "turret":
-            for turret in self.turrets:
-                if turret.turret_id == target_id and turret.alive:
-                    self._apply_damage_to_turret(turret, damage=1, from_wingman=False)
-                    break
-        elif kind == "boss_rock":
-            for rock in self.boss_rocks:
-                if rock.rock_id == target_id and rock.alive:
-                    self._apply_damage_to_boss_rock(rock, damage=1, from_wingman=False)
-                    break
-        elif kind == "moon_tank":
-            for tank in self.moon_tanks:
-                if tank.tank_id == target_id and tank.alive:
-                    self._apply_damage_to_moon_tank(tank, damage=1)
-                    break
-        elif kind == "boss_pod" and self.active_boss is not None:
-            for pod in self.active_boss.pods:
-                if pod.pod_id == target_id and pod.alive:
-                    self._apply_damage_to_boss_pod(pod, damage=1, from_wingman=False)
-                    break
-        elif kind == "boss" and self.active_boss is not None and self.active_boss.alive:
-            self._apply_damage_to_boss(self.active_boss, damage=1, from_wingman=False)
-
+        hit = self._find_target(kind, target_id)
+        if hit is not None:
+            self._damage_target(hit, damage=1, from_wingman=False)
         self.lasers.append(LaserBeam(start=origin, end=target_pos, hit_target=True))
         return True
 
@@ -5695,7 +5690,7 @@ class GameWorld:
         for tank in self.moon_tanks:
             if not tank.alive:
                 continue
-            tank_center = tank.position + tank.normal * 0.55
+            tank_center = tank.center
             t_depth = self._lock_depth(tank_center, tank.radius)
             if t_depth is not None:
                 to_tank = tank_center - p.world_pos
@@ -5803,55 +5798,64 @@ class GameWorld:
                 )
             )
 
-    def _find_locked_position(self, kind: TargetKind, target_id: int) -> tuple[Vec3, float, float] | None:
-        """Return (position, radius, forward_speed_boost) for a locked target."""
+    def _targets_of_kind(self, kind: TargetKind) -> Iterator[tuple[int, Target]]:
+        """Yield the ID and the object of everything of one kind that can be hit now."""
+        boss = self.active_boss if self.active_boss is not None and self.active_boss.alive else None
         if kind == "enemy":
-            for enemy in self.enemies:
-                if enemy.enemy_id == target_id and enemy.alive and enemy.active:
-                    if enemy.kind == "chain" or (enemy.kind == "charger" and enemy.charger_state == "hold"):
-                        fwd_boost = self.player.speed
-                    elif enemy.kind == "crab":
-                        if enemy.crab_state == "leaping":
-                            fwd_boost = max(0.0, enemy.crab_velocity.dot(self.player.forward))
-                        else:
-                            host = self._meteor_by_id.get(enemy.host_meteor_id)
-                            fwd_boost = max(0.0, host.vel_s) if host is not None else 0.0
-                    else:
-                        fwd_boost = max(0.0, -enemy.close_speed)
-                    return (enemy.position, enemy.radius, fwd_boost)
-            return None
-        if kind == "beacon":
-            for beacon in self.beacons:
-                if beacon.beacon_id == target_id and beacon.alive:
-                    return (beacon.position, beacon.radius, 0.0)
-            return None
-        if kind == "turret":
-            for turret in self.turrets:
-                if turret.turret_id == target_id and turret.alive:
-                    return (turret.position, turret.radius, 0.0)
-            return None
-        if kind == "boss_rock":
-            for rock in self.boss_rocks:
-                if rock.rock_id == target_id and rock.alive:
-                    fwd_boost = max(0.0, rock.velocity.dot(self.player.forward))
-                    return (rock.position, rock.radius, fwd_boost)
-            return None
-        if kind == "moon_tank":
-            for tank in self.moon_tanks:
-                if tank.tank_id == target_id and tank.alive:
-                    return (tank.position + tank.normal * 0.55, tank.radius, 0.0)
-            return None
-        if kind == "boss":
-            if self.active_boss is not None and self.active_boss.alive and self.active_boss.boss_id == target_id:
-                boss_boost = 0.0 if self.active_boss.kind == "hull_parasite" else self.player.speed
-                return (self.active_boss.position, self.active_boss.radius, boss_boost)
-            return None
-        if self.active_boss is not None and self.active_boss.alive:
-            pod_boost = 0.0 if self.active_boss.kind == "moon_tower" else self.player.speed
-            for pod in self.active_boss.pods:
-                if pod.pod_id == target_id and pod.alive:
-                    return (pod.position, pod.radius, pod_boost)
-        return None
+            yield from ((enemy.enemy_id, enemy) for enemy in self.enemies if enemy.alive and enemy.active)
+        elif kind == "beacon":
+            yield from ((beacon.beacon_id, beacon) for beacon in self.beacons if beacon.alive)
+        elif kind == "turret":
+            yield from ((turret.turret_id, turret) for turret in self.turrets if turret.alive)
+        elif kind == "boss_rock":
+            yield from ((rock.rock_id, rock) for rock in self.boss_rocks if rock.alive)
+        elif kind == "moon_tank":
+            yield from ((tank.tank_id, tank) for tank in self.moon_tanks if tank.alive)
+        elif boss is None:
+            return
+        elif kind == "boss":
+            yield boss.boss_id, boss
+        else:
+            yield from ((pod.pod_id, pod) for pod in boss.pods if pod.alive)
+
+    def _find_target(self, kind: TargetKind, target_id: int) -> Target | None:
+        return next((target for found_id, target in self._targets_of_kind(kind) if found_id == target_id), None)
+
+    def _damage_target(self, target: Target, *, damage: int, from_wingman: bool) -> None:
+        if isinstance(target, Enemy):
+            self._apply_damage_to_enemy(target, damage=damage, from_wingman=from_wingman)
+        elif isinstance(target, Beacon):
+            self._apply_damage_to_beacon(target, damage=damage, from_wingman=from_wingman)
+        elif isinstance(target, StationTurret):
+            self._apply_damage_to_turret(target, damage=damage, from_wingman=from_wingman)
+        elif isinstance(target, BossRock):
+            self._apply_damage_to_boss_rock(target, damage=damage, from_wingman=from_wingman)
+        elif isinstance(target, MoonTank):
+            self._apply_damage_to_moon_tank(target, damage=damage)
+        elif isinstance(target, DomeBoss):
+            self._apply_damage_to_boss(target, damage=damage, from_wingman=from_wingman)
+        else:
+            self._apply_damage_to_boss_pod(target, damage=damage, from_wingman=from_wingman)
+
+    def _missile_speed_boost(self, target: Target) -> float:
+        """Return the extra speed a missile needs to catch up with a target that flies ahead."""
+        p = self.player
+        if isinstance(target, Enemy):
+            if target.kind == "chain" or (target.kind == "charger" and target.charger_state == "hold"):
+                return p.speed
+            if target.kind != "crab":
+                return max(0.0, -target.close_speed)
+            if target.crab_state == "leaping":
+                return max(0.0, target.crab_velocity.dot(p.forward))
+            host = self._meteor_by_id.get(target.host_meteor_id)
+            return max(0.0, host.vel_s) if host is not None else 0.0
+        if isinstance(target, BossRock):
+            return max(0.0, target.velocity.dot(p.forward))
+        if isinstance(target, DomeBoss):
+            return 0.0 if target.kind == "hull_parasite" else p.speed
+        if isinstance(target, BossPod):
+            return 0.0 if self.active_boss is not None and self.active_boss.kind == "moon_tower" else p.speed
+        return 0.0
 
     def _update_missiles(self, dt: float) -> None:
         remaining: list[Missile] = []
@@ -5861,12 +5865,12 @@ class GameWorld:
             if missile.ttl <= 0.0:
                 continue
 
-            target_info = self._find_locked_position(missile.target_kind, missile.target_id)
-            if target_info is None:
+            target = self._find_target(missile.target_kind, missile.target_id)
+            if target is None:
                 # Target was destroyed or left the area; discard the stray missile
                 continue
 
-            target_pos, _, forward_boost = target_info
+            target_pos = target_center(target)
             missile.prev_position = missile.position
             to_target = target_pos - missile.position
             dist = to_target.length()
@@ -5879,12 +5883,12 @@ class GameWorld:
                 if missile.age >= 0.25 and desired.dot(cur_dir) < 0.0 and dist > missile.min_target_dist + 2.5:  # noqa: PLR2004
                     continue
                 blended = (cur_dir + (desired - cur_dir) * min(1.0, dt * 9.5)).normalize()
-                eff_speed = MISSILE_SPEED + min(26.0, forward_boost)
+                eff_speed = MISSILE_SPEED + min(26.0, self._missile_speed_boost(target))
                 missile.velocity = blended * eff_speed
 
             missile.position = missile.position + missile.velocity * dt
 
-            if self._try_missile_hit(missile):
+            if self._try_missile_hit(missile, target):
                 continue
 
             if self._hits_obstacle(missile.position, missile.radius):
@@ -5897,81 +5901,13 @@ class GameWorld:
             remaining.append(missile)
         self.missiles = remaining
 
-    def _try_missile_hit(self, missile: Missile) -> bool:
-        if missile.target_kind == "enemy":
-            for enemy in self.enemies:
-                if enemy.enemy_id == missile.target_id and enemy.alive and enemy.active:
-                    hit_dist = _point_to_segment_distance(enemy.position, missile.prev_position, missile.position)
-                    if hit_dist <= enemy.radius + missile.radius + 0.65:
-                        self._apply_damage_to_enemy(enemy, damage=MISSILE_DAMAGE, from_wingman=False)
-                        return True
-                    return False
+    def _try_missile_hit(self, missile: Missile, target: Target) -> bool:
+        margin = MISSILE_HIT_MARGINS.get(missile.target_kind, MISSILE_HIT_MARGIN)
+        distance = _point_to_segment_distance(target_center(target), missile.prev_position, missile.position)
+        if distance > target.radius + missile.radius + margin:
             return False
-
-        if missile.target_kind == "beacon":
-            for beacon in self.beacons:
-                if beacon.beacon_id == missile.target_id and beacon.alive:
-                    hit_dist = _point_to_segment_distance(beacon.position, missile.prev_position, missile.position)
-                    if hit_dist <= beacon.radius + missile.radius + 0.65:
-                        self._apply_damage_to_beacon(beacon, damage=MISSILE_DAMAGE, from_wingman=False)
-                        return True
-                    return False
-            return False
-
-        if missile.target_kind == "turret":
-            for turret in self.turrets:
-                if turret.turret_id == missile.target_id and turret.alive:
-                    hit_dist = _point_to_segment_distance(turret.position, missile.prev_position, missile.position)
-                    if hit_dist <= turret.radius + missile.radius + 0.65:
-                        self._apply_damage_to_turret(turret, damage=MISSILE_DAMAGE, from_wingman=False)
-                        return True
-                    return False
-            return False
-
-        if missile.target_kind == "boss_rock":
-            for rock in self.boss_rocks:
-                if rock.rock_id == missile.target_id and rock.alive:
-                    hit_dist = _point_to_segment_distance(rock.position, missile.prev_position, missile.position)
-                    if hit_dist <= rock.radius + missile.radius + 0.70:
-                        self._apply_damage_to_boss_rock(rock, damage=MISSILE_DAMAGE, from_wingman=False)
-                        return True
-                    return False
-            return False
-
-        if missile.target_kind == "moon_tank":
-            for tank in self.moon_tanks:
-                if tank.tank_id == missile.target_id and tank.alive:
-                    center = tank.position + tank.normal * 0.55
-                    hit_dist = _point_to_segment_distance(center, missile.prev_position, missile.position)
-                    if hit_dist <= tank.radius + missile.radius + 0.65:
-                        self._apply_damage_to_moon_tank(tank, damage=MISSILE_DAMAGE)
-                        return True
-                    return False
-            return False
-
-        if missile.target_kind == "boss":
-            if (
-                self.active_boss is not None
-                and self.active_boss.alive
-                and self.active_boss.boss_id == missile.target_id
-            ):
-                hit_dist = _point_to_segment_distance(
-                    self.active_boss.position, missile.prev_position, missile.position
-                )
-                if hit_dist <= self.active_boss.radius + missile.radius + 0.85:
-                    self._apply_damage_to_boss(self.active_boss, damage=MISSILE_DAMAGE, from_wingman=False)
-                    return True
-            return False
-
-        if self.active_boss is not None and self.active_boss.alive:
-            for pod in self.active_boss.pods:
-                if pod.pod_id == missile.target_id and pod.alive:
-                    hit_dist = _point_to_segment_distance(pod.position, missile.prev_position, missile.position)
-                    if hit_dist <= pod.radius + missile.radius + 0.70:
-                        self._apply_damage_to_boss_pod(pod, damage=MISSILE_DAMAGE, from_wingman=False)
-                        return True
-                    return False
-        return False
+        self._damage_target(target, damage=MISSILE_DAMAGE, from_wingman=False)
+        return True
 
     def _apply_damage_to_turret(self, turret: StationTurret, *, damage: int, from_wingman: bool) -> None:
         turret.hp -= damage
@@ -9769,14 +9705,7 @@ class GameWorld:
                 continue
 
             if proj.friendly:
-                if (
-                    self._try_hit_beacon(proj)
-                    or self._try_hit_turret(proj)
-                    or self._try_hit_boss_rock(proj)
-                    or self._try_hit_boss(proj)
-                    or self._try_hit_enemy(proj)
-                    or self._try_hit_moon_tank(proj)
-                ):
+                if self._try_hit_target(proj):
                     continue
             elif (proj.position - self.player.world_pos).length() <= PLAYER_RADIUS + proj.radius:
                 if proj.damage > 0:
@@ -9816,74 +9745,22 @@ class GameWorld:
         if tank.hp <= 0:
             tank.alive = False
             self.player.score += 50
-            self.bursts.append(BurstEffect(position=tank.position + tank.normal * 0.55, duration=0.32))
+            self.bursts.append(BurstEffect(position=tank.center, duration=0.32))
             if tank is not self.supply_carrier or self.stage_cleared:  # That one falls apart into voxels on the spot
                 self._add_wreck(
                     "tank", tank.position, perched_orientation(tank.normal, tank.facing), Vec3(0.0, 0.0, 0.0)
                 )
             self._count_kill(tank, tank.facing)
 
-    def _try_hit_moon_tank(self, proj: Projectile) -> bool:
-        for tank in self.moon_tanks:
-            if not tank.alive:
+    def _try_hit_target(self, proj: Projectile) -> bool:
+        """Damage the first target that a shot of the squadron touches."""
+        for kind in SHOT_TARGET_ORDER:
+            if kind == "boss" and self.active_boss is not None and self.active_boss.kind in BOSSES_WITHOUT_CORE:
                 continue
-            center = tank.position + tank.normal * 0.55
-            if (proj.position - center).length() <= tank.radius + proj.radius:
-                self._apply_damage_to_moon_tank(tank, damage=1)
-                return True
-        return False
-
-    def _try_hit_boss_rock(self, proj: Projectile) -> bool:
-        for rock in self.boss_rocks:
-            if not rock.alive:
-                continue
-            if (proj.position - rock.position).length() <= rock.radius + proj.radius:
-                self._apply_damage_to_boss_rock(rock, damage=1, from_wingman=proj.from_wingman)
-                return True
-        return False
-
-    def _try_hit_boss(self, proj: Projectile) -> bool:
-        if self.active_boss is None or not self.active_boss.alive:
-            return False
-        for pod in self.active_boss.pods:
-            if not pod.alive:
-                continue
-            if (proj.position - pod.position).length() <= pod.radius + proj.radius:
-                self._apply_damage_to_boss_pod(pod, damage=1, from_wingman=proj.from_wingman)
-                return True
-        if (
-            self.active_boss.kind not in ("asteroid_mining", "moon_tower")
-            and (proj.position - self.active_boss.position).length() <= self.active_boss.radius + proj.radius
-        ):
-            self._apply_damage_to_boss(self.active_boss, damage=1, from_wingman=proj.from_wingman)
-            return True
-        return False
-
-    def _try_hit_turret(self, proj: Projectile) -> bool:
-        for turret in self.turrets:
-            if not turret.alive:
-                continue
-            if (proj.position - turret.position).length() <= turret.radius + proj.radius:
-                self._apply_damage_to_turret(turret, damage=1, from_wingman=proj.from_wingman)
-                return True
-        return False
-
-    def _try_hit_beacon(self, proj: Projectile) -> bool:
-        for beacon in self.beacons:
-            if not beacon.alive:
-                continue
-            if (proj.position - beacon.position).length() <= beacon.radius + proj.radius:
-                self._apply_damage_to_beacon(beacon, damage=1, from_wingman=proj.from_wingman)
-                return True
-        return False
-
-    def _try_hit_enemy(self, proj: Projectile) -> bool:
-        for enemy in self.enemies:
-            if not enemy.alive or not enemy.active:
-                continue
-            if (proj.position - enemy.position).length() <= enemy.radius + proj.radius:
-                self._apply_damage_to_enemy(enemy, damage=1, from_wingman=proj.from_wingman)
-                return True
+            for _, target in self._targets_of_kind(kind):
+                if (proj.position - target_center(target)).length() <= target.radius + proj.radius:
+                    self._damage_target(target, damage=1, from_wingman=proj.from_wingman)
+                    return True
         return False
 
     def _update_bursts(self, dt: float) -> None:
