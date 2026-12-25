@@ -8,6 +8,7 @@ times:   one stage at the given times.
 closest: every kind of enemy of one stage at its closest approach, as the whole screen and enlarged.
 stages:  all stages at the same time, for a quick check that nothing broke.
 siege:   the phases of the boss fight of the planet stage.
+catalog: every character by itself, for docs/characters.md.
 sheet:   put images together into one.
 
 All but "sheet" need a display. Without one, or to keep the window out of the way, run them under xvfb:
@@ -17,25 +18,36 @@ env -u WAYLAND_DISPLAY xvfb-run -a -s "-screen 0 1280x720x24" hatch run capture 
 from __future__ import annotations
 
 import argparse
+import math
 import random
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import pyglet
 from PIL import Image
+from pyglet import gl
+from pyglet.math import Mat4, Vec3
 
 from dswarm.entities import DomeBoss
-from dswarm.main import GameWindow, _project_to_screen
+from dswarm.graphics import build_basis_matrix
+from dswarm.main import FLEET_SHIP_MODELS, GameWindow, _project_to_screen, _SolidDraw
+from dswarm.models import load_model
+from dswarm.poses import tower_part_placement
 from dswarm.simulation import SKILLS, SimulatedPilot
-from dswarm.tuning import STAGE_ORDER
+from dswarm.tuning import (
+    ASTEROID_BOSS_DRIVER_OFFSET,
+    ASTEROID_BOSS_ROBOT_OFFSET,
+    SIEGE_BOSS_CORE_HEIGHT,
+    STAGE_ORDER,
+    TOUGH_TURRET_TINT,
+)
+from dswarm.world import GameWorld
+from dswarm.wreck import generator_orientation
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
-    from pyglet.math import Vec3
-
     from dswarm.entities import StageId
-    from dswarm.world import GameWorld
 
 FRAME_TIME = 1.0 / 60.0
 FRAMES_PER_CHECK = 6
@@ -43,6 +55,20 @@ MIN_DISTANCE = 14.0  # Closer enemies fill the screen
 CLOSER_RATIO = 0.85  # An enemy is saved again when it has come this much closer
 SCREEN_MARGIN = (120, 80)  # Also half of the size of the enlarged part
 ZOOM = 3
+CATALOG_SIZE = (400, 300)
+CATALOG_BACKGROUND = (0.13, 0.16, 0.22, 1.0)
+CATALOG_FOV = 24.0
+CATALOG_MARGIN = 1.08
+CATALOG_BACKDROP = 200.0  # The asteroid of a boss reaches this far behind it
+FRONT_VIEW = Vec3(0.62, 0.42, 1.0)  # From the model to the camera. Enemies face +Z
+LOW_VIEW = Vec3(0.55, -0.35, 1.0)  # Shows the belly
+CATALOG_MODELS = (
+    *("fighter", "chain", "charger", "spiral", "crab", "hatch_drone", "repair_bot", "howitzer", "tank", "beacon"),
+    *("turret", "small_turret", "heavy_turret"),
+    *("boss", "generator", "mining_robot", "mass_driver", "leech", "siege_mortar", "siege_reserve", "siege_core"),
+    *("laser_cannon", "tower_panel", "tower_pillar", "warden", "crusher", "overmind", "boss_pod"),
+    *FLEET_SHIP_MODELS,
+)
 
 
 class Recorder:
@@ -176,6 +202,136 @@ def _capture_closest(out: Path, stage: StageId, end: float, skill: str, attack_f
                 part.resize(size, Image.Resampling.NEAREST).save(out / f"{stage}_{name}_zoom.png")
 
 
+class Catalog:
+    """Draw models by themselves with the light and the guide lines of the game, but without fog."""
+
+    def __init__(self, out: Path) -> None:
+        out.mkdir(parents=True, exist_ok=True)
+        self.out = out
+        self.window = GameWindow(stage="space")
+        self.window.fog_enabled = False
+        self.window.switch_to()
+
+    def save(
+        self,
+        name: str,
+        parts: Sequence[tuple[str, Mat4]],
+        view: Vec3 = FRONT_VIEW,
+        tint: tuple[float, float, float] = (1.0, 1.0, 1.0),
+        asteroid: Mat4 | None = None,
+    ) -> None:
+        """Save the image of a character that consists of placed models, as large as it fits. The asteroid may not."""
+        points: list[Vec3] = []
+        for model, place in parts:
+            shape = load_model(model)
+            points += _placed_points((*shape.positions, *shape.line_positions), place)
+        window = self.window
+        aspect = CATALOG_SIZE[0] / CATALOG_SIZE[1]
+        eye, center, reach = _frame(points, view.normalize(), aspect)
+        window.world.camera.position = eye
+        window.projection = Mat4.perspective_projection(
+            window.width / window.height, 0.1 * reach, 4.0 * reach + CATALOG_BACKDROP, CATALOG_FOV
+        )
+        window.view = Mat4.look_at(eye, center, Vec3(0.0, 1.0, 0.0))
+        gl.glClearColor(*CATALOG_BACKGROUND)
+        window.clear()
+        gl.glEnable(gl.GL_DEPTH_TEST)
+        draws = [_SolidDraw(window._load_solid(model), place, tint=tint) for model, place in parts]
+        window._draw_solids(draws)
+        if asteroid is not None:
+            with window._lit_program:
+                window._configure_fog_uniforms(window._lit_program, fog_on=False)
+                window._lit_program["model"] = asteroid
+                window._lit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
+                window._boss_asteroid_gpu.triangles.draw(gl.GL_TRIANGLES)
+        with window._unlit_program:
+            window._configure_fog_uniforms(window._unlit_program, fog_on=False)
+            window._draw_solid_guides(draws)
+        path = self.out / f"{name}.png"
+        pyglet.image.get_buffer_manager().get_color_buffer().save(str(path))
+        with Image.open(path) as image:
+            width = round(image.height * aspect)
+            left = (image.width - width) // 2
+            part = image.convert("RGB").crop((left, 0, left + width, image.height))
+        part.resize(CATALOG_SIZE, Image.Resampling.LANCZOS).save(path, optimize=True)
+
+
+def _placed_points(positions: Sequence[float], place: Mat4) -> list[Vec3]:
+    m = place
+    return [
+        Vec3(
+            m[0] * x + m[4] * y + m[8] * z + m[12],
+            m[1] * x + m[5] * y + m[9] * z + m[13],
+            m[2] * x + m[6] * y + m[10] * z + m[14],
+        )
+        for x, y, z in zip(positions[::3], positions[1::3], positions[2::3], strict=True)
+    ]
+
+
+def _frame(points: Sequence[Vec3], back: Vec3, aspect: float) -> tuple[Vec3, Vec3, float]:
+    """Return a camera position from which all points just fit the image, the point it looks at, and their distance."""
+    right = Vec3(0.0, 1.0, 0.0).cross(back).normalize()
+    up = back.cross(right)
+    tan_v = math.tan(math.radians(CATALOG_FOV) / 2.0) / CATALOG_MARGIN
+    center = sum(points, Vec3(0.0, 0.0, 0.0)) * (1.0 / len(points))
+    distance = 0.0
+    for _ in range(12):  # The perspective shifts the middle a little each time
+        distance = max(
+            (p - center).dot(back) + max(abs((p - center).dot(up)), abs((p - center).dot(right)) / aspect) / tan_v
+            for p in points
+        )
+        for axis in (right, up):
+            seen = [(p - center).dot(axis) / (distance - (p - center).dot(back)) for p in points]
+            center += axis * ((max(seen) + min(seen)) / 2.0 * distance)
+    return center + back * distance, center, distance
+
+
+def _capture_catalog(out: Path) -> None:
+    catalog = Catalog(out)
+    # The ships of the squadron face -Z
+    turned = Mat4.from_rotation(math.pi, Vec3(0.0, 1.0, 0.0))
+    for name in ("player", "wingman"):
+        catalog.save(name, [(name, turned)])
+    for name in CATALOG_MODELS:
+        catalog.save(name, [(name, Mat4())])
+    catalog.save("bomber", [("bomber", Mat4())], view=LOW_VIEW)
+    catalog.save("tough_turret", [("small_turret", Mat4())], tint=TOUGH_TURRET_TINT)
+    catalog.save(
+        "split_ship",
+        [
+            (f"split_wedge_{idx}", Mat4.from_rotation(math.tau * (idx + 0.5) / 4.0, Vec3(0.0, 0.0, 1.0)))
+            for idx in range(4)
+        ],
+    )
+
+    right, up, forward = Vec3(1.0, 0.0, 0.0), Vec3(0.0, 1.0, 0.0), Vec3(0.0, 0.0, -1.0)
+    spots = {"mining_robot": ASTEROID_BOSS_ROBOT_OFFSET, "mass_driver": ASTEROID_BOSS_DRIVER_OFFSET}
+    catalog.save(
+        "asteroid_mining",
+        [(name, Mat4.from_translation(Vec3(spot.x, spot.y, -spot.z))) for name, spot in spots.items()],
+        view=Vec3(0.12, 0.10, 1.0),
+        asteroid=build_basis_matrix(Vec3(0.0, 0.0, 0.0), right, up, forward),
+    )
+
+    world = GameWorld(stage="moon", seed=1)
+    tower: Any = world.active_boss
+    parts = [("moon_tower", Mat4.from_translation(world.moon_tower_base))]
+    for pod in tower.pods:
+        spot, place = tower_part_placement(pod)
+        if pod.pod_kind == "barrier_gen":
+            parts.append(("generator", Mat4.from_translation(spot) @ generator_orientation(0.0, pod.radius)))
+        elif pod.pod_kind != "tower_pillar":
+            parts.append((pod.pod_kind, Mat4.from_translation(spot) @ place))
+    catalog.save("moon_tower", parts)
+
+    fortress: Any = GameWorld(stage="planet").active_boss
+    core = Mat4.from_translation(fortress.position)
+    ground = Mat4.from_translation(fortress.position - Vec3(0.0, SIEGE_BOSS_CORE_HEIGHT, 0.0))
+    parts = [("siege_fortress", ground), ("siege_core", core), ("siege_shutters", core)]
+    parts += [("siege_mortar", Mat4.from_translation(pod.position)) for pod in fortress.pods]
+    catalog.save("siege_fortress", parts)
+
+
 def _write_sheet(out: Path, files: Sequence[Path], columns: int, width: int) -> None:
     images: list[Image.Image] = []
     for file in files:
@@ -197,7 +353,8 @@ def main() -> None:
     closest = modes.add_parser("closest", help="every kind of enemy of one stage at its closest approach")
     stages = modes.add_parser("stages", help="all stages at the same time")
     siege = modes.add_parser("siege", help="phases of the boss fight of the planet stage")
-    for mode in (times, closest, stages, siege):
+    catalog = modes.add_parser("catalog", help="every character by itself")
+    for mode in (times, closest, stages, siege, catalog):
         mode.add_argument("out", type=Path, help="folder for the images")
     for mode in (times, closest):
         mode.add_argument("stage", choices=STAGE_ORDER)
@@ -222,6 +379,8 @@ def main() -> None:
         _capture_stages(args.out, args.time)
     elif args.mode == "siege":
         _capture_siege(args.out)
+    elif args.mode == "catalog":
+        _capture_catalog(args.out)
     else:
         _write_sheet(args.out, args.files, args.columns, args.width)
 
