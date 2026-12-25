@@ -1047,11 +1047,10 @@ class GameWindow(pyglet.window.Window):
 
     def _player_model_matrix(self) -> Mat4:
         p = self.world.player
-        base_flare = OUTWARD_FLARE_RAD if self.world.stage in ("space", "asteroid", "fleet") else PLANET_HOVER_FLARE_RAD
         ship_r, ship_u, ship_f = compute_outward_ship_frame(
             p.forward,
             p.outward_dir,
-            flare_rad=base_flare + p.pitch_angle,
+            flare_rad=math.radians(8.0) + p.pitch_angle,
         )
         basis = build_basis_matrix(p.world_pos, ship_r, ship_u, ship_f)
         evade_yaw = (
