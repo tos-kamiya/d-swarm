@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import math
 import sys
+from itertools import pairwise
 from pathlib import Path
 
 from mathutils import Matrix, Vector
@@ -386,8 +387,15 @@ def build_robot():
         strokes([(3.38, 1.0, z * 1.26), (4.0, -1.5, z * 1.48)], MIRROR)
 
 
-def build_mass_driver():
-    """An ore plant on the ground at the rear, with tanks, stacks, and a hopper around the rails that point forward."""
+def build_broken_mass_driver():
+    build_mass_driver(joints=(3.4, 5.2, 7.0))
+
+
+def build_mass_driver(joints=()):
+    """An ore plant on the ground at the rear, with tanks, stacks, and a hopper around the rails that point forward.
+
+    The rails are cut at the joints.
+    """
     ground = -2.0
     pad = [(3.5, 1.7), (2.3, 2.9)]
     block("machine", [(a * x, y, b * z) for x, z in pad for a in (-1, 1) for b in (-1, 1) for y in (-2.7, ground)])
@@ -398,7 +406,8 @@ def build_mass_driver():
     box("lamp", (1.06, 0.1, 0), (0.06, 1.8, 0.22), MIRROR)
     rock((0, 1.75, 0), 0.55, 0.4)
     # Rails, coil frames, and their scaffold
-    box("machine", (0.92, 4.9, 0), (0.30, 7.2, 0.55), MIRROR)
+    for y0, y1 in pairwise((1.3, *joints, 8.5)):
+        box("machine", (0.92, (y0 + y1) / 2, 0), (0.30, y1 - y0, 0.55), MIRROR)
     for y0, y1 in ((1.7, 3.0), (3.5, 4.8), (5.3, 6.6), (7.1, 8.5)):
         rail = [(1.02, y, z) for y in (y0, y1) for z in (-0.42, 0.42)]
         block("ceramic", [*rail, *((1.36, y, z) for y in (y0 + 0.15, y1 - 0.15) for z in (-0.24, 0.24))], MIRROR)
@@ -734,6 +743,7 @@ WRECKS = {
     "boss": build_boss,
     "crab": build_crab,
     "mining_robot": build_robot,
+    "mass_driver": build_broken_mass_driver,
 }
 
 run(ENEMIES, centers=CENTERS, preview_only=PREVIEW_ONLY, reach=OCCLUSION_REACH, wrecks=WRECKS)

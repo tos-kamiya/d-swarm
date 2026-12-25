@@ -40,7 +40,7 @@ def _place(matrix: Mat4, point: Vec3) -> Vec3:
 
 def test_every_enemy_breaks_up_as_the_shape_it_is_drawn_with() -> None:
     assert set(SOLID_ENEMY_MODELS) == WHOLE_KINDS | (
-        set(WRECK_SEQUENCES) - {"fighter", "beacon", "generator", "boss", "mining_robot"}
+        set(WRECK_SEQUENCES) - {"fighter", "beacon", "generator", "boss", "mining_robot", "mass_driver"}
     )
     assert wreck_shape("flank") == wreck_shape("swoop") == "fighter"
     assert wreck_shape("chain") == "chain"
@@ -187,6 +187,22 @@ def test_wrecks_on_the_mining_asteroid_move_with_it() -> None:
         world.update(0.02, InputState())
     assert (wreck.position - robot.position).length() < 1e-3
     assert any(burst.is_blast and burst.mount is not None for burst in world.bursts)
+
+    # The wreck of the last unit drifts off on the asteroid
+    driver = next(pod for pod in boss.pods if pod.pod_kind == "mass_driver")
+    for pod in boss.pods:
+        pod.alive = pod is driver
+    known = len(world.wrecks)
+    world._apply_damage_to_boss_pod(driver, damage=driver.hp, from_wingman=False)  # noqa: SLF001
+    assert world.asteroid_cleared
+    assert [wreck.shape for wreck in world.wrecks[known:]] == ["mass_driver"]
+    wreck = world.wrecks[-1]
+    offset = (wreck.position - boss.asteroid_pos).length()
+    start = boss.asteroid_pos
+    for _ in range(20):
+        world.update(0.02, InputState())
+    assert (boss.asteroid_pos - start).length() > 5.0
+    assert math.isclose((wreck.position - boss.asteroid_pos).length(), offset, abs_tol=1e-2)
 
 
 def test_claws_of_the_mining_robot_come_off_whole_and_one_by_one() -> None:

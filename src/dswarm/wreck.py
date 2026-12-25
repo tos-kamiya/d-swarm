@@ -324,6 +324,27 @@ def _back(index: int) -> Callable[[str, Vec3], bool]:
     return chosen
 
 
+# Parts of the mass driver
+def _barrel(first: int, last: int = 3) -> Callable[[str, Vec3], bool]:
+    """Choose sections of the rails, counted from the breech, along with their frames."""
+    low, high = BARREL_JOINTS[first], BARREL_JOINTS[last + 1]
+    return lambda material, center: material != "rock" and _off_axis(center) < 1.75 and low < center.z < high  # noqa: PLR2004
+
+
+def _breech(material: str, center: Vec3) -> bool:
+    return material == "ceramic" and abs(center.x) < 0.1 and abs(center.y) < 1.2 and center.z < 1.0  # noqa: PLR2004
+
+
+def _plant(row: int, *, right: bool) -> Callable[[str, Vec3], bool]:
+    """Choose what stands beside the rails: three tanks on the right; on the left stacks, a gas sphere, and a hopper."""
+
+    def chosen(_material: str, center: Vec3) -> bool:
+        place = 0 if center.y > 0.7 else 2 if center.y < -0.7 else 1  # noqa: PLR2004
+        return (center.x > 1.5 if right else center.x < -1.5) and place == row  # noqa: PLR2004
+
+    return chosen
+
+
 def _sideways(speed: float, up: float) -> Drift:
     """Drift off to the side where the pieces are, and up from the ground."""
     return lambda center: Vec3(math.copysign(speed, center.x), up, center.z)
@@ -354,6 +375,7 @@ def _side(index: int, reach: float) -> Vec3:
 
 
 FRONT = Vec3(0.0, 0.0, 1.5)  # Where the squadron sees the explosions on large wrecks
+BARREL_JOINTS = (1.9, 3.4, 5.2, 7.0, 9.0)  # Of the mass driver
 CLAW_SPOTS = (Vec3(1.1, 0.65, 1.7), Vec3(-1.1, 0.65, 1.7), Vec3(0.0, -1.3, 1.7))
 QUARTERS = ((1, 1), (-1, 1), (-1, -1), (1, -1))  # Signs of X and Y, counterclockwise
 X, Y, Z = Vec3(1.0, 0.0, 0.0), Vec3(0.0, 1.0, 0.0), Vec3(0.0, 0.0, 1.0)
@@ -732,6 +754,83 @@ WRECK_SEQUENCES: dict[str, tuple[WreckSequence, ...]] = {
                 *((0.03 + 0.05 * i, Vec3(2.0, 1.15 - 1.15 * i, 0.8)) for i in range(3)),
                 (0.28, Vec3(0.4, 0.5, 1.5)),
                 (0.38, Vec3(0.2, -0.8, 1.5)),
+            ),
+            pace=BOSS_WRECK_PACE,
+        ),
+    ),
+    "mass_driver": (
+        # The rails snap in two places, and the plant behind them burns
+        WreckSequence(
+            (
+                Break(0.08, _barrel(2), _toward(2.6, 2.4, 0.8), Vec3(1.0, -0.8, 0.0), 1.6),
+                Break(0.26, _barrel(0, 1), _toward(-2.4, 1.6, 0.6), Vec3(0.7, 1.0, 0.0), -1.5),
+                *(
+                    Break(0.42 + 0.05 * row, _plant(row, right=True), _outward(2.8, 1.0), Vec3(0.4, 1.0, 0.6), 1.8)
+                    for row in range(3)
+                ),
+                *(
+                    Break(0.52 + 0.05 * row, _plant(row, right=False), _outward(2.8, 0.8), Vec3(1.0, 0.4, 0.2), 1.6)
+                    for row in range(3)
+                ),
+            ),
+            blasts=(
+                (0.05, Vec3(0.0, 0.6, 5.4)),
+                (0.23, Vec3(0.0, 0.4, 2.6)),
+                (0.42, Vec3(2.4, 0.6, 1.4)),
+                (0.52, Vec3(-2.3, -0.3, 1.2)),
+            ),
+            pace=BOSS_WRECK_PACE,
+        ),
+        # The charge goes off in the breech and throws the rails apart
+        WreckSequence(
+            (
+                Break(0.10, _breech, _apart(3.0, 1.0), X, 3.0, mirrored=True, together=False),
+                Break(0.14, _rocks, _outward(1.6, 2.5), Vec3(0.4, 1.0, 0.0), 2.5, together=False),
+                Break(
+                    0.16,
+                    lambda m, c: _barrel(0)(m, c) and c.x > 0.1,  # noqa: PLR2004
+                    _toward(3.2, 0.6, 1.0),
+                    Vec3(0.2, 1.0, 0.3),
+                    1.4,
+                ),
+                Break(
+                    0.16,
+                    lambda m, c: _barrel(0)(m, c) and c.x < -0.1,  # noqa: PLR2004
+                    _toward(-3.2, -0.6, 1.0),
+                    Vec3(0.2, 1.0, -0.3),
+                    -1.4,
+                ),
+                Break(0.18, _barrel(0), _outward(3.0, 1.2), X, 2.5, together=False),
+            ),
+            flashes=((0.04, Vec3(0.0, 0.0, 2.2)),),
+            blasts=(
+                (0.08, Vec3(0.0, 0.0, 2.4)),
+                (0.16, Vec3(0.9, 0.9, 1.6)),
+                (0.22, Vec3(-0.9, -0.9, 1.6)),
+                (0.42, Vec3(1.8, 0.0, 1.0)),
+                (0.50, Vec3(-1.8, 0.4, 1.0)),
+            ),
+            pace=BOSS_WRECK_PACE,
+        ),
+        # Explosions run down the rails from the muzzle, and the breech bursts last
+        WreckSequence(
+            (
+                *(
+                    Break(
+                        0.05 + 0.11 * i,
+                        _barrel(3 - i),
+                        _toward(*((2.8, 1.4, 0.8), (-2.8, 1.0, 0.6), (1.2, -2.8, 0.5), (-1.2, 2.8, 0.4))[i]),
+                        Vec3(0.6, 1.0, 0.8),
+                        2.2 * (-1) ** i,
+                    )
+                    for i in range(4)
+                ),
+                Break(0.52, _breech, _apart(2.6, 0.8), X, 2.4, mirrored=True, together=False),
+                Break(0.56, _rocks, _outward(1.5, 1.5), Y, 2.5, together=False),
+            ),
+            blasts=(
+                *((0.03 + 0.11 * i, Vec3(0.3 * (-1) ** i, 0.5, 7.8 - 1.8 * i)) for i in range(4)),
+                (0.50, Vec3(0.0, 0.0, 1.8)),
             ),
             pace=BOSS_WRECK_PACE,
         ),

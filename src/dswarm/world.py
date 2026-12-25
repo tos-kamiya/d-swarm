@@ -7687,8 +7687,8 @@ class GameWorld:
                     self.player.score += 650 if not from_wingman else 325
                     burst = BurstEffect(position=pod.position, duration=0.65, color=(1.0, 0.45, 0.20, 1.0))
                     self.bursts.append(burst)
+                    self._add_mining_wreck(pod, boss, burst)
                     if pod.pod_kind == "mining_robot":
-                        self._add_mining_wreck(pod, boss, burst)
                         self._spawn_mining_robot_crabs(pod.position)
                     boss.hp = sum(
                         max(0, u.hp) for u in boss.pods if u.alive and u.pod_kind in ("mining_robot", "mass_driver")
