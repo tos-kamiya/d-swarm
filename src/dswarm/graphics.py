@@ -586,6 +586,9 @@ void main()
 )
 
 
+Triangle = tuple[Vec3, Vec3, Vec3, tuple[float, float, float, float]]
+
+
 @dataclass(frozen=True, slots=True)
 class FlatMeshData:
     """CPU-side flat-shaded triangle mesh plus optional crisp edge line segments."""
@@ -896,20 +899,6 @@ def build_box_mesh() -> FlatMeshData:
         edge_positions=tuple(edge_positions),
         edge_colors=tuple(edge_colors),
     )
-
-
-def build_mesh_voxels(mesh: FlatMeshData, size: float) -> list[tuple[Vec3, tuple[float, float, float, float]]]:
-    """Return (center, color) of the voxels covering the surface of a mesh."""
-    voxels: dict[tuple[int, int, int], tuple[float, float, float, float]] = {}
-    steps = 14
-    for tri in range(mesh.vertex_count // 3):
-        a, b, c = (Vec3(*mesh.positions[(tri * 3 + k) * 3 : (tri * 3 + k) * 3 + 3]) for k in range(3))
-        r, g, bl, alpha = mesh.colors[tri * 12 : tri * 12 + 4]
-        for i in range(steps + 1):
-            for j in range(steps + 1 - i):
-                p = a + (b - a) * (i / steps) + (c - a) * (j / steps)
-                voxels.setdefault((round(p.x / size), round(p.y / size), round(p.z / size)), (r, g, bl, alpha))
-    return [(Vec3(x * size, y * size, z * size), color) for (x, y, z), color in voxels.items()]
 
 
 def _pack_rock_triangles(
@@ -1732,78 +1721,6 @@ def build_square_room_mesh(
     )
 
 
-def build_boss_core_mesh() -> FlatMeshData:
-    """Build an imposing multi-faceted armored boss core with glowing inner vents."""
-    # Central armored octahedral core + 4 heavy angular armor fins
-    top = Vec3(0.0, 1.35, 0.0)
-    bot = Vec3(0.0, -1.35, 0.0)
-    px = Vec3(1.15, 0.0, 0.0)
-    nx = Vec3(-1.15, 0.0, 0.0)
-    pz = Vec3(0.0, 0.0, 1.15)
-    nz = Vec3(0.0, 0.0, -1.15)
-
-    core_hi = (1.0, 0.32, 0.22, 1.0)
-    core_lo = (0.72, 0.16, 0.24, 1.0)
-    armor_c = (0.38, 0.40, 0.48, 1.0)
-    armor_hi = (0.54, 0.56, 0.66, 1.0)
-
-    triangles: list[tuple[Vec3, Vec3, Vec3, tuple[float, float, float, float]]] = [
-        (top, pz, px, core_hi),
-        (top, px, nz, core_lo),
-        (top, nz, nx, core_hi),
-        (top, nx, pz, core_lo),
-        (bot, px, pz, core_lo),
-        (bot, nz, px, core_hi),
-        (bot, nx, nz, core_lo),
-        (bot, pz, nx, core_hi),
-    ]
-
-    # 4 heavy angled armored carapace blades around the equator
-    for angle_deg in (45.0, 135.0, 225.0, 315.0):
-        rad = math.radians(angle_deg)
-        ca, sa = math.cos(rad), math.sin(rad)
-        tx, tz = -sa, ca
-        outer = Vec3(ca * 1.95, 0.0, sa * 1.95)
-        inner_t = Vec3(ca * 0.70, 0.85, sa * 0.70)
-        inner_b = Vec3(ca * 0.70, -0.85, sa * 0.70)
-        side_l = Vec3(ca * 1.25 + tx * 0.52, 0.0, sa * 1.25 + tz * 0.52)
-        side_r = Vec3(ca * 1.25 - tx * 0.52, 0.0, sa * 1.25 - tz * 0.52)
-        triangles.extend(
-            (
-                (inner_t, side_l, outer, armor_hi),
-                (inner_t, outer, side_r, armor_c),
-                (inner_b, outer, side_l, armor_c),
-                (inner_b, side_r, outer, armor_hi),
-            )
-        )
-
-    return _pack_flat_triangles(triangles, edge_color=(1.0, 0.62, 0.32, 1.0))
-
-
-def build_boss_pod_mesh() -> FlatMeshData:
-    """Build a compact orbiting armored boss weapon pod."""
-    top = Vec3(0.0, 1.0, 0.0)
-    bot = Vec3(0.0, -1.0, 0.0)
-    px = Vec3(0.9, 0.0, 0.0)
-    nx = Vec3(-0.9, 0.0, 0.0)
-    pz = Vec3(0.0, 0.0, 0.9)
-    nz = Vec3(0.0, 0.0, -0.9)
-
-    c1 = (1.0, 0.58, 0.18, 1.0)
-    c2 = (0.82, 0.28, 0.22, 1.0)
-    triangles = [
-        (top, pz, px, c1),
-        (top, px, nz, c2),
-        (top, nz, nx, c1),
-        (top, nx, pz, c2),
-        (bot, px, pz, c2),
-        (bot, nz, px, c1),
-        (bot, nx, nz, c2),
-        (bot, pz, nx, c1),
-    ]
-    return _pack_flat_triangles(triangles, edge_color=(1.0, 0.85, 0.42, 1.0))
-
-
 OCTAHEDRON_VERTICES: tuple[Vec3, ...] = (
     Vec3(1.0, 0.0, 0.0),  # 0: +X
     Vec3(-1.0, 0.0, 0.0),  # 1: -X
@@ -1915,31 +1832,6 @@ def build_boss_asteroid_mesh(
     return _pack_rock_triangles(triangles)
 
 
-def build_boss_pyramid_mesh() -> FlatMeshData:
-    """Build the Stage 2 Boss Core Pyramid anchored on a corner of the giant asteroid (apex +Z)."""
-    base = 4.2
-    z_base = -1.6
-    apex = Vec3(0.0, 0.0, 5.2)
-    b0 = Vec3(-base, -base, z_base)
-    b1 = Vec3(base, -base, z_base)
-    b2 = Vec3(base, base, z_base)
-    b3 = Vec3(-base, base, z_base)
-
-    gold_hi = (1.0, 0.78, 0.26, 1.0)
-    gold_lo = (0.82, 0.54, 0.18, 1.0)
-    base_dk = (0.28, 0.30, 0.38, 1.0)
-
-    triangles = [
-        (apex, b0, b1, gold_hi),
-        (apex, b1, b2, gold_lo),
-        (apex, b2, b3, gold_hi),
-        (apex, b3, b0, gold_lo),
-        (b0, b3, b2, base_dk),
-        (b0, b2, b1, base_dk),
-    ]
-    return _pack_flat_triangles(triangles, edge_color=(1.0, 0.92, 0.56, 1.0))
-
-
 def build_spacedust_mesh(rail_samples: tuple[Vec3, ...], count_per_sample: int = 4) -> LineMeshData:
     """Build subtle 3D parallax dust points scattered around a space rail for motion perception."""
     positions: list[float] = []
@@ -1959,107 +1851,3 @@ def build_spacedust_mesh(rail_samples: tuple[Vec3, ...], count_per_sample: int =
             bright = 0.40 + 0.35 * ((idx * 7 + k) % 5) / 4.0
             colors.extend((bright * 0.75, bright * 0.88, bright, 0.85))
     return LineMeshData(positions=tuple(positions), colors=tuple(colors))
-
-
-Triangle = tuple[Vec3, Vec3, Vec3, tuple[float, float, float, float]]
-COLUMN_SIDES = 16
-COLUMN_FLAT_COS = 0.9  # Hides the lines between the sides of the plain columns, so that they look round
-
-
-def _append_convex(
-    triangles: list[Triangle], faces: list[tuple[Vec3, ...]], color: tuple[float, float, float, float]
-) -> None:
-    """Append the polygons of a convex solid, winding each so that its normal points outward."""
-    corners = [v for face in faces for v in face]
-    center = sum(corners[1:], corners[0]) * (1.0 / len(corners))
-    for face in faces:
-        for i in range(1, len(face) - 1):
-            a, b, c = face[0], face[i], face[i + 1]
-            shade = 1.0 if (b - a).cross(c - a).length() < 1e-9 else 0.86 + 0.14 * abs(compute_face_normal(a, b, c).y)  # noqa: PLR2004
-            tinted = (color[0] * shade, color[1] * shade, color[2] * shade, color[3])
-            if compute_face_normal(a, b, c).dot(a - center) < 0.0:
-                b, c = c, b
-            triangles.append((a, b, c, tinted))
-
-
-def _append_frustum(
-    triangles: list[Triangle],
-    start: Vec3,
-    end: Vec3,
-    start_radius: float,
-    end_radius: float,
-    color: tuple[float, float, float, float],
-    sides: int = 8,
-) -> None:
-    """Append a capped frustum between two points."""
-    axis = (end - start).normalize()
-    ref = Vec3(0.0, 0.0, 1.0) if abs(axis.y) > 0.9 else Vec3(0.0, 1.0, 0.0)  # noqa: PLR2004
-    side_a = axis.cross(ref).normalize()
-    side_b = axis.cross(side_a).normalize()
-    dirs = [
-        side_a * math.cos(math.tau * (i + 0.5) / sides) + side_b * math.sin(math.tau * (i + 0.5) / sides)
-        for i in range(sides)
-    ]
-    lower = [start + d * start_radius for d in dirs]
-    upper = [end + d * end_radius for d in dirs]
-    faces: list[tuple[Vec3, ...]] = [
-        (lower[i], lower[(i + 1) % sides], upper[(i + 1) % sides], upper[i]) for i in range(sides)
-    ]
-    faces.extend((tuple(lower), tuple(upper)))
-    _append_convex(triangles, faces, color)
-
-
-def _pack_convex_parts(
-    triangles: list[Triangle], edge_color: tuple[float, float, float, float], flat_cos: float = 0.999
-) -> FlatMeshData:
-    """Pack triangles, drawing edge lines only where the surface bends and not across flat faces.
-
-    Faces count as flat where the cosine of the angle between their normals is at least flat_cos.
-    """
-    packed = _pack_flat_triangles(triangles, edge_color=edge_color)
-    normals_by_edge: dict[frozenset[tuple[float, float, float]], tuple[Vec3, Vec3, list[Vec3]]] = {}
-    for a, b, c, _color in triangles:
-        normal = compute_face_normal(a, b, c)
-        for p, q in ((a, b), (b, c), (c, a)):
-            key = frozenset(
-                ((round(p.x, 4), round(p.y, 4), round(p.z, 4)), (round(q.x, 4), round(q.y, 4), round(q.z, 4)))
-            )
-            normals_by_edge.setdefault(key, (p, q, []))[2].append(normal)
-    edge_positions: list[float] = []
-    for p, q, normals in normals_by_edge.values():
-        if len(normals) == 1 or any(n.dot(normals[0]) < flat_cos for n in normals[1:]):
-            edge_positions.extend((p.x, p.y, p.z, q.x, q.y, q.z))
-    return FlatMeshData(
-        positions=packed.positions,
-        normals=packed.normals,
-        colors=packed.colors,
-        edge_positions=tuple(edge_positions),
-        edge_colors=edge_color * (len(edge_positions) // 3),
-    )
-
-
-def build_column_mesh() -> FlatMeshData:
-    """Build a plain round column of unit radius standing on y=0 with unit height."""
-    triangles: list[Triangle] = []
-    _append_frustum(
-        triangles, Vec3(0.0, 0.0, 0.0), Vec3(0.0, 1.0, 0.0), 1.0, 1.0, (0.80, 0.70, 0.70, 1.0), sides=COLUMN_SIDES
-    )
-    return _pack_convex_parts(triangles, edge_color=(0.92, 0.72, 0.60, 1.0), flat_cos=COLUMN_FLAT_COS)
-
-
-def build_gun_column_mesh(radius: float, height: float, notch: tuple[float, float]) -> FlatMeshData:
-    """Build a plain round column whose front half (+Z) is cut away between the notch heights."""
-    triangles: list[Triangle] = []
-    color = (0.80, 0.70, 0.70, 1.0)
-    low, high = notch
-    for y0, y1 in ((0.0, low), (high, height)):
-        _append_frustum(triangles, Vec3(0.0, y0, 0.0), Vec3(0.0, y1, 0.0), radius, radius, color, sides=COLUMN_SIDES)
-    half = [math.pi * (1.0 + 2.0 * i / COLUMN_SIDES) for i in range(COLUMN_SIDES // 2 + 1)]
-    lower = [Vec3(math.cos(a) * radius, low, math.sin(a) * radius) for a in half]
-    upper = [Vec3(p.x, high, p.z) for p in lower]
-    count = len(half)
-    faces: list[tuple[Vec3, ...]] = [
-        (lower[i], lower[(i + 1) % count], upper[(i + 1) % count], upper[i]) for i in range(count)
-    ]
-    _append_convex(triangles, faces, (0.58, 0.44, 0.46, 1.0))
-    return _pack_convex_parts(triangles, edge_color=(0.92, 0.72, 0.60, 1.0), flat_cos=COLUMN_FLAT_COS)

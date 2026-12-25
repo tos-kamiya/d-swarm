@@ -473,6 +473,7 @@ STRONGHOLD_ORBIT_RADIUS = 74.0
 STRONGHOLD_OCULUS_RADIUS = 14.0  # Inter-layer floor pit & ceiling oculus opening radius (half of 28m)
 STRONGHOLD_SHAFT_RADIUS = 5.0  # Spiral inward cleanly through the R=14 central opening during descent
 STRONGHOLD_BOSS_ARC_RATIO = 0.50  # Distance kept ahead by the boss, relative to the radius of the flight path
+STRONGHOLD_POD_TURN = 0.85  # Speed of the pods around a boss, relative to its spin
 STRONGHOLD_ORBIT_HEIGHT = 15.0
 STRONGHOLD_WALL_HEIGHT = 21.0
 STRONGHOLD_VAULT_HEIGHT = 13.0
@@ -7353,7 +7354,7 @@ class GameWorld:
 
     def _spawn_descent_gauntlet(self, next_layer_idx: int) -> None:
         """Spawn a short normal-stage descent gauntlet inside the R=14 central shaft between drums."""
-        # The room collapses behind the squadron
+        # The pillars of the room vanish behind the squadron
         for pillar in self.cover_pillars:
             if abs(arc_ahead(self.stronghold_angle, pillar, self.stronghold_radius)) < 60.0:  # noqa: PLR2004
                 self.bursts.append(
@@ -8166,7 +8167,7 @@ class GameWorld:
         for pod in boss.pods:
             if not pod.alive:
                 continue
-            p_ang = pod.angle_offset + boss.spin * 0.85
+            p_ang = pod.angle_offset + boss.spin * STRONGHOLD_POD_TURN
             pod.orbit_radius += (pod_reach - pod.orbit_radius) * min(1.0, dt * 4.0)
             pod.position = (
                 boss.position

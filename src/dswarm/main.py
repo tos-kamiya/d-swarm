@@ -13,7 +13,6 @@ from pyglet import gl
 from pyglet.math import Mat4, Vec3, Vec4
 from pyglet.window import key
 
-from dswarm.cover import GUN_COLUMN_NOTCH, GUN_COLUMN_RADIUS
 from dswarm.geometry import PLANET_SPHERE_CENTER, PLANET_SPHERE_RADIUS
 from dswarm.graphics import (
     OCTAHEDRON_EDGES,
@@ -26,17 +25,11 @@ from dswarm.graphics import (
     build_basis_matrix,
     build_beam_cylinder_mesh,
     build_boss_asteroid_mesh,
-    build_boss_core_mesh,
-    build_boss_pod_mesh,
-    build_boss_pyramid_mesh,
     build_box_mesh,
-    build_column_mesh,
     build_dashed_segment_positions,
     build_dome_mesh,
     build_grass_mesh,
-    build_gun_column_mesh,
     build_lockon_circle_mesh,
-    build_mesh_voxels,
     build_missile_mesh,
     build_moon_floor_mesh,
     build_planet_mesh,
@@ -83,6 +76,7 @@ from dswarm.world import (
     STATION_TURRET_HEIGHT,
     STATION_VIS_RANGE,
     STRONGHOLD_OCULUS_RADIUS,
+    STRONGHOLD_POD_TURN,
     STRONGHOLD_VAULT_HEIGHT,
     STRONGHOLD_WALL_HEIGHT,
     DomeBoss,
@@ -102,9 +96,9 @@ from dswarm.world import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Sequence
+    from collections.abc import Sequence
 
-    from dswarm.cover import CoverPillar
+    from dswarm.cover import CoverKind, CoverPillar
     from dswarm.geometry import Obstacle
 
 FOG_COLOR = (0.02, 0.04, 0.08)
@@ -112,8 +106,11 @@ PLANET_ATMO_FOG_COLOR = (0.27, 0.22, 0.36)  # Haze before sunrise
 PLANET_AIR_ALTITUDES = (150.0, 2800.0)  # Inside the atmosphere below the first, and in orbit above the second
 PLANET_UNDERGROUND_ALTITUDE = 6.0  # The light of the dawn fades below it
 STRONGHOLD_FOG_COLOR = (0.06, 0.025, 0.035)
-SHELTER_TINT = (0.62, 1.15, 1.25, 1.0)  # Pillar or tower that shields the player from the sweep
-TOWER_TINT = (0.62, 0.50, 0.58, 1.0)
+# Tube of the pilot's display around the pillar or tower that shields the player from the sweep
+SHELTER_COLOR = (0.25, 0.62, 1.0)
+SHELTER_TUBE_GAP = 0.9  # Between the pillar and the tube
+SHELTER_RING_STEP = 4.25  # Height between the rings of the tube
+SHELTER_LINES = 12  # Upright lines of the tube
 ENTRY_FOG_COLOR = (0.30, 0.11, 0.05)  # Glowing air at full atmospheric entry turbulence
 PLASMA_STREAKS = 34
 HP_BAR_WIDTH = 220
@@ -299,7 +296,14 @@ SOLID_ENEMY_MODELS = {
     },
     "sentry": "hatch_drone",
 }
-CARRIER_MODELS = {"fighter": "fighter", **SOLID_ENEMY_MODELS, "beacon": "beacon", "tank": "tank", "turret": "turret"}
+CARRIER_MODELS = {
+    "fighter": "fighter",
+    **SOLID_ENEMY_MODELS,
+    "beacon": "beacon",
+    "tank": "tank",
+    "turret": "turret",
+    "pod": "boss_pod",
+}
 FLEET_SHIP_MODELS = ("gunship", "repair_ship", "mining_ship", "carrier", "ironclad")
 REPAIR_PILLAR_ROOT = 16.5  # Distance of the foot of a pillar from the axis of the repair ship, under its plates
 SPLIT_NEAR_ALPHA = 0.26  # Hull pieces between the camera and the player are see-through
@@ -308,9 +312,7 @@ TOUGH_TURRET_TINT = (1.25, 0.78, 0.66)
 SIEGE_ARMOR_SINK_DEPTH = 7.4  # Takes the armor of the core out of sight inside the tower of the fortress
 ENERGY_TOWER_HALF_WIDTH = 2.4  # That of the model
 LAUNCHED_BEACON_TINT = (1.9, 0.75, 0.38)
-CARRIER_MESH_BUILDERS: dict[str, Callable[[], FlatMeshData]] = {
-    "pod": build_boss_pod_mesh,
-}
+STRONGHOLD_BOSS_MODELS = ("warden", "crusher", "overmind")  # By layer
 
 
 class _GpuMesh:
@@ -415,9 +417,7 @@ class GameWindow(pyglet.window.Window):
         self._player_gpu = self._load_solid("player")
         self._wingman_gpu = self._load_solid("wingman")
         self._wingman_voxels = build_model_voxels(load_model("wingman"), REPAIR_VOXEL_SIZE)
-        self._carrier_voxels = {
-            kind: self._build_carrier_voxels(kind) for kind in (*CARRIER_MODELS, *CARRIER_MESH_BUILDERS)
-        }
+        self._carrier_voxels = {kind: self._build_carrier_voxels(kind) for kind in CARRIER_MODELS}
         self._solid_enemy_gpus = {
             kind: self._load_solid(name) for kind, name in (("fighter", "fighter"), *SOLID_ENEMY_MODELS.items())
         }
@@ -434,13 +434,12 @@ class GameWindow(pyglet.window.Window):
         self._moon_plant_gpus = {kind: self._load_solid(kind) for kind in ("refinery", "collector")}
         self._moon_tank_gpu = self._load_solid("tank")
         self._dome_gpus: list[_GpuMesh] = []
-        self._boss_core_gpu = _GpuMesh(build_boss_core_mesh(), self._lit_program, self._unlit_program)
+        self._stronghold_boss_gpus = tuple(self._load_solid(name) for name in STRONGHOLD_BOSS_MODELS)
         self._hull_parasite_gpu = self._load_solid("leech")
-        self._boss_pod_gpu = _GpuMesh(build_boss_pod_mesh(), self._lit_program, self._unlit_program)
+        self._boss_pod_gpu = self._load_solid("boss_pod")
         self._beacon_carrier_gpu = self._load_solid("boss")
         self._barrier_gen_gpu = self._load_solid("generator")
         self._boss_asteroid_gpu = _GpuMesh(build_boss_asteroid_mesh(), self._lit_program, self._unlit_program)
-        self._boss_pyramid_gpu = _GpuMesh(build_boss_pyramid_mesh(), self._lit_program, self._unlit_program)
         self._mining_robot_gpu = self._load_solid("mining_robot")
         self._mass_driver_gpu = self._load_solid("mass_driver")
         # Bay and door by number of rows of fighters
@@ -448,14 +447,11 @@ class GameWindow(pyglet.window.Window):
             1: (self._load_solid("hatch_bay_single"), self._load_solid("hatch_door_single")),
             2: (self._load_solid("hatch_bay"), self._load_solid("hatch_door")),
         }
-        self._column_gpu = _GpuMesh(build_column_mesh(), self._lit_program, self._unlit_program)
-        self._gun_column_gpu = _GpuMesh(
-            build_gun_column_mesh(
-                GUN_COLUMN_RADIUS, STRONGHOLD_WALL_HEIGHT + STRONGHOLD_VAULT_HEIGHT, GUN_COLUMN_NOTCH
-            ),
-            self._lit_program,
-            self._unlit_program,
-        )
+        self._cover_gpus: dict[CoverKind, _GpuModel] = {
+            "tower": self._load_solid("hall_tower"),
+            "column": self._load_solid("column"),
+            "gun_column": self._load_solid("gun_column"),
+        }
         self._siege_gpus = {
             name: self._load_solid(f"siege_{name}") for name in ("mortar", "reserve", "fortress", "core", "shutters")
         }
@@ -991,27 +987,40 @@ class GameWindow(pyglet.window.Window):
         )
         return basis @ attitude
 
-    def _cover_draw(
-        self, pillar: CoverPillar, *, is_shelter: bool
-    ) -> tuple[Mat4, tuple[float, float, float, float], _GpuMesh]:
-        """Return the model matrix, tint and mesh of a stronghold tower or pillar."""
-        tint = SHELTER_TINT if is_shelter else (1.0, 1.0, 1.0, 1.0)
-        height = pillar.current_height
-        if pillar.kind == "tower":
-            center = pillar.base + Vec3(0.0, height * 0.5, 0.0)
-            size = Vec3(pillar.radius * 2.0, height, pillar.radius * 2.0)
-            return (
-                Mat4.from_translation(center) @ Mat4.from_scale(size),
-                SHELTER_TINT if is_shelter else TOWER_TINT,
-                self._box_gpu,
-            )
+    def _cover_draw(self, pillar: CoverPillar) -> _SolidDraw:
+        """Return the model of a stronghold tower or pillar where it stands."""
+        gpu = self._cover_gpus[pillar.kind]
         if pillar.kind == "gun_column":
             back = pillar.facing * -1.0
             up = Vec3(0.0, 1.0, 0.0)
             foot = Vec3(pillar.base.x, pillar.slide_y, pillar.base.z)
-            return build_basis_matrix(foot, back.cross(up), up, back), tint, self._gun_column_gpu
-        scale = Vec3(pillar.radius, height, pillar.radius)
-        return Mat4.from_translation(pillar.base) @ Mat4.from_scale(scale), tint, self._column_gpu
+            return _SolidDraw(gpu, build_basis_matrix(foot, back.cross(up), up, back))
+        return _SolidDraw(gpu, Mat4.from_translation(pillar.base))
+
+    def _facing_player_matrix(self, position: Vec3, roll: float = 0.0) -> Mat4:
+        """Return the matrix of a model at some position that looks at the player and rolls about its line of sight."""
+        away = position - self.world.player.world_pos
+        away = away.normalize() if away.length() > 1e-4 else self.world.player.forward  # noqa: PLR2004
+        ref = Vec3(0.0, 1.0, 0.0) if abs(away.y) < 0.95 else self.world.player.up  # noqa: PLR2004
+        right = away.cross(ref).normalize()
+        return build_basis_matrix(position, right, right.cross(away), away) @ Mat4.from_rotation(
+            roll, Vec3(0.0, 0.0, 1.0)
+        )
+
+    def _stronghold_boss_draw(self, boss: DomeBoss) -> _SolidDraw:
+        """Return the boss with its shells between the pods and its eye on the player. The lamps tell what it is up to."""
+        lamp = 1.0
+        if boss.waiting:
+            lamp = 0.5
+        elif self.world.room_sweep is not None:
+            lamp = 1.0 + 3.0 * self.world.room_sweep.charge_progress
+        else:
+            charges = [s.charge_progress for s in self.world.tower_strikes if s.source_turret_id == 0]
+            lamp += 2.0 * max(charges, default=0.0)
+        roll = boss.spin * STRONGHOLD_POD_TURN - math.pi  # The export has turned the models half around
+        return _SolidDraw(
+            self._stronghold_boss_gpus[boss.layer_index], self._facing_player_matrix(boss.position, roll), lamp=lamp
+        )
 
     def _wingman_model_matrix(
         self, position: Vec3, outward_dir: Vec3, bank_angle: float, surround_weight: float = 0.0
@@ -1450,10 +1459,10 @@ class GameWindow(pyglet.window.Window):
     @staticmethod
     def _build_carrier_voxels(kind: str) -> tuple[float, list[tuple[Vec3, tuple[float, float, float, float]]]]:
         """Return the voxel size and the voxels of an enemy kind."""
-        shape = load_model(CARRIER_MODELS[kind]) if kind in CARRIER_MODELS else CARRIER_MESH_BUILDERS[kind]()
+        shape = load_model(CARRIER_MODELS[kind])
         extent = max(max(shape.positions[axis::3]) - min(shape.positions[axis::3]) for axis in range(3))
         size = extent / CARRIER_VOXELS_ACROSS
-        voxels = build_model_voxels(shape, size) if isinstance(shape, SolidModel) else build_mesh_voxels(shape, size)
+        voxels = build_model_voxels(shape, size)
         # Scattered picks, as every n-th voxel would leave stripes
         picked = sorted(range(len(voxels)), key=lambda idx: (idx * 0.618034) % 1.0)
         return size, [voxels[idx] for idx in picked[: math.ceil(len(voxels) * CARRIER_VOXEL_SHARE)]]
@@ -1597,6 +1606,42 @@ class GameWindow(pyglet.window.Window):
                 self._solid_program["model"] = model
                 self._solid_program["ghost"] = ghost
                 self._wingman_gpu.triangles.draw(gl.GL_TRIANGLES)
+        gl.glDepthMask(gl.GL_TRUE)
+        gl.glDisable(gl.GL_BLEND)
+
+    def _draw_shelter_tube(self) -> None:
+        """Wrap the pillar that shields the player from the sweep in a blue tube of the pilot's display."""
+        world = self.world
+        pillar = next((p for p in world.cover_pillars if p.pillar_id == world.sheltering_pillar_id), None)
+        if world.room_sweep is None or pillar is None or pillar.current_height <= 0.0:
+            return
+        radius = pillar.outer_radius + SHELTER_TUBE_GAP
+        height = pillar.current_height
+        up, right, back = Vec3(0.0, 1.0, 0.0), Vec3(1.0, 0.0, 0.0), Vec3(0.0, 0.0, 1.0)
+        gl.glEnable(gl.GL_BLEND)
+        gl.glBlendFunc(gl.GL_SRC_ALPHA, gl.GL_ONE_MINUS_SRC_ALPHA)
+        gl.glDisable(gl.GL_CULL_FACE)
+        gl.glDepthMask(gl.GL_FALSE)
+        with self._unlit_program:
+            self._configure_fog_uniforms(self._unlit_program, fog_on=False)
+            self._unlit_program["tint_color"] = (*SHELTER_COLOR, 0.035)  # Must not change the color of the pillar
+            self._unlit_program["model"] = build_basis_matrix(
+                pillar.base, right, back, up, Vec3(radius, radius, height)
+            )
+            self._beam_cyl_vlist.draw(gl.GL_TRIANGLES)
+            gl.glLineWidth(1.6)
+            self._unlit_program["tint_color"] = (*SHELTER_COLOR, 0.85)
+            rings = max(1, round(height / SHELTER_RING_STEP))
+            for idx in range(rings + 1):
+                center = pillar.base + up * (0.05 + (height - 0.1) * idx / rings)
+                self._unlit_program["model"] = build_basis_matrix(center, right, back, up, Vec3(radius, radius, 1.0))
+                self._unit_circle_vlist.draw(gl.GL_LINES)
+            self._unlit_program["model"] = Mat4()
+            for idx in range(SHELTER_LINES):
+                angle = math.tau * idx / SHELTER_LINES
+                foot = pillar.base + Vec3(math.cos(angle) * radius, 0.0, math.sin(angle) * radius)
+                self._draw_line(foot, foot + up * height, (*SHELTER_COLOR, 0.45))
+        gl.glLineWidth(1.2)
         gl.glDepthMask(gl.GL_TRUE)
         gl.glDisable(gl.GL_BLEND)
 
@@ -2194,7 +2239,6 @@ class GameWindow(pyglet.window.Window):
             (gpu, Mat4.from_translation(Vec3(0.0, layer.floor_y, 0.0)), layer.dome_tint)
             for gpu, layer in zip(self._dome_gpus, self.world.stronghold_layers, strict=True)
         ]
-        boss_core_model: Mat4 | None = None
         solid_draws = [
             _SolidDraw(
                 self._beacon_gpu,
@@ -2207,7 +2251,6 @@ class GameWindow(pyglet.window.Window):
         solid_draws += self._energy_tower_draws
         (fleet_solid_draws if self.world.stage == "fleet" else solid_draws).extend(turret_draws)
         boss_asteroid_model: Mat4 | None = None
-        boss_pod_draws: list[tuple[Mat4, _GpuMesh, tuple[float, float, float, float]]] = []
         boss_is_carrier = False
         boss_is_mining = False
         boss_is_moon_tower = False
@@ -2265,13 +2308,7 @@ class GameWindow(pyglet.window.Window):
                 elif boss_is_siege:
                     solid_draws += self._siege_fortress_draws(boss)
                 elif not boss_is_mining and not boss_is_moon_tower:
-                    b_scale = boss.radius * 0.72
-                    boss_core_model = (
-                        Mat4.from_translation(boss.position)
-                        @ Mat4.from_rotation(boss.spin, Vec3(0.0, 1.0, 0.0))
-                        @ Mat4.from_rotation(boss.spin * 0.45, Vec3(1.0, 0.0, 0.0))
-                        @ Mat4.from_scale(Vec3(b_scale, b_scale, b_scale))
-                    )
+                    solid_draws.append(self._stronghold_boss_draw(boss))
                 for pod in boss.pods:
                     if not pod.alive:
                         continue
@@ -2333,24 +2370,20 @@ class GameWindow(pyglet.window.Window):
                             gpu = self._siege_gpus["reserve" if pod.pod_kind == "reserve_mortar" else "mortar"]
                             solid_draws.append(_SolidDraw(gpu, Mat4.from_translation(pod.position), tint=worn_tint))
                             continue
-                        p_mat = (
-                            Mat4.from_translation(pod.position)
-                            @ Mat4.from_rotation(-boss.spin * 1.4, Vec3(0.0, 1.0, 0.0))
-                            @ Mat4.from_scale(Vec3(p_scale, p_scale, p_scale))
-                        )
                         if boss_is_carrier:
+                            p_mat = (
+                                Mat4.from_translation(pod.position)
+                                @ Mat4.from_rotation(-boss.spin * 1.4, Vec3(0.0, 1.0, 0.0))
+                                @ Mat4.from_scale(Vec3(p_scale, p_scale, p_scale))
+                            )
                             solid_draws.append(_SolidDraw(self._barrier_gen_gpu, p_mat))
                         else:
-                            boss_pod_draws.append((p_mat, self._boss_pod_gpu, (1.0, 1.0, 1.0, 1.0)))
+                            p_mat = self._facing_player_matrix(pod.position)
+                            solid_draws.append(_SolidDraw(self._boss_pod_gpu, p_mat, tint=worn_tint))
         if self.world.stage == "moon" and not self.world.moon_cleared:
             tower_model = Mat4.from_translation(self.world.moon_tower_base)
             moon_solid_draws.append(_SolidDraw(self._moon_tower_gpu, tower_model, lamp=tower_lamp))
-        shelter_id = self.world.sheltering_pillar_id if self.world.room_sweep is not None else 0
-        pillar_draws = [
-            self._cover_draw(p, is_shelter=p.pillar_id == shelter_id)
-            for p in self.world.cover_pillars
-            if p.current_height > 0.0
-        ]
+        cover_draws = [self._cover_draw(p) for p in self.world.cover_pillars if p.current_height > 0.0]
         alive_boss_rocks = [r for r in self.world.boss_rocks if r.alive]
         boss_rock_models = [
             self._meteor_model_matrix(
@@ -2413,18 +2446,6 @@ class GameWindow(pyglet.window.Window):
                 self._lit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
                 self._boss_asteroid_gpu.triangles.draw(gl.GL_TRIANGLES)
 
-            if boss_core_model is not None or boss_pod_draws:
-                self._configure_fog_uniforms(self._lit_program, fog_on=self.fog_enabled, fog_max=OBJECT_FOG_MAX)
-                if boss_core_model is not None:
-                    core_gpu = self._boss_pyramid_gpu if boss_is_mining else self._boss_core_gpu
-                    self._lit_program["model"] = boss_core_model
-                    self._lit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
-                    core_gpu.triangles.draw(gl.GL_TRIANGLES)
-                for p_model, pod_gpu, p_tint in boss_pod_draws:
-                    self._lit_program["model"] = p_model
-                    self._lit_program["tint_color"] = p_tint
-                    pod_gpu.triangles.draw(gl.GL_TRIANGLES)
-
             if alive_boss_rocks:
                 self._configure_fog_uniforms(self._lit_program, fog_on=self.fog_enabled, fog_max=OBJECT_FOG_MAX)
                 for rock, r_model in zip(alive_boss_rocks, boss_rock_models, strict=True):
@@ -2452,21 +2473,12 @@ class GameWindow(pyglet.window.Window):
                     self._lit_program, fog_on=self.fog_enabled, fog_max=OBJECT_FOG_MAX, clip_mode=0.0
                 )
 
-            if pillar_draws:
-                self._configure_fog_uniforms(
-                    self._lit_program, fog_on=self.fog_enabled, fog_max=0.78, fog_far=200.0, clip_mode=1.0
-                )
-                for model, tint, pillar_gpu in pillar_draws:
-                    self._lit_program["model"] = model
-                    self._lit_program["tint_color"] = tint
-                    pillar_gpu.triangles.draw(gl.GL_TRIANGLES)
-                self._configure_fog_uniforms(self._lit_program, fog_on=self.fog_enabled, fog_max=OBJECT_FOG_MAX)
-
             self._lit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
 
         self._draw_solids(solid_draws)
         self._draw_solids(fleet_solid_draws, fog_max=1.0, fog_far=STATION_VIS_RANGE)
         self._draw_solids(split_piece_draws, fog_max=1.0, fog_far=STATION_VIS_RANGE, clip_mode=1.0)
+        self._draw_solids(cover_draws, fog_max=0.78, fog_far=200.0, clip_mode=1.0)
         self._draw_solids(moon_ground_draws, fog_max=0.72, fog_far=440.0)
         self._draw_solids(moon_solid_draws, fog_max=0.56, fog_far=1800.0)
         gl.glDisable(gl.GL_POLYGON_OFFSET_FILL)
@@ -2505,17 +2517,11 @@ class GameWindow(pyglet.window.Window):
                     )
                     self._draw_solid_guides(moon_solid_draws)
 
-                if pillar_draws:
+                if cover_draws:
                     self._configure_fog_uniforms(
                         self._unlit_program, fog_on=self.fog_enabled, fog_max=0.78, fog_far=200.0, clip_mode=1.0
                     )
-                    for model, tint, pillar_gpu in pillar_draws:
-                        if pillar_gpu.edges is None:
-                            continue
-                        self._unlit_program["model"] = model
-                        self._unlit_program["tint_color"] = tint
-                        pillar_gpu.edges.draw(gl.GL_LINES)
-                    self._unlit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
+                    self._draw_solid_guides(cover_draws)
 
                 if dome_models:
                     self._configure_fog_uniforms(
@@ -2535,18 +2541,6 @@ class GameWindow(pyglet.window.Window):
                     )
                     self._unlit_program["model"] = boss_asteroid_model
                     self._boss_asteroid_gpu.edges.draw(gl.GL_LINES)
-
-                if boss_core_model is not None or boss_pod_draws:
-                    self._configure_fog_uniforms(self._unlit_program, fog_on=self.fog_enabled, fog_max=OBJECT_FOG_MAX)
-                    if boss_core_model is not None:
-                        core_gpu = self._boss_pyramid_gpu if boss_is_mining else self._boss_core_gpu
-                        if core_gpu.edges is not None:
-                            self._unlit_program["model"] = boss_core_model
-                            core_gpu.edges.draw(gl.GL_LINES)
-                    for p_model, pod_gpu, _ in boss_pod_draws:
-                        if pod_gpu.edges is not None:
-                            self._unlit_program["model"] = p_model
-                            pod_gpu.edges.draw(gl.GL_LINES)
 
                 if alive_boss_rocks and self._rock_gpu.edges is not None:
                     self._configure_fog_uniforms(self._unlit_program, fog_on=self.fog_enabled, fog_max=OBJECT_FOG_MAX)
@@ -2879,7 +2873,7 @@ class GameWindow(pyglet.window.Window):
         gl.glEnable(gl.GL_CULL_FACE)
 
         # Pass 4b: Translucent near-half of meteors & 4-way split station slabs (camera side of player plane)
-        if active_meteors or split_piece_draws or pillar_draws:
+        if active_meteors or split_piece_draws or cover_draws:
             gl.glEnable(gl.GL_BLEND)
             gl.glBlendFunc(gl.GL_SRC_ALPHA, gl.GL_ONE_MINUS_SRC_ALPHA)
             gl.glDepthMask(gl.GL_FALSE)
@@ -2900,21 +2894,10 @@ class GameWindow(pyglet.window.Window):
                         self._lit_program["model"] = model
                         self._lit_program["tint_color"] = meteor.color
                         self._rock_gpu.triangles.draw(gl.GL_TRIANGLES)
-                if pillar_draws:
-                    self._configure_fog_uniforms(
-                        self._lit_program,
-                        fog_on=self.fog_enabled,
-                        fog_max=0.78,
-                        clip_mode=-1.0,
-                        near_alpha=0.20,
-                    )
-                    for model, tint, pillar_gpu in pillar_draws:
-                        self._lit_program["model"] = model
-                        self._lit_program["tint_color"] = tint
-                        pillar_gpu.triangles.draw(gl.GL_TRIANGLES)
             self._draw_solids(
                 split_piece_draws, fog_max=1.0, fog_far=STATION_VIS_RANGE, clip_mode=-1.0, near_alpha=SPLIT_NEAR_ALPHA
             )
+            self._draw_solids(cover_draws, fog_max=0.78, clip_mode=-1.0, near_alpha=0.20)
 
             gl.glDisable(gl.GL_POLYGON_OFFSET_FILL)
 
@@ -3019,6 +3002,7 @@ class GameWindow(pyglet.window.Window):
             gl.glDisable(gl.GL_BLEND)
 
         self._draw_ballistic_guides()
+        self._draw_shelter_tube()
         self._draw_room_sweep()
         self._draw_entry_plasma()
 

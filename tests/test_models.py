@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import math
 
+from dswarm.cover import COLUMN_RADIUS, GUN_COLUMN_NOTCH, GUN_COLUMN_RADIUS
 from dswarm.geometry import (
     WARSHIP_FACETS,
     WARSHIP_PLATES,
@@ -14,7 +15,13 @@ from dswarm.geometry import (
 )
 from dswarm.models import SolidModel, build_model_voxels, build_pillar_rows, load_model, parse_model
 from dswarm.rail import build_prototype_rail
-from dswarm.world import STATION_RADIUS, STATION_SEGMENT_LENGTH
+from dswarm.world import (
+    STATION_RADIUS,
+    STATION_SEGMENT_LENGTH,
+    STRONGHOLD_VAULT_HEIGHT,
+    STRONGHOLD_WALL_HEIGHT,
+    GameWorld,
+)
 
 ARMORED_SHIPS = (
     "gunship",
@@ -85,6 +92,10 @@ def test_enemy_models_are_well_formed_and_carry_guide_lines() -> None:
         "bomber",
         "howitzer",
         "siege_mortar",
+        "warden",
+        "crusher",
+        "overmind",
+        "boss_pod",
         *ARMORED_SHIPS,
     ):
         model = load_model(name)
@@ -129,6 +140,38 @@ def test_energy_towers_fill_their_obstacles() -> None:
         top = tower.position.y + tower.half_extents.y
         scale = tower.half_extents.x / 2.4
         assert top + min(model.positions[1::3]) * scale < planet.height_at(tower.position.x, tower.position.z) - 1.0
+
+
+def test_hall_towers_fill_the_first_room_of_the_stronghold() -> None:
+    world = GameWorld(stage="stronghold")
+    tower = world.cover_pillars[0]
+    assert tower.kind == "tower"
+    model = load_model("hall_tower")
+    _check_model(model)
+    assert model.line_positions
+    assert {model.palette[slot].name for slot in model.slots} == {"black", "lamp"}
+    assert math.isclose(min(model.positions[1::3]), 0.0, abs_tol=0.05)
+    assert math.isclose(max(model.positions[1::3]), tower.height, abs_tol=0.05)
+    # Between the plinths, the monolith is as wide as the obstacle
+    middle = [i for i in range(model.vertex_count) if 1.0 < model.positions[i * 3 + 1] < tower.height - 1.0]
+    for axis in (0, 2):
+        assert math.isclose(max(model.positions[i * 3 + axis] for i in middle), tower.radius, abs_tol=0.01)
+
+
+def test_columns_fill_their_obstacles_and_leave_room_for_the_guns() -> None:
+    height = STRONGHOLD_WALL_HEIGHT + STRONGHOLD_VAULT_HEIGHT
+    for name, radius in (("column", COLUMN_RADIUS), ("gun_column", GUN_COLUMN_RADIUS)):
+        model = load_model(name)
+        _check_model(model)
+        assert model.line_positions
+        assert {model.palette[slot].name for slot in model.slots} == {"armor", "machine", "black", "lamp"}
+        points = list(zip(*(model.positions[axis::3] for axis in range(3)), strict=True))
+        assert math.isclose(max(math.hypot(x, z) for x, _, z in points), radius, abs_tol=0.05)
+        assert math.isclose(min(y for _, y, _ in points), 0.0, abs_tol=0.05)
+        assert math.isclose(max(y for _, y, _ in points), height, abs_tol=0.05)
+        if name == "gun_column":
+            low, high = GUN_COLUMN_NOTCH
+            assert max(z for _, y, z in points if low + 0.1 < y < high - 0.1) < 0.1
 
 
 def test_attacking_enemies_face_backward_with_engines_behind() -> None:

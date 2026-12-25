@@ -4,6 +4,8 @@
 # ruff: noqa: INP001  (Blender script full of coordinates, not a package)
 """Model the enemies and the energy towers of the planet stage, and render previews or export them for the game.
 
+The towers in the first room of the stronghold are the same monoliths, so that they are modelled here as well.
+
 The commands are those of assets/enemy/build_enemies.py, with this script instead.
 
 Axes: +Y is forward and +Z is up. The export turns them into the game's +Z forward and +Y up.
@@ -44,6 +46,8 @@ from dswarm.world import (
     SIEGE_MORTAR_OFFSETS,
     SIEGE_RESERVE_DEPTH,
     SIEGE_RESERVE_OFFSETS,
+    STRONGHOLD_VAULT_HEIGHT,
+    STRONGHOLD_WALL_HEIGHT,
 )
 
 FOUR = tuple(a @ b for a in MIRROR for b in (Matrix(), Matrix.Scale(-1, 4, (0, 1, 0))))
@@ -350,6 +354,50 @@ def build_energy_base():
     strokes([(5.05, 5.05, 0.35), (-5.05, 5.05, 0.35), (-5.05, -5.05, 0.35), (5.05, -5.05, 0.35)], closed=True)
 
 
+HALL_HEIGHT = STRONGHOLD_WALL_HEIGHT + STRONGHOLD_VAULT_HEIGHT
+HALL_SOCKET = 0.9  # Height of the plinths at both ends
+
+
+def cut_channel(path, lowest):
+    """Return the part of a channel above some depth."""
+    kept = []
+    for (x0, z0), (x1, z1) in pairwise(path):
+        if max(z0, z1) <= lowest:
+            continue
+        ends = [
+            (x0 + (x1 - x0) * t, z0 + (z1 - z0) * t)
+            for t in ((lowest - z0) / (z1 - z0) if z0 < lowest else 0, (lowest - z0) / (z1 - z0) if z1 < lowest else 1)
+        ]
+        kept += ends if not kept else ends[1:]
+    return kept
+
+
+def build_hall_tower():
+    """The monolith as a pillar of the stronghold, from the floor at the origin up to the ceiling."""
+    wide, cut = TOWER_HALF - 0.04, TOWER_HALF - 0.24
+    outline = [(a * x, b * y) for x, y in ((wide, cut), (cut, wide)) for a in (-1, 1) for b in (-1, 1)]
+    block("black", [(x, y, z) for z in (0.1, HALL_HEIGHT - 0.1) for x, y in outline])
+    lift = Matrix.Translation((0, 0, HALL_HEIGHT))
+    for i, turn in enumerate(around_up(4)):
+        for number, path in enumerate(CHANNELS[i % 2]):
+            width, front = (0.30, TOWER_HALF) if number == 0 else (0.18, TOWER_HALF - 0.012)
+            add_channel(lift @ turn, cut_channel(path, HALL_SOCKET - HALL_HEIGHT), width, front)
+    # Plinths that connect it to the floor and the ceiling
+    for end, up in ((0.0, 1), (HALL_HEIGHT, -1)):
+        plinth = [
+            (a * r, b * r, end + up * z)
+            for r, z in ((3.7, 0.02), (3.7, 0.4), (3.2, HALL_SOCKET))
+            for a in (-1, 1)
+            for b in (-1, 1)
+        ]
+        block("black", plinth)
+        # Only a rim, as the game cuts the tower open where it passes the player
+        box("lamp", (0, TOWER_HALF + 0.09, end + up * HALL_SOCKET), (5.16, 0.18, 0.12), around_up(4))
+    # Guide lines
+    r = TOWER_HALF + 0.06
+    cage([(x, y, z) for x in (-r, r) for y in (-r, r) for z in (0.05, HALL_HEIGHT - 0.05)])
+
+
 # --- Previews of what the game puts together ---
 
 
@@ -449,6 +497,7 @@ PLANET = {
     "siege_shutters": (build_shutters, 4.6, (1.0, 0.60, 0.26)),
     "energy_tower": (build_energy_tower, 30.0, PLANT),
     "energy_base": (build_energy_base, 5.5, PLANT),
+    "hall_tower": (build_hall_tower, 15.0, PLANT),
     "towers_scene": (build_towers_scene, 12.0, PLANT),
     "siege_scene": (build_siege_scene, 14.0, (0.80, 0.68, 0.66)),
     "siege_open": (build_siege_open, 14.0, (0.80, 0.68, 0.66)),
@@ -459,6 +508,7 @@ CENTERS = {
     "siege_reserve": (0, 0, -7.0),
     "energy_tower": (0, 0, -28.0),
     "energy_base": (0, 0, 0.6),
+    "hall_tower": (0, 0, 17.0),
 }
 # Distance at which surfaces darken each other, where the default is too small for the size of the model
 OCCLUSION_REACH = {
@@ -469,6 +519,7 @@ OCCLUSION_REACH = {
     "siege_shutters": 1.0,
     "energy_tower": 1.2,
     "energy_base": 1.2,
+    "hall_tower": 1.2,
 }
 
 run(PLANET, centers=CENTERS, preview_only=tuple(SHOTS), reach=OCCLUSION_REACH, preview=preview)
