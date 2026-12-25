@@ -1,11 +1,12 @@
 # SPDX-FileCopyrightText: 2026-present Toshihiro Kamiya <kamiya@mbj.nifty.com>
 #
 # SPDX-License-Identifier: MIT
-"""Loader of the solid models that assets/ship/build_ship.py exports from Blender.
+"""Loader of the solid models that assets/ship and assets/enemy export from Blender.
 
 A .model file is the magic line followed by zlib-compressed data: the length of a JSON header, the header with the
-palette and the parts, and the arrays of positions, normals, palette slots, openness, and triangle indices.
-Models face -Z with +Y up. Openness tells how little the nearby surfaces block the light at a vertex.
+palette and the parts, and the arrays of positions, normals, palette slots, openness, and triangle indices. Enemies also
+have guide lines: arrays of their end points and colors.
+Ships face -Z and enemies +Z, both with +Y up. Openness tells how little the nearby surfaces block the light at a vertex.
 """
 
 from __future__ import annotations
@@ -53,6 +54,8 @@ class SolidModel:
     indices: tuple[int, ...]
     palette: tuple[Material, ...]
     parts: dict[str, tuple[int, int]]  # First index and number of indices
+    line_positions: tuple[float, ...] = ()
+    line_colors: tuple[float, ...] = ()  # RGB of every end point, display-encoded
 
     @property
     def vertex_count(self) -> int:
@@ -95,6 +98,9 @@ def parse_model(content: bytes) -> SolidModel:
     slots, offset = _read_array("B", data, offset, vertices)
     openness, offset = _read_array("B", data, offset, vertices)
     triangles, offset = _read_array("H", data, offset, indices)
+    lines = header.get("lines", 0)
+    line_positions, offset = _read_array("f", data, offset, lines * 6)
+    line_colors, offset = _read_array("B", data, offset, lines * 3)
     return SolidModel(
         positions=tuple(positions),
         normals=tuple(n / NORMAL_SCALE for n in normals),
@@ -106,6 +112,8 @@ def parse_model(content: bytes) -> SolidModel:
             for m in header["palette"]
         ),
         parts={part["name"]: (part["first"], part["count"]) for part in header["parts"]},
+        line_positions=tuple(line_positions),
+        line_colors=tuple(c / 255.0 for i in range(0, lines * 3, 3) for c in (*line_colors[i : i + 3],) * 2),
     )
 
 

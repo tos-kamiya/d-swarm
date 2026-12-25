@@ -24,10 +24,7 @@ from dswarm.graphics import (
     PYRAMID_BARRIER_VERTICES,
     FlatMeshData,
     WarshipGunPorts,
-    build_barrier_generator_mesh,
     build_basis_matrix,
-    build_beacon_carrier_mesh,
-    build_beacon_mesh,
     build_beam_cylinder_mesh,
     build_bomber_mesh,
     build_boss_asteroid_mesh,
@@ -35,13 +32,10 @@ from dswarm.graphics import (
     build_boss_pod_mesh,
     build_boss_pyramid_mesh,
     build_box_mesh,
-    build_chain_drone_mesh,
-    build_charger_mesh,
     build_column_mesh,
     build_crab_mesh,
     build_dashed_segment_positions,
     build_dome_mesh,
-    build_enemy_mesh,
     build_gun_column_mesh,
     build_hatch_drone_mesh,
     build_heavy_turret_mesh,
@@ -73,7 +67,6 @@ from dswarm.graphics import (
     build_small_turret_mesh,
     build_spacedust_mesh,
     build_sphere_mesh,
-    build_spiral_carrier_mesh,
     build_square_room_mesh,
     build_starfield_mesh,
     build_station_hatch_bay_mesh,
@@ -280,28 +273,18 @@ def compute_ring_projection_segment(
 
 
 def enemy_tint_color(enemy: Enemy, elapsed: float = 0.0) -> tuple[float, float, float, float]:
-    """Return render tint color for an enemy archetype (flank and swoop share identical visuals)."""
-    if enemy.kind == "spiral":
-        shimmer = 0.94 + 0.06 * math.sin(elapsed * 6.0 + enemy.phase)
-        return (shimmer, 1.0, shimmer, 1.0)
-    if enemy.kind == "charger":
-        if enemy.charger_state in ("hold", "lunge"):
-            pulse = 0.5 + 0.5 * math.sin(elapsed * 16.0 + enemy.phase)
-            return (1.0, 0.82 + 0.18 * pulse, 0.72 + 0.28 * pulse, 1.0)
-        return (1.0, 1.0, 1.0, 1.0)
-    if enemy.kind in ("chain", "repair_bot", "bomber", "howitzer", "sentry"):
-        return (1.0, 1.0, 1.0, 1.0)
-    if enemy.kind == "crab":
-        if enemy.crab_state == "leaping":
-            pulse = 0.90 + 0.14 * math.sin(elapsed * 18.0 + enemy.phase)
-            return (min(1.15, pulse + 0.12), pulse, 0.88, 1.0)
-        return (1.0, 1.0, 1.0, 1.0)
-    if enemy.kind == "ambush":
-        return (1.0, 0.72, 0.25, 1.0)
-    if enemy.kind == "choke":
-        return (1.0, 0.30, 0.35, 1.0)
-    # Unified appearance for both "flank" and "swoop"
-    return (0.95, 0.45, 0.30, 1.0)
+    """Return the render tint of an enemy: crabs pulse while they leap."""
+    if enemy.kind == "crab" and enemy.crab_state == "leaping":
+        pulse = 0.90 + 0.14 * math.sin(elapsed * 18.0 + enemy.phase)
+        return (min(1.15, pulse + 0.12), pulse, 0.88, 1.0)
+    return (1.0, 1.0, 1.0, 1.0)
+
+
+def enemy_lamp_level(enemy: Enemy, elapsed: float = 0.0) -> float:
+    """Return the brightness of the lamps of a solid enemy: chargers flicker before and during their lunge."""
+    if enemy.kind == "charger" and enemy.charger_state in ("hold", "lunge"):
+        return 2.0 + math.sin(elapsed * 16.0 + enemy.phase)
+    return 1.0
 
 
 def _project_to_screen(
@@ -330,18 +313,17 @@ SUPPLY_MARKER_SCALE = 1.9  # Radius of the marker relative to the enemy
 SUPPLY_MARKER_MIN_ANGLE = 0.045  # Smallest radius relative to the distance from the camera
 CARRIER_VOXEL_SHARE = 0.25  # Part of the voxels that is left of an enemy
 SUPPLY_TINT = (0.42, 1.0, 0.70)  # Marks the voxels as helpful, unlike the red and orange enemies
+SOLID_ENEMY_KINDS = ("spiral", "charger", "chain")  # Enemies with a solid model of their own
+CARRIER_MODELS = ("fighter", *SOLID_ENEMY_KINDS, "beacon")
+SOLID_GUIDE_ALPHA = 0.75  # Opaque lines would hide the white shells of distant enemies
+LAUNCHED_BEACON_TINT = (1.9, 0.75, 0.38)
 CARRIER_MESH_BUILDERS: dict[str, Callable[[], FlatMeshData]] = {
-    "fighter": build_enemy_mesh,
-    "spiral": build_spiral_carrier_mesh,
-    "charger": build_charger_mesh,
-    "chain": build_chain_drone_mesh,
     "crab": build_crab_mesh,
     "repair_bot": build_repair_bot_mesh,
     "hatch_drone": build_hatch_drone_mesh,
     "sentry": build_hatch_drone_mesh,
     "bomber": build_bomber_mesh,
     "howitzer": build_howitzer_mesh,
-    "beacon": build_beacon_mesh,
     "turret": build_turret_mesh,
     "tank": build_moon_tank_mesh,
     "pod": build_boss_pod_mesh,
@@ -377,9 +359,14 @@ class _GpuMesh:
 
 
 class _GpuModel:
-    """Uploaded solid model for the solid shader program."""
+    """Uploaded solid model for the solid shader program, with the guide lines of the pilot's display if it has any."""
 
-    def __init__(self, model: SolidModel, program: pyglet.graphics.shader.ShaderProgram) -> None:
+    def __init__(
+        self,
+        model: SolidModel,
+        program: pyglet.graphics.shader.ShaderProgram,
+        unlit_program: pyglet.graphics.shader.ShaderProgram,
+    ) -> None:
         self.triangles = program.vertex_list_indexed(
             model.vertex_count,
             gl.GL_TRIANGLES,
@@ -389,6 +376,27 @@ class _GpuModel:
             color=("f", model.vertex_colors()),
             surface=("f", model.vertex_surfaces()),
         )
+        rgb = model.line_colors
+        self.edges = (
+            unlit_program.vertex_list(
+                len(model.line_positions) // 3,
+                gl.GL_LINES,
+                position=("f", model.line_positions),
+                color=("f", [c for i in range(0, len(rgb), 3) for c in (*rgb[i : i + 3], 1.0)]),
+            )
+            if model.line_positions
+            else None
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class _SolidDraw:
+    """One solid model to draw in a frame."""
+
+    gpu: _GpuModel
+    model: Mat4
+    tint: tuple[float, float, float] = (1.0, 1.0, 1.0)
+    lamp: float = 1.0
 
 
 class GameWindow(pyglet.window.Window):
@@ -421,14 +429,16 @@ class GameWindow(pyglet.window.Window):
         self._solid_program = create_solid_program()
 
         # Upload shared low-poly GPU meshes
-        self._player_gpu = _GpuModel(load_model("player"), self._solid_program)
-        wingman_model = load_model("wingman")
-        self._wingman_gpu = _GpuModel(wingman_model, self._solid_program)
-        self._wingman_voxels = build_model_voxels(wingman_model, REPAIR_VOXEL_SIZE)
-        self._carrier_voxels = {kind: self._build_carrier_voxels(kind) for kind in CARRIER_MESH_BUILDERS}
+        self._player_gpu = self._load_solid("player")
+        self._wingman_gpu = self._load_solid("wingman")
+        self._wingman_voxels = build_model_voxels(load_model("wingman"), REPAIR_VOXEL_SIZE)
+        self._carrier_voxels = {
+            kind: self._build_carrier_voxels(kind) for kind in (*CARRIER_MODELS, *CARRIER_MESH_BUILDERS)
+        }
+        self._solid_enemy_gpus = {kind: self._load_solid(kind) for kind in ("fighter", *SOLID_ENEMY_KINDS)}
         self._rock_gpu = _GpuMesh(build_rock_mesh(), self._lit_program, self._unlit_program)
         self._box_gpu = _GpuMesh(build_box_mesh(), self._lit_program, self._unlit_program)
-        self._beacon_gpu = _GpuMesh(build_beacon_mesh(), self._lit_program, self._unlit_program)
+        self._beacon_gpu = self._load_solid("beacon")
         self._turret_gpu = _GpuMesh(build_turret_mesh(), self._lit_program, self._unlit_program)
         self._small_turret_gpu = _GpuMesh(build_small_turret_mesh(), self._lit_program, self._unlit_program)
         self._heavy_turret_gpu = _GpuMesh(build_heavy_turret_mesh(), self._lit_program, self._unlit_program)
@@ -443,16 +453,12 @@ class GameWindow(pyglet.window.Window):
         self._boss_core_gpu = _GpuMesh(build_boss_core_mesh(), self._lit_program, self._unlit_program)
         self._hull_parasite_gpu = _GpuMesh(build_hull_parasite_mesh(), self._lit_program, self._unlit_program)
         self._boss_pod_gpu = _GpuMesh(build_boss_pod_mesh(), self._lit_program, self._unlit_program)
-        self._beacon_carrier_gpu = _GpuMesh(build_beacon_carrier_mesh(), self._lit_program, self._unlit_program)
-        self._barrier_gen_gpu = _GpuMesh(build_barrier_generator_mesh(), self._lit_program, self._unlit_program)
+        self._beacon_carrier_gpu = self._load_solid("boss")
+        self._barrier_gen_gpu = self._load_solid("generator")
         self._boss_asteroid_gpu = _GpuMesh(build_boss_asteroid_mesh(), self._lit_program, self._unlit_program)
         self._boss_pyramid_gpu = _GpuMesh(build_boss_pyramid_mesh(), self._lit_program, self._unlit_program)
         self._mining_robot_gpu = _GpuMesh(build_mining_robot_mesh(), self._lit_program, self._unlit_program)
         self._mass_driver_gpu = _GpuMesh(build_mass_driver_mesh(), self._lit_program, self._unlit_program)
-        self._enemy_gpu = _GpuMesh(build_enemy_mesh(), self._lit_program, self._unlit_program)
-        self._spiral_gpu = _GpuMesh(build_spiral_carrier_mesh(), self._lit_program, self._unlit_program)
-        self._charger_gpu = _GpuMesh(build_charger_mesh(), self._lit_program, self._unlit_program)
-        self._chain_gpu = _GpuMesh(build_chain_drone_mesh(), self._lit_program, self._unlit_program)
         self._crab_gpu = _GpuMesh(build_crab_mesh(), self._lit_program, self._unlit_program)
         self._repair_bot_gpu = _GpuMesh(build_repair_bot_mesh(), self._lit_program, self._unlit_program)
         self._hatch_drone_gpu = _GpuMesh(build_hatch_drone_mesh(), self._lit_program, self._unlit_program)
@@ -1249,26 +1255,19 @@ class GameWindow(pyglet.window.Window):
                 line.visible = True
                 line.x, line.y, line.x2, line.y2 = p0[0], p0[1], p1[0], p1[1]
 
-    def _enemy_gpu_mesh(self, kind: str) -> _GpuMesh:
-        if kind == "spiral":
-            return self._spiral_gpu
-        if kind == "charger":
-            return self._charger_gpu
-        if kind == "chain":
-            return self._chain_gpu
-        if kind == "crab":
-            return self._crab_gpu
-        if kind == "hatch_drone":
-            return self._hatch_drone_gpu
-        if kind == "repair_bot":
-            return self._repair_bot_gpu
-        if kind == "bomber":
-            return self._bomber_gpu
-        if kind == "howitzer":
-            return self._howitzer_gpu
-        if kind == "sentry":
-            return self._hatch_drone_gpu
-        return self._enemy_gpu
+    def _load_solid(self, name: str) -> _GpuModel:
+        return _GpuModel(load_model(name), self._solid_program, self._unlit_program)
+
+    def _enemy_gpu_mesh(self, kind: str) -> _GpuMesh | None:
+        """Return the mesh of an enemy that has no solid model yet."""
+        return {
+            "crab": self._crab_gpu,
+            "hatch_drone": self._hatch_drone_gpu,
+            "sentry": self._hatch_drone_gpu,
+            "repair_bot": self._repair_bot_gpu,
+            "bomber": self._bomber_gpu,
+            "howitzer": self._howitzer_gpu,
+        }.get(kind)
 
     def _enemy_model_matrix(self, enemy: Enemy) -> Mat4:
         if enemy.kind in ("crab", "repair_bot", "howitzer") or (
@@ -1292,8 +1291,9 @@ class GameWindow(pyglet.window.Window):
 
         fwd = enemy.facing.normalize() if enemy.facing.length() > 1e-4 else Vec3(0.0, 0.0, 1.0)  # noqa: PLR2004
         ref_up = Vec3(0.0, 1.0, 0.0) if abs(fwd.y) < 0.9 else Vec3(1.0, 0.0, 0.0)  # noqa: PLR2004
-        right = fwd.cross(ref_up).normalize()
-        up = right.cross(fwd).normalize()
+        # The enemies face +Z
+        right = ref_up.cross(fwd).normalize()
+        up = fwd.cross(right).normalize()
         basis = build_basis_matrix(enemy.position, right, up, fwd * -1.0)
         if enemy.kind in ("spiral", "charger", "chain", "hatch_drone"):
             return basis @ Mat4.from_rotation(enemy.spin_angle, Vec3(0.0, 0.0, 1.0))
@@ -1460,10 +1460,10 @@ class GameWindow(pyglet.window.Window):
     @staticmethod
     def _build_carrier_voxels(kind: str) -> tuple[float, list[tuple[Vec3, tuple[float, float, float, float]]]]:
         """Return the voxel size and the voxels of an enemy kind."""
-        mesh = CARRIER_MESH_BUILDERS[kind]()
-        extent = max(max(mesh.positions[axis::3]) - min(mesh.positions[axis::3]) for axis in range(3))
+        shape = load_model(kind) if kind in CARRIER_MODELS else CARRIER_MESH_BUILDERS[kind]()
+        extent = max(max(shape.positions[axis::3]) - min(shape.positions[axis::3]) for axis in range(3))
         size = extent / CARRIER_VOXELS_ACROSS
-        voxels = build_mesh_voxels(mesh, size)
+        voxels = build_model_voxels(shape, size) if isinstance(shape, SolidModel) else build_mesh_voxels(shape, size)
         # Scattered picks, as every n-th voxel would leave stripes
         picked = sorted(range(len(voxels)), key=lambda idx: (idx * 0.618034) % 1.0)
         return size, [voxels[idx] for idx in picked[: math.ceil(len(voxels) * CARRIER_VOXEL_SHARE)]]
@@ -1519,7 +1519,7 @@ class GameWindow(pyglet.window.Window):
                 self._lit_program["tint_color"] = (color[0] * 1.25, color[1] * 1.25, color[2] * 1.25, 1.0)
                 self._box_gpu.triangles.draw(gl.GL_TRIANGLES)
 
-    def _configure_solid_program(self) -> None:
+    def _configure_solid_program(self, *, fog_max: float = OBJECT_FOG_MAX, fog_far: float = FOG_FAR) -> None:
         """Set the uniforms that all solid models of a frame share."""
         program = self._solid_program
         cam = self.world.camera.position
@@ -1527,11 +1527,37 @@ class GameWindow(pyglet.window.Window):
         program["light_dir"] = LIGHT_DIR
         program["flash"] = 0.0
         program["ghost"] = 0.0
+        program["tint"] = (1.0, 1.0, 1.0)
+        program["lamp"] = 1.0
         program["fog_color"] = self._current_fog_color()
         program["fog_near"] = FOG_NEAR
-        program["fog_far"] = FOG_FAR
-        program["fog_max"] = OBJECT_FOG_MAX
+        program["fog_far"] = fog_far
+        program["fog_max"] = fog_max
         program["fog_enabled"] = 1.0 if self.fog_enabled else 0.0
+
+    def _draw_solids(
+        self, draws: list[_SolidDraw], *, fog_max: float = OBJECT_FOG_MAX, fog_far: float = FOG_FAR
+    ) -> None:
+        """Draw the solid models of enemies."""
+        with self._solid_program:
+            self._configure_solid_program(fog_max=fog_max, fog_far=fog_far)
+            for draw in draws:
+                self._solid_program["model"] = draw.model
+                self._solid_program["tint"] = draw.tint
+                self._solid_program["lamp"] = draw.lamp
+                draw.gpu.triangles.draw(gl.GL_TRIANGLES)
+
+    def _draw_solid_guides(self, draws: list[_SolidDraw]) -> None:
+        """Draw the guide lines over solid models with the unlit program in use."""
+        gl.glEnable(gl.GL_BLEND)
+        gl.glBlendFunc(gl.GL_SRC_ALPHA, gl.GL_ONE_MINUS_SRC_ALPHA)
+        self._unlit_program["tint_color"] = (1.0, 1.0, 1.0, SOLID_GUIDE_ALPHA)
+        for draw in draws:
+            if draw.gpu.edges is not None:
+                self._unlit_program["model"] = draw.model
+                draw.gpu.edges.draw(gl.GL_LINES)
+        self._unlit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
+        gl.glDisable(gl.GL_BLEND)
 
     def _draw_squadron(self, player_model: Mat4, wingman_models: list[Mat4]) -> None:
         """Draw the player ship and the solid wingmen."""
@@ -2033,7 +2059,6 @@ class GameWindow(pyglet.window.Window):
         ghost_wingmen = [(m, ghost) for m, ghost in zip(wingman_models, wingman_ghosting, strict=True) if ghost > 0.0]
         obs_models = [self._obstacle_model_matrix(i) for i in range(len(self.world.obstacles))]
         alive_beacons = [b for b in self.world.beacons if b.alive]
-        beacon_models = [self._beacon_model_matrix(b.position, b.spin) for b in alive_beacons]
         visible_cyls = self.world.visible_station_cylinders() if self._station_gpu is not None else []
         station_models = [
             self._station_model_matrix(c) for c in visible_cyls if not c.is_splittable and not c.has_main_guns
@@ -2107,6 +2132,7 @@ class GameWindow(pyglet.window.Window):
             if self.world.stage == "moon" and not self.world.moon_cleared
             else None
         )
+        moon_solid_draws: list[_SolidDraw] = []
         moon_tower_pod_draws: list[tuple[Mat4, _GpuMesh, tuple[float, float, float, float]]] = []
         moon_plant_draws = [
             (
@@ -2134,6 +2160,15 @@ class GameWindow(pyglet.window.Window):
             for gpu, layer in zip(self._dome_gpus, self.world.stronghold_layers, strict=True)
         ]
         boss_core_model: Mat4 | None = None
+        solid_draws = [
+            _SolidDraw(
+                self._beacon_gpu,
+                self._beacon_model_matrix(b.position, b.spin),
+                tint=LAUNCHED_BEACON_TINT if b.is_launched else (1.0, 1.0, 1.0),
+                lamp=2.5 if b.is_launched else 1.0,
+            )
+            for b in alive_beacons
+        ]
         boss_asteroid_model: Mat4 | None = None
         boss_pod_draws: list[tuple[Mat4, _GpuMesh, tuple[float, float, float, float]]] = []
         boss_is_carrier = False
@@ -2166,13 +2201,17 @@ class GameWindow(pyglet.window.Window):
             if boss.alive:
                 if boss_is_carrier:
                     b_scale = boss.radius * 0.65
-                    boss_core_model = build_basis_matrix(
+                    carrier_model = build_basis_matrix(
                         boss.position,
                         p_cur.right,
                         p_cur.up,
                         p_cur.forward,
                         Vec3(b_scale, b_scale, b_scale),
                     ) @ Mat4.from_rotation(math.sin(boss.spin * 0.5) * 0.22, Vec3(0.0, 0.0, 1.0))
+                    # The lamps pulse once the hull is open to attack
+                    exposed = not boss.has_active_barrier
+                    lamp = 2.0 + math.sin(self.world.elapsed * 8.0) if exposed else 1.0
+                    solid_draws.append(_SolidDraw(self._beacon_carrier_gpu, carrier_model, lamp=lamp))
                 elif boss_is_parasite:
                     boss_core_model = build_basis_matrix(
                         boss.position - boss.surface_normal * FLEET_BOSS_MOUNT_HEIGHT,
@@ -2208,7 +2247,7 @@ class GameWindow(pyglet.window.Window):
                                 @ Mat4.from_rotation(-self.world.elapsed * 1.8, Vec3(0.0, 1.0, 0.0))
                                 @ Mat4.from_scale(Vec3(p_scale, p_scale, p_scale))
                             )
-                            moon_tower_pod_draws.append((p_mat, self._barrier_gen_gpu, (1.0, 1.0, 1.0, 1.0)))
+                            moon_solid_draws.append(_SolidDraw(self._barrier_gen_gpu, p_mat))
                         elif pod.pod_kind == "tower_pillar" and (
                             pod.barrier_group == 0 or not boss.is_pod_shielded(pod)
                         ):
@@ -2247,18 +2286,17 @@ class GameWindow(pyglet.window.Window):
                             p_tint = (1.0 + 0.35 * chg, 1.0 + 0.25 * chg, 1.0 + 0.40 * chg, 1.0)
                             p_mat = build_basis_matrix(pod.position, p_cur.right, p_cur.up, p_cur.forward)
                         else:
-                            pod_gpu = self._barrier_gen_gpu
-                            p_tint = (1.0, 1.0, 1.0, 1.0)
                             p_scale = pod.radius * 0.78
                             p_mat = (
                                 Mat4.from_translation(pod.position)
                                 @ Mat4.from_rotation(-boss.spin * 1.4, Vec3(0.0, 1.0, 0.0))
                                 @ Mat4.from_scale(Vec3(p_scale, p_scale, p_scale))
                             )
+                            solid_draws.append(_SolidDraw(self._barrier_gen_gpu, p_mat))
+                            continue
                         boss_pod_draws.append((p_mat, pod_gpu, p_tint))
                     else:
                         p_scale = pod.radius * 0.78
-                        pod_gpu = self._barrier_gen_gpu if boss_is_carrier else self._boss_pod_gpu
                         if boss_is_siege:
                             wear = pod.hp / max(1, pod.max_hp)
                             boss_pod_draws.append(
@@ -2271,15 +2309,15 @@ class GameWindow(pyglet.window.Window):
                                 )
                             )
                             continue
-                        boss_pod_draws.append(
-                            (
-                                Mat4.from_translation(pod.position)
-                                @ Mat4.from_rotation(-boss.spin * 1.4, Vec3(0.0, 1.0, 0.0))
-                                @ Mat4.from_scale(Vec3(p_scale, p_scale, p_scale)),
-                                pod_gpu,
-                                (1.0, 1.0, 1.0, 1.0),
-                            )
+                        p_mat = (
+                            Mat4.from_translation(pod.position)
+                            @ Mat4.from_rotation(-boss.spin * 1.4, Vec3(0.0, 1.0, 0.0))
+                            @ Mat4.from_scale(Vec3(p_scale, p_scale, p_scale))
                         )
+                        if boss_is_carrier:
+                            solid_draws.append(_SolidDraw(self._barrier_gen_gpu, p_mat))
+                        else:
+                            boss_pod_draws.append((p_mat, self._boss_pod_gpu, (1.0, 1.0, 1.0, 1.0)))
         shelter_id = self.world.sheltering_pillar_id if self.world.room_sweep is not None else 0
         pillar_draws = [
             self._cover_draw(p, is_shelter=p.pillar_id == shelter_id)
@@ -2296,7 +2334,14 @@ class GameWindow(pyglet.window.Window):
         active_meteors = [m for m in self.world.meteors if m.active and not m.passed]
         meteor_models = [self._meteor_model_matrix(m.position, m.rot_x, m.rot_y, m.scale) for m in active_meteors]
         alive_enemies = [e for e in self.world.enemies if e.alive and e.active]
-        enemy_models = [self._enemy_model_matrix(e) for e in alive_enemies]
+        enemy_draws: list[tuple[Mat4, _GpuMesh, tuple[float, float, float, float]]] = []
+        for enemy in alive_enemies:
+            model, mesh = self._enemy_model_matrix(enemy), self._enemy_gpu_mesh(enemy.kind)
+            if mesh is not None:
+                enemy_draws.append((model, mesh, enemy_tint_color(enemy, self.world.elapsed)))
+            else:
+                gpu = self._solid_enemy_gpus.get(enemy.kind, self._solid_enemy_gpus["fighter"])
+                solid_draws.append(_SolidDraw(gpu, model, lamp=enemy_lamp_level(enemy, self.world.elapsed)))
 
         with self._lit_program:
             self._lit_program["light_dir"] = LIGHT_DIR
@@ -2356,9 +2401,7 @@ class GameWindow(pyglet.window.Window):
             if boss_core_model is not None or boss_pod_draws:
                 self._configure_fog_uniforms(self._lit_program, fog_on=self.fog_enabled, fog_max=OBJECT_FOG_MAX)
                 if boss_core_model is not None:
-                    if boss_is_carrier:
-                        core_gpu = self._beacon_carrier_gpu
-                    elif boss_is_mining:
+                    if boss_is_mining:
                         core_gpu = self._boss_pyramid_gpu
                     elif boss_is_parasite:
                         core_gpu = self._hull_parasite_gpu
@@ -2368,7 +2411,7 @@ class GameWindow(pyglet.window.Window):
                         core_gpu = self._boss_core_gpu
                     self._lit_program["model"] = boss_core_model
                     if (
-                        (boss_is_carrier or boss_is_siege)
+                        boss_is_siege
                         and self.world.active_boss is not None
                         and not self.world.active_boss.has_active_barrier
                     ):
@@ -2474,14 +2517,6 @@ class GameWindow(pyglet.window.Window):
                 gpu_mesh = self._rock_gpu if obs.kind == "rock" else self._box_gpu
                 gpu_mesh.triangles.draw(gl.GL_TRIANGLES)
 
-            for beacon, model in zip(alive_beacons, beacon_models, strict=True):
-                self._lit_program["model"] = model
-                if beacon.is_launched:
-                    self._lit_program["tint_color"] = (1.25, 0.56, 0.30, 1.0)
-                else:
-                    self._lit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
-                self._beacon_gpu.triangles.draw(gl.GL_TRIANGLES)
-
             # Meteors (far half only: parts ahead of the player's plane stay solid opaque)
             if active_meteors:
                 self._configure_fog_uniforms(
@@ -2505,11 +2540,13 @@ class GameWindow(pyglet.window.Window):
                     pillar_gpu.triangles.draw(gl.GL_TRIANGLES)
                 self._configure_fog_uniforms(self._lit_program, fog_on=self.fog_enabled, fog_max=OBJECT_FOG_MAX)
 
-            for enemy, model in zip(alive_enemies, enemy_models, strict=True):
+            for model, mesh, tint in enemy_draws:
                 self._lit_program["model"] = model
-                self._lit_program["tint_color"] = enemy_tint_color(enemy, self.world.elapsed)
-                self._enemy_gpu_mesh(enemy.kind).triangles.draw(gl.GL_TRIANGLES)
+                self._lit_program["tint_color"] = tint
+                mesh.triangles.draw(gl.GL_TRIANGLES)
 
+        self._draw_solids(solid_draws)
+        self._draw_solids(moon_solid_draws, fog_max=0.56, fog_far=1800.0)
         gl.glDisable(gl.GL_POLYGON_OFFSET_FILL)
         # The ships have no edge lines, so that they need no offset
         self._draw_squadron(player_model, solid_wingman_models)
@@ -2555,6 +2592,7 @@ class GameWindow(pyglet.window.Window):
                             if tp_gpu.edges is not None:
                                 self._unlit_program["model"] = tp_model
                                 tp_gpu.edges.draw(gl.GL_LINES)
+                        self._draw_solid_guides(moon_solid_draws)
 
                 if pillar_draws:
                     self._configure_fog_uniforms(
@@ -2590,9 +2628,7 @@ class GameWindow(pyglet.window.Window):
                 if boss_core_model is not None or boss_pod_draws:
                     self._configure_fog_uniforms(self._unlit_program, fog_on=self.fog_enabled, fog_max=OBJECT_FOG_MAX)
                     if boss_core_model is not None:
-                        if boss_is_carrier:
-                            core_gpu = self._beacon_carrier_gpu
-                        elif boss_is_mining:
+                        if boss_is_mining:
                             core_gpu = self._boss_pyramid_gpu
                         elif boss_is_parasite:
                             core_gpu = self._hull_parasite_gpu
@@ -2700,11 +2736,6 @@ class GameWindow(pyglet.window.Window):
                     if gpu_mesh.edges is not None:
                         gpu_mesh.edges.draw(gl.GL_LINES)
 
-                if self._beacon_gpu.edges is not None:
-                    for model in beacon_models:
-                        self._unlit_program["model"] = model
-                        self._beacon_gpu.edges.draw(gl.GL_LINES)
-
                 if self._rock_gpu.edges is not None and active_meteors:
                     self._configure_fog_uniforms(
                         self._unlit_program, fog_on=self.fog_enabled, fog_max=OBJECT_FOG_MAX, clip_mode=1.0
@@ -2716,11 +2747,11 @@ class GameWindow(pyglet.window.Window):
                         self._unlit_program, fog_on=self.fog_enabled, fog_max=OBJECT_FOG_MAX, clip_mode=0.0
                     )
 
-                for enemy, model in zip(alive_enemies, enemy_models, strict=True):
-                    self._unlit_program["model"] = model
-                    e_gpu = self._enemy_gpu_mesh(enemy.kind)
-                    if e_gpu.edges is not None:
-                        e_gpu.edges.draw(gl.GL_LINES)
+                for model, mesh, _tint in enemy_draws:
+                    if mesh.edges is not None:
+                        self._unlit_program["model"] = model
+                        mesh.edges.draw(gl.GL_LINES)
+                self._draw_solid_guides(solid_draws)
 
         # Pass 4: Formation ring guide, destruction bursts, and hover shadows
         gl.glEnable(gl.GL_BLEND)

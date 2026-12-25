@@ -41,6 +41,27 @@ def test_ship_models_face_forward_with_glowing_engines_at_the_rear() -> None:
         assert math.isclose(max(model.positions[0::3]), -min(model.positions[0::3]), abs_tol=1e-3)
 
 
+def test_enemy_models_are_well_formed_and_carry_guide_lines() -> None:
+    for name in ("fighter", "chain", "charger", "spiral", "beacon", "generator", "boss"):
+        model = load_model(name)
+        _check_model(model)
+        assert model.line_positions
+        assert len(model.line_positions) == len(model.line_colors)
+        assert len(model.line_positions) % 6 == 0
+        names = {model.palette[slot].name for slot in model.slots}
+        assert {"ceramic", "machine", "lamp"} <= names
+        assert ("rock" in names) == (name in ("beacon", "boss"))
+
+
+def test_attacking_enemies_face_backward_with_engines_behind() -> None:
+    for name in ("fighter", "chain", "charger"):
+        model = load_model(name)
+        lamp = next(i for i, m in enumerate(model.palette) if m.name == "lamp")
+        # Enemies face +Z, against the ships of the player
+        assert max(model.positions[2::3]) > 1.2
+        assert min(model.positions[i * 3 + 2] for i, slot in enumerate(model.slots) if slot == lamp) < -0.8
+
+
 def test_only_player_carries_missiles() -> None:
     player_missiles = [part for part in load_model("player").parts if part.startswith("missile")]
     assert len(player_missiles) == 6

@@ -22,24 +22,18 @@ from dswarm.geometry import (
 from dswarm.graphics import (
     BOSS_ASTEROID_TERRACES,
     WarshipGunPorts,
-    build_barrier_generator_mesh,
     build_basis_matrix,
-    build_beacon_carrier_mesh,
-    build_beacon_mesh,
     build_beam_cylinder_mesh,
     build_boss_asteroid_mesh,
     build_boss_core_mesh,
     build_boss_pod_mesh,
     build_boss_pyramid_mesh,
     build_box_mesh,
-    build_chain_drone_mesh,
-    build_charger_mesh,
     build_column_mesh,
     build_crab_mesh,
     build_crater_wall_mesh,
     build_dashed_segment_positions,
     build_dome_mesh,
-    build_enemy_mesh,
     build_gun_column_mesh,
     build_hatch_drone_mesh,
     build_heavy_turret_mesh,
@@ -69,7 +63,6 @@ from dswarm.graphics import (
     build_small_turret_mesh,
     build_spacedust_mesh,
     build_sphere_mesh,
-    build_spiral_carrier_mesh,
     build_square_room_mesh,
     build_starfield_mesh,
     build_station_hatch_bay_mesh,
@@ -78,6 +71,7 @@ from dswarm.graphics import (
     build_warship_hull_mesh,
     build_warship_split_slice_mesh,
 )
+from dswarm.models import load_model
 from dswarm.rail import build_moon_rail
 from dswarm.world import ASTEROID_BOSS_DRIVER_OFFSET, ASTEROID_BOSS_ROBOT_OFFSET, METEOR_SOLID_CORE_RATIO
 
@@ -131,16 +125,11 @@ def test_boss_asteroid_is_level_where_its_units_stand() -> None:
 
 def test_low_poly_meshes_have_unit_normals_and_edges() -> None:
     for mesh in (
-        build_beacon_mesh(),
         build_beam_cylinder_mesh(segments=8),
         build_rock_mesh(),
         build_box_mesh(),
-        build_chain_drone_mesh(),
-        build_charger_mesh(),
         build_crab_mesh(),
         build_pillar_mesh(),
-        build_enemy_mesh(),
-        build_spiral_carrier_mesh(),
         build_missile_mesh(),
         build_sphere_mesh(),
         build_shot_mesh(),
@@ -180,8 +169,6 @@ def test_low_poly_meshes_have_unit_normals_and_edges() -> None:
         build_boss_pyramid_mesh(),
         build_mining_robot_mesh(),
         build_mass_driver_mesh(),
-        build_beacon_carrier_mesh(),
-        build_barrier_generator_mesh(),
     ):
         assert mesh.vertex_count > 0
         assert mesh.vertex_count % 3 == 0
@@ -265,7 +252,7 @@ def test_build_basis_matrix_maps_neg_z_to_forward() -> None:
 
 def test_crab_mesh_is_compact_and_rotate_euler_xy_matches_mat4() -> None:
     crab = build_crab_mesh()
-    std_enemy = build_enemy_mesh()
+    std_enemy = load_model("fighter")
     crab_max_x = max(abs(crab.positions[i]) for i in range(0, len(crab.positions), 3))
     std_max_x = max(abs(std_enemy.positions[i]) for i in range(0, len(std_enemy.positions), 3))
     crab_min_y = min(crab.positions[i + 1] for i in range(0, len(crab.positions), 3))

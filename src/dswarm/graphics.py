@@ -208,7 +208,7 @@ uniform WindowBlock
     mat4 view;
 } window;
 
-uniform mat4 model;  // Rotation and translation only
+uniform mat4 model;  // Rotation, translation, and uniform scale only
 
 void main()
 {
@@ -236,6 +236,8 @@ uniform vec3 camera_pos;
 uniform vec3 light_dir;
 uniform float flash;  // 0 = normal, 1 = white-hot (blinking after a hit)
 uniform float ghost;  // 0 = solid, 1 = see-through with brighter rims
+uniform vec3 tint;
+uniform float lamp;  // Brightness of the glowing parts, 1 = normal
 uniform vec3 fog_color;
 uniform float fog_near;
 uniform float fog_far;
@@ -278,21 +280,22 @@ void main()
     vec3 n = normalize(v_normal);
     vec3 v = normalize(camera_pos - v_world_pos);
     vec3 sun = normalize(light_dir);
+    vec3 color = v_color * tint;
     float metallic = v_surface.x;
     float roughness = max(v_surface.y, 0.12);
     float openness = v_surface.w;
-    vec3 f0 = mix(vec3(0.04), v_color, metallic);
+    vec3 f0 = mix(vec3(0.04), color, metallic);
 
-    vec3 lit = shade(n, v, sun, vec3(3.6, 3.35, 3.0), v_color, f0, metallic, roughness) * mix(0.35, 1.0, openness);
+    vec3 lit = shade(n, v, sun, vec3(3.6, 3.35, 3.0), color, f0, metallic, roughness) * mix(0.35, 1.0, openness);
     // Cool light from the far side, and a weak one from the camera so that the ship never turns into a black shape
-    lit += shade(n, v, normalize(vec3(-sun.x, -0.25, -sun.z)), vec3(0.45, 0.62, 0.95), v_color, f0, metallic, roughness)
+    lit += shade(n, v, normalize(vec3(-sun.x, -0.25, -sun.z)), vec3(0.45, 0.62, 0.95), color, f0, metallic, roughness)
         * openness;
-    lit += shade(n, v, v, vec3(0.55), v_color, f0, metallic, max(roughness, 0.5)) * openness;
+    lit += shade(n, v, v, vec3(0.55), color, f0, metallic, max(roughness, 0.5)) * openness;
 
     vec3 sky = mix(vec3(0.10, 0.11, 0.14), vec3(0.24, 0.29, 0.38), n.y * 0.5 + 0.5);
     vec3 fresnel = f0 + (max(vec3(1.0 - roughness), f0) - f0) * pow(1.0 - clamp(dot(n, v), 0.0, 1.0), 5.0);
-    lit += (v_color * (1.0 - metallic) * sky + fresnel * surroundings(reflect(-v, n), roughness)) * openness * openness;
-    lit += v_color * v_surface.z;
+    lit += (color * (1.0 - metallic) * sky + fresnel * surroundings(reflect(-v, n), roughness)) * openness * openness;
+    lit += color * v_surface.z * lamp;
 
     // Compress bright values, then encode for the display. The exposure keeps the markings saturated
     lit *= 0.6;
@@ -627,211 +630,6 @@ def build_pillar_mesh() -> FlatMeshData:
         triangles.append((bot_center, bot_ring[i], bot_ring[j], cap_color))
 
     return _pack_flat_triangles(triangles, edge_color=(0.64, 0.82, 0.98, 1.0))
-
-
-def build_enemy_mesh() -> FlatMeshData:
-    """Build an angular low-poly enemy interceptor."""
-    front = Vec3(0.0, 0.0, 1.35)
-    rear = Vec3(0.0, 0.0, -1.15)
-    top = Vec3(0.0, 0.68, -0.15)
-    bot = Vec3(0.0, -0.68, -0.15)
-    left = Vec3(-1.35, 0.0, -0.25)
-    right = Vec3(1.35, 0.0, -0.25)
-
-    body = (0.95, 0.30, 0.24, 1.0)
-    dark = (0.68, 0.18, 0.20, 1.0)
-
-    triangles = [
-        (front, right, top, body),
-        (front, top, left, body),
-        (front, bot, right, dark),
-        (front, left, bot, dark),
-        (rear, top, right, dark),
-        (rear, left, top, dark),
-        (rear, right, bot, body),
-        (rear, bot, left, body),
-    ]
-    return _pack_flat_triangles(triangles, edge_color=(1.0, 0.72, 0.45, 1.0))
-
-
-def build_spiral_carrier_mesh() -> FlatMeshData:
-    """Build a gleaming ringed power-up carrier pod facing +Z with a bright cyan-emerald core."""
-    triangles: list[tuple[Vec3, Vec3, Vec3, tuple[float, float, float, float]]] = []
-
-    # Central glowing crystal core (octahedron)
-    core_hi = (0.38, 1.0, 0.86, 1.0)
-    core_lo = (0.18, 0.82, 0.96, 1.0)
-    cf = Vec3(0.0, 0.0, 1.05)
-    cb = Vec3(0.0, 0.0, -1.05)
-    ct = Vec3(0.0, 0.82, 0.0)
-    cd = Vec3(0.0, -0.82, 0.0)
-    cr = Vec3(0.82, 0.0, 0.0)
-    cl = Vec3(-0.82, 0.0, 0.0)
-    triangles.extend(
-        (
-            (cf, cr, ct, core_hi),
-            (cf, ct, cl, core_lo),
-            (cf, cd, cr, core_lo),
-            (cf, cl, cd, core_hi),
-            (cb, ct, cr, core_lo),
-            (cb, cl, ct, core_hi),
-            (cb, cr, cd, core_hi),
-            (cb, cd, cl, core_lo),
-        )
-    )
-
-    # Outer faceted golden-white carrier ring (8 segments in XY plane)
-    segments = 8
-    r_in = 1.28
-    r_out = 1.82
-    hz = 0.24
-    ring_gold = (1.0, 0.82, 0.26, 1.0)
-    ring_light = (0.96, 0.94, 0.84, 1.0)
-    ring_side = (0.86, 0.64, 0.18, 1.0)
-
-    cos_t = [math.cos((2.0 * math.pi * i) / segments) for i in range(segments)]
-    sin_t = [math.sin((2.0 * math.pi * i) / segments) for i in range(segments)]
-
-    for i in range(segments):
-        inext = (i + 1) % segments
-        c0, s0 = cos_t[i], sin_t[i]
-        c1, s1 = cos_t[inext], sin_t[inext]
-        fi0 = Vec3(r_in * c0, r_in * s0, hz)
-        fi1 = Vec3(r_in * c1, r_in * s1, hz)
-        fo0 = Vec3(r_out * c0, r_out * s0, hz)
-        fo1 = Vec3(r_out * c1, r_out * s1, hz)
-        bi0 = Vec3(r_in * c0, r_in * s0, -hz)
-        bi1 = Vec3(r_in * c1, r_in * s1, -hz)
-        bo0 = Vec3(r_out * c0, r_out * s0, -hz)
-        bo1 = Vec3(r_out * c1, r_out * s1, -hz)
-
-        face_col = ring_light if i % 2 == 0 else ring_gold
-        # Front (+Z) annulus
-        triangles.append((fi0, fo0, fo1, face_col))
-        triangles.append((fi0, fo1, fi1, face_col))
-        # Back (-Z) annulus
-        triangles.append((bi0, bo1, bo0, face_col))
-        triangles.append((bi0, bi1, bo1, face_col))
-        # Outer rim (outward radial normal)
-        triangles.append((fo0, bo0, bo1, ring_side))
-        triangles.append((fo0, bo1, fo1, ring_side))
-        # Inner rim (inward toward core)
-        triangles.append((fi0, bi1, bi0, ring_side))
-        triangles.append((fi0, fi1, bi1, ring_side))
-
-    # 4 slim radial carrier struts linking core to outer ring
-    strut_col = (0.94, 0.90, 0.72, 1.0)
-    hw = 0.14
-    for angle_deg in (0.0, 90.0, 180.0, 270.0):
-        rad = math.radians(angle_deg)
-        ca, sa = math.cos(rad), math.sin(rad)
-        tx, ty = -sa * hw, ca * hw
-        p_in_a = Vec3(ca * 0.65 + tx, sa * 0.65 + ty, 0.14)
-        p_in_b = Vec3(ca * 0.65 - tx, sa * 0.65 - ty, 0.14)
-        p_out_a = Vec3(ca * r_in + tx, sa * r_in + ty, 0.14)
-        p_out_b = Vec3(ca * r_in - tx, sa * r_in - ty, 0.14)
-        p_in_ab = Vec3(ca * 0.65 + tx, sa * 0.65 + ty, -0.14)
-        p_in_bb = Vec3(ca * 0.65 - tx, sa * 0.65 - ty, -0.14)
-        p_out_ab = Vec3(ca * r_in + tx, sa * r_in + ty, -0.14)
-        p_out_bb = Vec3(ca * r_in - tx, sa * r_in - ty, -0.14)
-        triangles.extend(
-            (
-                (p_in_b, p_out_b, p_out_a, strut_col),
-                (p_in_b, p_out_a, p_in_a, strut_col),
-                (p_in_ab, p_out_ab, p_out_bb, strut_col),
-                (p_in_ab, p_out_bb, p_in_bb, strut_col),
-            )
-        )
-
-    return _pack_flat_triangles(triangles, edge_color=(0.94, 1.0, 0.72, 1.0))
-
-
-def build_charger_mesh() -> FlatMeshData:
-    """Build a sharp forward-swept lance hull facing +Z for high-speed kamikaze chargers."""
-    nose = Vec3(0.0, 0.0, 2.20)
-    top_mid = Vec3(0.0, 0.46, 0.15)
-    bot_mid = Vec3(0.0, -0.36, 0.15)
-    left_mid = Vec3(-0.52, 0.0, -0.35)
-    right_mid = Vec3(0.52, 0.0, -0.35)
-    rear_top = Vec3(0.0, 0.28, -1.35)
-    rear_bot = Vec3(0.0, -0.24, -1.35)
-
-    # Twin forward-swept blade prongs flanking the nose
-    prong_l_tip = Vec3(-1.58, 0.06, 1.25)
-    prong_r_tip = Vec3(1.58, 0.06, 1.25)
-    prong_l_rear = Vec3(-1.05, -0.08, -1.05)
-    prong_r_rear = Vec3(1.05, -0.08, -1.05)
-
-    hull_hi = (0.92, 0.18, 0.22, 1.0)
-    hull_dk = (0.42, 0.16, 0.22, 1.0)
-    blade_c = (1.0, 0.54, 0.16, 1.0)
-    core_c = (1.0, 0.86, 0.28, 1.0)
-
-    triangles: list[tuple[Vec3, Vec3, Vec3, tuple[float, float, float, float]]] = [
-        # Spearhead central fuselage
-        (nose, right_mid, top_mid, hull_hi),
-        (nose, top_mid, left_mid, hull_hi),
-        (nose, bot_mid, right_mid, hull_dk),
-        (nose, left_mid, bot_mid, hull_dk),
-        (rear_top, top_mid, right_mid, hull_dk),
-        (rear_top, left_mid, top_mid, hull_dk),
-        (rear_bot, right_mid, bot_mid, hull_dk),
-        (rear_bot, bot_mid, left_mid, hull_dk),
-        # Glowing rear thruster transom
-        (rear_top, right_mid, rear_bot, core_c),
-        (rear_top, rear_bot, left_mid, core_c),
-        # Left forward-swept blade prong
-        (prong_l_tip, left_mid, top_mid, blade_c),
-        (prong_l_tip, bot_mid, left_mid, hull_dk),
-        (prong_l_tip, prong_l_rear, left_mid, blade_c),
-        (prong_l_tip, left_mid, prong_l_rear, hull_hi),
-        (left_mid, prong_l_rear, top_mid, hull_hi),
-        (left_mid, bot_mid, prong_l_rear, hull_dk),
-        # Right forward-swept blade prong
-        (prong_r_tip, top_mid, right_mid, blade_c),
-        (prong_r_tip, right_mid, bot_mid, hull_dk),
-        (prong_r_tip, right_mid, prong_r_rear, blade_c),
-        (prong_r_tip, prong_r_rear, right_mid, hull_hi),
-        (right_mid, top_mid, prong_r_rear, hull_hi),
-        (right_mid, prong_r_rear, bot_mid, hull_dk),
-    ]
-    return _pack_flat_triangles(triangles, edge_color=(1.0, 0.72, 0.26, 1.0))
-
-
-def build_chain_drone_mesh() -> FlatMeshData:
-    """Build a nimble emerald-turquoise swallowtail dart facing +Z for Gaplus-style chain streams."""
-    nose = Vec3(0.0, 0.0, 1.45)
-    top = Vec3(0.0, 0.32, 0.05)
-    bot = Vec3(0.0, -0.24, 0.05)
-    tail_c = Vec3(0.0, 0.04, -0.75)
-    wing_l = Vec3(-1.28, 0.02, -0.95)
-    wing_r = Vec3(1.28, 0.02, -0.95)
-    mid_l = Vec3(-0.42, 0.08, 0.10)
-    mid_r = Vec3(0.42, 0.08, 0.10)
-
-    body_hi = (0.28, 0.94, 0.74, 1.0)
-    body_md = (0.16, 0.68, 0.78, 1.0)
-    wing_accent = (0.98, 0.88, 0.32, 1.0)
-    belly = (0.14, 0.42, 0.56, 1.0)
-
-    triangles: list[tuple[Vec3, Vec3, Vec3, tuple[float, float, float, float]]] = [
-        # Upper dart fuselage
-        (nose, mid_r, top, body_hi),
-        (nose, top, mid_l, body_hi),
-        (top, mid_r, tail_c, body_md),
-        (top, tail_c, mid_l, body_md),
-        # Swept swallowtail wings (upper)
-        (mid_r, wing_r, tail_c, wing_accent),
-        (mid_l, tail_c, wing_l, wing_accent),
-        # Lower hull & wings
-        (nose, bot, mid_r, belly),
-        (nose, mid_l, bot, belly),
-        (bot, tail_c, mid_r, belly),
-        (bot, mid_l, tail_c, belly),
-        (mid_r, tail_c, wing_r, body_md),
-        (mid_l, wing_l, tail_c, body_md),
-    ]
-    return _pack_flat_triangles(triangles, edge_color=(0.72, 1.0, 0.88, 1.0))
 
 
 def _append_crab_body_and_legs(
@@ -1229,48 +1027,6 @@ def build_lockon_rect_mesh() -> LineMeshData:
         colors.extend((*corner_col, col[0], col[1], col[2], 0.10))
 
     return LineMeshData(positions=tuple(positions), colors=tuple(colors))
-
-
-def build_beacon_mesh() -> FlatMeshData:
-    """Build a low-poly enemy space beacon (core octahedron + 4 radial antenna fins)."""
-    # Glowing core octahedron
-    top = Vec3(0.0, 1.55, 0.0)
-    bot = Vec3(0.0, -1.55, 0.0)
-    px = Vec3(0.85, 0.0, 0.0)
-    nx = Vec3(-0.85, 0.0, 0.0)
-    pz = Vec3(0.0, 0.0, 0.85)
-    nz = Vec3(0.0, 0.0, -0.85)
-
-    core_hi = (1.0, 0.72, 0.22, 1.0)
-    core_lo = (0.92, 0.36, 0.18, 1.0)
-    fin_c = (0.62, 0.68, 0.78, 1.0)
-
-    triangles: list[tuple[Vec3, Vec3, Vec3, tuple[float, float, float, float]]] = [
-        (top, pz, px, core_hi),
-        (top, px, nz, core_lo),
-        (top, nz, nx, core_hi),
-        (top, nx, pz, core_lo),
-        (bot, px, pz, core_lo),
-        (bot, nz, px, core_hi),
-        (bot, nx, nz, core_lo),
-        (bot, pz, nx, core_hi),
-    ]
-
-    # 4 protruding antenna blades around the equator (double-sided for clean silhouette)
-    fin_dirs = (
-        (Vec3(1.0, 0.0, 0.0), Vec3(0.0, 0.0, 1.0)),
-        (Vec3(-1.0, 0.0, 0.0), Vec3(0.0, 0.0, -1.0)),
-        (Vec3(0.0, 0.0, 1.0), Vec3(-1.0, 0.0, 0.0)),
-        (Vec3(0.0, 0.0, -1.0), Vec3(1.0, 0.0, 0.0)),
-    )
-    for radial, _ in fin_dirs:
-        tip = radial * 2.15
-        root_t = radial * 0.75 + Vec3(0.0, 0.55, 0.0)
-        root_b = radial * 0.75 + Vec3(0.0, -0.55, 0.0)
-        triangles.append((root_t, root_b, tip, fin_c))
-        triangles.append((root_b, root_t, tip, fin_c))
-
-    return _pack_flat_triangles(triangles, edge_color=(1.0, 0.86, 0.45, 1.0))
 
 
 @dataclass(frozen=True, slots=True)
@@ -3498,102 +3254,6 @@ OCTAHEDRON_EDGES: tuple[tuple[int, int], ...] = (
     (2, 5),
     (3, 5),
 )
-
-
-def build_beacon_carrier_mesh() -> FlatMeshData:
-    """Build the Stage 1 Beacon-Layer Mothership hull with a glowing amber beacon launch bay."""
-    triangles: list[tuple[Vec3, Vec3, Vec3, tuple[float, float, float, float]]] = []
-
-    hull_hi = (0.44, 0.50, 0.62, 1.0)
-    hull_md = (0.30, 0.35, 0.46, 1.0)
-    hull_dk = (0.20, 0.24, 0.32, 1.0)
-    bay_glow = (1.0, 0.68, 0.20, 1.0)
-    bay_core = (1.0, 0.90, 0.48, 1.0)
-    trim_c = (0.86, 0.48, 0.22, 1.0)
-
-    # Octagonal armored mothership drum along Z (front +Z launch bay, rear -Z engine block)
-    segments = 8
-    r_front = 1.05
-    r_mid = 1.48
-    r_rear = 0.92
-    z_front = 1.55
-    z_mid_f = 0.55
-    z_mid_b = -0.75
-    z_rear = -1.65
-
-    cos_t = [math.cos((2.0 * math.pi * i) / segments + math.pi / 8.0) for i in range(segments)]
-    sin_t = [math.sin((2.0 * math.pi * i) / segments + math.pi / 8.0) for i in range(segments)]
-
-    rings = [
-        [Vec3(r_front * cos_t[i], r_front * sin_t[i], z_front) for i in range(segments)],
-        [Vec3(r_mid * cos_t[i], r_mid * sin_t[i], z_mid_f) for i in range(segments)],
-        [Vec3(r_mid * cos_t[i], r_mid * sin_t[i], z_mid_b) for i in range(segments)],
-        [Vec3(r_rear * cos_t[i], r_rear * sin_t[i], z_rear) for i in range(segments)],
-    ]
-
-    for lvl in range(len(rings) - 1):
-        r0 = rings[lvl]
-        r1 = rings[lvl + 1]
-        for i in range(segments):
-            inext = (i + 1) % segments
-            col = trim_c if (lvl == 1 and i % 2 == 0) else (hull_hi if (lvl + i) % 2 == 0 else hull_md)
-            # Outward CCW winding as z decreases from r0 to r1
-            triangles.append((r0[i], r1[i], r1[inext], col))
-            triangles.append((r0[i], r1[inext], r0[inext], col))
-
-    # Front glowing beacon dispenser chute (+Z)
-    front_hub = Vec3(0.0, 0.0, z_front - 0.35)
-    rear_hub = Vec3(0.0, 0.0, z_rear - 0.15)
-    for i in range(segments):
-        inext = (i + 1) % segments
-        f_col = bay_core if i % 2 == 0 else bay_glow
-        triangles.append((front_hub, rings[0][i], rings[0][inext], f_col))
-        triangles.append((rear_hub, rings[-1][inext], rings[-1][i], hull_dk))
-
-    # 4 heavy industrial stabilizer pylons around the mothership equator
-    for angle_deg in (0.0, 90.0, 180.0, 270.0):
-        rad = math.radians(angle_deg)
-        ca, sa = math.cos(rad), math.sin(rad)
-        tx, ty = -sa * 0.24, ca * 0.24
-        tip = Vec3(ca * 2.15, sa * 2.15, -0.15)
-        root_f = Vec3(ca * 1.25, sa * 1.25, 0.55)
-        root_b = Vec3(ca * 1.25, sa * 1.25, -0.85)
-        side_a = Vec3(ca * 1.45 + tx, sa * 1.45 + ty, -0.15)
-        side_b = Vec3(ca * 1.45 - tx, sa * 1.45 - ty, -0.15)
-        triangles.extend(
-            (
-                (root_f, side_b, tip, hull_hi),
-                (root_f, tip, side_a, trim_c),
-                (root_b, tip, side_b, hull_dk),
-                (root_b, side_a, tip, hull_md),
-            )
-        )
-
-    return _pack_flat_triangles(triangles, edge_color=(0.76, 0.90, 1.0, 1.0))
-
-
-def build_barrier_generator_mesh() -> FlatMeshData:
-    """Build a glowing aqua-cyan barrier generator node mounted at each octahedron vertex."""
-    top = Vec3(0.0, 1.15, 0.0)
-    bot = Vec3(0.0, -1.15, 0.0)
-    px = Vec3(1.05, 0.0, 0.0)
-    nx = Vec3(-1.05, 0.0, 0.0)
-    pz = Vec3(0.0, 0.0, 1.05)
-    nz = Vec3(0.0, 0.0, -1.05)
-
-    hi = (0.45, 0.98, 1.0, 1.0)
-    lo = (0.18, 0.72, 0.95, 1.0)
-    triangles = [
-        (top, pz, px, hi),
-        (top, px, nz, lo),
-        (top, nz, nx, hi),
-        (top, nx, pz, lo),
-        (bot, px, pz, lo),
-        (bot, nz, px, hi),
-        (bot, nx, nz, lo),
-        (bot, pz, nx, hi),
-    ]
-    return _pack_flat_triangles(triangles, edge_color=(0.82, 1.0, 1.0, 1.0))
 
 
 PYRAMID_BARRIER_VERTICES: tuple[Vec3, ...] = (

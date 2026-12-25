@@ -2,14 +2,17 @@
 #
 # SPDX-License-Identifier: MIT
 # ruff: noqa: INP001  (Blender script full of coordinates, not a package)
-"""Model the enemies of the deep space stage and render previews.
+"""Model the enemies of the deep space stage, and render previews or export them for the game.
 
 PYTHONPATH must name the directory of pyglet, because the rocks come from dswarm.geometry:
 
 PYTHONPATH=$(hatch run python -c "import pathlib, pyglet; print(pathlib.Path(pyglet.__file__).parents[1])") \
-    blender -b --factory-startup -P assets/enemy/build_enemies.py -- OUTPUT_DIR [NAME ...]
+    blender -b --factory-startup -P assets/enemy/build_enemies.py -- preview OUTPUT_DIR [NAME ...]
 
-Axes: +Y is forward (toward the player in most scenes) and +Z is up. Sizes are those of the current game meshes.
+Export: the same with -- export src/dswarm/assets
+
+Axes: +Y is forward (toward the player in most scenes) and +Z is up. The export turns them into the game's +Z forward
+and +Y up. Sizes are those of the current game meshes.
 Every machine is a dark grey core with white ceramic shells around it, and the gaps between the shells show the core.
 """
 
@@ -18,16 +21,23 @@ from __future__ import annotations
 import math
 import os
 import sys
+from functools import partial
 from pathlib import Path
 
 import bmesh
 import bpy
 from mathutils import Matrix, Vector
 
-sys.path[:0] = [str(Path(__file__).resolve().parents[2] / "src"), *os.environ.get("PYTHONPATH", "").split(os.pathsep)]
+sys.path[:0] = [
+    str(Path(__file__).resolve().parents[1]),
+    str(Path(__file__).resolve().parents[2] / "src"),
+    *os.environ.get("PYTHONPATH", "").split(os.pathsep),
+]
+from export_model import export_model, toward_plus_z  # noqa: E402
+
 from dswarm.geometry import ROCK_FACES, ROCK_VERTICES  # noqa: E402
 
-OUT_NAME, *ONLY = sys.argv[sys.argv.index("--") + 1 :]
+MODE, OUT_NAME, *ONLY = sys.argv[sys.argv.index("--") + 1 :]
 OUT = Path(OUT_NAME).resolve()
 OUT.mkdir(parents=True, exist_ok=True)
 
@@ -64,9 +74,7 @@ def make_palette():
         "machine": make_material("machine", (0.075, 0.080, 0.090), metallic=0.5, rough=0.45),
         "black": make_material("black", (0.018, 0.019, 0.022), metallic=0.4, rough=0.55),
         "rock": make_material("rock", (0.27, 0.25, 0.23), rough=0.95),
-        "lamp": make_material("lamp", (1.0, 0.20, 0.015), glow=1.7),
-        "guide": make_material("guide", (1.0, 0.50, 0.16), glow=1.4),
-        "guide_rock": make_material("guide_rock", (0.42, 0.50, 0.62), glow=1.0),
+        "lamp": make_material("lamp", (1.0, 0.09, 0.004), glow=1.7),
     }
 
 
@@ -363,23 +371,41 @@ def build_boss():
         tube("lamp", (x, -1.82, z), (x, -1.86, z), 0.24)
 
 
-ENEMIES = {  # Builder and radius that the preview has to show
-    "fighter": (build_fighter, 1.25),
-    "chain": (build_chain, 1.20),
-    "charger": (build_charger, 1.75),
-    "spiral": (build_spiral, 1.90),
-    "beacon": (build_beacon, 2.55),
-    "generator": (build_generator, 1.30),
-    "boss": (build_boss, 2.40),
+# Builder, radius that the preview has to show, and color of the guide lines as displayed
+ENEMIES = {
+    "fighter": (build_fighter, 1.25, (0.95, 0.30, 0.24)),
+    "chain": (build_chain, 1.20, (0.28, 0.94, 0.74)),
+    "charger": (build_charger, 1.75, (1.0, 0.54, 0.16)),
+    "spiral": (build_spiral, 1.90, (0.50, 0.95, 0.35)),
+    "beacon": (build_beacon, 2.55, (1.0, 0.72, 0.22)),
+    "generator": (build_generator, 1.30, (0.32, 0.85, 0.98)),
+    "boss": (build_boss, 2.40, (0.44, 0.50, 0.62)),
 }
+
+
+# --- Export for the game ---
+
+EXPORTED = ("ceramic", "machine", "black", "rock", "lamp")
+SHARP = math.cos(math.radians(40))
+
+
+def line_color(color, material, alignment):
+    """Color the guide lines of the shells and rocks. Those on rocks fade over nearly flat ground."""
+    if material == "ceramic" and alignment < SHARP:
+        return color
+    if material == "rock":
+        share = 0.5 + 0.5 * min(1.0, (1.0 - alignment) / 0.35)
+        return tuple(c * share for c in color)
+    return None
 
 
 # --- Preview renders ---
 
 
-def add_guides(collection, radius):
+def add_guides(collection, radius, color):
     """Overlay the lines of the pilot's display on the edges."""
     guides = bpy.data.collections.new("guides")
+    paint = make_material("guide", [c**2.2 for c in color], glow=1.2)
     bpy.context.scene.collection.children.link(guides)
     for source in collection.objects:
         material = source.data.materials[0].name
@@ -387,7 +413,7 @@ def add_guides(collection, radius):
             continue
         obj = bpy.data.objects.new("guide", source.data.copy())
         obj.data.materials.clear()
-        obj.data.materials.append(M["guide" if material == "ceramic" else "guide_rock"])
+        obj.data.materials.append(paint)
         guides.objects.link(obj)
         wire = obj.modifiers.new("wire", "WIREFRAME")
         wire.thickness = radius * (0.013 if material == "ceramic" else 0.009)
@@ -448,7 +474,7 @@ bpy.context.preferences.addons.get("cycles") or bpy.ops.preferences.addon_enable
 M = make_palette()
 SCENE, CAM, LIGHTS = setup_scene()
 MODELS = {}
-for enemy_name, (build, size) in ENEMIES.items():
+for enemy_name, (build, size, tone) in ENEMIES.items():
     if ONLY and enemy_name not in ONLY:
         continue
     COLLECTION = bpy.data.collections.new(enemy_name)
@@ -456,24 +482,40 @@ for enemy_name, (build, size) in ENEMIES.items():
     build()
     count = sum(len(p.vertices) - 2 for o in COLLECTION.objects for p in o.data.polygons)
     sys.stdout.write(f"MODEL {enemy_name}: {count} triangles\n")
-    MODELS[enemy_name] = (COLLECTION, size, add_guides(COLLECTION, size))
-for enemy_name, (_, size, _) in MODELS.items():
-    for other, (model, _, lines) in MODELS.items():
-        model.hide_render = other != enemy_name
-        lines.hide_render = True
-    for lamp, place, power, width in LIGHTS:
-        lamp.location = place * size / 1.8
-        lamp.data.energy = power * (size / 1.8) ** 2
-        lamp.data.size = width * size / 1.8
-        aim(lamp, (0, 0, 0))
-    CAM.data.lens = 60
-    for view, direction in VIEWS.items():
-        CAM.location = Vector(direction).normalized() * size * 5.0
-        aim(CAM, (0, 0, 0.25 if enemy_name == "beacon" else 0))
-        SCENE.render.filepath = str(OUT / f"{enemy_name}_{view}.png")
-        bpy.ops.render.render(write_still=True)
-        if view == "hero":
-            MODELS[enemy_name][2].hide_render = False
-            SCENE.render.filepath = str(OUT / f"{enemy_name}_guide.png")
+    MODELS[enemy_name] = (COLLECTION, size, add_guides(COLLECTION, size, tone))
+
+
+def render_previews():
+    for enemy_name, (_, size, _) in MODELS.items():
+        for other, (model, _, lines) in MODELS.items():
+            model.hide_render = other != enemy_name
+            lines.hide_render = True
+        for lamp, place, power, width in LIGHTS:
+            lamp.location = place * size / 1.8
+            lamp.data.energy = power * (size / 1.8) ** 2
+            lamp.data.size = width * size / 1.8
+            aim(lamp, (0, 0, 0))
+        CAM.data.lens = 60
+        for view, direction in VIEWS.items():
+            CAM.location = Vector(direction).normalized() * size * 5.0
+            aim(CAM, (0, 0, 0.25 if enemy_name == "beacon" else 0))
+            SCENE.render.filepath = str(OUT / f"{enemy_name}_{view}.png")
             bpy.ops.render.render(write_still=True)
-            MODELS[enemy_name][2].hide_render = True
+            if view == "hero":
+                MODELS[enemy_name][2].hide_render = False
+                SCENE.render.filepath = str(OUT / f"{enemy_name}_guide.png")
+                bpy.ops.render.render(write_still=True)
+                MODELS[enemy_name][2].hide_render = True
+
+
+if MODE == "export":
+    for enemy_name, (model, _, _) in MODELS.items():
+        export_model(
+            OUT / f"{enemy_name}.model",
+            model,
+            [M[n] for n in EXPORTED],
+            axes=toward_plus_z,
+            line_color=partial(line_color, ENEMIES[enemy_name][2]),
+        )
+else:
+    render_previews()
