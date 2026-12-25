@@ -333,6 +333,24 @@ def add_leg(root, knee, foot, radius):
     tube("machine", ankle, foot, radius * 0.6, radius * 0.2, sides=4, copies=MIRROR)
 
 
+def add_wheeled_leg(root, knee, foot, radius):
+    """Add a mirrored pair of legs that roll: a thigh and a shin as above, and a small tire outside of a strut."""
+    root, knee, foot = Vector(root), Vector(knee), Vector(foot)
+    tire, half = 0.18, 0.08  # Radius and half of the width
+    axle = foot + Vector((0, 0, tire))
+    ankle = knee.lerp(axle, 0.62)
+    along = (knee - root).normalized() * radius
+    tube("machine", root, knee, radius, radius * 0.8, sides=6, copies=MIRROR)
+    tube("black", knee - along * 0.9, knee + along * 0.9, radius * 1.25, sides=6, copies=MIRROR)
+    tube("ceramic", knee.lerp(axle, 0.10), ankle, radius * 1.35, radius * 0.9, sides=4, copies=MIRROR)
+    tube("machine", ankle, axle, radius * 0.7, radius * 0.6, sides=4, copies=MIRROR)
+    # Only a few pixels large in the game, so that they need no more corners
+    center = axle + Vector((half + 0.03, 0, 0))
+    side = Vector((half, 0, 0))
+    tube("black", center - side, center + side, tire, copies=MIRROR)
+    tube("ceramic", center, center + side * 1.2, tire * 0.5, sides=4, copies=MIRROR)
+
+
 def build_crab():
     """A flat hopper with its feet at the origin's height: two ceramic shells over a dark body and six legs."""
     block("machine", [(x, y, z) for x, y in ((0.34, 0.36), (0.34, -0.36)) for x in (-x, x) for z in (0.13, 0.28)])
@@ -472,7 +490,7 @@ def build_mass_driver(joints=()):
 
 
 def build_tank():
-    """A small walker with its feet at the origin's height: two tall shells, one eye, and a cannon on its back."""
+    """A small walker on four tires at the origin's height: two tall shells, one eye, and a cannon on its back."""
     block(
         "machine",
         [(x, y, z) for z, a, b in ((0.34, 0.26, 0.32), (0.62, 0.40, 0.48)) for x in (-a, a) for y in (-b, b)],
@@ -490,12 +508,12 @@ def build_tank():
     tube("black", (0, 0.70, 1.10), (0, 1.22, 1.17), 0.055, sides=6)
     tube("lamp", (0, 1.20, 1.168), (0, 1.235, 1.172), 0.038, sides=6)
     for y in (1, -1):
-        add_leg((0.34, y * 0.34, 0.50), (0.66, y * 0.70, 0.74), (0.80, y * 0.92, 0.0), 0.075)
+        add_wheeled_leg((0.34, y * 0.34, 0.50), (0.66, y * 0.70, 0.74), (0.80, y * 0.92, 0.0), 0.075)
     # Guide lines
     hexagon = [(-0.34, 0.66), (0.34, 0.66), (0.64, 0.0), (0.34, -0.66), (-0.34, -0.66), (-0.64, 0.0)]
     cage([*((x, y, 0.55) for x, y in hexagon), (0, 0, 1.24)])
     for y in (1, -1):
-        strokes([(0.75, y * 0.78, 0.80), (0.89, y * 1.0, 0.0)], MIRROR)
+        strokes([(0.75, y * 0.78, 0.80), (1.05, y * 1.04, 0.0)], MIRROR)
 
 
 def build_laser_cannon():
