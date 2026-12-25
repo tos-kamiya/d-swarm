@@ -462,6 +462,7 @@ SIEGE_CURTAIN_PAUSE = 0.9  # Between the last row of a volley and the next volle
 SIEGE_CURTAIN_SPACING = 5.52  # Wide enough to tell a gap from the space between two shells
 SIEGE_CURTAIN_ROW_DELAY = 0.66  # Between the rows of one volley; long enough to move on to the next gap
 SIEGE_CORE_INTERVAL = 2.8
+SIEGE_ARMOR_SINK_TIME = 1.0  # The core can be hurt from the start, and the first volley follows
 
 # Stronghold multi-layer underground boss rush parameters
 STRONGHOLD_ORBIT_RADIUS = 74.0
@@ -991,6 +992,7 @@ class DomeBoss:
     surface_forward: Vec3 = field(default_factory=lambda: Vec3(0.0, 0.0, -1.0))
     volley_count: int = 0
     reserve_pods: list[BossPod] = field(default_factory=list)  # Brought up once all pods are destroyed
+    core_exposure: float = 0.0  # How far the armor of the mortar fortress has sunk away from its core, 0 to 1
 
     @property
     def has_active_barrier(self) -> bool:
@@ -9481,6 +9483,7 @@ class GameWorld:
                 )
 
         if not boss.has_active_barrier:
+            boss.core_exposure = min(1.0, boss.core_exposure + dt / SIEGE_ARMOR_SINK_TIME)
             self._update_siege_curtain(dt, boss)
 
         boss.fire_timer -= dt

@@ -24,7 +24,6 @@ from dswarm.graphics import (
     FlatMeshData,
     build_basis_matrix,
     build_beam_cylinder_mesh,
-    build_bomber_mesh,
     build_boss_asteroid_mesh,
     build_boss_core_mesh,
     build_boss_pod_mesh,
@@ -34,7 +33,6 @@ from dswarm.graphics import (
     build_dashed_segment_positions,
     build_dome_mesh,
     build_gun_column_mesh,
-    build_howitzer_mesh,
     build_lockon_circle_mesh,
     build_mesh_voxels,
     build_missile_mesh,
@@ -45,8 +43,6 @@ from dswarm.graphics import (
     build_shadow_disc_mesh,
     build_shaft_mesh,
     build_shot_mesh,
-    build_siege_fortress_mesh,
-    build_siege_mortar_mesh,
     build_spacedust_mesh,
     build_sphere_mesh,
     build_square_room_mesh,
@@ -76,8 +72,6 @@ from dswarm.world import (
     SHAFT_RAIL_DEPTH,
     SHELL_RADIUS,
     SIEGE_BOSS_CORE_HEIGHT,
-    SIEGE_MORTAR_OFFSETS,
-    SIEGE_RESERVE_DEPTH,
     STAGE_ORDER,
     STATION_RADIUS,
     STATION_SPLIT_SLICE_COUNT,
@@ -86,6 +80,7 @@ from dswarm.world import (
     STRONGHOLD_OCULUS_RADIUS,
     STRONGHOLD_VAULT_HEIGHT,
     STRONGHOLD_WALL_HEIGHT,
+    DomeBoss,
     Enemy,
     GameWorld,
     StageId,
@@ -105,6 +100,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
 
     from dswarm.cover import CoverPillar
+    from dswarm.geometry import Obstacle
 
 FOG_COLOR = (0.02, 0.04, 0.08)
 PLANET_ATMO_FOG_COLOR = (0.05, 0.10, 0.18)
@@ -276,7 +272,9 @@ CARRIER_VOXEL_SHARE = 0.25  # Part of the voxels that is left of an enemy
 SUPPLY_TINT = (0.42, 1.0, 0.70)  # Marks the voxels as helpful, unlike the red and orange enemies
 # Enemies with a solid model of their own, and its name
 SOLID_ENEMY_MODELS = {
-    **{kind: kind for kind in ("spiral", "charger", "chain", "crab", "hatch_drone", "repair_bot")},
+    **{
+        kind: kind for kind in ("spiral", "charger", "chain", "crab", "hatch_drone", "repair_bot", "bomber", "howitzer")
+    },
     "sentry": "hatch_drone",
 }
 CARRIER_MODELS = {"fighter": "fighter", **SOLID_ENEMY_MODELS, "beacon": "beacon", "tank": "tank", "turret": "turret"}
@@ -285,10 +283,10 @@ REPAIR_PILLAR_ROOT = 16.5  # Distance of the foot of a pillar from the axis of t
 SPLIT_NEAR_ALPHA = 0.26  # Hull pieces between the camera and the player are see-through
 SOLID_GUIDE_ALPHA = 0.75  # Opaque lines would hide the white shells of distant enemies
 TOUGH_TURRET_TINT = (1.25, 0.78, 0.66)
+SIEGE_ARMOR_SINK_DEPTH = 7.4  # Takes the armor of the core out of sight inside the tower of the fortress
+ENERGY_TOWER_HALF_WIDTH = 2.4  # That of the model
 LAUNCHED_BEACON_TINT = (1.9, 0.75, 0.38)
 CARRIER_MESH_BUILDERS: dict[str, Callable[[], FlatMeshData]] = {
-    "bomber": build_bomber_mesh,
-    "howitzer": build_howitzer_mesh,
     "pod": build_boss_pod_mesh,
 }
 
@@ -436,17 +434,10 @@ class GameWindow(pyglet.window.Window):
             self._lit_program,
             self._unlit_program,
         )
-        self._bomber_gpu = _GpuMesh(build_bomber_mesh(), self._lit_program, self._unlit_program)
-        self._howitzer_gpu = _GpuMesh(build_howitzer_mesh(), self._lit_program, self._unlit_program)
-        self._siege_mortar_gpu = _GpuMesh(build_siege_mortar_mesh(), self._lit_program, self._unlit_program)
-        self._siege_reserve_gpu = _GpuMesh(
-            build_siege_mortar_mesh(SIEGE_RESERVE_DEPTH), self._lit_program, self._unlit_program
-        )
-        self._siege_fortress_gpu = _GpuMesh(
-            build_siege_fortress_mesh(SIEGE_BOSS_CORE_HEIGHT, SIEGE_MORTAR_OFFSETS),
-            self._lit_program,
-            self._unlit_program,
-        )
+        self._siege_gpus = {
+            name: self._load_solid(f"siege_{name}") for name in ("mortar", "reserve", "fortress", "core", "shutters")
+        }
+        self._energy_tower_gpus = (self._load_solid("energy_tower"), self._load_solid("energy_base"))
         self._missile_gpu = _GpuMesh(build_missile_mesh(), self._lit_program, self._unlit_program)
         flame_orb = build_sphere_mesh(radius=1.0, rings=5, segments=10)
         self._flame_orb_vlist = self._unlit_program.vertex_list(
@@ -545,6 +536,7 @@ class GameWindow(pyglet.window.Window):
 
         # Stage-dependent world & GPU buffers
         self._planet_gpu: _GpuMesh | None = None
+        self._energy_tower_draws: list[_SolidDraw] = []
         self._fleet_ship_gpus: dict[str, _GpuModel] = {}
         self._station_split_slice_gpus: tuple[_GpuModel, ...] = ()
         self._repair_pillars_gpu: _GpuModel | None = None
@@ -685,6 +677,7 @@ class GameWindow(pyglet.window.Window):
     def _load_stage(self, stage: StageId, squadron: SquadronState | None = None) -> None:
         self.world = GameWorld(stage=stage, squadron=squadron)
         self._planet_gpu = None
+        self._energy_tower_draws = []
         self._fleet_ship_gpus = {}
         self._station_split_slice_gpus = ()
         self._repair_pillars_gpu = None
@@ -694,6 +687,7 @@ class GameWindow(pyglet.window.Window):
 
         if self.world.planet is not None:
             self._planet_gpu = _GpuMesh(build_planet_mesh(self.world.planet), self._lit_program, self._unlit_program)
+            self._energy_tower_draws = self._build_energy_towers()
             self.set_caption("dswarm - Planet Descent Stage")
         elif stage == "moon":
             self._rebuild_moon_terrain_mesh()
@@ -1065,8 +1059,24 @@ class GameWindow(pyglet.window.Window):
             scale=Vec3(LOCKON_RADIUS, LOCKON_RADIUS, 1.0),
         )
 
-    def _obstacle_model_matrix(self, obs_index: int) -> Mat4:
-        obs = self.world.obstacles[obs_index]
+    def _build_energy_towers(self) -> list[_SolidDraw]:
+        """Return the towers of the planet stage, with a plinth where each of them meets the ground."""
+        draws: list[_SolidDraw] = []
+        tower_gpu, base_gpu = self._energy_tower_gpus
+        for obs in self.world.obstacles:
+            if obs.kind != "tower" or self.world.planet is None:
+                continue
+            size = obs.half_extents.x / ENERGY_TOWER_HALF_WIDTH
+            scale = Mat4.from_scale(Vec3(size, size, size))
+            top = obs.position + Vec3(0.0, obs.half_extents.y, 0.0)
+            hit = self.world.planet.raycast(top, Vec3(0.0, -1.0, 0.0), max_distance=obs.half_extents.y * 2.0)
+            ground_y = hit.point.y if hit is not None else self.world.planet.height_at(top.x, top.z)
+            draws.append(_SolidDraw(tower_gpu, Mat4.from_translation(top) @ scale))
+            draws.append(_SolidDraw(base_gpu, Mat4.from_translation(Vec3(top.x, ground_y, top.z)) @ scale))
+        return draws
+
+    @staticmethod
+    def _obstacle_model_matrix(obs: Obstacle) -> Mat4:
         return (
             Mat4.from_translation(obs.position)
             @ Mat4.from_rotation(obs.yaw, Vec3(0.0, 1.0, 0.0))
@@ -1153,13 +1163,6 @@ class GameWindow(pyglet.window.Window):
 
     def _load_solid(self, name: str) -> _GpuModel:
         return _GpuModel(load_model(name), self._solid_program, self._unlit_program)
-
-    def _enemy_gpu_mesh(self, kind: str) -> _GpuMesh | None:
-        """Return the mesh of an enemy that has no solid model yet."""
-        return {
-            "bomber": self._bomber_gpu,
-            "howitzer": self._howitzer_gpu,
-        }.get(kind)
 
     def _enemy_model_matrix(self, enemy: Enemy) -> Mat4:
         if enemy.kind in ("crab", "repair_bot", "howitzer") or (
@@ -1353,6 +1356,24 @@ class GameWindow(pyglet.window.Window):
     def _draw_repair_voxels(self, wingman: Wingman) -> None:
         """Draw the wingman falling apart into voxels that wrap the player and sink into it."""
         self._draw_voxels(self._repair_voxel_models(wingman))
+
+    def _siege_fortress_draws(self, boss: DomeBoss) -> list[_SolidDraw]:
+        """Return the mortar fortress and its core, whose armor sinks into the tower once all mortars are gone."""
+        core = Mat4.from_translation(boss.position)
+        exposed = not boss.has_active_barrier
+        draws = [
+            _SolidDraw(
+                self._siege_gpus["fortress"],
+                Mat4.from_translation(boss.position - Vec3(0.0, SIEGE_BOSS_CORE_HEIGHT, 0.0)),
+            ),
+            _SolidDraw(
+                self._siege_gpus["core"], core, lamp=2.0 + math.sin(self.world.elapsed * 8.0) if exposed else 0.6
+            ),
+        ]
+        if boss.core_exposure < 1.0:
+            sunk = Vec3(0.0, -SIEGE_ARMOR_SINK_DEPTH * boss.core_exposure**2, 0.0)
+            draws.append(_SolidDraw(self._siege_gpus["shutters"], core @ Mat4.from_translation(sunk)))
+        return draws
 
     @staticmethod
     def _build_carrier_voxels(kind: str) -> tuple[float, list[tuple[Vec3, tuple[float, float, float, float]]]]:
@@ -1972,7 +1993,8 @@ class GameWindow(pyglet.window.Window):
         wingman_ghosting = [self.world.wingman_ghosting(wm) for wm in self.world.wingmen]
         solid_wingman_models = [m for m, ghost in zip(wingman_models, wingman_ghosting, strict=True) if ghost <= 0.0]
         ghost_wingmen = [(m, ghost) for m, ghost in zip(wingman_models, wingman_ghosting, strict=True) if ghost > 0.0]
-        obs_models = [self._obstacle_model_matrix(i) for i in range(len(self.world.obstacles))]
+        rocks = [obs for obs in self.world.obstacles if obs.kind == "rock"]
+        rock_models = [self._obstacle_model_matrix(obs) for obs in rocks]
         alive_beacons = [b for b in self.world.beacons if b.alive]
         visible_cyls = self.world.visible_station_cylinders() if self._fleet_ship_gpus else []
         # The ships and everything mounted on them fade completely into the haze
@@ -2084,6 +2106,7 @@ class GameWindow(pyglet.window.Window):
             )
             for b in alive_beacons
         ]
+        solid_draws += self._energy_tower_draws
         (fleet_solid_draws if self.world.stage == "fleet" else solid_draws).extend(turret_draws)
         boss_asteroid_model: Mat4 | None = None
         boss_pod_draws: list[tuple[Mat4, _GpuMesh, tuple[float, float, float, float]]] = []
@@ -2142,7 +2165,7 @@ class GameWindow(pyglet.window.Window):
                     lamp = 2.0 + math.sin(self.world.elapsed * 8.0) if exposed else 1.0
                     solid_draws.append(_SolidDraw(self._hull_parasite_gpu, leech_model, lamp=lamp))
                 elif boss_is_siege:
-                    boss_core_model = Mat4.from_translation(boss.position - Vec3(0.0, SIEGE_BOSS_CORE_HEIGHT, 0.0))
+                    solid_draws += self._siege_fortress_draws(boss)
                 elif not boss_is_mining and not boss_is_moon_tower:
                     b_scale = boss.radius * 0.72
                     boss_core_model = (
@@ -2154,9 +2177,9 @@ class GameWindow(pyglet.window.Window):
                 for pod in boss.pods:
                     if not pod.alive:
                         continue
+                    wear = 1.0 - max(0.0, pod.hp / max(1, pod.max_hp))
+                    worn_tint = (1.0 + 0.35 * wear, 1.0 - 0.30 * wear, 1.0 - 0.40 * wear)
                     if boss_is_moon_tower:
-                        wear = 1.0 - max(0.0, pod.hp / max(1, pod.max_hp))
-                        worn_tint = (1.0 + 0.35 * wear, 1.0 - 0.30 * wear, 1.0 - 0.40 * wear)
                         if pod.pod_kind == "tower_panel":
                             moon_solid_draws.append(
                                 _SolidDraw(
@@ -2209,16 +2232,8 @@ class GameWindow(pyglet.window.Window):
                     else:
                         p_scale = pod.radius * 0.78
                         if boss_is_siege:
-                            wear = pod.hp / max(1, pod.max_hp)
-                            boss_pod_draws.append(
-                                (
-                                    Mat4.from_translation(pod.position),
-                                    self._siege_reserve_gpu
-                                    if pod.pod_kind == "reserve_mortar"
-                                    else self._siege_mortar_gpu,
-                                    (1.0, 0.55 + 0.45 * wear, 0.45 + 0.55 * wear, 1.0),
-                                )
-                            )
+                            gpu = self._siege_gpus["reserve" if pod.pod_kind == "reserve_mortar" else "mortar"]
+                            solid_draws.append(_SolidDraw(gpu, Mat4.from_translation(pod.position), tint=worn_tint))
                             continue
                         p_mat = (
                             Mat4.from_translation(pod.position)
@@ -2248,14 +2263,10 @@ class GameWindow(pyglet.window.Window):
         active_meteors = [m for m in self.world.meteors if m.active and not m.passed]
         meteor_models = [self._meteor_model_matrix(m.position, m.rot_x, m.rot_y, m.scale) for m in active_meteors]
         alive_enemies = [e for e in self.world.enemies if e.alive and e.active]
-        enemy_draws: list[tuple[Mat4, _GpuMesh]] = []
         for enemy in alive_enemies:
-            model, mesh = self._enemy_model_matrix(enemy), self._enemy_gpu_mesh(enemy.kind)
-            if mesh is not None:
-                enemy_draws.append((model, mesh))
-            else:
-                gpu = self._solid_enemy_gpus.get(enemy.kind, self._solid_enemy_gpus["fighter"])
-                solid_draws.append(_SolidDraw(gpu, model, lamp=enemy_lamp_level(enemy, self.world.elapsed)))
+            gpu = self._solid_enemy_gpus.get(enemy.kind, self._solid_enemy_gpus["fighter"])
+            lamp = enemy_lamp_level(enemy, self.world.elapsed)
+            solid_draws.append(_SolidDraw(gpu, self._enemy_model_matrix(enemy), lamp=lamp))
 
         with self._lit_program:
             self._lit_program["light_dir"] = LIGHT_DIR
@@ -2293,22 +2304,9 @@ class GameWindow(pyglet.window.Window):
             if boss_core_model is not None or boss_pod_draws:
                 self._configure_fog_uniforms(self._lit_program, fog_on=self.fog_enabled, fog_max=OBJECT_FOG_MAX)
                 if boss_core_model is not None:
-                    if boss_is_mining:
-                        core_gpu = self._boss_pyramid_gpu
-                    elif boss_is_siege:
-                        core_gpu = self._siege_fortress_gpu
-                    else:
-                        core_gpu = self._boss_core_gpu
+                    core_gpu = self._boss_pyramid_gpu if boss_is_mining else self._boss_core_gpu
                     self._lit_program["model"] = boss_core_model
-                    if (
-                        boss_is_siege
-                        and self.world.active_boss is not None
-                        and not self.world.active_boss.has_active_barrier
-                    ):
-                        pulse = 0.92 + 0.14 * math.sin(self.world.elapsed * 8.0)
-                        self._lit_program["tint_color"] = (min(1.2, pulse + 0.12), pulse, 0.88, 1.0)
-                    else:
-                        self._lit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
+                    self._lit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
                     core_gpu.triangles.draw(gl.GL_TRIANGLES)
                 for p_model, pod_gpu, p_tint in boss_pod_draws:
                     self._lit_program["model"] = p_model
@@ -2324,11 +2322,10 @@ class GameWindow(pyglet.window.Window):
 
             self._configure_fog_uniforms(self._lit_program, fog_on=self.fog_enabled, fog_max=OBJECT_FOG_MAX)
 
-            for obs, model in zip(self.world.obstacles, obs_models, strict=True):
+            for obs, model in zip(rocks, rock_models, strict=True):
                 self._lit_program["model"] = model
                 self._lit_program["tint_color"] = obs.color
-                gpu_mesh = self._rock_gpu if obs.kind == "rock" else self._box_gpu
-                gpu_mesh.triangles.draw(gl.GL_TRIANGLES)
+                self._rock_gpu.triangles.draw(gl.GL_TRIANGLES)
 
             # Meteors (far half only: parts ahead of the player's plane stay solid opaque)
             if active_meteors:
@@ -2354,9 +2351,6 @@ class GameWindow(pyglet.window.Window):
                 self._configure_fog_uniforms(self._lit_program, fog_on=self.fog_enabled, fog_max=OBJECT_FOG_MAX)
 
             self._lit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
-            for model, mesh in enemy_draws:
-                self._lit_program["model"] = model
-                mesh.triangles.draw(gl.GL_TRIANGLES)
 
         self._draw_solids(solid_draws)
         self._draw_solids(fleet_solid_draws, fog_max=1.0, fog_far=STATION_VIS_RANGE)
@@ -2430,12 +2424,7 @@ class GameWindow(pyglet.window.Window):
                 if boss_core_model is not None or boss_pod_draws:
                     self._configure_fog_uniforms(self._unlit_program, fog_on=self.fog_enabled, fog_max=OBJECT_FOG_MAX)
                     if boss_core_model is not None:
-                        if boss_is_mining:
-                            core_gpu = self._boss_pyramid_gpu
-                        elif boss_is_siege:
-                            core_gpu = self._siege_fortress_gpu
-                        else:
-                            core_gpu = self._boss_core_gpu
+                        core_gpu = self._boss_pyramid_gpu if boss_is_mining else self._boss_core_gpu
                         if core_gpu.edges is not None:
                             self._unlit_program["model"] = boss_core_model
                             core_gpu.edges.draw(gl.GL_LINES)
@@ -2467,11 +2456,10 @@ class GameWindow(pyglet.window.Window):
 
                 self._configure_fog_uniforms(self._unlit_program, fog_on=self.fog_enabled, fog_max=OBJECT_FOG_MAX)
 
-                for obs, model in zip(self.world.obstacles, obs_models, strict=True):
-                    self._unlit_program["model"] = model
-                    gpu_mesh = self._rock_gpu if obs.kind == "rock" else self._box_gpu
-                    if gpu_mesh.edges is not None:
-                        gpu_mesh.edges.draw(gl.GL_LINES)
+                if self._rock_gpu.edges is not None:
+                    for model in rock_models:
+                        self._unlit_program["model"] = model
+                        self._rock_gpu.edges.draw(gl.GL_LINES)
 
                 if self._rock_gpu.edges is not None and active_meteors:
                     self._configure_fog_uniforms(
@@ -2484,10 +2472,6 @@ class GameWindow(pyglet.window.Window):
                         self._unlit_program, fog_on=self.fog_enabled, fog_max=OBJECT_FOG_MAX, clip_mode=0.0
                     )
 
-                for model, mesh in enemy_draws:
-                    if mesh.edges is not None:
-                        self._unlit_program["model"] = model
-                        mesh.edges.draw(gl.GL_LINES)
                 self._draw_solid_guides(solid_draws)
 
         # Pass 4: Formation ring guide, destruction bursts, and hover shadows

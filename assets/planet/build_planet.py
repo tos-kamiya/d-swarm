@@ -215,16 +215,15 @@ def build_fortress():
             *((4.9, -1.6, top + 0.5), (4.9, 1.6, top + 0.5)),
         ]
         block("armor", [turn @ Vector(p) for p in rib])
-    # Heavy power lines, over the deck and down the slope to the towers
+    # Heavy power lines, over the deck and level across to the towers, as the ground rises around the shaft
     for (x, y, _), degrees in zip(PYLONS, (45, -15), strict=True):
         t = math.radians(degrees)
-        path = [(math.cos(t) * r, math.sin(t) * r, z) for r, z in ((9.5, deck + 0.7), (33.6, deck + 0.7), (43.0, 1.8))]
-        path.append((x, y, 1.8))
+        path = [(math.cos(t) * r, math.sin(t) * r, z) for r, z in ((9.5, deck + 0.7), (33.6, deck + 0.7))]
+        path.append((x, y, deck + 0.7))
         for matrix in MIRROR:
             for a, b in pairwise(path):
                 tube("steel", matrix @ Vector(a), matrix @ Vector(b), 0.75, sides=8)
-            for p in path[1:3]:
-                box("tarnish", matrix @ Vector(p), (2.2, 2.2, 2.2))
+            box("tarnish", matrix @ Vector(path[1]), (2.2, 2.2, 2.2))
             for r in (15, 21, 27):
                 p = matrix @ Vector((math.cos(t) * r, math.sin(t) * r, deck + 0.7))
                 step = matrix @ Vector((math.cos(t) * 0.35, math.sin(t) * 0.35, 0))
@@ -264,7 +263,7 @@ def build_shutters():
 # --- Energy towers ---
 
 TOWER_HALF = 2.4  # Half width of the obstacle
-TOWER_LENGTH = 57.0  # Reaches into the ground below the highest tower
+TOWER_LENGTH = 66.0  # Reaches the ground below the highest tower, even where the planet curves away
 # Channels on two neighboring faces, as chains of (sideways, height below the top). The other two repeat them.
 CHANNELS = (
     (
@@ -276,11 +275,11 @@ CHANNELS = (
             (-0.9, -22.2),
             (-0.9, -37.0),
             (0.0, -37.9),
-            (0.0, -57.0),
+            (0.0, -66.0),
         ),
         ((1.3, -5.5), (1.3, -14.5), (0.3, -15.5)),
         ((-1.6, -13.0), (-1.6, -27.0), (-0.9, -27.7)),
-        ((1.4, -57.0), (1.4, -31.0), (0.4, -30.0), (0.4, -25.0)),
+        ((1.4, -66.0), (1.4, -31.0), (0.4, -30.0), (0.4, -25.0)),
     ),
     (
         (
@@ -291,23 +290,26 @@ CHANNELS = (
             (0.9, -18.9),
             (0.9, -33.0),
             (-0.3, -34.2),
-            (-0.3, -57.0),
+            (-0.3, -66.0),
         ),
         ((-1.5, -3.8), (-1.5, -11.0), (-0.5, -12.0)),
         ((1.6, -10.0), (1.6, -23.5), (0.9, -24.2)),
-        ((-1.4, -57.0), (-1.4, -28.0), (-0.5, -27.1), (-0.5, -22.0)),
+        ((-1.4, -66.0), (-1.4, -28.0), (-0.5, -27.1), (-0.5, -22.0)),
     ),
 )
 
 
-def add_channel(turn, path, width):
-    """Run a lit line over a face of a tower."""
-    r = width / 2
-    c = r * math.tan(math.pi / 8)
-    dot = [(r, c), (c, r), (-c, r), (-r, c), (-r, -c), (-c, -r), (c, -r), (r, -c)]
-    for ends in pairwise(path):
-        points = [(x, y + dy, z + dz) for y, z in ends for dy, dz in dot for x in (TOWER_HALF - 0.1, TOWER_HALF)]
-        block("lamp", [turn @ Vector(p) for p in points])
+def add_channel(turn, path, width, front):
+    """Run a lit line with mitered bends over a face of a tower."""
+    points = [Vector(p) for p in path]
+    steps = [(b - a).normalized() for a, b in pairwise(points)]
+    sides = []
+    for before, after in zip([steps[0], *steps], [*steps, steps[-1]], strict=True):
+        normal = Vector((-before.y - after.y, before.x + after.x)).normalized()
+        sides.append(normal * (width / 2 / normal.dot(Vector((-before.y, before.x)))))
+    for (a, da), (b, db) in pairwise(zip(points, sides, strict=True)):
+        corners = [(x, *q) for q in (a + da, a - da, b + db, b - db) for x in (TOWER_HALF - 0.1, front)]
+        block("lamp", [turn @ Vector(p) for p in corners])
 
 
 def build_energy_tower():
@@ -320,7 +322,9 @@ def build_energy_tower():
     block("black", [(x * k, y * k, z) for z, k in ((-TOWER_LENGTH, 1.0), (-0.2, 1.0), (0.0, 0.92)) for x, y in outline])
     for i, turn in enumerate(around_up(4)):
         for number, path in enumerate(CHANNELS[i % 2]):
-            add_channel(turn, path, 0.30 if number == 0 else 0.18)
+            # The side channels lie a little deeper, so that they end cleanly at the main one
+            width, front = (0.30, TOWER_HALF) if number == 0 else (0.18, TOWER_HALF - 0.012)
+            add_channel(turn, path, width, front)
     # Guide lines
     r = TOWER_HALF + 0.06
     cage([(x, y, z) for x in (-r, r) for y in (-r, r) for z in (0.0, -TOWER_LENGTH)])
@@ -329,7 +333,8 @@ def build_energy_tower():
 def build_energy_base():
     """The foot of a tower, at the height of the ground: a black plinth that collects the channels."""
     block(
-        "black", [(a * r, b * r, z) for r, z in ((5.0, -4.0), (5.0, 0.3), (4.3, 0.9)) for a in (-1, 1) for b in (-1, 1)]
+        "black",
+        [(a * r, b * r, z) for r, z in ((5.0, -10.0), (5.0, 0.3), (4.3, 0.9)) for a in (-1, 1) for b in (-1, 1)],
     )
     box("lamp", (0, 0, 0.9), (5.3, 5.3, 0.12))
     for turn in around_up(4):

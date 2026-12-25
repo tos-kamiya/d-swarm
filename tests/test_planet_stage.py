@@ -181,6 +181,10 @@ def test_siege_mortar_blocks_the_shaft_until_destroyed() -> None:
     for pod in reserves:
         world._apply_damage_to_boss_pod(pod, damage=pod.hp, from_wingman=False)  # noqa: SLF001
     assert not boss.has_active_barrier
+    assert boss.core_exposure == 0.0
+    for _ in range(40):
+        world.update(1.0 / 30.0, InputState())
+    assert boss.core_exposure == 1.0
     world._apply_damage_to_boss(boss, damage=boss.hp, from_wingman=False)  # noqa: SLF001
     assert not boss.alive
     assert not world.planet_cleared

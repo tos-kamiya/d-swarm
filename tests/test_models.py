@@ -5,8 +5,15 @@ from __future__ import annotations
 
 import math
 
-from dswarm.geometry import WARSHIP_FACETS, WARSHIP_PLATES, warship_hull_radius
+from dswarm.geometry import (
+    WARSHIP_FACETS,
+    WARSHIP_PLATES,
+    PlanetSurface,
+    build_prototype_obstacles,
+    warship_hull_radius,
+)
 from dswarm.models import SolidModel, build_model_voxels, build_pillar_rows, load_model, parse_model
+from dswarm.rail import build_prototype_rail
 from dswarm.world import STATION_RADIUS, STATION_SEGMENT_LENGTH
 
 ARMORED_SHIPS = (
@@ -75,6 +82,9 @@ def test_enemy_models_are_well_formed_and_carry_guide_lines() -> None:
         "heavy_turret",
         "hatch_drone",
         "leech",
+        "bomber",
+        "howitzer",
+        "siege_mortar",
         *ARMORED_SHIPS,
     ):
         model = load_model(name)
@@ -104,6 +114,21 @@ def test_unarmed_models_are_bare_metal_and_tower_parts_fit_their_targets() -> No
         assert math.isclose(max(model.positions[0::3]), half_width, abs_tol=0.2)
         assert math.isclose(max(model.positions[1::3]), half_height, abs_tol=0.1)
     assert min(load_model("tank").positions[1::3]) > -0.01  # Stands on the ground
+
+
+def test_energy_towers_fill_their_obstacles() -> None:
+    towers = [o for o in build_prototype_obstacles(build_prototype_rail()) if o.kind == "tower"]
+    model = load_model("energy_tower")
+    for name in ("energy_tower", "energy_base", "siege_reserve", "siege_fortress", "siege_core", "siege_shutters"):
+        _check_model(load_model(name))
+    assert {model.palette[slot].name for slot in model.slots} == {"black", "lamp"}
+    assert math.isclose(max(model.positions[0::3]), 2.4, abs_tol=0.01)
+    assert math.isclose(max(model.positions[1::3]), 0.0, abs_tol=0.01)
+    planet = PlanetSurface()
+    for tower in towers:
+        top = tower.position.y + tower.half_extents.y
+        scale = tower.half_extents.x / 2.4
+        assert top + min(model.positions[1::3]) * scale < planet.height_at(tower.position.x, tower.position.z) - 1.0
 
 
 def test_attacking_enemies_face_backward_with_engines_behind() -> None:

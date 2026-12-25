@@ -22,8 +22,9 @@ Guidelines for coding agents working on `dswarm`.
 - `assets/ship/build_ship.py` — Blender script that models the player ship and wingman. After changing it, export again: `blender -b --factory-startup -P assets/ship/build_ship.py -- export src/dswarm/assets`.
 - `assets/enemy/build_enemies.py` — Blender script that models the enemies of the deep space, asteroid, and moon stages. Its docstring has the preview and export commands; export again after changing it.
 - `assets/fleet/build_fleet.py` — Blender script that models the ships of the fleet stage and the units on them. Same commands as the enemy script.
-- `assets/model_kit.py` — Materials, shapes, previews, and command line shared by the enemy and fleet scripts.
-- `assets/export_model.py` — Exporter of the `.model` files, shared by all three scripts.
+- `assets/planet/build_planet.py` — Blender script that models the enemies, the boss fortress, and the energy towers of the planet stage. Same commands as the enemy script.
+- `assets/model_kit.py` — Materials, shapes, previews, and command line shared by the enemy, fleet, and planet scripts.
+- `assets/export_model.py` — Exporter of the `.model` files, shared by all four scripts.
 - `tests/` — Headless unit tests (`pytest`).
 - `docs/specification.md` — Game specification (Japanese). Keep it in step with every gameplay change.
 - `tools/simulate_player.py` — Simulated play of all stages for difficulty tuning.
