@@ -221,6 +221,17 @@ def warship_hull_radius(s_local: float, phi: float, radius: float, length: float
     return radius * scale * math.cos(step * 0.5) / math.cos(from_mid)
 
 
+def point_to_segment_distance(point: Vec3, seg_a: Vec3, seg_b: Vec3) -> float:
+    """Return shortest Euclidean distance from point to segment [seg_a, seg_b]."""
+    ab = seg_b - seg_a
+    ab_len_sq = ab.dot(ab)
+    if ab_len_sq <= 1e-8:  # noqa: PLR2004
+        return (point - seg_a).length()
+    t = max(0.0, min(1.0, (point - seg_a).dot(ab) / ab_len_sq))
+    closest = seg_a + ab * t
+    return (point - closest).length()
+
+
 def closest_point_on_annular_sector_2d(
     px: float,
     py: float,

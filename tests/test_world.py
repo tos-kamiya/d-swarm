@@ -15,6 +15,7 @@ from dswarm.input import InputState
 from dswarm.main import compute_edge_warning, compute_ring_projection_segment, enemy_lamp_level
 from dswarm.placement import compute_hatch_drone_pose, sample_chain_path
 from dswarm.rail import planet_course_s
+from dswarm.stages.space import compute_beacon_carrier_horn_positions
 from dswarm.tuning import (
     ASTEROID_BOSS_TRIGGER_S,
     BASE_SPEED,
@@ -49,7 +50,6 @@ from dswarm.tuning import (
 )
 from dswarm.world import (
     GameWorld,
-    compute_beacon_carrier_horn_positions,
     compute_lockon_frame,
     compute_moon_beam_geometry,
     compute_outward_ship_frame,

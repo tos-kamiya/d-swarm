@@ -65,6 +65,7 @@ from dswarm.geometry import (
     moon_terrain_height,
     moon_terrain_normal,
     point_hits_obstacle,
+    point_to_segment_distance,
     ray_aabb_intersect,
     ray_annular_sector_prism_intersect,
     ray_cylinder_intersect,
@@ -88,7 +89,6 @@ from dswarm.placement import (
     build_repair_pillars,
     build_shaft_lasers,
     build_siege_mortar_boss,
-    build_space_beacon_carrier,
     build_space_beacons,
     build_space_enemies,
     build_space_wingmen,
@@ -100,7 +100,6 @@ from dswarm.placement import (
     build_stronghold_layers,
     build_tower_turrets,
     build_v_wingmen,
-    compute_barrier_basis,
     compute_hatch_drone_pose,
     fleet_boss_base_angle,
     sample_chain_path,
@@ -143,6 +142,7 @@ from dswarm.squadron import (
     StageDebrief,
     needs_wingman_repair,
 )
+from dswarm.stages.space import SpaceStage
 from dswarm.tuning import (
     AIM_AHEAD_DIST,
     AIM_MOVE_LEAD_X,
@@ -315,15 +315,7 @@ from dswarm.tuning import (
     SIEGE_RESERVE_RISE_TIME,
     SIEGE_SHELL_TIME,
     SIEGE_STANDOFF_Z,
-    SPACE_BOSS_AHEAD,
-    SPACE_BOSS_APPROACH_TIME,
-    SPACE_BOSS_BEACON_SPEED,
-    SPACE_BOSS_ENTRY_AHEAD,
-    SPACE_BOSS_HORN_BURST_COUNT,
-    SPACE_BOSS_HORN_BURST_STEP,
-    SPACE_BOSS_HORN_INTERVAL,
     SPACE_BOSS_LOOP_FRAC,
-    SPACE_BOSS_TRIGGER_FRAC,
     SPACE_CAMERA_ABOVE_OFFSET,
     SPACE_CAMERA_BACK_DIST,
     SPACE_CAMERA_LOOK_DOWN_OFFSET,
@@ -461,17 +453,6 @@ if TYPE_CHECKING:
 def target_center(target: Target) -> Vec3:
     """Return the point to aim at."""
     return target.center if isinstance(target, MoonTank) else target.position
-
-
-def _point_to_segment_distance(point: Vec3, seg_a: Vec3, seg_b: Vec3) -> float:
-    """Return shortest Euclidean distance from point to segment [seg_a, seg_b]."""
-    ab = seg_b - seg_a
-    ab_len_sq = ab.dot(ab)
-    if ab_len_sq <= 1e-8:  # noqa: PLR2004
-        return (point - seg_a).length()
-    t = max(0.0, min(1.0, (point - seg_a).dot(ab) / ab_len_sq))
-    closest = seg_a + ab * t
-    return (point - closest).length()
 
 
 def compute_moon_beam_geometry(
@@ -692,31 +673,6 @@ def sample_stronghold_frame(
     )
 
 
-def compute_beacon_carrier_horn_positions(
-    boss_pos: Vec3,
-    boss_radius: float,
-    boss_spin: float,
-    frame_right: Vec3,
-    frame_up: Vec3,
-    frame_forward: Vec3,
-) -> tuple[Vec3, Vec3, Vec3, Vec3]:
-    """Return world-space tip positions of the Beacon Carrier's 4 stabilizer horns (Right, Top, Left, Bottom)."""
-    b_scale = boss_radius * 0.65
-    roll = math.sin(boss_spin * 0.5) * 0.22
-    horn_r = 2.15 * b_scale
-    horn_fwd = 0.15 * b_scale
-    tips: list[Vec3] = []
-    for horn_idx in range(4):
-        ang = roll + horn_idx * (math.pi * 0.5)
-        tips.append(
-            boss_pos
-            + frame_right * (math.cos(ang) * horn_r)
-            + frame_up * (math.sin(ang) * horn_r)
-            + frame_forward * horn_fwd
-        )
-    return (tips[0], tips[1], tips[2], tips[3])
-
-
 def enemy_orientation(enemy: Enemy) -> Mat4:
     """Return how the model of an enemy is turned, alive or as a wreck."""
     if (
@@ -835,6 +791,7 @@ class GameWorld:
         self._reset_effects()
         self._reset_boss_progress()
         self._place_scenery()
+        self._create_stages()
         self._place_enemies()
         self._reset_mission_state()
         self._place_player()
@@ -851,7 +808,6 @@ class GameWorld:
         self.tower_strikes: list[TowerLaserStrike] = []
         self.fleet_gun_beams: list[FleetGunBeam] = []
         self._fleet_guns_fired = False
-        self._next_beacon_id: int = 100
         self._next_boss_rock_id: int = 1
 
     def _reset_boss_progress(self) -> None:
@@ -925,6 +881,10 @@ class GameWorld:
         self.obstacles: list[Obstacle] = build_prototype_obstacles(self.rail) if stage == "planet" else []
         self.meteors: list[CrossingMeteor] = build_asteroid_meteors(self.rail) if stage == "asteroid" else []
         self._meteor_by_id: dict[int, CrossingMeteor] = {m.meteor_id: m for m in self.meteors}
+
+    def _create_stages(self) -> None:
+        """Start the rules of the single stages. All of them are there, but do nothing in the other stages."""
+        self.space_stage = SpaceStage(self)
 
     def _place_enemies(self) -> None:
         """Place the enemies, guns, and bosses that wait in the scenery of the stage."""
@@ -1195,7 +1155,7 @@ class GameWorld:
         self._update_moon_stage(dt)
         self._update_siege_mortar(dt)
         self._update_stronghold_stage(dt, frame)
-        self._update_space_boss(dt, frame)
+        self.space_stage.update_space_boss(dt, frame)
         self._update_asteroid_boss(dt, frame)
         self._update_enemies(dt)
         self._measure_enemy_velocities(dt)
@@ -2368,7 +2328,7 @@ class GameWorld:
         if point.y >= MOON_TOWER_EMITTER_HEIGHT:
             return False  # On top of it
         axis, start, end = (Vec3(spot.x, 0.0, spot.z) for spot in (self.moon_tower_base, self.camera.position, point))
-        return _point_to_segment_distance(axis, start, end) < MOON_TOWER_COVER_RADIUS
+        return point_to_segment_distance(axis, start, end) < MOON_TOWER_COVER_RADIUS
 
     def _update_lockon_targets(self, dt: float = 0.0, *, acquire: bool = True) -> None:
         """Scan visible enemies, beacons, and hull turrets that appear in the lock-on circle."""
@@ -2631,7 +2591,7 @@ class GameWorld:
 
     def _try_missile_hit(self, missile: Missile, target: Target) -> bool:
         margin = MISSILE_HIT_MARGINS.get(missile.target_kind, MISSILE_HIT_MARGIN)
-        distance = _point_to_segment_distance(target_center(target), missile.prev_position, missile.position)
+        distance = point_to_segment_distance(target_center(target), missile.prev_position, missile.position)
         if distance > target.radius + missile.radius + margin:
             return False
         self._damage_target(target, damage=MISSILE_DAMAGE, from_wingman=False)
@@ -3643,7 +3603,7 @@ class GameWorld:
                     if beam_geom is not None:
                         if beam_geom.reaches_player_plane and beam_geom.plane_hit is not None:
                             dist_to_zone = (self.player.world_pos - beam_geom.plane_hit).length()
-                            beam_dist = _point_to_segment_distance(
+                            beam_dist = point_to_segment_distance(
                                 self.player.world_pos, strike.origin, beam_geom.beam_end
                             )
                             if dist_to_zone <= strike.radius + PLAYER_RADIUS or beam_dist <= strike.radius * 0.55:
@@ -3651,7 +3611,7 @@ class GameWorld:
                                 self._damage_player("laser")
                     else:
                         dist_to_zone = (self.player.world_pos - strike.target_pos).length()
-                        beam_dist = _point_to_segment_distance(self.player.world_pos, strike.origin, strike.target_pos)
+                        beam_dist = point_to_segment_distance(self.player.world_pos, strike.origin, strike.target_pos)
                         if dist_to_zone <= strike.radius + PLAYER_RADIUS or beam_dist <= strike.radius * 0.55:
                             strike.hit_player = True
                             self._damage_player("laser")
@@ -4433,148 +4393,6 @@ class GameWorld:
             color = (0.55, 0.95, 1.0, 1.0) if not from_wingman else (0.55, 0.95, 0.72, 1.0)
             self.bursts.append(BurstEffect(position=boss.position, duration=0.18, color=color))
 
-    def _update_space_boss(self, dt: float, frame: RailFrame) -> None:
-        """Spawn and drive the Stage 1 Beacon-Layer Mothership (octahedral barrier + kinetic beacons)."""
-        if self.stage != "space":
-            return
-
-        if not self.space_boss_spawned and self.player.s >= self.rail.total_length * SPACE_BOSS_TRIGGER_FRAC:
-            self.space_boss_spawned = True
-            anchor = frame.position + frame.forward * SPACE_BOSS_ENTRY_AHEAD + frame.up * (self.ring_center_v * 0.48)
-            self.active_boss = build_space_beacon_carrier(anchor, frame)
-
-        boss = self.active_boss
-        if boss is None or not boss.alive or boss.kind != "beacon_carrier":
-            return
-
-        # Smoothly glide the Beacon Carrier out of deep space fog into combat distance (48m)
-        boss.approach_age += dt
-        t_app = min(1.0, boss.approach_age / SPACE_BOSS_APPROACH_TIME)
-        ease_app = 1.0 - (1.0 - t_app) ** 3
-        boss.approach_ahead = SPACE_BOSS_ENTRY_AHEAD + (SPACE_BOSS_AHEAD - SPACE_BOSS_ENTRY_AHEAD) * ease_app
-
-        boss.spin += dt * (0.72 if boss.has_active_barrier else 1.25)
-        weave_scale = ease_app
-        weave_u = math.sin(self.elapsed * 0.65) * 4.2 * weave_scale
-        weave_v = self.ring_center_v * 0.48 + math.cos(self.elapsed * 0.52) * 2.4 * weave_scale
-        boss.position = (
-            frame.position + frame.forward * boss.approach_ahead + frame.right * weave_u + frame.up * weave_v
-        )
-
-        # Place the 6 barrier generators on the exact rotated vertices of the octahedron
-        bx, by, bz = compute_barrier_basis(frame.right, frame.up, frame.forward, boss.spin)
-        for pod in boss.pods:
-            if not pod.alive:
-                continue
-            ld = pod.local_dir if pod.local_dir is not None else Vec3(1.0, 0.0, 0.0)
-            pod.position = boss.position + (bx * ld.x + by * ld.y + bz * ld.z) * boss.barrier_radius
-
-        # Phase 1: Fire coordinated 3-shot lined-up bursts from the mothership's 4 horns (alternating pairs)
-        if boss.has_active_barrier and not boss.is_approaching:
-            horns = compute_beacon_carrier_horn_positions(
-                boss.position,
-                boss.radius,
-                boss.spin,
-                frame.right,
-                frame.up,
-                frame.forward,
-            )
-            if boss.horn_burst_left > 0:
-                boss.horn_burst_timer -= dt
-                if boss.horn_burst_timer <= 0.0:
-                    for horn_idx, shot_dir in boss.horn_burst_dirs:
-                        self.projectiles.append(
-                            Projectile(
-                                position=horns[horn_idx] + shot_dir * 0.6,
-                                velocity=shot_dir * ENEMY_SHOT_SPEED,
-                                friendly=False,
-                                ttl=3.8,
-                                radius=0.45,
-                            )
-                        )
-                    boss.horn_burst_left -= 1
-                    if boss.horn_burst_left > 0:
-                        boss.horn_burst_timer = SPACE_BOSS_HORN_BURST_STEP
-            else:
-                boss.fire_timer -= dt
-                if boss.fire_timer <= 0.0:
-                    pair = (0, 2) if boss.horn_pair_idx % 2 == 0 else (1, 3)
-                    boss.horn_pair_idx += 1
-                    lead_target = self.player.world_pos + self.player.forward * 5.0
-                    boss.horn_burst_dirs = []
-                    for horn_idx in pair:
-                        to_p = lead_target - horns[horn_idx]
-                        dist = to_p.length()
-                        if dist > 1e-4:  # noqa: PLR2004
-                            shot_dir = to_p * (1.0 / dist)
-                            boss.horn_burst_dirs.append((horn_idx, shot_dir))
-                            self.projectiles.append(
-                                Projectile(
-                                    position=horns[horn_idx] + shot_dir * 0.6,
-                                    velocity=shot_dir * ENEMY_SHOT_SPEED,
-                                    friendly=False,
-                                    ttl=3.8,
-                                    radius=0.45,
-                                )
-                            )
-                    boss.horn_burst_left = SPACE_BOSS_HORN_BURST_COUNT - 1
-                    boss.horn_burst_timer = SPACE_BOSS_HORN_BURST_STEP
-                    boss.fire_timer = SPACE_BOSS_HORN_INTERVAL
-
-        # Phase 2: Once all 6 barrier generators are gone, launch stored beacons as kinetic mass weapons!
-        if not boss.has_active_barrier:
-            boss.horn_burst_left = 0
-            boss.horn_burst_dirs.clear()
-            if not boss.barrier_broken:
-                boss.barrier_broken = True
-                boss.beacon_launch_timer = 0.85
-            boss.beacon_launch_timer -= dt
-            if boss.beacon_launch_timer <= 0.0:
-                self._launch_boss_beacons(boss, frame)
-                enraged = boss.hp <= boss.max_hp // 2
-                boss.beacon_launch_timer = 1.45 if enraged else 1.80
-
-    def _launch_boss_beacons(self, boss: DomeBoss, frame: RailFrame) -> None:
-        """Eject spinning stored beacons as kinetic mass-weapon projectiles toward the formation."""
-        enraged = boss.hp <= boss.max_hp // 2
-        count = 3 if enraged else 2
-        boss.beacon_volley_count += 1
-        muzzle = boss.position - frame.forward * (boss.radius + 1.2)
-        offsets = (
-            (0.0, 0.0),
-            (-7.5 if boss.beacon_volley_count % 2 == 0 else 7.5, -4.5),
-            (7.5 if boss.beacon_volley_count % 2 == 0 else -7.5, -2.0),
-        )
-        for idx in range(count):
-            du, dv = offsets[idx]
-            # Aim near the player's future flight plane (accounting for player forward motion)
-            intercept = (
-                self.player.world_pos + frame.forward * (self.player.speed * 0.60) + frame.right * du + frame.up * dv
-            )
-            to_target = intercept - muzzle
-            dist = to_target.length()
-            if dist < 1e-4:  # noqa: PLR2004
-                continue
-            vel = to_target * (SPACE_BOSS_BEACON_SPEED / dist)
-            self._next_beacon_id += 1
-            self.beacons.append(
-                Beacon(
-                    beacon_id=self._next_beacon_id,
-                    s=self.player.s + SPACE_BOSS_AHEAD,
-                    u=0.0,
-                    v=0.0,
-                    position=muzzle + frame.right * ((idx - 0.5 * (count - 1)) * 1.4),
-                    radius=2.0,
-                    hp=2,
-                    alive=True,
-                    spin=idx * 1.1,
-                    is_launched=True,
-                    velocity=vel,
-                    ttl=5.5,
-                )
-            )
-        self.bursts.append(BurstEffect(position=muzzle, duration=0.32, color=(1.0, 0.70, 0.22, 1.0)))
-
     def _update_asteroid_boss(self, dt: float, frame: RailFrame) -> None:
         """Spawn and drive the Stage 2 Boss: colossal off-screen asteroid with Pyramid, Mining Robot & Mass Driver."""
         if self.stage != "asteroid":
@@ -4826,7 +4644,7 @@ class GameWorld:
                         self.bursts.append(BurstEffect(position=plane_hit, duration=0.45, color=(1.0, 0.28, 0.20, 1.0)))
                     if not strike.hit_player:
                         dist_z = (self.player.world_pos - plane_hit).length()
-                        beam_d = _point_to_segment_distance(self.player.world_pos, strike.origin, beam_end)
+                        beam_d = point_to_segment_distance(self.player.world_pos, strike.origin, beam_end)
                         shielded = cover_between(strike.origin, self.player.world_pos, self.cover_pillars) is not None
                         if not shielded and (dist_z <= strike.radius + PLAYER_RADIUS or beam_d <= strike.radius * 0.55):
                             strike.hit_player = True
