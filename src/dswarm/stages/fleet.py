@@ -319,7 +319,7 @@ class FleetStage:
             # heavy turrets check facing in the cylinder cross-section so they can engage from far downrange
             if t_cyl is not None:
                 if turret.is_cut_turret:
-                    if not world.is_turret_visible_to_player(turret):
+                    if not world.weapons.is_turret_visible_to_player(turret):
                         continue
                 elif turret.is_heavy:
                     to_player_plane = to_player - t_cyl.axis_dir * to_player.dot(t_cyl.axis_dir)

@@ -26,7 +26,13 @@ from dswarm.entities import (
     StrongholdLayer,
     Wingman,
 )
-from dswarm.geometry import compute_rock_surface_pose, moon_terrain_height, moon_terrain_normal, warship_hull_radius
+from dswarm.geometry import (
+    closest_point_on_annular_sector_2d,
+    compute_rock_surface_pose,
+    moon_terrain_height,
+    moon_terrain_normal,
+    warship_hull_radius,
+)
 from dswarm.rail import planet_course_s
 from dswarm.tuning import (
     ASTEROID_BOSS_CENTER_AHEAD,
@@ -759,6 +765,33 @@ def build_station_split_pieces(cylinders: list[StationCylinder]) -> list[Station
             )
             next_id += 1
     return pieces
+
+
+def closest_point_to_split_piece(
+    piece: StationSplitPiece,
+    u: float,
+    v: float,
+) -> tuple[float, float, float, float, float]:
+    """Return (signed_dist, qu, qv, nu, nv) from planar point (u, v) to a longitudinal split hull slab."""
+    dx = u - piece.center_u
+    dy = v - piece.center_v
+    cos_a = math.cos(piece.angle)
+    sin_a = math.sin(piece.angle)
+    # Transform (dx, dy) into slice local coordinates where bisector is +X
+    lx = dx * cos_a + dy * sin_a
+    ly = -dx * sin_a + dy * cos_a
+    signed_dist, lqx, lqy, lnx, lny = closest_point_on_annular_sector_2d(
+        lx,
+        ly,
+        piece.inner_radius,
+        piece.outer_radius,
+        piece.half_arc,
+    )
+    qu = piece.center_u + (lqx * cos_a - lqy * sin_a)
+    qv = piece.center_v + (lqx * sin_a + lqy * cos_a)
+    nu = lnx * cos_a - lny * sin_a
+    nv = lnx * sin_a + lny * cos_a
+    return (signed_dist, qu, qv, nu, nv)
 
 
 def station_hull_radius_at(s_local: float, hull_angle: float, length: float = STATION_SEGMENT_LENGTH) -> float:

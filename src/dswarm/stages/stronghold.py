@@ -1037,7 +1037,7 @@ class StrongholdStage:
             if not (TOWER_TURRET_RANGE[0] < ahead and to_player.length() < TOWER_TURRET_RANGE[1]):
                 continue
             turret.fire_timer -= dt
-            if turret.fire_timer > 0.0 or not world.is_turret_visible_to_player(turret):
+            if turret.fire_timer > 0.0 or not world.weapons.is_turret_visible_to_player(turret):
                 continue
             muzzle = turret.position + turret.normal * 2.2
             shot_dir = (world.player.world_pos + world.player.forward * 6.0 - muzzle).normalize()

@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import math
 import random
-from dataclasses import replace
 from typing import TYPE_CHECKING
 
 from pyglet.math import Mat4, Vec3
@@ -15,7 +14,6 @@ from dswarm.cover import (
     cover_between,
     find_clear_offset,
     point_hits_cover,
-    raycast_cover,
     tower_exit_shift,
 )
 from dswarm.enemies import EnemyMotion
@@ -44,24 +42,18 @@ from dswarm.entities import (
 )
 from dswarm.geometry import (
     MOON_RIDGE_WALL_THRESHOLD,
-    WARSHIP_CORE_RATIO,
     Obstacle,
     PlanetSurface,
     RayHit,
     build_moon_crater_ridges,
     build_moon_plants,
     build_prototype_obstacles,
-    closest_point_on_annular_sector_2d,
     compute_rock_surface_pose,
     moon_ridges_elevation,
     moon_terrain_height,
     moon_terrain_normal,
     point_hits_obstacle,
-    point_to_segment_distance,
-    ray_aabb_intersect,
-    ray_annular_sector_prism_intersect,
     ray_cylinder_intersect,
-    ray_sphere_intersect,
     raycast_moon_terrain,
     rock_surface_distance,
 )
@@ -87,13 +79,13 @@ from dswarm.placement import (
     build_station_turrets,
     build_stronghold_layers,
     build_v_wingmen,
+    closest_point_to_split_piece,
     station_hull_radius_at,
 )
 from dswarm.planet import (
     ENTRY_AIM_SHAKE,
     ENTRY_STEER_LAG,
     ENTRY_STEER_LOSS,
-    PLANET_GRAVITY,
     entry_buffet_velocity,
     entry_turbulence,
 )
@@ -148,33 +140,15 @@ from dswarm.tuning import (
     BOSS_SURROUND_MOVE_TIME,
     BOSS_SURROUND_PLANET,
     BOSS_SURROUND_STRONGHOLD,
-    BOSSES_WITHOUT_CORE,
     CAMERA_ABOVE_OFFSET,
     CAMERA_BACK_DIST,
     CAMERA_LOOK_AHEAD,
     CAMERA_LOOK_DOWN_OFFSET,
     CHOKE_WIDTH_THRESHOLD,
     END_MARGIN_S,
-    LASER_RANGE,
-    LASER_SIGHT_CONE_TAN,
-    LASER_SIGHT_MAX_PAD,
-    LASER_SIGHT_PADDING,
     LAUNCHED_BEACON_TINT,
     LOCKON_FRAME_DIST,
-    LOCKON_MAX_DIST,
-    LOCKON_MIN_DIST,
-    LOCKON_RADIUS,
-    MANUAL_AIM_DEADBAND,
-    MAX_LOCKONS,
     METEOR_CONTACT_RADIUS,
-    METEOR_SOLID_CORE_RATIO,
-    MISSILE_CAPACITY,
-    MISSILE_COOLDOWN,
-    MISSILE_DAMAGE,
-    MISSILE_HIT_MARGIN,
-    MISSILE_HIT_MARGINS,
-    MISSILE_RELOAD_TIME,
-    MISSILE_SPEED,
     MOON_BOSS_SWAY_AMP,
     MOON_BOSS_SWAY_SPEED,
     MOON_BOSS_TRIGGER_S,
@@ -182,15 +156,12 @@ from dswarm.tuning import (
     MOON_FLOOR_CLEARANCE,
     MOON_GENERATOR_SPIN,
     MOON_TOWER_EMITTER_HEIGHT,
-    MULTI_LOCK_INTERVAL,
     OUTWARD_FLARE_RAD,
     PLANET_ENTRY_END,
-    PLAYER_FIRE_INTERVAL,
     PLAYER_MAX_PLANAR_OFFSET,
     PLAYER_RADIUS,
     PLAYER_STRAFE_SPEED,
     REPAIR_DOCK_OFFSET,
-    SHOT_TARGET_ORDER,
     SIEGE_BOSS_CORE_HEIGHT,
     SIEGE_STANDOFF_Z,
     SPACE_BOSS_LOOP_FRAC,
@@ -214,13 +185,12 @@ from dswarm.tuning import (
     SUPPLY_MARK_DELAY,
     SUPPLY_NEW_MARK_AHEAD,
     VIEW_SWITCH_TIME,
-    WINGMAN_ENGAGE_DIST,
     WINGMAN_GHOST_BEHIND,
     WINGMAN_MAX_PLANAR_OFFSET,
-    WINGMAN_SHOT_SPEED,
     WRECK_BLAST_COLOR,
     WRECK_BLAST_TIME,
 )
+from dswarm.weapons import Weapons, compute_lockon_frame, is_aiming
 from dswarm.wreck import (
     WRECK_MAX_SPEED,
     WRECK_SEQUENCES,
@@ -248,18 +218,12 @@ if TYPE_CHECKING:
         StrongholdPhase,
         SupplyCarrier,
         Target,
-        TargetKind,
         Wingman,
     )
     from dswarm.geometry import CraterRidge, MoonPlant
     from dswarm.input import InputState
     from dswarm.rail import RailPath
     from dswarm.squadron import DamageCause
-
-
-def target_center(target: Target) -> Vec3:
-    """Return the point to aim at."""
-    return target.center if isinstance(target, MoonTank) else target.position
 
 
 # The far view shows more of the surroundings; the close one widens the lock-on cone, whose tip is the camera
@@ -291,101 +255,6 @@ def compute_outward_ship_frame(
     return (ship_right, ship_up, ship_forward)
 
 
-def compute_lockon_frame(
-    aim_forward: Vec3,
-    ref_up: Vec3,
-    bank_angle: float,
-) -> tuple[Vec3, Vec3, Vec3]:
-    """Compute (lock_right, lock_up, lock_forward) tilted by the player's bank_angle."""
-    fwd = aim_forward.normalize()
-    base_right = fwd.cross(ref_up)
-    base_right = Vec3(1.0, 0.0, 0.0) if base_right.length() < 1e-4 else base_right.normalize()  # noqa: PLR2004
-    base_up = base_right.cross(fwd).normalize()
-
-    # Roll around local +Z (-fwd) by bank_angle so the lock-on circle tilts in unison with the ship's wings
-    cos_b = math.cos(bank_angle)
-    sin_b = math.sin(bank_angle)
-    lock_right = (base_right * cos_b + base_up * sin_b).normalize()
-    lock_up = (base_right * -sin_b + base_up * cos_b).normalize()
-    return (lock_right, lock_up, fwd)
-
-
-def is_inside_lockon_cylinder(
-    origin: Vec3,
-    lock_right: Vec3,
-    lock_up: Vec3,
-    lock_forward: Vec3,
-    target_pos: Vec3,
-    target_radius: float = 0.0,
-    *,
-    radius: float = LOCKON_RADIUS,
-    min_dist: float = LOCKON_MIN_DIST,
-    max_dist: float = LOCKON_MAX_DIST,
-) -> float | None:
-    """Return depth along lock_forward if target_pos lies inside the tilted cylinder, else None."""
-    rel = target_pos - origin
-    depth = rel.dot(lock_forward)
-    if depth < min_dist or depth > max_dist:
-        return None
-    local_x = rel.dot(lock_right)
-    local_y = rel.dot(lock_up)
-    pad = target_radius * 0.5
-    if local_x * local_x + local_y * local_y <= (radius + pad) ** 2:
-        return depth
-    return None
-
-
-def is_inside_lockon_cone(
-    eye: Vec3,
-    origin: Vec3,
-    lock_forward: Vec3,
-    target_pos: Vec3,
-    target_radius: float = 0.0,
-) -> float | None:
-    """Return depth along lock_forward if the target appears in the lock-on circle or touches it, else None.
-
-    The cone has its tip at the camera (eye) and passes through the circle ahead of the player (origin).
-    """
-    depth = (target_pos - origin).dot(lock_forward)
-    if not LOCKON_MIN_DIST <= depth <= LOCKON_MAX_DIST:
-        return None
-    ray = target_pos - eye
-    along = ray.dot(lock_forward)
-    center = origin + lock_forward * LOCKON_FRAME_DIST
-    circle_along = (center - eye).dot(lock_forward)
-    if along <= 1e-4 or circle_along <= 1e-4:  # noqa: PLR2004
-        return None
-    scale = circle_along / along  # From the target to the plane of the circle
-    return depth if (eye + ray * scale - center).length() <= LOCKON_RADIUS + target_radius * scale else None
-
-
-def _closest_point_to_split_piece(
-    piece: StationSplitPiece,
-    u: float,
-    v: float,
-) -> tuple[float, float, float, float, float]:
-    """Return (signed_dist, qu, qv, nu, nv) from planar point (u, v) to a longitudinal split hull slab."""
-    dx = u - piece.center_u
-    dy = v - piece.center_v
-    cos_a = math.cos(piece.angle)
-    sin_a = math.sin(piece.angle)
-    # Transform (dx, dy) into slice local coordinates where bisector is +X
-    lx = dx * cos_a + dy * sin_a
-    ly = -dx * sin_a + dy * cos_a
-    signed_dist, lqx, lqy, lnx, lny = closest_point_on_annular_sector_2d(
-        lx,
-        ly,
-        piece.inner_radius,
-        piece.outer_radius,
-        piece.half_arc,
-    )
-    qu = piece.center_u + (lqx * cos_a - lqy * sin_a)
-    qv = piece.center_v + (lqx * sin_a + lqy * cos_a)
-    nu = lnx * cos_a - lny * sin_a
-    nv = lnx * sin_a + lny * cos_a
-    return (signed_dist, qu, qv, nu, nv)
-
-
 def _wreck_velocity(enemy: Enemy) -> Vec3:
     """Return the speed that the wreck of an enemy and its explosion start with."""
     speed = enemy.velocity.length()
@@ -401,10 +270,6 @@ def _supply_kind(source: SupplyCarrier) -> str:
     if isinstance(source, StationTurret):
         return "turret"
     return "tank" if isinstance(source, MoonTank) else "pod"
-
-
-def _is_aiming(inp: InputState) -> bool:
-    return abs(inp.aim_x) > MANUAL_AIM_DEADBAND or abs(inp.aim_y) > MANUAL_AIM_DEADBAND
 
 
 class GameWorld:
@@ -440,6 +305,7 @@ class GameWorld:
         else:
             self.rail = build_prototype_rail()
         self.enemy_motion = EnemyMotion(self)
+        self.weapons = Weapons(self)
         self._start_s = min(START_S, self.rail.total_length * 0.12)
         self.planet: PlanetSurface | None = PlanetSurface() if stage == "planet" else None
         self.stronghold_layers: tuple[StrongholdLayer, ...] = build_stronghold_layers() if stage == "stronghold" else ()
@@ -455,7 +321,7 @@ class GameWorld:
         """
         self.elapsed: float = 0.0
         self.hit_flash_timer: float = 0.0
-        self._prev_fire: tuple[bool, frozenset[str]] = (False, frozenset())
+        self.prev_fire: tuple[bool, frozenset[str]] = (False, frozenset())
         self.laser_sight_locked: bool = False
         self._reset_effects()
         self._reset_boss_progress()
@@ -798,14 +664,14 @@ class GameWorld:
         self.enemy_motion.measure_enemy_velocities(dt)
         self._update_beacons(dt)
         self.asteroid_stage.update_boss_rocks(dt)
-        self._update_player_weapons(dt, inp)
+        self.weapons.update_player_weapons(dt, inp)
 
         self._check_player_collisions(frame)
         self._update_debrief(dt)
-        self._update_wingman_fire(dt)
-        self._update_projectiles(dt)
-        self._update_missiles(dt)
-        self._update_lasers(dt)
+        self.weapons.update_wingman_fire(dt)
+        self.weapons.update_projectiles(dt)
+        self.weapons.update_missiles(dt)
+        self.weapons.update_lasers(dt)
         self._update_bursts(dt)
         for voxel_burst in self.voxel_bursts:
             voxel_burst.age += dt
@@ -820,7 +686,7 @@ class GameWorld:
         self.player.collision_timer = max(0.0, self.player.collision_timer - dt)
         self.player.fire_cooldown = max(0.0, self.player.fire_cooldown - dt)
         self.player.missile_cooldown = max(0.0, self.player.missile_cooldown - dt)
-        self._reload_missiles(dt)
+        self.weapons.reload_missiles(dt)
 
     def _update_speed(self, dt: float) -> None:
         """Bring the squadron to the speed that the stage calls for."""
@@ -969,7 +835,7 @@ class GameWorld:
 
     def _update_aim(self, dt: float, inp: InputState) -> None:
         """Turn the aim to the stick, or let it lead the movement of the craft."""
-        has_manual_aim = _is_aiming(inp)
+        has_manual_aim = is_aiming(inp)
         if has_manual_aim:
             target_aim_u = inp.aim_x * AIM_STICK_DEFLECT_X
             target_aim_v = inp.aim_y * AIM_STICK_DEFLECT_Y
@@ -1022,35 +888,6 @@ class GameWorld:
             self.player.pitch_angle += shake_pitch * min(1.0, dt * 18.0)
         else:
             self.player.jolt_amp = 0.0
-
-    def _update_player_weapons(self, dt: float, inp: InputState) -> None:
-        """Lock on to targets, and fire the laser or the missiles."""
-        was_firing, previous_buttons = self._prev_fire
-        released = (was_firing and not inp.fire) or bool(previous_buttons - inp.fire_buttons)
-        self._prev_fire = (inp.fire, inp.fire_buttons)
-        aiming_stick = _is_aiming(inp) and inp.stick_aim
-        acquiring = inp.fire or aiming_stick
-        # Keep valid locks during the thumb transfer, without scanning for new targets on return.
-        retaining = not released and self.player.aim_return_remaining > 0.0 and bool(self.locked_targets)
-        if acquiring or retaining or released:
-            self._update_lockon_targets(dt, acquire=acquiring and not released)
-        self._update_supply_carrier(dt)
-
-        sight_origin = self.player.world_pos + self.player.aim_dir * 1.4
-        sight_target = self._find_laser_sight_target(sight_origin, self.player.aim_dir)
-        self.laser_sight_locked = sight_target is not None
-
-        fired_missile = False
-        if released and self.player.missile_cooldown <= 0.0 and self.player.missiles_ready > 0 and self.locked_targets:
-            self._fire_missile_salvo()
-            self.player.missile_cooldown = MISSILE_COOLDOWN
-            fired_missile = True
-        if not acquiring and not retaining:
-            self.locked_targets.clear()
-
-        if inp.fire and not fired_missile and self.player.fire_cooldown <= 0.0 and sight_target is not None:
-            self._fire_instant_laser()
-            self.player.fire_cooldown = PLAYER_FIRE_INTERVAL
 
     def _update_formation(self, frame: RailFrame, dt: float) -> None:
         """Update stage-specific formation: fixed 2x circle in space, gentle V-chevron, or 6-way boss surround."""
@@ -1363,7 +1200,7 @@ class GameWorld:
                     for piece in self.station_split_pieces:
                         if piece.cylinder_id != cyl.cylinder_id:
                             continue
-                        s_dist, qu, qv, nu, nv = _closest_point_to_split_piece(piece, self.player.u, self.player.v)
+                        s_dist, qu, qv, nu, nv = closest_point_to_split_piece(piece, self.player.u, self.player.v)
                         clamped_d = max(0.0, s_dist)
                         if clamped_d < best_dist:
                             best_dist = clamped_d
@@ -1428,418 +1265,7 @@ class GameWorld:
             self.player.shadow_hit = None
             self.player.obstacle_ahead_hit = None
 
-    def _raycast_blocker_distance(self, origin: Vec3, direction: Vec3, max_dist: float) -> float:
-        """Return distance to the nearest solid obstacle, meteor, ridge, station hull, or planet."""
-        nearest = max_dist
-        for obs in self.obstacles:
-            hit = (
-                ray_sphere_intersect(origin, direction, obs.position, obs.radius)
-                if obs.kind == "rock"
-                else ray_aabb_intersect(origin, direction, obs.position, obs.half_extents)
-            )
-            if hit is not None and hit.distance < nearest:
-                nearest = hit.distance
-        if self.stage == "moon":
-            moon_hit = raycast_moon_terrain(origin, direction, self.crater_ridges, max_distance=nearest)
-            if moon_hit is not None and moon_hit.distance < nearest:
-                nearest = moon_hit.distance
-        else:
-            for ridge in self.crater_ridges:
-                r_hit = ray_aabb_intersect(origin, direction, ridge.aabb_center, ridge.half_extents)
-                if r_hit is not None and r_hit.distance < nearest:
-                    nearest = r_hit.distance
-        for meteor in self.meteors:
-            if not meteor.active or meteor.passed:
-                continue
-            hit = ray_sphere_intersect(origin, direction, meteor.position, meteor.radius * METEOR_SOLID_CORE_RATIO)
-            if hit is not None and hit.distance < nearest:
-                nearest = hit.distance
-        for cyl in (*self.station_cylinders, *self.fleet_stage.visible_fleet_formation()):
-            if cyl.is_splittable:
-                continue
-            s_hit = ray_cylinder_intersect(
-                origin,
-                direction,
-                cyl.axis_origin,
-                cyl.axis_dir,
-                cyl.radius * WARSHIP_CORE_RATIO,
-                cyl.length,
-            )
-            if s_hit is not None and s_hit.distance < nearest:
-                nearest = s_hit.distance
-        for piece in self.station_split_pieces:
-            p_hit = ray_annular_sector_prism_intersect(
-                origin,
-                direction,
-                piece.axis_origin,
-                piece.axis_dir,
-                piece.right,
-                piece.up,
-                piece.angle,
-                piece.inner_radius,
-                piece.outer_radius * WARSHIP_CORE_RATIO,
-                piece.half_arc,
-                piece.length,
-            )
-            if p_hit is not None and p_hit.distance < nearest:
-                nearest = p_hit.distance
-        if self.cover_pillars:
-            cover_hit = raycast_cover(origin, direction, self.cover_pillars, nearest)
-            if cover_hit is not None:
-                nearest = cover_hit[0]
-        if self.planet is not None:
-            p_hit = self.planet.raycast(origin, direction, max_distance=nearest)
-            if p_hit is not None and p_hit.distance < nearest:
-                nearest = p_hit.distance
-        return nearest
-
-    def is_turret_visible_to_player(self, turret: StationTurret) -> bool:
-        """Return True when a hull or tower turret is in unobstructed line-of-sight of the player."""
-        if self.stage == "stronghold":
-            to_player = self.player.world_pos - turret.position
-            ceiling_y = self.stronghold_layers[self.stronghold_layer_idx].ceiling_y
-            host = self.stronghold_stage.gun_column_by_id(turret.host_pillar_id)
-            return (
-                self.player.world_pos.y < ceiling_y  # Not through the roof
-                and (host is None or host.rise >= 1.0)
-                and turret.emerge >= 1.0
-                and turret.normal.dot(to_player) > 0.0
-                and cover_between(turret.position, self.player.world_pos, self.cover_pillars) is None
-            )
-        if turret.cylinder_id == 0:
-            return True
-        cyl = self.station_cyl_by_id.get(turret.cylinder_id)
-        if cyl is None:
-            return False
-        if turret.is_cut_turret and not cyl.split_triggered:
-            return False
-        to_player = self.player.world_pos - turret.position
-        dist = to_player.length()
-        if dist < 1e-4:  # noqa: PLR2004
-            return True
-        if turret.normal.dot(to_player * (1.0 / dist)) <= 0.02:  # noqa: PLR2004
-            return False
-        # Verify the solid cylinder or split hull slabs do not block the ray from player to turret
-        ray_dir = (turret.position - self.player.world_pos) * (1.0 / dist)
-        if cyl.is_splittable:
-            for piece in self.station_split_pieces:
-                if piece.cylinder_id != cyl.cylinder_id:
-                    continue
-                p_hit = ray_annular_sector_prism_intersect(
-                    self.player.world_pos,
-                    ray_dir,
-                    piece.axis_origin,
-                    piece.axis_dir,
-                    piece.right,
-                    piece.up,
-                    piece.angle,
-                    piece.inner_radius,
-                    piece.outer_radius * WARSHIP_CORE_RATIO,
-                    piece.half_arc,
-                    piece.length,
-                )
-                if p_hit is not None and p_hit.distance < dist - 0.5:
-                    return False
-            return True
-        hull_hit = ray_cylinder_intersect(
-            self.player.world_pos,
-            ray_dir,
-            cyl.axis_origin,
-            cyl.axis_dir,
-            cyl.radius * WARSHIP_CORE_RATIO,
-            cyl.length,
-        )
-        return hull_hit is None or hull_hit.distance >= dist - 0.5
-
-    def _find_laser_sight_target(
-        self,
-        origin: Vec3,
-        direction: Vec3,
-    ) -> tuple[TargetKind, int, Vec3] | None:
-        """Return the nearest unobstructed target inside the player's forward laser sight."""
-        max_dist = self._raycast_blocker_distance(origin, direction, LASER_RANGE)
-        best_dist = max_dist
-        best_hit: tuple[TargetKind, int, Vec3] | None = None
-
-        def check_candidate(
-            kind: TargetKind,
-            target_id: int,
-            pos: Vec3,
-            radius: float,
-            *,
-            limit_dist: float | None = None,
-        ) -> None:
-            nonlocal best_dist, best_hit
-            rel = pos - origin
-            depth = rel.dot(direction)
-            cap = best_dist if limit_dist is None else min(best_dist, limit_dist)
-            if depth <= 0.5 or depth >= cap:  # noqa: PLR2004
-                return
-            perp_sq = max(0.0, rel.dot(rel) - depth * depth)
-            pad = min(LASER_SIGHT_MAX_PAD, max(LASER_SIGHT_PADDING, depth * LASER_SIGHT_CONE_TAN))
-            sight_r = radius + pad
-            if perp_sq <= sight_r * sight_r:
-                best_dist = depth
-                best_hit = (kind, target_id, pos)
-
-        def check_grazing_candidate(kind: TargetKind, target_id: int, pos: Vec3, radius: float) -> None:
-            """Accept a target already confirmed visible even if the hull right beneath it clips the sight line."""
-            nonlocal best_dist, best_hit
-            rel = pos - origin
-            depth = rel.dot(direction)
-            if 0.5 < depth < LASER_RANGE and (best_hit is None or depth < best_dist):  # noqa: PLR2004
-                perp_sq = max(0.0, rel.dot(rel) - depth * depth)
-                pad = min(LASER_SIGHT_MAX_PAD, max(LASER_SIGHT_PADDING, depth * LASER_SIGHT_CONE_TAN))
-                sight_r = radius + pad
-                if perp_sq <= sight_r * sight_r:
-                    best_dist = depth
-                    best_hit = (kind, target_id, pos)
-
-        for enemy in self.enemies:
-            if enemy.alive and enemy.active:
-                check_candidate("enemy", enemy.enemy_id, enemy.position, enemy.radius)
-
-        for beacon in self.beacons:
-            if beacon.alive:
-                check_candidate("beacon", beacon.beacon_id, beacon.position, beacon.radius)
-
-        for turret in self.turrets:
-            if turret.alive and self.is_turret_visible_to_player(turret):
-                if turret.is_cut_turret:
-                    check_grazing_candidate("turret", turret.turret_id, turret.position, turret.radius)
-                else:
-                    check_candidate("turret", turret.turret_id, turret.position, turret.radius)
-
-        for rock in self.boss_rocks:
-            if rock.alive:
-                check_candidate("boss_rock", rock.rock_id, rock.position, rock.radius)
-
-        for tank in self.moon_tanks:
-            if tank.alive:
-                check_candidate("moon_tank", tank.tank_id, tank.center, tank.radius)
-
-        if self.active_boss is not None and self.active_boss.alive and not self.active_boss.is_approaching:
-            boss = self.active_boss
-            if self.is_boss_core_targetable(boss):
-                check_boss = check_grazing_candidate if boss.kind == "hull_parasite" else check_candidate
-                check_boss("boss", boss.boss_id, boss.position, boss.radius)
-            for pod in boss.pods:
-                if pod.alive and not boss.is_pod_shielded(pod):
-                    check_candidate("boss_pod", pod.pod_id, pod.position, pod.radius)
-
-        return best_hit
-
-    def _fire_instant_laser(self) -> bool:
-        """Fire an instant-hit laser line directly from the player ship to the sighted target."""
-        origin = self.player.world_pos + self.player.aim_dir * 1.4
-        direction = self.player.aim_dir
-        target = self._find_laser_sight_target(origin, direction)
-        if target is None:
-            return False
-
-        kind, target_id, target_pos = target
-        hit = self._find_target(kind, target_id)
-        if hit is not None:
-            self._damage_target(hit, damage=1, from_wingman=False)
-        self.lasers.append(LaserBeam(start=origin, end=target_pos, hit_target=True))
-        return True
-
-    def _lock_depth(self, point: Vec3, radius: float) -> float | None:
-        p = self.player
-        return is_inside_lockon_cone(self.camera.position, p.world_pos, p.lock_forward, point, radius)
-
-    def _update_lockon_targets(self, dt: float = 0.0, *, acquire: bool = True) -> None:
-        """Scan visible enemies, beacons, and hull turrets that appear in the lock-on circle."""
-        p = self.player
-        candidates: list[LockedTarget] = []
-
-        for enemy in self.enemies:
-            if not enemy.alive or not enemy.active:
-                continue
-            if enemy.kind == "crab" and enemy.crab_state == "perched":
-                to_p = p.world_pos - enemy.position
-                if to_p.length() > 1e-4 and enemy.surface_normal.dot(to_p.normalize()) <= -0.05:  # noqa: PLR2004
-                    continue
-                if enemy.host_cylinder_id > 0 and self.fleet_stage.is_enemy_occluded_by_station(enemy):
-                    continue
-            if (
-                enemy.kind == "hatch_drone"
-                and not enemy.hatch_launched
-                and self.fleet_stage.is_enemy_occluded_by_station(enemy)
-            ):
-                continue
-            if (
-                enemy.kind == "chain"
-                and enemy.host_meteor_id > 0
-                and self.enemy_motion.is_enemy_occluded_by_meteor(enemy)
-            ):
-                continue
-            if (
-                enemy.kind == "chain"
-                and enemy.host_cylinder_id > 0
-                and self.fleet_stage.is_enemy_occluded_by_station(enemy)
-            ):
-                continue
-            depth = self._lock_depth(enemy.position, enemy.radius)
-            if depth is not None:
-                candidates.append(LockedTarget("enemy", enemy.enemy_id, enemy.position, depth, enemy.hp))
-
-        for beacon in self.beacons:
-            if not beacon.alive:
-                continue
-            depth = self._lock_depth(beacon.position, beacon.radius)
-            if depth is not None:
-                candidates.append(LockedTarget("beacon", beacon.beacon_id, beacon.position, depth, beacon.hp))
-
-        for turret in self.turrets:
-            if not turret.alive:
-                continue
-            depth = self._lock_depth(turret.position, turret.radius)
-            if depth is not None and self.is_turret_visible_to_player(turret):
-                candidates.append(LockedTarget("turret", turret.turret_id, turret.position, depth, turret.hp))
-
-        for rock in self.boss_rocks:
-            if not rock.alive:
-                continue
-            r_depth = self._lock_depth(rock.position, rock.radius)
-            if r_depth is not None:
-                candidates.append(LockedTarget("boss_rock", rock.rock_id, rock.position, r_depth, rock.hp))
-
-        for tank in self.moon_tanks:
-            if not tank.alive:
-                continue
-            tank_center = tank.center
-            t_depth = self._lock_depth(tank_center, tank.radius)
-            if t_depth is not None:
-                to_tank = tank_center - p.world_pos
-                dist = to_tank.length()
-                if dist > 1e-4:  # noqa: PLR2004
-                    hit = raycast_moon_terrain(
-                        p.world_pos,
-                        to_tank * (1.0 / dist),
-                        self.crater_ridges,
-                        max_distance=dist,
-                    )
-                    if hit is not None and hit.distance < dist - 1.5:
-                        continue
-                candidates.append(LockedTarget("moon_tank", tank.tank_id, tank_center, t_depth, tank.hp))
-
-        if self.active_boss is not None and self.active_boss.alive and not self.active_boss.is_approaching:
-            boss = self.active_boss
-            if self.is_boss_core_targetable(boss):
-                b_depth = self._lock_depth(boss.position, boss.radius)
-                if b_depth is not None:
-                    candidates.append(LockedTarget("boss", boss.boss_id, boss.position, b_depth, boss.hp))
-            for pod in boss.pods:
-                if not pod.alive or boss.is_pod_shielded(pod):
-                    continue
-                if pod.pod_kind == "laser_cannon" and self.moon_stage.is_behind_moon_tower(pod.position):
-                    p_depth = is_inside_lockon_cylinder(  # Out of sight: only by aiming straight at it
-                        p.world_pos, p.lock_right, p.lock_up, p.lock_forward, pod.position, pod.radius
-                    )
-                else:
-                    p_depth = self._lock_depth(pod.position, pod.radius)
-                if p_depth is not None:
-                    candidates.append(LockedTarget("boss_pod", pod.pod_id, pod.position, p_depth, pod.hp))
-
-        if self.cover_pillars:
-            candidates = [
-                cand for cand in candidates if cover_between(p.world_pos, cand.position, self.cover_pillars) is None
-            ]
-
-        # Keep one entry per missile in launch order, trimming excess after laser damage.
-        by_key = {candidate.key: candidate for candidate in candidates}
-        counts: dict[tuple[TargetKind, int], int] = {}
-        locks: list[LockedTarget] = []
-        for prev in self.locked_targets:
-            target = by_key.get(prev.key)
-            if target is None:
-                continue
-            count = counts.get(prev.key, 0)
-            if count >= target.missile_limit:
-                continue
-            if not count:
-                target = replace(target, held=prev.held + dt if acquire else 0.0)
-                by_key[prev.key] = target
-            locks.append(target)
-            counts[prev.key] = count + 1
-
-        self.locked_targets = locks
-        if not acquire or len(locks) >= MAX_LOCKONS:
-            return
-
-        # Give new targets their first lock before allocating additional rounds.
-        new = sorted((t for t in candidates if t.key not in counts), key=lambda t: t.distance)
-        locks.extend(new[: MAX_LOCKONS - len(locks)])
-        for key, existing in counts.items():
-            count = existing
-            target = by_key[key]
-            while (
-                len(locks) < MAX_LOCKONS
-                and count < target.missile_limit
-                and target.held + 1e-9 >= count * MULTI_LOCK_INTERVAL
-            ):
-                locks.append(target)
-                count += 1
-
-    def _reload_missiles(self, dt: float) -> None:
-        """Make missiles ready one at a time."""
-        p = self.player
-        if p.missiles_ready < MISSILE_CAPACITY:
-            p.missile_reload += dt / MISSILE_RELOAD_TIME
-            loaded = int(p.missile_reload)
-            p.missiles_ready += loaded
-            p.missile_reload -= loaded
-        if p.missiles_ready >= MISSILE_CAPACITY:
-            p.missiles_ready = MISSILE_CAPACITY
-            p.missile_reload = 0.0
-
-    def _fire_missile_salvo(self) -> None:
-        """Launch homing missiles toward the locked targets, as many as are ready."""
-        p = self.player
-        targets = self.locked_targets[: p.missiles_ready]
-        count = len(targets)
-        p.missiles_ready -= count
-        for idx, locked in enumerate(targets):
-            spread = (idx - (count - 1) * 0.5) * 0.42
-            side_sign = 1.0 if idx % 2 == 0 else -1.0
-            up_kick = 0.28 if idx % 2 == 0 else 0.08
-            spawn_pos = p.world_pos + p.lock_right * (side_sign * 1.1) + p.lock_forward * 1.2
-            launch_dir = (p.lock_forward + p.lock_right * (spread * 0.60) + p.lock_up * up_kick).normalize()
-            self.missiles.append(
-                Missile(
-                    position=spawn_pos,
-                    prev_position=spawn_pos,
-                    velocity=launch_dir * MISSILE_SPEED,
-                    target_kind=locked.target_kind,
-                    target_id=locked.target_id,
-                )
-            )
-
-    def _targets_of_kind(self, kind: TargetKind) -> Iterator[tuple[int, Target]]:
-        """Yield the ID and the object of everything of one kind that can be hit now."""
-        boss = self.active_boss if self.active_boss is not None and self.active_boss.alive else None
-        if kind == "enemy":
-            yield from ((enemy.enemy_id, enemy) for enemy in self.enemies if enemy.alive and enemy.active)
-        elif kind == "beacon":
-            yield from ((beacon.beacon_id, beacon) for beacon in self.beacons if beacon.alive)
-        elif kind == "turret":
-            yield from ((turret.turret_id, turret) for turret in self.turrets if turret.alive)
-        elif kind == "boss_rock":
-            yield from ((rock.rock_id, rock) for rock in self.boss_rocks if rock.alive)
-        elif kind == "moon_tank":
-            yield from ((tank.tank_id, tank) for tank in self.moon_tanks if tank.alive)
-        elif boss is None:
-            return
-        elif kind == "boss":
-            yield boss.boss_id, boss
-        else:
-            yield from ((pod.pod_id, pod) for pod in boss.pods if pod.alive)
-
-    def _find_target(self, kind: TargetKind, target_id: int) -> Target | None:
-        return next((target for found_id, target in self._targets_of_kind(kind) if found_id == target_id), None)
-
-    def _damage_target(self, target: Target, *, damage: int, from_wingman: bool) -> None:
+    def damage_target(self, target: Target, *, damage: int, from_wingman: bool) -> None:
         if isinstance(target, Enemy):
             self._apply_damage_to_enemy(target, damage=damage, from_wingman=from_wingman)
         elif isinstance(target, Beacon):
@@ -1854,78 +1280,6 @@ class GameWorld:
             self._apply_damage_to_boss(target, damage=damage, from_wingman=from_wingman)
         else:
             self._apply_damage_to_boss_pod(target, damage=damage, from_wingman=from_wingman)
-
-    def _missile_speed_boost(self, target: Target) -> float:
-        """Return the extra speed a missile needs to catch up with a target that flies ahead."""
-        p = self.player
-        if isinstance(target, Enemy):
-            if target.kind == "chain" or (target.kind == "charger" and target.charger_state == "hold"):
-                return p.speed
-            if target.kind != "crab":
-                return max(0.0, -target.close_speed)
-            if target.crab_state == "leaping":
-                return max(0.0, target.crab_velocity.dot(p.forward))
-            host = self.meteor_by_id.get(target.host_meteor_id)
-            return max(0.0, host.vel_s) if host is not None else 0.0
-        if isinstance(target, BossRock):
-            return max(0.0, target.velocity.dot(p.forward))
-        if isinstance(target, DomeBoss):
-            return 0.0 if target.kind == "hull_parasite" else p.speed
-        if isinstance(target, BossPod):
-            return 0.0 if self.active_boss is not None and self.active_boss.kind == "moon_tower" else p.speed
-        return 0.0
-
-    def _update_missiles(self, dt: float) -> None:
-        remaining: list[Missile] = []
-        for missile in self.missiles:
-            missile.ttl -= dt
-            missile.age += dt
-            if missile.ttl <= 0.0:
-                continue
-
-            target = self._find_target(missile.target_kind, missile.target_id)
-            if target is None:
-                # Target was destroyed or left the area; discard the stray missile
-                continue
-
-            target_pos = target_center(target)
-            missile.prev_position = missile.position
-            to_target = target_pos - missile.position
-            dist = to_target.length()
-            missile.min_target_dist = min(missile.min_target_dist, dist)
-
-            if dist > 1e-3:  # noqa: PLR2004
-                desired = to_target * (1.0 / dist)
-                cur_dir = missile.velocity.normalize()
-                # Discard missiles that overshot / flew past their target
-                if missile.age >= 0.25 and desired.dot(cur_dir) < 0.0 and dist > missile.min_target_dist + 2.5:  # noqa: PLR2004
-                    continue
-                blended = (cur_dir + (desired - cur_dir) * min(1.0, dt * 9.5)).normalize()
-                eff_speed = MISSILE_SPEED + min(26.0, self._missile_speed_boost(target))
-                missile.velocity = blended * eff_speed
-
-            missile.position = missile.position + missile.velocity * dt
-
-            if self._try_missile_hit(missile, target):
-                continue
-
-            if self._hits_obstacle(missile.position, missile.radius):
-                self.bursts.append(BurstEffect(position=missile.position, duration=0.28, color=(1.0, 0.55, 0.25, 1.0)))
-                continue
-
-            if (missile.position - self.player.world_pos).dot(self.player.forward) < -4.0:  # noqa: PLR2004
-                continue
-
-            remaining.append(missile)
-        self.missiles = remaining
-
-    def _try_missile_hit(self, missile: Missile, target: Target) -> bool:
-        margin = MISSILE_HIT_MARGINS.get(missile.target_kind, MISSILE_HIT_MARGIN)
-        distance = point_to_segment_distance(target_center(target), missile.prev_position, missile.position)
-        if distance > target.radius + missile.radius + margin:
-            return False
-        self._damage_target(target, damage=MISSILE_DAMAGE, from_wingman=False)
-        return True
 
     def _apply_damage_to_turret(self, turret: StationTurret, *, damage: int, from_wingman: bool) -> None:
         turret.hp -= damage
@@ -1944,14 +1298,6 @@ class GameWorld:
             self.count_kill(turret, turret.normal)
         else:
             self.bursts.append(BurstEffect(position=turret.position, duration=0.18, color=(0.55, 0.95, 1.0, 1.0)))
-
-    def is_boss_core_targetable(self, boss: DomeBoss) -> bool:
-        """Return True when the boss body itself can currently be aimed at."""
-        if not boss.alive or boss.is_approaching or boss.kind in ("asteroid_mining", "moon_tower"):
-            return False
-        if boss.kind == "hull_parasite":
-            return self.fleet_stage.is_fleet_boss_exposed()
-        return not boss.has_active_barrier
 
     def _apply_damage_to_boss_pod(self, pod: BossPod, *, damage: int, from_wingman: bool) -> None:
         boss = self.active_boss
@@ -2188,14 +1534,6 @@ class GameWorld:
             color = (0.55, 0.95, 1.0, 1.0) if not from_wingman else (0.55, 0.95, 0.72, 1.0)
             self.bursts.append(BurstEffect(position=boss.position, duration=0.18, color=color))
 
-    def _update_lasers(self, dt: float) -> None:
-        alive_lasers: list[LaserBeam] = []
-        for beam in self.lasers:
-            beam.age += dt
-            if beam.age < beam.duration:
-                alive_lasers.append(beam)
-        self.lasers = alive_lasers
-
     def _apply_damage_to_beacon(self, beacon: Beacon, *, damage: int, from_wingman: bool) -> None:
         beacon.hp -= damage
         if beacon.hp <= 0:
@@ -2228,7 +1566,7 @@ class GameWorld:
         p.hp = min(p.max_hp, p.hp + (SUPPLY_HEAL_SMALL if max_hp <= 1 else SUPPLY_HEAL))
         self.voxel_bursts.append(VoxelBurst(kind=_supply_kind(source), facing=facing, position=source.position))
 
-    def _update_supply_carrier(self, dt: float) -> None:
+    def update_supply_carrier(self, dt: float) -> None:
         """Mark the enemy that repairs the player next."""
         self._supply_mark_delay = max(0.0, self._supply_mark_delay - dt)
         if self.stage_cleared:
@@ -2284,7 +1622,11 @@ class GameWorld:
             if beacon.alive and ("beacon", beacon.beacon_id) not in chased:
                 yield beacon
         for turret in self.turrets:
-            if turret.alive and ("turret", turret.turret_id) not in chased and self.is_turret_visible_to_player(turret):
+            if (
+                turret.alive
+                and ("turret", turret.turret_id) not in chased
+                and self.weapons.is_turret_visible_to_player(turret)
+            ):
                 yield turret
         for tank in self.moon_tanks:
             if tank.alive and ("moon_tank", tank.tank_id) not in chased:
@@ -2344,53 +1686,6 @@ class GameWorld:
                     beacon.spin += dt * 1.6
                 kept.append(beacon)
         self.beacons = kept
-
-    def _update_wingman_fire(self, dt: float) -> None:
-        """Allow nearby wingmen on the ring to provide light covering fire against enemies and boss pods."""
-        targets: list[Vec3] = [
-            e.position
-            for e in self.enemies
-            if e.alive
-            and e.active
-            and e.kind not in ("spiral", "chain", "repair_bot")
-            and not (e.kind == "crab" and e.crab_state == "perched")
-            and e.s > self.player.s + 10.0
-            and e is not self.supply_carrier  # Left to the player
-        ]
-        if self.active_boss is not None and self.active_boss.alive and not self.active_boss.is_approaching:
-            if self.is_boss_core_targetable(self.active_boss):
-                targets.append(self.active_boss.position)
-            targets.extend(
-                p.position
-                for p in self.active_boss.pods
-                if p.alive and not self.active_boss.is_pod_shielded(p) and p is not self.supply_carrier
-            )
-        if not targets:
-            return
-        for wm in self.wingmen:
-            wm.fire_cooldown -= dt
-            if wm.fire_cooldown > 0.0:
-                continue
-            nearest: Vec3 | None = None
-            nearest_dist = WINGMAN_ENGAGE_DIST
-            for target_pos in targets:
-                d = (target_pos - wm.position).length()
-                if d < nearest_dist:
-                    nearest_dist = d
-                    nearest = target_pos
-            if nearest is not None:
-                direction = (nearest - wm.position).normalize()
-                self.projectiles.append(
-                    Projectile(
-                        position=wm.position + direction * 1.4,
-                        velocity=direction * WINGMAN_SHOT_SPEED,
-                        friendly=True,
-                        ttl=1.6,
-                        radius=0.35,
-                        from_wingman=True,
-                    )
-                )
-                wm.fire_cooldown = 2.25
 
     def _check_player_collisions(self, frame: RailFrame) -> None:
         for obs in self.obstacles:
@@ -2459,7 +1754,7 @@ class GameWorld:
         for piece in self.station_split_pieces:
             if not (piece.s_start - 1.0 <= self.player.s <= piece.s_end + 1.0):
                 continue
-            signed_dist, _qu, _qv, nu, nv = _closest_point_to_split_piece(piece, self.player.u, self.player.v)
+            signed_dist, _qu, _qv, nu, nv = closest_point_to_split_piece(piece, self.player.u, self.player.v)
             if signed_dist < PLAYER_RADIUS:
                 push = (PLAYER_RADIUS - signed_dist) + 0.45
                 self.player.u += nu * push
@@ -2710,75 +2005,6 @@ class GameWorld:
         near, far = WINGMAN_GHOST_BEHIND
         return max(0.0, min(1.0, (behind - near) / (far - near)))
 
-    def _update_projectiles(self, dt: float) -> None:
-        remaining: list[Projectile] = []
-        for proj in self.projectiles:
-            proj.ttl -= dt
-            if proj.ttl <= 0.0:
-                continue
-            if proj.is_ballistic:
-                proj.position = proj.position + proj.velocity * dt + PLANET_GRAVITY * (0.5 * dt * dt)
-                proj.velocity = proj.velocity + PLANET_GRAVITY * dt
-                if self.planet is not None and proj.velocity.y < 0.0:
-                    ground_y = self.planet.height_at(proj.position.x, proj.position.z)
-                    if proj.position.y <= ground_y:
-                        self.bursts.append(
-                            BurstEffect(position=proj.position, duration=0.45, color=(1.0, 0.62, 0.28, 1.0))
-                        )
-                        continue
-            else:
-                proj.position = proj.position + proj.velocity * dt
-
-            if self._hits_obstacle(proj.position, proj.radius):
-                continue
-
-            if proj.friendly:
-                if self._try_hit_target(proj):
-                    continue
-            elif (proj.position - self.player.world_pos).length() <= PLAYER_RADIUS + proj.radius:
-                if proj.damage > 0:
-                    self.damage_player(proj.source)
-                else:
-                    # Weak autocannon round deals no HP damage but jolts the ship and disrupts shooting
-                    vel_len = proj.velocity.length()
-                    imp_dir = proj.velocity * (1.0 / vel_len) if vel_len > 1e-4 else self.player.right  # noqa: PLR2004
-                    jolt_strength = 0.55 if self.moon_boss_engaged else 0.65
-                    self.apply_ship_jolt(imp_dir, strength=jolt_strength)
-                    self.bursts.append(
-                        BurstEffect(position=proj.position, duration=0.16, color=(0.96, 0.90, 0.62, 1.0))
-                    )
-                continue
-            elif proj.damage == 0 and self.moon_boss_engaged:
-                # Weak rounds from surrounding boss-ring tanks also ping off the encircling wingmen
-                hit_wingman = False
-                for wm in self.wingmen:
-                    if (proj.position - wm.position).length() <= 1.25 + proj.radius:
-                        wm.bank_angle = max(
-                            -0.85, min(0.85, wm.bank_angle + (0.35 if wm.slot_index % 2 == 0 else -0.35))
-                        )
-                        self.bursts.append(
-                            BurstEffect(position=proj.position, duration=0.14, color=(0.96, 0.90, 0.62, 1.0))
-                        )
-                        hit_wingman = True
-                        break
-                if hit_wingman:
-                    continue
-
-            remaining.append(proj)
-
-        self.projectiles = remaining
-
-    def _try_hit_target(self, proj: Projectile) -> bool:
-        """Damage the first target that a shot of the squadron touches."""
-        for kind in SHOT_TARGET_ORDER:
-            if kind == "boss" and self.active_boss is not None and self.active_boss.kind in BOSSES_WITHOUT_CORE:
-                continue
-            for _, target in self._targets_of_kind(kind):
-                if (proj.position - target_center(target)).length() <= target.radius + proj.radius:
-                    self._damage_target(target, damage=1, from_wingman=proj.from_wingman)
-                    return True
-        return False
-
     def _update_bursts(self, dt: float) -> None:
         self.fleet_stage.carry_effects_on_hulls()
         alive_bursts: list[BurstEffect] = []
@@ -2871,42 +2097,6 @@ class GameWorld:
         variant = (self._wreck_variants.get(shape, 0) + self._wreck_rng.randint(1, count - 1)) % count
         self._wreck_variants[shape] = variant
         self.wrecks.append(Wreck(shape, variant, position, orientation, tint, velocity))
-
-    def _hits_obstacle(self, point: Vec3, radius: float) -> bool:
-        if any(point_hits_obstacle(point, radius, obs) for obs in self.obstacles):
-            return True
-        if self.cover_pillars and point_hits_cover(point, radius, self.cover_pillars, through_notch=True):
-            return True
-        if self.stage == "moon" and point.y - radius <= moon_terrain_height(point.x, point.z, self.crater_ridges):
-            return True
-        for cyl in (*self.station_cylinders, *self.fleet_stage.visible_fleet_formation()):
-            if cyl.is_splittable:
-                continue
-            rel = point - cyl.axis_origin
-            axial = rel.dot(cyl.axis_dir)
-            if 0.0 <= axial <= cyl.length:
-                radial = rel - cyl.axis_dir * axial
-                hull_angle = math.atan2(radial.dot(cyl.up), radial.dot(cyl.right)) - cyl.angle
-                if radial.length() <= station_hull_radius_at(axial, hull_angle, cyl.length) + radius:
-                    return True
-        for piece in self.station_split_pieces:
-            rel = point - piece.axis_origin
-            axial = rel.dot(piece.axis_dir)
-            if 0.0 <= axial <= piece.length:
-                radial_u = rel.dot(piece.right)
-                radial_v = rel.dot(piece.up)
-                hull_angle = math.atan2(radial_v, radial_u) - piece.angle + (piece.slice_index + 0.5) * math.pi / 3.0
-                if math.hypot(radial_u, radial_v) > station_hull_radius_at(axial, hull_angle, piece.length) + radius:
-                    continue
-                signed_dist, _qu, _qv, _nu, _nv = _closest_point_to_split_piece(
-                    piece, piece.center_u + radial_u, piece.center_v + radial_v
-                )
-                if signed_dist <= radius:
-                    return True
-        return any(
-            m.active and not m.passed and (point - m.position).length() <= m.radius * METEOR_SOLID_CORE_RATIO + radius
-            for m in self.meteors
-        )
 
     def _update_camera(self, dt: float) -> None:
         cam_blend = min(1.0, dt * 5.0)

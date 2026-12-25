@@ -98,7 +98,7 @@ def simulate(mode: str) -> None:
         if mode == "watch" and world.elapsed % TURRET_CLEAR_INTERVAL < TIME_STEP:
             for turret in turrets:
                 in_range = TURRET_CLEAR_NEAR < turret.s - world.player.s < TURRET_CLEAR_FAR
-                if turret.alive and in_range and world.is_turret_visible_to_player(turret):
+                if turret.alive and in_range and world.weapons.is_turret_visible_to_player(turret):
                     turret.alive = False
 
     sys.stdout.write(

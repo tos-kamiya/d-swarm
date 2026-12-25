@@ -157,7 +157,7 @@ def _destroy_enemy_at(world: GameWorld, ahead: float, u: float, *, max_hp: int =
     enemy.position = world.player.world_pos + world.player.forward * ahead + world.player.right * u
     world.supply_carrier = None
     world._supply_mark_delay = 0.0  # noqa: SLF001
-    world._update_supply_carrier(0.05)  # noqa: SLF001
+    world.update_supply_carrier(0.05)
     world._apply_damage_to_enemy(enemy, damage=1, from_wingman=False)  # noqa: SLF001
 
 
@@ -230,7 +230,7 @@ def test_supply_carrier_is_marked_before_it_is_destroyed() -> None:
     enemy = world.enemies[0]
     enemy.active = True
     enemy.position = world.player.world_pos + world.player.forward * 60.0 + world.player.right * 30.0
-    world._update_supply_carrier(0.05)  # noqa: SLF001
+    world.update_supply_carrier(0.05)
     assert world.supply_carrier is enemy
     world._apply_damage_to_enemy(enemy, damage=enemy.hp, from_wingman=True)  # noqa: SLF001
     assert world.supply_carrier is None
@@ -238,7 +238,7 @@ def test_supply_carrier_is_marked_before_it_is_destroyed() -> None:
     # Even with plenty of kills, the next one is not marked right away
     world._kills_until_supply = 0  # noqa: SLF001
     enemy.alive = True
-    world._update_supply_carrier(1.0)  # noqa: SLF001
+    world.update_supply_carrier(1.0)
     assert world.supply_carrier is None
 
 
@@ -255,10 +255,10 @@ def test_wingmen_leave_the_supply_carrier_to_the_player() -> None:
         wingman.fire_cooldown = 0.0
     world.projectiles.clear()
     world.supply_carrier = enemy
-    world._update_wingman_fire(0.05)  # noqa: SLF001
+    world.weapons.update_wingman_fire(0.05)
     assert world.projectiles == []
     world.supply_carrier = None
-    world._update_wingman_fire(0.05)  # noqa: SLF001
+    world.weapons.update_wingman_fire(0.05)
     assert world.projectiles
 
 
@@ -268,17 +268,17 @@ def test_supply_marker_does_not_hop_between_enemies() -> None:
     first.active = True
     p = world.player
     first.position = p.world_pos + p.forward * 60.0
-    world._update_supply_carrier(0.05)  # noqa: SLF001
+    world.update_supply_carrier(0.05)
     second = replace(first, enemy_id=first.enemy_id + 1000)
     world.enemies.append(second)
     # The marked one moves aside while its neighbour is straight ahead
     first.position = p.world_pos + p.forward * 60.0 + p.right * 30.0
-    world._update_supply_carrier(0.05)  # noqa: SLF001
+    world.update_supply_carrier(0.05)
     assert world.supply_carrier is first
     # Once it is gone, the next one is marked only after a pause
     first.position = p.world_pos - p.forward * 10.0
-    world._update_supply_carrier(0.05)  # noqa: SLF001
+    world.update_supply_carrier(0.05)
     assert world.supply_carrier is None
     for _ in range(20):
-        world._update_supply_carrier(0.05)  # noqa: SLF001
+        world.update_supply_carrier(0.05)
     assert world.supply_carrier is second

@@ -237,19 +237,19 @@ def test_missiles_run_out_and_reload_one_at_a_time() -> None:
     p = world.player
     assert p.missiles_ready == MISSILE_CAPACITY
     world.locked_targets = [LockedTarget("beacon", idx, p.world_pos + p.forward * 40.0, 40.0) for idx in range(6)]
-    world._fire_missile_salvo()  # noqa: SLF001
+    world.weapons._fire_missile_salvo()  # noqa: SLF001
     assert p.missiles_ready == MISSILE_CAPACITY - 6
     # Only as many as are left, to the targets locked first
     p.missiles_ready = 2
     world.missiles.clear()
-    world._fire_missile_salvo()  # noqa: SLF001
+    world.weapons._fire_missile_salvo()  # noqa: SLF001
     assert [missile.target_id for missile in world.missiles] == [0, 1]
     assert p.missiles_ready == 0
-    world._reload_missiles(MISSILE_RELOAD_TIME * 0.6)  # noqa: SLF001
+    world.weapons.reload_missiles(MISSILE_RELOAD_TIME * 0.6)
     assert p.missiles_ready == 0
-    world._reload_missiles(MISSILE_RELOAD_TIME * 0.6)  # noqa: SLF001
+    world.weapons.reload_missiles(MISSILE_RELOAD_TIME * 0.6)
     assert p.missiles_ready == 1
-    world._reload_missiles(MISSILE_RELOAD_TIME * 100.0)  # noqa: SLF001
+    world.weapons.reload_missiles(MISSILE_RELOAD_TIME * 100.0)
     assert p.missiles_ready == MISSILE_CAPACITY
 
 

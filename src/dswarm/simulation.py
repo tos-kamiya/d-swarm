@@ -349,7 +349,7 @@ class SimulatedPilot:
             if enemy.alive and enemy.active and enemy.kind != "repair_bot":
                 yield ("enemy", enemy.enemy_id), enemy.position
         for turret in world.turrets:
-            if turret.alive and world.is_turret_visible_to_player(turret):
+            if turret.alive and world.weapons.is_turret_visible_to_player(turret):
                 yield ("turret", turret.turret_id), turret.position
         for beacon in world.beacons:
             if beacon.alive:
@@ -362,7 +362,7 @@ class SimulatedPilot:
             for pod in boss.pods:
                 if pod.alive and not boss.is_pod_shielded(pod):
                     yield ("pod", pod.pod_id), pod.position
-            if world.is_boss_core_targetable(boss):
+            if world.weapons.is_boss_core_targetable(boss):
                 yield "boss", boss.position
 
     def _choose_aim(self, world: GameWorld) -> tuple[float, float]:

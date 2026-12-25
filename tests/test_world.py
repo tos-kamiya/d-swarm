@@ -13,7 +13,7 @@ from dswarm.entities import Missile, Projectile, StageId
 from dswarm.geometry import compute_rock_surface_pose, moon_terrain_height
 from dswarm.input import InputState
 from dswarm.main import compute_edge_warning, compute_ring_projection_segment, enemy_lamp_level
-from dswarm.placement import compute_hatch_drone_pose, sample_chain_path
+from dswarm.placement import closest_point_to_split_piece, compute_hatch_drone_pose, sample_chain_path
 from dswarm.rail import planet_course_s
 from dswarm.stages.moon import compute_moon_beam_geometry
 from dswarm.stages.space import compute_beacon_carrier_horn_positions
@@ -49,13 +49,8 @@ from dswarm.tuning import (
     STRONGHOLD_WALL_HEIGHT,
     WINGMAN_MAX_PLANAR_OFFSET,
 )
-from dswarm.world import (
-    GameWorld,
-    compute_lockon_frame,
-    compute_outward_ship_frame,
-    is_inside_lockon_cone,
-    is_inside_lockon_cylinder,
-)
+from dswarm.weapons import compute_lockon_frame, is_inside_lockon_cone, is_inside_lockon_cylinder
+from dswarm.world import GameWorld, compute_outward_ship_frame
 
 
 def test_world_descends_toward_planet() -> None:
@@ -165,7 +160,7 @@ def test_instant_laser_hits_enemy_in_single_tick() -> None:
     enemy.close_speed = 0.0
 
     # Keep enemy pinned right on laser line during the tick
-    world._fire_instant_laser()  # noqa: SLF001
+    world.weapons._fire_instant_laser()  # noqa: SLF001
     assert enemy.alive is False
     assert world.player.kills == 1
     assert world.lasers[-1].hit_target is True
@@ -221,15 +216,15 @@ def test_homing_missile_salvo_locks_and_destroys_target() -> None:
     beacon.s = world.player.s + 38.0
     beacon.position = world.player.world_pos + world.player.lock_forward * 38.0
 
-    world._update_lockon_targets()  # noqa: SLF001
+    world.weapons._update_lockon_targets()  # noqa: SLF001
     assert any(t.target_kind == "beacon" and t.target_id == beacon.beacon_id for t in world.locked_targets)
 
-    world._fire_missile_salvo()  # noqa: SLF001
+    world.weapons._fire_missile_salvo()  # noqa: SLF001
     assert len(world.missiles) >= 1
 
     # Advance missiles until impact (1/3 missile speed takes longer to travel)
     for _ in range(70):
-        world._update_missiles(0.05)  # noqa: SLF001
+        world.weapons.update_missiles(0.05)
         if not beacon.alive:
             break
     assert beacon.alive is False
@@ -276,7 +271,7 @@ def test_enemy_formations_multi_lock_and_salvo_wipeout() -> None:
     world.player.lock_right, world.player.lock_up, world.player.lock_forward = compute_lockon_frame(
         aim_dir, world.player.up, bank_angle=0.0
     )
-    world._update_lockon_targets()  # noqa: SLF001
+    world.weapons._update_lockon_targets()  # noqa: SLF001
 
     locked_ids = {t.target_id for t in world.locked_targets if t.target_kind == "enemy"}
     squad_ids = {e.enemy_id for e in squad}
@@ -284,10 +279,10 @@ def test_enemy_formations_multi_lock_and_salvo_wipeout() -> None:
     assert len(locked_ids & squad_ids) == len(squad)
 
     # Single missile salvo wipes out every locked enemy in the formation cleanly
-    world._fire_missile_salvo()  # noqa: SLF001
+    world.weapons._fire_missile_salvo()  # noqa: SLF001
     assert len(world.missiles) >= len(squad)
     for _ in range(110):
-        world._update_missiles(0.04)  # noqa: SLF001
+        world.weapons.update_missiles(0.04)
         if all(not e.alive for e in squad):
             break
     assert all(not e.alive for e in squad)
@@ -310,7 +305,7 @@ def test_missile_disappears_when_target_lost_or_overshot() -> None:
         )
     )
     beacon.alive = False
-    world._update_missiles(0.05)  # noqa: SLF001
+    world.weapons.update_missiles(0.05)
     assert len(world.missiles) == 0
 
     # Case 2: Missile has flown past its live target (overshot) -> missile disappears immediately
@@ -326,7 +321,7 @@ def test_missile_disappears_when_target_lost_or_overshot() -> None:
             min_target_dist=4.0,
         )
     )
-    world._update_missiles(0.05)  # noqa: SLF001
+    world.weapons.update_missiles(0.05)
     assert len(world.missiles) == 0
 
 
@@ -396,12 +391,12 @@ def test_planet_stage_mounts_destructible_turrets_atop_selected_towers() -> None
     world.player.lock_right, world.player.lock_up, world.player.lock_forward = compute_lockon_frame(
         aim_dir, world.player.up, bank_angle=0.0
     )
-    world._update_lockon_targets()  # noqa: SLF001
+    world.weapons._update_lockon_targets()  # noqa: SLF001
     assert any(t.target_kind == "turret" and t.target_id == target.turret_id for t in world.locked_targets)
 
-    world._fire_missile_salvo()  # noqa: SLF001
+    world.weapons._fire_missile_salvo()  # noqa: SLF001
     for _ in range(90):
-        world._update_missiles(0.04)  # noqa: SLF001
+        world.weapons.update_missiles(0.04)
         if not target.alive:
             break
     assert target.alive is False
@@ -738,7 +733,7 @@ def test_asteroid_stage_second_pause_and_asteroid_shielded_chains() -> None:
             world.player.lock_right, world.player.lock_up, world.player.lock_forward = compute_lockon_frame(
                 aim_dir, world.player.up, bank_angle=0.0
             )
-            world._update_lockon_targets()  # noqa: SLF001
+            world.weapons._update_lockon_targets()  # noqa: SLF001
             if all(t.target_id != target.enemy_id for t in world.locked_targets):
                 saw_lock_blocked = True
         if len(occluded) < len(active_chain):
@@ -991,8 +986,8 @@ def test_fleet_stage_rotates_cylinder_and_occludes_backside_turrets() -> None:
     bot_t.base_angle = -math.pi * 0.5  # 6 o'clock (bottom face, occluded by solid cylinder)
 
     world.fleet_stage.update_station_turrets(0.01)
-    assert world.is_turret_visible_to_player(top_t) is True
-    assert world.is_turret_visible_to_player(bot_t) is False
+    assert world.weapons.is_turret_visible_to_player(top_t) is True
+    assert world.weapons.is_turret_visible_to_player(bot_t) is False
 
     # Rotating the station over time shifts every turret continuously around its cylinder axis
     start_pos = top_t.position
@@ -1016,12 +1011,12 @@ def test_fleet_stage_rotates_cylinder_and_occludes_backside_turrets() -> None:
     world.player.lock_right, world.player.lock_up, world.player.lock_forward = compute_lockon_frame(
         aim_dir, world.player.up, bank_angle=0.0
     )
-    world._update_lockon_targets()  # noqa: SLF001
+    world.weapons._update_lockon_targets()  # noqa: SLF001
     assert any(t.target_kind == "turret" and t.target_id == target.turret_id for t in world.locked_targets)
 
-    world._fire_missile_salvo()  # noqa: SLF001
+    world.weapons._fire_missile_salvo()  # noqa: SLF001
     for _ in range(80):
-        world._update_missiles(0.04)  # noqa: SLF001
+        world.weapons.update_missiles(0.04)
         if not target.alive:
             break
     assert target.alive is False
@@ -1210,7 +1205,7 @@ def test_fleet_stage_finale_ships_keep_pace_until_boss_dies() -> None:
     exposures: list[bool] = []
     for _ in range(1000):
         world.update(0.05, InputState())
-        exposed = world.is_boss_core_targetable(boss)
+        exposed = world.weapons.is_boss_core_targetable(boss)
         if not exposures or exposures[-1] != exposed:
             exposures.append(exposed)
         # The boss stays attached to the rolling hull
@@ -1219,7 +1214,7 @@ def test_fleet_stage_finale_ships_keep_pace_until_boss_dies() -> None:
         assert STATION_RADIUS < radial.length() < STATION_RADIUS + 6.0
         if not exposed:
             aim = (boss.position - world.player.world_pos).normalize()
-            sighted = world._find_laser_sight_target(world.player.world_pos, aim)  # noqa: SLF001
+            sighted = world.weapons._find_laser_sight_target(world.player.world_pos, aim)  # noqa: SLF001
             assert sighted is None or sighted[0] != "boss"
             assert all(t.target_kind != "boss" for t in world.locked_targets)
     # 50 seconds later both ships are still alongside, and the boss has come round several times
@@ -1228,14 +1223,14 @@ def test_fleet_stage_finale_ships_keep_pace_until_boss_dies() -> None:
     assert world.fleet_scroll > 900.0
     assert exposures.count(True) >= 2
 
-    while not world.is_boss_core_targetable(boss):
+    while not world.weapons.is_boss_core_targetable(boss):
         world.update(0.05, InputState())
     aim = (boss.position - world.player.world_pos).normalize()
     for enemy in world.enemies:
         enemy.alive = False
     for turret in world.turrets:
         turret.alive = False
-    sighted = world._find_laser_sight_target(world.player.world_pos, aim)  # noqa: SLF001
+    sighted = world.weapons._find_laser_sight_target(world.player.world_pos, aim)  # noqa: SLF001
     assert sighted is not None
     assert sighted[0] == "boss"
 
@@ -1275,7 +1270,7 @@ def test_fleet_stage_finale_turrets_and_perched_drones_regrow_out_of_sight() -> 
             for t in was_dead:
                 if t.alive:
                     revived.add(t.turret_id)
-                    assert not world.is_turret_visible_to_player(t)
+                    assert not world.weapons.is_turret_visible_to_player(t)
             launched.update(e.enemy_id for e in drones if e.alive and e.hatch_launched)
         assert len(revived) == len(turrets)
         assert len(launched) == len(drones)
@@ -1492,9 +1487,9 @@ def test_fleet_stage_first_ship_leads_five_by_five_formation() -> None:
     world.update(0.05, InputState())
     above = min(world.fleet_formation, key=lambda c: math.hypot(c.center_u, c.center_v))
     center = above.axis_origin + above.axis_dir * 40.0
-    assert world._hits_obstacle(center, 0.1) is True  # noqa: SLF001
+    assert world.weapons._hits_obstacle(center, 0.1) is True  # noqa: SLF001
     origin = world.player.world_pos
-    assert world._raycast_blocker_distance(origin, (center - origin).normalize(), 150.0) < 110.0  # noqa: SLF001
+    assert world.weapons._raycast_blocker_distance(origin, (center - origin).normalize(), 150.0) < 110.0  # noqa: SLF001
 
 
 def test_fleet_stage_open_hatch_doors_do_not_overlap_on_screen() -> None:
@@ -1633,14 +1628,13 @@ def test_fleet_stage_wave3_drum1_chargers_and_drum2_four_way_axial_split() -> No
             perp_u = -math.sin(split_cyl.split_seam_angle)
             perp_v = math.cos(split_cyl.split_seam_angle)
             from dswarm.tuning import STATION_SPLIT_CANYON_OFFSET  # noqa: PLC0415
-            from dswarm.world import _closest_point_to_split_piece  # noqa: PLC0415
 
             canyon_u = perp_u * STATION_SPLIT_CANYON_OFFSET
             canyon_v = perp_v * STATION_SPLIT_CANYON_OFFSET
 
             wall_checks = sorted(
                 (d, nu, nv)
-                for d, _qu, _qv, nu, nv in (_closest_point_to_split_piece(p, canyon_u, canyon_v) for p in pieces)
+                for d, _qu, _qv, nu, nv in (closest_point_to_split_piece(p, canyon_u, canyon_v) for p in pieces)
             )
             d0, nu0, nv0 = wall_checks[0]
             d1, nu1, nv1 = wall_checks[1]
@@ -1729,7 +1723,7 @@ def test_fleet_stage_wave3_drum2_cut_face_small_turret_formations() -> None:
     world.player.s = cyl8.s_start - 140.0
     world.update(0.05, InputState())
     assert cyl8.split_triggered is False
-    assert all(world.is_turret_visible_to_player(t) is False for t in cut_turrets)
+    assert all(world.weapons.is_turret_visible_to_player(t) is False for t in cut_turrets)
 
     # After splitting, steer down the canyon into the 4-way center: every group becomes visible & laser-hittable
     from dswarm.tuning import STATION_SPLIT_CANYON_OFFSET  # noqa: PLC0415
@@ -1749,10 +1743,10 @@ def test_fleet_stage_wave3_drum2_cut_face_small_turret_formations() -> None:
             world.player.offset_v = world.player.v - world.player.base_v
             world.update_player_frame(world.rail.sample(world.player.s))
             for t in cut_turrets:
-                if 10.0 <= t.s - world.player.s <= 85.0 and world.is_turret_visible_to_player(t):
+                if 10.0 <= t.s - world.player.s <= 85.0 and world.weapons.is_turret_visible_to_player(t):
                     seen_visible_groups.add(t.cut_group)
                     aim_dir = (t.position - world.player.world_pos).normalize()
-                    hit = world._find_laser_sight_target(world.player.world_pos + aim_dir * 1.4, aim_dir)  # noqa: SLF001
+                    hit = world.weapons._find_laser_sight_target(world.player.world_pos + aim_dir * 1.4, aim_dir)  # noqa: SLF001
                     if hit is not None and hit[0] == "turret" and hit[1] == t.turret_id:
                         seen_laser_groups.add(t.cut_group)
     assert seen_visible_groups == {1, 2, 3, 4}
@@ -2072,7 +2066,7 @@ def test_moon_stage_mini_tanks_patrol_near_plants_and_jolt_ship_harmlessly() -> 
             damage=0,
         )
     )
-    world._update_projectiles(0.01)  # noqa: SLF001
+    world.weapons.update_projectiles(0.01)
     assert world.player.hp == hp_before
     assert world.player.invuln_timer == 0.0
     assert world.hit_flash_timer == 0.0
@@ -2083,7 +2077,7 @@ def test_moon_stage_mini_tanks_patrol_near_plants_and_jolt_ship_harmlessly() -> 
     # Aiming directly at a tiny tank lets the player destroy it with the forward laser
     aim_to_tank = (tank.position + tank.normal * 0.55 - world.player.world_pos).normalize()
     world.player.aim_dir = aim_to_tank
-    assert world._fire_instant_laser() is True  # noqa: SLF001
+    assert world.weapons._fire_instant_laser() is True  # noqa: SLF001
     assert tank.alive is False
 
     # Tiny lunar tanks can also be locked onto and destroyed by homing missiles
@@ -2102,15 +2096,15 @@ def test_moon_stage_mini_tanks_patrol_near_plants_and_jolt_ship_harmlessly() -> 
     missile_world.update(0.05, InputState())
 
     _aim_circle_at(missile_world, target_tank.center)  # The tank may be far aside, depending on the terrain
-    missile_world._update_lockon_targets()  # noqa: SLF001
+    missile_world.weapons._update_lockon_targets()  # noqa: SLF001
     assert any(
         t.target_kind == "moon_tank" and t.target_id == target_tank.tank_id for t in missile_world.locked_targets
     )
 
-    missile_world._fire_missile_salvo()  # noqa: SLF001
+    missile_world.weapons._fire_missile_salvo()  # noqa: SLF001
     assert any(m.target_kind == "moon_tank" and m.target_id == target_tank.tank_id for m in missile_world.missiles)
     for _ in range(90):
-        missile_world._update_missiles(0.04)  # noqa: SLF001
+        missile_world.weapons.update_missiles(0.04)
         if not target_tank.alive:
             break
     assert target_tank.alive is False
@@ -2125,16 +2119,16 @@ def test_held_lock_stacks_to_remaining_hp_and_launches_in_order() -> None:
     heavy.hp, light.hp = 7, 3
     heavy.position = world.player.world_pos + world.player.lock_forward * 40.0
     light.position = world.player.world_pos + world.player.lock_forward * 50.0
-    world._update_lockon_targets()  # noqa: SLF001
-    world._update_lockon_targets(0.29)  # noqa: SLF001
+    world.weapons._update_lockon_targets()  # noqa: SLF001
+    world.weapons._update_lockon_targets(0.29)  # noqa: SLF001
     assert len(world.locked_targets) == 2
-    world._update_lockon_targets(0.01)  # noqa: SLF001
+    world.weapons._update_lockon_targets(0.01)  # noqa: SLF001
     assert len(world.locked_targets) == 3
-    world._update_lockon_targets(1.0)  # noqa: SLF001
+    world.weapons._update_lockon_targets(1.0)  # noqa: SLF001
     assert len(world.locked_targets) == 4
     heavy.hp = 6
-    world._update_lockon_targets(acquire=False)  # noqa: SLF001
-    world._fire_missile_salvo()  # noqa: SLF001
+    world.weapons._update_lockon_targets(acquire=False)  # noqa: SLF001
+    world.weapons._fire_missile_salvo()  # noqa: SLF001
     assert [m.target_id for m in world.missiles] == [heavy.beacon_id, light.beacon_id, heavy.beacon_id]
 
 
@@ -2147,14 +2141,14 @@ def test_multi_lock_caps_at_six_and_resets_outside_sight() -> None:
     target.hp = 100
     point = world.player.world_pos + world.player.lock_forward * 40.0
     target.position = point
-    world._update_lockon_targets()  # noqa: SLF001
-    world._update_lockon_targets(2.0)  # noqa: SLF001
+    world.weapons._update_lockon_targets()  # noqa: SLF001
+    world.weapons._update_lockon_targets(2.0)  # noqa: SLF001
     assert len(world.locked_targets) == 6
     target.position = point + world.player.lock_right * 50.0
-    world._update_lockon_targets()  # noqa: SLF001
+    world.weapons._update_lockon_targets()  # noqa: SLF001
     assert not world.locked_targets
     target.position = point
-    world._update_lockon_targets()  # noqa: SLF001
+    world.weapons._update_lockon_targets()  # noqa: SLF001
     assert len(world.locked_targets) == 1
 
 
@@ -2172,13 +2166,13 @@ def test_lockon_preserves_acquisition_order_over_distance() -> None:
     far_beacon.position = world.player.world_pos + world.player.lock_forward * 72.0
 
     # Acquire the farther target first
-    world._update_lockon_targets()  # noqa: SLF001
+    world.weapons._update_lockon_targets()  # noqa: SLF001
     assert [(t.target_kind, t.target_id) for t in world.locked_targets] == [("beacon", far_beacon.beacon_id)]
 
     # Later a much nearer target enters the lock-on cylinder -> original target stays first in acquisition order
     near_beacon.alive = True
     near_beacon.position = world.player.world_pos + world.player.lock_forward * 24.0
-    world._update_lockon_targets()  # noqa: SLF001
+    world.weapons._update_lockon_targets()  # noqa: SLF001
     assert [(t.target_kind, t.target_id) for t in world.locked_targets] == [
         ("beacon", far_beacon.beacon_id),
         ("beacon", near_beacon.beacon_id),
@@ -2327,12 +2321,12 @@ def test_moon_tower_boss_barrier_pillar_and_armor_panel_routes() -> None:
     # Panel takes normal laser damage (1) AND heavy homing missile damage (3 per missile)
     panel_hp0 = panel.hp
     w_b.player.aim_dir = (panel.position - w_b.player.world_pos).normalize()
-    assert w_b._fire_instant_laser() is True  # noqa: SLF001
+    assert w_b.weapons._fire_instant_laser() is True  # noqa: SLF001
     assert panel.hp == panel_hp0 - 1
 
     # Lock onto the panel and pelt it with multiple homing missile salvos until it blows off
     _aim_circle_at(w_b, panel.position)
-    w_b._update_lockon_targets()  # noqa: SLF001
+    w_b.weapons._update_lockon_targets()  # noqa: SLF001
     assert any(t.target_kind == "boss_pod" and t.target_id == panel.pod_id for t in w_b.locked_targets)
     # Hidden pillar is NOT lockable until its covering armor panel is destroyed
     assert all(t.target_id != hidden_pillar.pod_id for t in w_b.locked_targets)
@@ -2342,10 +2336,10 @@ def test_moon_tower_boss_barrier_pillar_and_armor_panel_routes() -> None:
             break
         w_b.locked_targets = [t for t in w_b.locked_targets if t.target_id == panel.pod_id]
         if not w_b.locked_targets:
-            w_b._update_lockon_targets()  # noqa: SLF001
-        w_b._fire_missile_salvo()  # noqa: SLF001
+            w_b.weapons._update_lockon_targets()  # noqa: SLF001
+        w_b.weapons._fire_missile_salvo()  # noqa: SLF001
         for _ in range(90):
-            w_b._update_missiles(0.04)  # noqa: SLF001
+            w_b.weapons.update_missiles(0.04)
             if not w_b.missiles or not panel.alive:
                 break
 
@@ -2413,7 +2407,7 @@ def test_moon_boss_destructible_top_and_nsew_ground_laser_cannons() -> None:
     world.player.lock_right, world.player.lock_up, world.player.lock_forward = compute_lockon_frame(
         world.player.aim_dir, world.player.up, bank_angle=0.0
     )
-    world._update_lockon_targets()  # noqa: SLF001
+    world.weapons._update_lockon_targets()  # noqa: SLF001
     assert any(t.target_kind == "boss_pod" and t.target_id == south_cannon.pod_id for t in world.locked_targets)
     world._apply_damage_to_boss_pod(south_cannon, damage=south_cannon.hp, from_wingman=False)  # noqa: SLF001
     assert south_cannon.alive is False
@@ -2455,7 +2449,7 @@ def test_stronghold_starts_with_a_dive_through_the_roof_hatch() -> None:
         assert world.stronghold_phase == "descent"
         assert world.player.world_pos.y > ceiling_y + 10.0
         assert world.cover_pillars  # The towers stand before the squadron arrives
-        assert not any(world.is_turret_visible_to_player(t) for t in world.turrets)
+        assert not any(world.weapons.is_turret_visible_to_player(t) for t in world.turrets)
         turrets = world.turrets
         passed_hatch = False
         while world.stronghold_phase == "descent":
@@ -2515,7 +2509,7 @@ def test_stronghold_multi_layer_dome_boss_rush_and_descent() -> None:
     world.player.lock_right, world.player.lock_up, world.player.lock_forward = compute_lockon_frame(
         aim_dir, world.player.up, bank_angle=0.0
     )
-    world._update_lockon_targets()  # noqa: SLF001
+    world.weapons._update_lockon_targets()  # noqa: SLF001
     kinds = {t.target_kind for t in world.locked_targets}
     assert "boss" in kinds
 
@@ -2634,11 +2628,11 @@ def test_space_stage_spiral_carrier_approaches_slowly_in_helix() -> None:
     world.player.lock_right, world.player.lock_up, world.player.lock_forward = compute_lockon_frame(
         aim_dir, world.player.up, bank_angle=0.0
     )
-    world._update_lockon_targets()  # noqa: SLF001
+    world.weapons._update_lockon_targets()  # noqa: SLF001
     assert any(t.target_kind == "enemy" and t.target_id == carrier.enemy_id for t in world.locked_targets)
 
     score_before = world.player.score
-    world._fire_missile_salvo()  # noqa: SLF001
+    world.weapons._fire_missile_salvo()  # noqa: SLF001
     for _ in range(80):
         world.update(0.05, InputState())
         if not carrier.alive:
@@ -2763,7 +2757,7 @@ def test_space_stage_beacon_carrier_boss_octahedral_barrier_and_kinetic_beacons(
     world.player.lock_right, world.player.lock_up, world.player.lock_forward = compute_lockon_frame(
         core_dir, world.player.up, bank_angle=0.0
     )
-    world._update_lockon_targets()  # noqa: SLF001
+    world.weapons._update_lockon_targets()  # noqa: SLF001
     assert all(t.target_kind != "boss" for t in world.locked_targets)
 
     pod_dir = (boss.pods[0].position - world.player.world_pos).normalize()
@@ -2771,7 +2765,7 @@ def test_space_stage_beacon_carrier_boss_octahedral_barrier_and_kinetic_beacons(
     world.player.lock_right, world.player.lock_up, world.player.lock_forward = compute_lockon_frame(
         pod_dir, world.player.up, bank_angle=0.0
     )
-    world._update_lockon_targets()  # noqa: SLF001
+    world.weapons._update_lockon_targets()  # noqa: SLF001
     assert any(t.target_kind == "boss_pod" and t.target_id == boss.pods[0].pod_id for t in world.locked_targets)
 
     # Destroying 5 generators keeps the barrier up; destroying the 6th shatters the barrier completely
@@ -3032,7 +3026,7 @@ def test_close_view_widens_the_lock_on_cone() -> None:
         world = GameWorld(stage="space", close_view=close)
         p = world.player
         spots = [p.world_pos + p.lock_forward * 80.0 + p.lock_right * (0.5 * i) for i in range(80)]
-        held.append(sum(world._lock_depth(spot, 0.0) is not None for spot in spots))  # noqa: SLF001
+        held.append(sum(world.weapons._lock_depth(spot, 0.0) is not None for spot in spots))  # noqa: SLF001
     assert held[1] > held[0] > 0
 
 
