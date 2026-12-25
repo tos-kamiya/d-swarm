@@ -154,7 +154,7 @@ MISSILE_DAMAGE = 3
 LOCKON_FRAME_DIST = 12.0  # Distance of the tilted 3D lock-on circle ahead of the player
 LOCKON_RADIUS = 5.75  # Approximately the same area as the former 12.48 x 8.32 sight
 LOCKON_MIN_DIST = 4.0
-LOCKON_MAX_DIST = 115.0  # Maximum lock-on range limit along the cylinder
+LOCKON_MAX_DIST = 115.0  # Maximum lock-on range, measured from the player along the aim
 MAX_LOCKONS = 6
 MULTI_LOCK_INTERVAL = 0.3
 WINGMAN_SHOT_SPEED = 120.0
@@ -392,6 +392,7 @@ MOON_BOSS_SWAY_AMP = 6.5
 MOON_BOSS_SWAY_SPEED = 0.34
 MOON_BOSS_STRIKE_INTERVAL = 3.2
 MOON_BOSS_SURROUND_RADIUS = 30.0
+MOON_TOWER_COVER_RADIUS = 9.0  # What is behind this part of the tower cannot be seen
 # Surround of the planet and stronghold bosses: radius, and heights above the boss of the front, rear, and far slots
 BOSS_SURROUND_PLANET = (36.0, (5.5, 11.5, 20.0))
 BOSS_SURROUND_STRONGHOLD = (20.5, (3.0, 6.0, 9.0))
@@ -1637,6 +1638,30 @@ def is_inside_lockon_cylinder(
     if local_x * local_x + local_y * local_y <= (radius + pad) ** 2:
         return depth
     return None
+
+
+def is_inside_lockon_cone(
+    eye: Vec3,
+    origin: Vec3,
+    lock_forward: Vec3,
+    target_pos: Vec3,
+    target_radius: float = 0.0,
+) -> float | None:
+    """Return depth along lock_forward if the target appears in the lock-on circle or touches it, else None.
+
+    The cone has its tip at the camera (eye) and passes through the circle ahead of the player (origin).
+    """
+    depth = (target_pos - origin).dot(lock_forward)
+    if not LOCKON_MIN_DIST <= depth <= LOCKON_MAX_DIST:
+        return None
+    ray = target_pos - eye
+    along = ray.dot(lock_forward)
+    center = origin + lock_forward * LOCKON_FRAME_DIST
+    circle_along = (center - eye).dot(lock_forward)
+    if along <= 1e-4 or circle_along <= 1e-4:  # noqa: PLR2004
+        return None
+    scale = circle_along / along  # From the target to the plane of the circle
+    return depth if (eye + ray * scale - center).length() <= LOCKON_RADIUS + target_radius * scale else None
 
 
 def _build_space_wingmen() -> list[Wingman]:
@@ -5696,8 +5721,18 @@ class GameWorld:
                 return True
         return False
 
+    def _lock_depth(self, point: Vec3, radius: float) -> float | None:
+        p = self.player
+        return is_inside_lockon_cone(self.camera.position, p.world_pos, p.lock_forward, point, radius)
+
+    def _is_behind_moon_tower(self, point: Vec3) -> bool:
+        if point.y >= MOON_TOWER_EMITTER_HEIGHT:
+            return False  # On top of it
+        axis, start, end = (Vec3(spot.x, 0.0, spot.z) for spot in (self.moon_tower_base, self.camera.position, point))
+        return _point_to_segment_distance(axis, start, end) < MOON_TOWER_COVER_RADIUS
+
     def _update_lockon_targets(self, dt: float = 0.0, *, acquire: bool = True) -> None:
-        """Scan visible enemies, beacons, and hull turrets inside the tilted lock-on cylinder."""
+        """Scan visible enemies, beacons, and hull turrets that appear in the lock-on circle."""
         p = self.player
         candidates: list[LockedTarget] = []
 
@@ -5716,56 +5751,28 @@ class GameWorld:
                 continue
             if enemy.kind == "chain" and enemy.host_cylinder_id > 0 and self._is_enemy_occluded_by_station(enemy):
                 continue
-            depth = is_inside_lockon_cylinder(
-                p.world_pos,
-                p.lock_right,
-                p.lock_up,
-                p.lock_forward,
-                enemy.position,
-                enemy.radius,
-            )
+            depth = self._lock_depth(enemy.position, enemy.radius)
             if depth is not None:
                 candidates.append(LockedTarget("enemy", enemy.enemy_id, enemy.position, depth, enemy.hp))
 
         for beacon in self.beacons:
             if not beacon.alive:
                 continue
-            depth = is_inside_lockon_cylinder(
-                p.world_pos,
-                p.lock_right,
-                p.lock_up,
-                p.lock_forward,
-                beacon.position,
-                beacon.radius,
-            )
+            depth = self._lock_depth(beacon.position, beacon.radius)
             if depth is not None:
                 candidates.append(LockedTarget("beacon", beacon.beacon_id, beacon.position, depth, beacon.hp))
 
         for turret in self.turrets:
             if not turret.alive:
                 continue
-            depth = is_inside_lockon_cylinder(
-                p.world_pos,
-                p.lock_right,
-                p.lock_up,
-                p.lock_forward,
-                turret.position,
-                turret.radius,
-            )
+            depth = self._lock_depth(turret.position, turret.radius)
             if depth is not None and self._is_turret_visible_to_player(turret):
                 candidates.append(LockedTarget("turret", turret.turret_id, turret.position, depth, turret.hp))
 
         for rock in self.boss_rocks:
             if not rock.alive:
                 continue
-            r_depth = is_inside_lockon_cylinder(
-                p.world_pos,
-                p.lock_right,
-                p.lock_up,
-                p.lock_forward,
-                rock.position,
-                rock.radius,
-            )
+            r_depth = self._lock_depth(rock.position, rock.radius)
             if r_depth is not None:
                 candidates.append(LockedTarget("boss_rock", rock.rock_id, rock.position, r_depth, rock.hp))
 
@@ -5773,14 +5780,7 @@ class GameWorld:
             if not tank.alive:
                 continue
             tank_center = tank.position + tank.normal * 0.55
-            t_depth = is_inside_lockon_cylinder(
-                p.world_pos,
-                p.lock_right,
-                p.lock_up,
-                p.lock_forward,
-                tank_center,
-                tank.radius,
-            )
+            t_depth = self._lock_depth(tank_center, tank.radius)
             if t_depth is not None:
                 to_tank = tank_center - p.world_pos
                 dist = to_tank.length()
@@ -5798,27 +5798,18 @@ class GameWorld:
         if self.active_boss is not None and self.active_boss.alive and not self.active_boss.is_approaching:
             boss = self.active_boss
             if self._is_boss_core_targetable(boss):
-                b_depth = is_inside_lockon_cylinder(
-                    p.world_pos,
-                    p.lock_right,
-                    p.lock_up,
-                    p.lock_forward,
-                    boss.position,
-                    boss.radius,
-                )
+                b_depth = self._lock_depth(boss.position, boss.radius)
                 if b_depth is not None:
                     candidates.append(LockedTarget("boss", boss.boss_id, boss.position, b_depth, boss.hp))
             for pod in boss.pods:
                 if not pod.alive or boss.is_pod_shielded(pod):
                     continue
-                p_depth = is_inside_lockon_cylinder(
-                    p.world_pos,
-                    p.lock_right,
-                    p.lock_up,
-                    p.lock_forward,
-                    pod.position,
-                    pod.radius,
-                )
+                if pod.pod_kind == "laser_cannon" and self._is_behind_moon_tower(pod.position):
+                    p_depth = is_inside_lockon_cylinder(  # Out of sight: only by aiming straight at it
+                        p.world_pos, p.lock_right, p.lock_up, p.lock_forward, pod.position, pod.radius
+                    )
+                else:
+                    p_depth = self._lock_depth(pod.position, pod.radius)
                 if p_depth is not None:
                     candidates.append(LockedTarget("boss_pod", pod.pod_id, pod.position, p_depth, pod.hp))
 

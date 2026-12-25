@@ -19,6 +19,7 @@ from dswarm.world import (
     CHAIN_SPACING_T,
     CHARGER_HOLD_DIST,
     FLEET_GUN_BEAM_RADIUS,
+    LOCKON_FRAME_DIST,
     LOCKON_MAX_DIST,
     LOCKON_RADIUS,
     METEOR_CONTACT_RADIUS,
@@ -52,6 +53,7 @@ from dswarm.world import (
     compute_moon_beam_geometry,
     compute_outward_ship_frame,
     compute_strike_beam_geometry,
+    is_inside_lockon_cone,
     is_inside_lockon_cylinder,
     sample_chain_path,
 )
@@ -168,6 +170,34 @@ def test_instant_laser_hits_enemy_in_single_tick() -> None:
     assert enemy.alive is False
     assert world.player.kills == 1
     assert world.lasers[-1].hit_target is True
+
+
+def _aim_circle_at(world: GameWorld, target: Vec3) -> None:
+    """Aim so that the lock-on circle, rather than the reticle, is centered on the target on the screen."""
+    p, eye = world.player, world.camera.position
+    ray = (target - eye).normalize()
+    to_player = p.world_pos - eye
+    along = to_player.dot(ray)
+    off_axis = (to_player - ray * along).length()
+    center = eye + ray * (along + math.sqrt(LOCKON_FRAME_DIST**2 - off_axis**2))
+    p.aim_dir = (center - p.world_pos).normalize()
+    p.lock_right, p.lock_up, p.lock_forward = compute_lockon_frame(p.aim_dir, p.up, bank_angle=0.0)
+
+
+def test_lockon_cone_holds_what_appears_in_the_circle() -> None:
+    eye, origin, fwd = Vec3(0.0, 7.0, 26.0), Vec3(0.0, 0.0, 0.0), Vec3(0.0, 0.0, -1.0)
+    center = fwd * LOCKON_FRAME_DIST
+    for reach in (1.0, 2.0, 3.0):  # Along the line of sight, near and far
+        for side in (Vec3(1.0, 0.0, 0.0), Vec3(0.0, 1.0, 0.0), Vec3(0.0, -1.0, 0.0)):
+            inside = eye + (center + side * (LOCKON_RADIUS - 0.05) - eye) * reach
+            outside = eye + (center + side * (LOCKON_RADIUS + 0.05) - eye) * reach
+            assert is_inside_lockon_cone(eye, origin, fwd, inside) is not None
+            assert is_inside_lockon_cone(eye, origin, fwd, outside) is None
+            assert is_inside_lockon_cone(eye, origin, fwd, outside, 0.5) is not None  # Touches the circle
+    line = (center - eye) * (1.0 / (center - eye).dot(fwd))
+    assert is_inside_lockon_cone(eye, origin, fwd, eye + line * (26.0 + LOCKON_MAX_DIST - 1.0)) is not None
+    assert is_inside_lockon_cone(eye, origin, fwd, eye + line * (26.0 + LOCKON_MAX_DIST + 1.0)) is None
+    assert is_inside_lockon_cone(eye, origin, fwd, Vec3(0.0, 0.0, 5.0)) is None  # Behind the player
 
 
 def test_lockon_cylinder_respects_range_limit_and_bank_tilt() -> None:
@@ -2290,7 +2320,7 @@ def test_moon_tower_boss_barrier_pillar_and_armor_panel_routes() -> None:
     w_b.update(0.05, InputState())
     boss_b = w_b.active_boss
     assert boss_b is not None
-    panel = next(p for p in boss_b.pods if p.pod_kind == "tower_panel")
+    panel = max((p for p in boss_b.pods if p.pod_kind == "tower_panel"), key=lambda p: p.position.y)
     hidden_pillar = next(
         p for p in boss_b.pods if p.pod_kind == "tower_pillar" and p.barrier_group == panel.barrier_group
     )
@@ -2303,11 +2333,7 @@ def test_moon_tower_boss_barrier_pillar_and_armor_panel_routes() -> None:
     assert panel.hp == panel_hp0 - 1
 
     # Lock onto the panel and pelt it with multiple homing missile salvos until it blows off
-    aim_to_panel = (panel.position - w_b.player.world_pos).normalize()
-    w_b.player.aim_dir = aim_to_panel
-    w_b.player.lock_right, w_b.player.lock_up, w_b.player.lock_forward = compute_lockon_frame(
-        aim_to_panel, w_b.player.up, bank_angle=0.0
-    )
+    _aim_circle_at(w_b, panel.position)
     w_b._update_lockon_targets()  # noqa: SLF001
     assert any(t.target_kind == "boss_pod" and t.target_id == panel.pod_id for t in w_b.locked_targets)
     # Hidden pillar is NOT lockable until its covering armor panel is destroyed
