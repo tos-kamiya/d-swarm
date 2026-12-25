@@ -424,6 +424,29 @@ class _SolidDraw:
     guide: float = 1.0  # Visibility of its guide lines
 
 
+@dataclass(frozen=True, slots=True)
+class _BarrierStyle:
+    """How strongly an energy barrier shows. It fades corner by corner as the generators are destroyed."""
+
+    two_corner_tint: tuple[float, float, float, float] = (0.48, 0.88, 1.0, 0.19)  # Faces; the alpha flickers
+    one_corner_alpha: float = 0.09
+    edge_width: float = 2.4
+    edge_alpha: float = 0.95
+    broken_edge_width: float = 1.2
+    broken_edge_alpha: float = 0.24
+
+
+BARRIER_STYLE = _BarrierStyle()
+TOWER_BARRIER_STYLE = _BarrierStyle(  # Seen from farther away
+    two_corner_tint=(0.48, 0.90, 1.0, 0.24),
+    one_corner_alpha=0.12,
+    edge_width=2.8,
+    edge_alpha=0.98,
+    broken_edge_width=1.5,
+    broken_edge_alpha=0.40,
+)
+
+
 class GameWindow(pyglet.window.Window):
     """Low-poly 3D shooter prototype supporting Deep Space and Planet Descent stages."""
 
@@ -1887,6 +1910,92 @@ class GameWindow(pyglet.window.Window):
         gl.glDepthMask(gl.GL_TRUE)
         gl.glDisable(gl.GL_BLEND)
 
+    def _draw_boss_barrier(self) -> None:
+        """Draw the energy barriers around the boss. The unlit program has to be in use."""
+        boss = self.world.active_boss
+        if boss is None or not boss.alive or not boss.has_active_barrier:
+            return
+        p = self.world.player
+        gl.glDepthMask(gl.GL_FALSE)
+        self._unlit_program["model"] = Mat4()
+        if boss.kind == "moon_tower":
+            # Square pyramid enclosing the unfinished lower opening & exposed pillar
+            self._configure_fog_uniforms(self._unlit_program, fog_on=self.fog_enabled, fog_max=0.54, fog_far=1800.0)
+            gens = {g.vertex_index: g for g in boss.pods if g.pod_kind == "barrier_gen" and g.barrier_group == 0}
+            if len(gens) == len(PYRAMID_BARRIER_VERTICES):
+                corners = [gens[i] for i in range(len(gens))]
+                self._draw_barrier(
+                    [g.position for g in corners],
+                    [g.alive for g in corners],
+                    PYRAMID_BARRIER_FACES,
+                    PYRAMID_BARRIER_EDGES,
+                    TOWER_BARRIER_STYLE,
+                )
+                gl.glEnable(gl.GL_CULL_FACE)  # Stays on for the laser circles and the shadow drawn after this
+        elif boss.kind == "asteroid_mining":
+            # 2 independent square pyramids shielding the Mining Robot & Mass Driver
+            self._configure_fog_uniforms(self._unlit_program, fog_on=self.fog_enabled, fog_max=OBJECT_FOG_MAX)
+            for unit in boss.pods:
+                if unit.pod_kind not in ("mining_robot", "mass_driver") or not unit.alive:
+                    continue
+                powered = {
+                    g.vertex_index
+                    for g in boss.pods
+                    if g.pod_kind == "barrier_gen" and g.barrier_group == unit.barrier_group and g.alive
+                }
+                verts = [
+                    unit.position
+                    + p.right * (v.x * unit.barrier_xy)
+                    + p.up * (v.y * unit.barrier_xy)
+                    - p.forward * (v.z * unit.barrier_z)
+                    for v in PYRAMID_BARRIER_VERTICES
+                ]
+                alive = [i in powered for i in range(len(verts))]
+                self._draw_barrier(verts, alive, PYRAMID_BARRIER_FACES, PYRAMID_BARRIER_EDGES, BARRIER_STYLE)
+        else:
+            self._configure_fog_uniforms(self._unlit_program, fog_on=self.fog_enabled, fog_max=OBJECT_FOG_MAX)
+            bx, by, bz = compute_barrier_basis(p.right, p.up, p.forward, boss.spin)
+            verts = [
+                boss.position + (bx * v.x + by * v.y + bz * v.z) * boss.barrier_radius for v in OCTAHEDRON_VERTICES
+            ]
+            alive = [i < len(boss.pods) and boss.pods[i].alive for i in range(len(verts))]
+            self._draw_barrier(verts, alive, OCTAHEDRON_FACES, OCTAHEDRON_EDGES, BARRIER_STYLE)
+        gl.glLineWidth(1.2)
+        gl.glDepthMask(gl.GL_TRUE)
+
+    def _draw_barrier(
+        self,
+        verts: Sequence[Vec3],
+        alive: Sequence[bool],
+        faces: Sequence[tuple[int, int, int]],
+        edges: Sequence[tuple[int, int]],
+        style: _BarrierStyle,
+    ) -> None:
+        """Draw one barrier whose corners are held up by generators, without the parts that have lost all of theirs."""
+        flicker = 0.78 + 0.22 * math.sin(self.world.elapsed * 18.0)
+        red, green, blue, alpha = style.two_corner_tint
+        face_tints = {
+            1: (0.72, 0.94, 1.0, style.one_corner_alpha * flicker),
+            2: (red, green, blue, alpha * flicker),
+            3: (0.30, 0.90, 1.0, 0.34),
+        }
+        for face in faces:
+            tint = face_tints.get(sum(alive[i] for i in face))
+            if tint is None:
+                continue
+            self._barrier_face_vlist.set_attribute_data(
+                "position", [c for i in face for c in (verts[i].x, verts[i].y, verts[i].z)]
+            )
+            self._unlit_program["tint_color"] = tint
+            self._barrier_face_vlist.draw(gl.GL_TRIANGLES)
+        for a, b in edges:
+            if alive[a] and alive[b]:
+                gl.glLineWidth(style.edge_width)
+                self._draw_line(verts[a], verts[b], (0.58, 0.98, 1.0, style.edge_alpha))
+            elif alive[a] or alive[b]:
+                gl.glLineWidth(style.broken_edge_width)
+                self._draw_line(verts[a], verts[b], (0.58, 0.96, 1.0, style.broken_edge_alpha * flicker))
+
     def _draw_tower_strikes(self) -> None:
         """Render moon & stronghold boss lasers projected onto the player's perpendicular plane.
 
@@ -2760,148 +2869,7 @@ class GameWindow(pyglet.window.Window):
                 self._unlit_program["tint_color"] = (burst.color[0], burst.color[1], burst.color[2], alpha * 0.65)
                 self._unit_circle_vlist.draw(gl.GL_LINES)
 
-            # Boss energy barriers: Stage 1 Octahedral Barrier & Stage 2 Pyramid Barrier
-            if (
-                self.world.active_boss is not None
-                and self.world.active_boss.alive
-                and self.world.active_boss.has_active_barrier
-            ):
-                boss = self.world.active_boss
-                flicker = 0.78 + 0.22 * math.sin(self.world.elapsed * 18.0)
-                gl.glDepthMask(gl.GL_FALSE)
-                self._configure_fog_uniforms(self._unlit_program, fog_on=self.fog_enabled, fog_max=OBJECT_FOG_MAX)
-                self._unlit_program["model"] = Mat4()
-
-                if boss.kind == "moon_tower":
-                    # Square-pyramid energy barrier enclosing the unfinished lower opening & exposed pillar
-                    self._configure_fog_uniforms(
-                        self._unlit_program, fog_on=self.fog_enabled, fog_max=0.54, fog_far=1800.0
-                    )
-                    gens_by_idx = {
-                        g.vertex_index: g for g in boss.pods if g.pod_kind == "barrier_gen" and g.barrier_group == 0
-                    }
-                    if len(gens_by_idx) == 5:  # noqa: PLR2004
-                        p_verts = [gens_by_idx[i].position for i in range(5)]
-                        gl.glDisable(gl.GL_CULL_FACE)
-                        for i0, i1, i2 in PYRAMID_BARRIER_FACES:
-                            alive_corners = sum(1 for i in (i0, i1, i2) if gens_by_idx[i].alive)
-                            if alive_corners == 0:
-                                continue
-                            v0, v1, v2 = p_verts[i0], p_verts[i1], p_verts[i2]
-                            self._barrier_face_vlist.set_attribute_data(
-                                "position",
-                                (v0.x, v0.y, v0.z, v1.x, v1.y, v1.z, v2.x, v2.y, v2.z),
-                            )
-                            if alive_corners == 3:  # noqa: PLR2004
-                                self._unlit_program["tint_color"] = (0.30, 0.90, 1.0, 0.34)
-                            elif alive_corners == 2:  # noqa: PLR2004
-                                self._unlit_program["tint_color"] = (0.48, 0.90, 1.0, 0.24 * flicker)
-                            else:
-                                self._unlit_program["tint_color"] = (0.72, 0.94, 1.0, 0.12 * flicker)
-                            self._barrier_face_vlist.draw(gl.GL_TRIANGLES)
-                        for a_idx, b_idx in PYRAMID_BARRIER_EDGES:
-                            a_alive = gens_by_idx[a_idx].alive
-                            b_alive = gens_by_idx[b_idx].alive
-                            if not a_alive and not b_alive:
-                                continue
-                            va, vb = p_verts[a_idx], p_verts[b_idx]
-                            self._laser_line_vlist.set_attribute_data("position", (va.x, va.y, va.z, vb.x, vb.y, vb.z))
-                            if a_alive and b_alive:
-                                gl.glLineWidth(2.8)
-                                self._unlit_program["tint_color"] = (0.58, 0.98, 1.0, 0.98)
-                            else:
-                                gl.glLineWidth(1.5)
-                                self._unlit_program["tint_color"] = (0.58, 0.96, 1.0, 0.40 * flicker)
-                            self._laser_line_vlist.draw(gl.GL_LINES)
-                        gl.glEnable(gl.GL_CULL_FACE)
-                elif boss.kind == "asteroid_mining":
-                    # 2 independent 5-vertex square-pyramid barriers shielding the Mining Robot & Mass Driver
-                    for unit in boss.pods:
-                        if unit.pod_kind not in ("mining_robot", "mass_driver") or not unit.alive:
-                            continue
-                        grp_gens = {
-                            g.vertex_index: g
-                            for g in boss.pods
-                            if g.pod_kind == "barrier_gen" and g.barrier_group == unit.barrier_group
-                        }
-                        if not any(g.alive for g in grp_gens.values()):
-                            continue
-                        p_verts = [
-                            unit.position
-                            + p.right * (v.x * unit.barrier_xy)
-                            + p.up * (v.y * unit.barrier_xy)
-                            - p.forward * (v.z * unit.barrier_z)
-                            for v in PYRAMID_BARRIER_VERTICES
-                        ]
-                        for i0, i1, i2 in PYRAMID_BARRIER_FACES:
-                            alive_corners = sum(1 for i in (i0, i1, i2) if i in grp_gens and grp_gens[i].alive)
-                            if alive_corners == 0:
-                                continue
-                            v0, v1, v2 = p_verts[i0], p_verts[i1], p_verts[i2]
-                            self._barrier_face_vlist.set_attribute_data(
-                                "position",
-                                (v0.x, v0.y, v0.z, v1.x, v1.y, v1.z, v2.x, v2.y, v2.z),
-                            )
-                            if alive_corners == 3:  # noqa: PLR2004
-                                self._unlit_program["tint_color"] = (0.30, 0.90, 1.0, 0.34)
-                            elif alive_corners == 2:  # noqa: PLR2004
-                                self._unlit_program["tint_color"] = (0.48, 0.88, 1.0, 0.19 * flicker)
-                            else:
-                                self._unlit_program["tint_color"] = (0.72, 0.94, 1.0, 0.09 * flicker)
-                            self._barrier_face_vlist.draw(gl.GL_TRIANGLES)
-                        for a_idx, b_idx in PYRAMID_BARRIER_EDGES:
-                            a_alive = a_idx in grp_gens and grp_gens[a_idx].alive
-                            b_alive = b_idx in grp_gens and grp_gens[b_idx].alive
-                            if not a_alive and not b_alive:
-                                continue
-                            va, vb = p_verts[a_idx], p_verts[b_idx]
-                            self._laser_line_vlist.set_attribute_data("position", (va.x, va.y, va.z, vb.x, vb.y, vb.z))
-                            if a_alive and b_alive:
-                                gl.glLineWidth(2.4)
-                                self._unlit_program["tint_color"] = (0.58, 0.98, 1.0, 0.95)
-                            else:
-                                gl.glLineWidth(1.2)
-                                self._unlit_program["tint_color"] = (0.58, 0.96, 1.0, 0.24 * flicker)
-                            self._laser_line_vlist.draw(gl.GL_LINES)
-                else:
-                    bx, by, bz = compute_barrier_basis(p.right, p.up, p.forward, boss.spin)
-                    verts = [
-                        boss.position + (bx * v.x + by * v.y + bz * v.z) * boss.barrier_radius
-                        for v in OCTAHEDRON_VERTICES
-                    ]
-                    for i0, i1, i2 in OCTAHEDRON_FACES:
-                        alive_corners = sum(1 for i in (i0, i1, i2) if i < len(boss.pods) and boss.pods[i].alive)
-                        if alive_corners == 0:
-                            continue
-                        v0, v1, v2 = verts[i0], verts[i1], verts[i2]
-                        self._barrier_face_vlist.set_attribute_data(
-                            "position",
-                            (v0.x, v0.y, v0.z, v1.x, v1.y, v1.z, v2.x, v2.y, v2.z),
-                        )
-                        if alive_corners == 3:  # noqa: PLR2004
-                            self._unlit_program["tint_color"] = (0.30, 0.90, 1.0, 0.34)
-                        elif alive_corners == 2:  # noqa: PLR2004
-                            self._unlit_program["tint_color"] = (0.48, 0.88, 1.0, 0.19 * flicker)
-                        else:
-                            self._unlit_program["tint_color"] = (0.72, 0.94, 1.0, 0.09 * flicker)
-                        self._barrier_face_vlist.draw(gl.GL_TRIANGLES)
-
-                    for a_idx, b_idx in OCTAHEDRON_EDGES:
-                        a_alive = a_idx < len(boss.pods) and boss.pods[a_idx].alive
-                        b_alive = b_idx < len(boss.pods) and boss.pods[b_idx].alive
-                        if not a_alive and not b_alive:
-                            continue
-                        va, vb = verts[a_idx], verts[b_idx]
-                        self._laser_line_vlist.set_attribute_data("position", (va.x, va.y, va.z, vb.x, vb.y, vb.z))
-                        if a_alive and b_alive:
-                            gl.glLineWidth(2.4)
-                            self._unlit_program["tint_color"] = (0.58, 0.98, 1.0, 0.95)
-                        else:
-                            gl.glLineWidth(1.2)
-                            self._unlit_program["tint_color"] = (0.58, 0.96, 1.0, 0.24 * flicker)
-                        self._laser_line_vlist.draw(gl.GL_LINES)
-                gl.glLineWidth(1.2)
-                gl.glDepthMask(gl.GL_TRUE)
+            self._draw_boss_barrier()
 
             # Moon & Stronghold Final Boss: plane-projected laser circles and translucent near beams
             if self.world.tower_strikes or self.world.moon_blade_laser is not None or self.world.fleet_gun_beams:
