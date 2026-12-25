@@ -17,7 +17,7 @@ Guidelines for coding agents working on `dswarm`.
 - `src/dswarm/world.py` — `GameWorld`: headless game state and rules of all stages.
 - `src/dswarm/squadron.py` — HP, damage, wingman repair, and stage carry-over rules.
 - `src/dswarm/planet.py` / `src/dswarm/cover.py` — Entry turbulence and ballistics / stronghold pillars and line of sight.
-- `src/dswarm/factory.py` — Places of the cranes and transporters in the first room of the stronghold (scenery without collisions).
+- `src/dswarm/factory.py` — Places of the cranes and transporters in the first room of the stronghold, and of the half-built weapons in the second one (scenery without collisions).
 - `src/dswarm/simulation.py` — Simulated player with skill levels, used by `tools/simulate_player.py`.
 - `src/dswarm/input.py` — `InputManager` (`ControllerManager` with hot-plug, raw `Joystick` fallback, keyboard fallback), deadzone math, and CLI joystick checker.
 - `assets/ship/build_ship.py` — Blender script that models the player ship and wingman. After changing it, export again: `blender -b --factory-startup -P assets/ship/build_ship.py -- export src/dswarm/assets`.
@@ -26,8 +26,9 @@ Guidelines for coding agents working on `dswarm`.
 - `assets/planet/build_planet.py` — Blender script that models the enemies, the boss fortress, and the energy towers of the planet stage. Same commands as the enemy script.
 - `assets/stronghold/build_stronghold.py` — Blender script that models the bosses and the round columns of the stronghold stage. Same commands as the enemy script. The square towers are in the planet script.
 - `assets/stronghold/build_rooms.py` — Blender script that models the rooms of the stronghold stage, and the cranes and transporters in the first one. Same commands as the enemy script.
+- `assets/stronghold/build_arsenal.py` — Blender script that models the half-built weapons in the second room of the stronghold from the models of the other scripts. Export it again after changing those. Same commands as the enemy script.
 - `assets/model_kit.py` — Materials, shapes, previews, and command line shared by the enemy, fleet, planet, and stronghold scripts.
-- `assets/export_model.py` — Exporter of the `.model` files, shared by all six scripts.
+- `assets/export_model.py` — Exporter of the `.model` files, shared by all seven scripts.
 - `tests/` — Headless unit tests (`pytest`).
 - `docs/specification.md` — Game specification (Japanese). Keep it in step with every gameplay change.
 - `tools/simulate_player.py` — Simulated play of all stages for difficulty tuning.

@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import math
 
-from dswarm.factory import CRANE_BASE_HALF, CRANES, JIB_HEIGHT, JIB_REACH, LOADED_HEIGHT, TRANSPORTERS
+from dswarm.factory import CRANE_BASE_HALF, CRANES, JIB_HEIGHT, JIB_REACH, LOADED_HEIGHT, TRANSPORTERS, WORKSTATIONS
 from dswarm.models import load_model
 from dswarm.world import STRONGHOLD_OCULUS_RADIUS, STRONGHOLD_ORBIT_HEIGHT, GameWorld
 
@@ -48,6 +48,41 @@ def test_factory_models_fit_their_places_and_wear_the_colors_of_the_enemies() ->
     crane = load_model("crane")
     assert math.isclose(max(crane.positions[2::3]), JIB_REACH, abs_tol=0.5)
     assert max(crane.positions[1::3]) < GameWorld(stage="stronghold").stronghold_layers[0].room_height
+
+
+def test_arsenal_stands_between_the_shaft_and_the_flight_path_below_the_dive() -> None:
+    layer = GameWorld(stage="stronghold").stronghold_layers[1]
+    outlines = []
+    for station in WORKSTATIONS:
+        points = load_model(station.model).positions
+        turn_x, turn_z = math.sin(station.yaw), math.cos(station.yaw)
+        corners = [
+            (station.x + x * turn_z + z * turn_x, y, station.z - x * turn_x + z * turn_z)
+            for x, y, z in zip(points[0::3], points[1::3], points[2::3], strict=True)
+        ]
+        for x, y, z in corners:
+            distance = math.hypot(x, z)
+            assert STRONGHOLD_OCULUS_RADIUS + 10.0 < distance < layer.orbit_radius - 10.0
+            # The squadron comes lower the closer it is to the shaft: 4.5 m at 33 m, and 7 m at 42 m
+            assert y < 3.5 + max(0.0, distance - 33.0) * 0.27
+        outlines.append(corners)
+    for i, one in enumerate(outlines):
+        for other in outlines[:i]:
+            assert min(math.dist(a[::2], b[::2]) for a in one[::7] for b in other[::7]) > 1.0
+
+
+def test_weapons_of_the_arsenal_are_not_lit_but_wear_the_colors_of_the_enemies() -> None:
+    for name in {station.model for station in WORKSTATIONS}:
+        model = load_model(name)
+        names = {model.palette[slot].name for slot in model.slots}
+        assert {"ceramic", "machine", "black"} <= names <= {"ceramic", "machine", "black", "lamp"}
+        lit = [
+            model.positions[3 * i + 1]
+            for i, slot in enumerate(model.slots)
+            if model.palette[slot].name == "lamp" and model.positions[3 * i + 1] > 0.5  # Above the platform
+        ]
+        # Only the tool of the assembly arm glows
+        assert not lit or max(lit) - min(lit) < 0.5
 
 
 def test_room_models_have_the_size_of_their_rooms() -> None:

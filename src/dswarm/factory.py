@@ -1,10 +1,11 @@
 # SPDX-FileCopyrightText: 2026-present Toshihiro Kamiya <kamiya@mbj.nifty.com>
 #
 # SPDX-License-Identifier: MIT
-"""Cranes and transporters in the first room of the Enemy Stronghold.
+"""Scenery of the Enemy Stronghold: the factory in its first room, and the arsenal in the second one.
 
-They are only scenery, which nothing collides with. That is why they stand where the squadron never flies: the
-transporters lie under its path, and the jibs of the cranes hang above it.
+Nothing collides with it. That is why it stands where the squadron never flies. In the first room, the transporters lie
+under its path, and the jibs of the cranes hang above it. In the second room, the half-built weapons stand between the
+flight path and the central shaft, the low ones closer to the shaft, into which the squadron dives after the fight.
 """
 
 from __future__ import annotations
@@ -56,6 +57,27 @@ class Crane:
         return math.atan2(self.jib_x, self.jib_z)
 
 
+@dataclass(frozen=True, slots=True)
+class Workstation:
+    """Platform with half-built weapons, which face away from the center of the room."""
+
+    model: str
+    distance: float  # From the center of the room
+    degrees: float
+
+    @property
+    def x(self) -> float:
+        return self.distance * math.cos(math.radians(self.degrees))
+
+    @property
+    def z(self) -> float:
+        return self.distance * math.sin(math.radians(self.degrees))
+
+    @property
+    def yaw(self) -> float:
+        return math.atan2(self.x, self.z)
+
+
 # Relative to the center of the room
 TRANSPORTERS = (
     Transporter(-70.0, -30.0, is_turned=False, load="rocket"),
@@ -80,4 +102,12 @@ CRANES = (
     Crane(-72.0, -72.0, 1.0, 1.0),
     Crane(52.0, 20.0, 0.9, 0.45),
     Crane(20.0, -52.0, -0.25, -1.0),
+)
+
+# Between the channels of energy, which run over the floor every 30 degrees
+HIGH_WEAPONS = ("work_cannon", "work_leech", "work_howitzer", "work_crusher", "work_robot", "work_howitzer")
+LOW_WEAPONS = ("work_tanks", "work_bomber", "work_turrets", "work_fighters", "work_tanks", "work_bomber")
+WORKSTATIONS = (
+    *(Workstation(model, 46.0, 15.0 + 60.0 * i) for i, model in enumerate(HIGH_WEAPONS)),
+    *(Workstation(model, 36.0, 45.0 + 60.0 * i) for i, model in enumerate(LOW_WEAPONS)),
 )

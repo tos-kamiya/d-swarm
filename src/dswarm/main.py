@@ -13,7 +13,7 @@ from pyglet import gl
 from pyglet.math import Mat4, Vec3, Vec4
 from pyglet.window import key
 
-from dswarm.factory import CRANES, TRANSPORTERS
+from dswarm.factory import CRANES, TRANSPORTERS, WORKSTATIONS
 from dswarm.geometry import PLANET_SPHERE_CENTER, PLANET_SPHERE_RADIUS
 from dswarm.graphics import (
     OCTAHEDRON_EDGES,
@@ -674,14 +674,19 @@ class GameWindow(pyglet.window.Window):
             self._moon_floor_gpu = None
 
     def _build_room(self, layer: StrongholdLayer) -> list[_SolidDraw]:
-        """Return the walls, floor, and ceiling of a stronghold room, and the scenery in the first one."""
+        """Return the walls, floor, and ceiling of a stronghold room, and the scenery in it."""
         r, g, b, _ = layer.room_tint
         tint = (r, g, b)
         floor = Mat4.from_translation(Vec3(0.0, layer.floor_y, 0.0))
         ceiling = Mat4.from_translation(Vec3(0.0, layer.ceiling_y, 0.0))
         up = Vec3(0.0, 1.0, 0.0)
         if layer.shape == "dome":
-            return [_SolidDraw(self._load_solid(name), floor, tint=tint) for name in ("dome_wall", "dome_floor")]
+            draws = [_SolidDraw(self._load_solid(name), floor, tint=tint) for name in ("dome_wall", "dome_floor")]
+            work_gpus = {name: self._load_solid(name) for name in {station.model for station in WORKSTATIONS}}
+            for station in WORKSTATIONS:
+                spot = Mat4.from_translation(Vec3(station.x, 0.0, station.z)) @ Mat4.from_rotation(station.yaw, up)
+                draws.append(_SolidDraw(work_gpus[station.model], floor @ spot, tint=tint))
+            return draws
         if layer.shape == "shaft":
             band_gpu = self._load_solid("shaft_wall")
             bands = round(layer.room_height / SHAFT_BAND_HEIGHT)
