@@ -2087,6 +2087,48 @@ def test_moon_stage_mini_tanks_patrol_near_plants_and_jolt_ship_harmlessly() -> 
     assert target_tank.alive is False
 
 
+def test_held_lock_stacks_to_remaining_hp_and_launches_in_order() -> None:
+    world = GameWorld(stage="space")
+    world.enemies.clear()
+    world.turrets.clear()
+    world.beacons = world.beacons[:2]
+    heavy, light = world.beacons
+    heavy.hp, light.hp = 7, 3
+    heavy.position = world.player.world_pos + world.player.lock_forward * 40.0
+    light.position = world.player.world_pos + world.player.lock_forward * 50.0
+    world._update_lockon_targets()  # noqa: SLF001
+    world._update_lockon_targets(0.19)  # noqa: SLF001
+    assert len(world.locked_targets) == 2
+    world._update_lockon_targets(0.01)  # noqa: SLF001
+    assert len(world.locked_targets) == 3
+    world._update_lockon_targets(1.0)  # noqa: SLF001
+    assert len(world.locked_targets) == 4
+    heavy.hp = 6
+    world._update_lockon_targets(acquire=False)  # noqa: SLF001
+    world._fire_missile_salvo()  # noqa: SLF001
+    assert [m.target_id for m in world.missiles] == [heavy.beacon_id, light.beacon_id, heavy.beacon_id]
+
+
+def test_multi_lock_caps_at_six_and_resets_outside_sight() -> None:
+    world = GameWorld(stage="space")
+    world.enemies.clear()
+    world.turrets.clear()
+    world.beacons = world.beacons[:1]
+    target = world.beacons[0]
+    target.hp = 100
+    point = world.player.world_pos + world.player.lock_forward * 40.0
+    target.position = point
+    world._update_lockon_targets()  # noqa: SLF001
+    world._update_lockon_targets(2.0)  # noqa: SLF001
+    assert len(world.locked_targets) == 6
+    target.position = point + world.player.lock_right * 50.0
+    world._update_lockon_targets()  # noqa: SLF001
+    assert not world.locked_targets
+    target.position = point
+    world._update_lockon_targets()  # noqa: SLF001
+    assert len(world.locked_targets) == 1
+
+
 def test_lockon_preserves_acquisition_order_over_distance() -> None:
     world = GameWorld(stage="space")
     for enemy in world.enemies:

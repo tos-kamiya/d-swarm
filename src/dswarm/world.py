@@ -140,6 +140,7 @@ LOCKON_RADIUS = 5.75  # Approximately the same area as the former 12.48 x 8.32 s
 LOCKON_MIN_DIST = 4.0
 LOCKON_MAX_DIST = 115.0  # Maximum lock-on range limit along the cylinder
 MAX_LOCKONS = 6
+MULTI_LOCK_INTERVAL = 0.2
 WINGMAN_SHOT_SPEED = 120.0
 ENEMY_SHOT_SPEED = 32.0
 CHOKE_WIDTH_THRESHOLD = 8.2
@@ -1173,6 +1174,16 @@ class LockedTarget:
     target_id: int
     position: Vec3
     distance: float
+    hp: int = 1
+    held: float = 0.0
+
+    @property
+    def key(self) -> tuple[TargetKind, int]:
+        return self.target_kind, self.target_id
+
+    @property
+    def missile_limit(self) -> int:
+        return math.ceil(self.hp / MISSILE_DAMAGE)
 
 
 @dataclass(slots=True)
@@ -4657,7 +4668,7 @@ class GameWorld:
         # Keep valid locks during the thumb transfer, without scanning for new targets on return.
         retaining = not released and self.player.aim_return_remaining > 0.0 and bool(self.locked_targets)
         if acquiring or retaining or released:
-            self._update_lockon_targets(acquire=acquiring and not released)
+            self._update_lockon_targets(dt, acquire=acquiring and not released)
         self._update_supply_carrier(dt)
 
         sight_origin = self.player.world_pos + self.player.aim_dir * 1.4
@@ -5592,7 +5603,7 @@ class GameWorld:
                 return True
         return False
 
-    def _update_lockon_targets(self, *, acquire: bool = True) -> None:
+    def _update_lockon_targets(self, dt: float = 0.0, *, acquire: bool = True) -> None:
         """Scan visible enemies, beacons, and hull turrets inside the tilted lock-on cylinder."""
         p = self.player
         candidates: list[LockedTarget] = []
@@ -5621,7 +5632,7 @@ class GameWorld:
                 enemy.radius,
             )
             if depth is not None:
-                candidates.append(LockedTarget("enemy", enemy.enemy_id, enemy.position, depth))
+                candidates.append(LockedTarget("enemy", enemy.enemy_id, enemy.position, depth, enemy.hp))
 
         for beacon in self.beacons:
             if not beacon.alive:
@@ -5635,7 +5646,7 @@ class GameWorld:
                 beacon.radius,
             )
             if depth is not None:
-                candidates.append(LockedTarget("beacon", beacon.beacon_id, beacon.position, depth))
+                candidates.append(LockedTarget("beacon", beacon.beacon_id, beacon.position, depth, beacon.hp))
 
         for turret in self.turrets:
             if not turret.alive:
@@ -5649,7 +5660,7 @@ class GameWorld:
                 turret.radius,
             )
             if depth is not None and self._is_turret_visible_to_player(turret):
-                candidates.append(LockedTarget("turret", turret.turret_id, turret.position, depth))
+                candidates.append(LockedTarget("turret", turret.turret_id, turret.position, depth, turret.hp))
 
         for rock in self.boss_rocks:
             if not rock.alive:
@@ -5663,7 +5674,7 @@ class GameWorld:
                 rock.radius,
             )
             if r_depth is not None:
-                candidates.append(LockedTarget("boss_rock", rock.rock_id, rock.position, r_depth))
+                candidates.append(LockedTarget("boss_rock", rock.rock_id, rock.position, r_depth, rock.hp))
 
         for tank in self.moon_tanks:
             if not tank.alive:
@@ -5689,7 +5700,7 @@ class GameWorld:
                     )
                     if hit is not None and hit.distance < dist - 1.5:
                         continue
-                candidates.append(LockedTarget("moon_tank", tank.tank_id, tank_center, t_depth))
+                candidates.append(LockedTarget("moon_tank", tank.tank_id, tank_center, t_depth, tank.hp))
 
         if self.active_boss is not None and self.active_boss.alive and not self.active_boss.is_approaching:
             boss = self.active_boss
@@ -5703,7 +5714,7 @@ class GameWorld:
                     boss.radius,
                 )
                 if b_depth is not None:
-                    candidates.append(LockedTarget("boss", boss.boss_id, boss.position, b_depth))
+                    candidates.append(LockedTarget("boss", boss.boss_id, boss.position, b_depth, boss.hp))
             for pod in boss.pods:
                 if not pod.alive or boss.is_pod_shielded(pod):
                     continue
@@ -5716,34 +5727,47 @@ class GameWorld:
                     pod.radius,
                 )
                 if p_depth is not None:
-                    candidates.append(LockedTarget("boss_pod", pod.pod_id, pod.position, p_depth))
+                    candidates.append(LockedTarget("boss_pod", pod.pod_id, pod.position, p_depth, pod.hp))
 
         if self.cover_pillars:
             candidates = [
                 cand for cand in candidates if cover_between(p.world_pos, cand.position, self.cover_pillars) is None
             ]
 
-        # Preserve existing lock-on targets in acquisition order, then append newly acquired targets
-        candidate_by_key: dict[tuple[TargetKind, int], LockedTarget] = {
-            (cand.target_kind, cand.target_id): cand for cand in candidates
-        }
-        preserved: list[LockedTarget] = []
-        preserved_keys: set[tuple[TargetKind, int]] = set()
+        # Keep one entry per missile in launch order, trimming excess after laser damage.
+        by_key = {candidate.key: candidate for candidate in candidates}
+        counts: dict[tuple[TargetKind, int], int] = {}
+        locks: list[LockedTarget] = []
         for prev in self.locked_targets:
-            key = (prev.target_kind, prev.target_id)
-            updated = candidate_by_key.get(key)
-            if updated is not None and key not in preserved_keys:
-                preserved.append(updated)
-                preserved_keys.add(key)
+            target = by_key.get(prev.key)
+            if target is None:
+                continue
+            count = counts.get(prev.key, 0)
+            if count >= target.missile_limit:
+                continue
+            if not count:
+                target = replace(target, held=prev.held + dt if acquire else 0.0)
+                by_key[prev.key] = target
+            locks.append(target)
+            counts[prev.key] = count + 1
 
-        # On release, only fire at targets that were locked while holding.
-        if not acquire:
-            self.locked_targets = preserved
+        self.locked_targets = locks
+        if not acquire or len(locks) >= MAX_LOCKONS:
             return
 
-        newly_acquired = [cand for cand in candidates if (cand.target_kind, cand.target_id) not in preserved_keys]
-        newly_acquired.sort(key=lambda t: t.distance)
-        self.locked_targets = (preserved + newly_acquired)[:MAX_LOCKONS]
+        # Give new targets their first lock before allocating additional rounds.
+        new = sorted((t for t in candidates if t.key not in counts), key=lambda t: t.distance)
+        locks.extend(new[: MAX_LOCKONS - len(locks)])
+        for key, existing in counts.items():
+            count = existing
+            target = by_key[key]
+            while (
+                len(locks) < MAX_LOCKONS
+                and count < target.missile_limit
+                and target.held + 1e-9 >= count * MULTI_LOCK_INTERVAL
+            ):
+                locks.append(target)
+                count += 1
 
     def _reload_missiles(self, dt: float) -> None:
         """Make missiles ready one at a time."""

@@ -1135,11 +1135,13 @@ class GameWindow(pyglet.window.Window):
                     line.visible = False
                 continue
             cx, cy = screen_pt
-            # Rotating lock-on diamond around the locked target
+            # Concentric diamonds show how many missiles will track this target.
+            layer = sum(t.key == locked[idx].key for t in locked[:idx])
+            radius = pulse_r + 5.0 * layer
             pts = [
                 (
-                    cx + math.cos(spin + i * math.pi * 0.5) * pulse_r,
-                    cy + math.sin(spin + i * math.pi * 0.5) * pulse_r,
+                    cx + math.cos(spin + i * math.pi * 0.5) * radius,
+                    cy + math.sin(spin + i * math.pi * 0.5) * radius,
                 )
                 for i in range(4)
             ]
