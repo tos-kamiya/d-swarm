@@ -34,7 +34,7 @@ from dswarm.graphics import (
     build_dome_mesh,
     build_gun_column_mesh,
     build_impact_marker_mesh,
-    build_lockon_rect_mesh,
+    build_lockon_circle_mesh,
     build_missile_mesh,
     build_moon_floor_mesh,
     build_pillar_mesh,
@@ -163,10 +163,14 @@ def test_planet_shadow_and_starfield_meshes() -> None:
     assert dashes[0][2] == 0.0
     assert dashes[-1][3] <= 1.0
 
-    lock_rect = build_lockon_rect_mesh()
-    assert lock_rect.vertex_count == 16
-    for i in range(0, len(lock_rect.colors), 4):
-        r, g, b, a = lock_rect.colors[i : i + 4]
+    lock_circle = build_lockon_circle_mesh()
+    assert lock_circle.vertex_count == 256
+    for i in range(0, len(lock_circle.positions), 3):
+        x, y, z = lock_circle.positions[i : i + 3]
+        assert math.isclose(math.hypot(x, y), 1.0)
+        assert z == 0.0
+    for i in range(0, len(lock_circle.colors), 4):
+        r, g, b, a = lock_circle.colors[i : i + 4]
         assert (r, g, b) == (1.0, 1.0, 1.0)
         assert a <= 0.65
 

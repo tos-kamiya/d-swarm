@@ -135,11 +135,10 @@ MISSILE_CAPACITY = 20
 MISSILE_RELOAD_TIME = 1.0  # Seconds until one more missile is ready
 MISSILE_SPEED = 82.0 / 3.0
 MISSILE_DAMAGE = 3
-LOCKON_FRAME_DIST = 12.0  # Distance of the tilted 3D lock-on rectangle ahead of the player
-LOCKON_HALF_W = 6.24  # Half-width of the lock-on rectangle / prism cross-section (1.3x)
-LOCKON_HALF_H = 4.16  # Half-height of the lock-on rectangle / prism cross-section (1.3x)
+LOCKON_FRAME_DIST = 12.0  # Distance of the tilted 3D lock-on circle ahead of the player
+LOCKON_RADIUS = 5.75  # Approximately the same area as the former 12.48 x 8.32 sight
 LOCKON_MIN_DIST = 4.0
-LOCKON_MAX_DIST = 115.0  # Maximum lock-on range limit along the prism
+LOCKON_MAX_DIST = 115.0  # Maximum lock-on range limit along the cylinder
 MAX_LOCKONS = 6
 WINGMAN_SHOT_SPEED = 120.0
 ENEMY_SHOT_SPEED = 32.0
@@ -1164,7 +1163,7 @@ class LaserBeam:
 
 @dataclass(frozen=True, slots=True)
 class LockedTarget:
-    """Enemy, beacon, or station turret currently locked inside the tilted rectangular prism."""
+    """Enemy, beacon, or station turret currently locked inside the tilted cylinder."""
 
     target_kind: TargetKind
     target_id: int
@@ -1245,7 +1244,7 @@ class Enemy:
 
 
 ENEMY_FORMATIONS: dict[str, tuple[tuple[float, float, float], ...]] = {
-    # Tight (ds, du, dv) offsets sized to fit inside the tilted lock-on prism for multi-lock salvos
+    # Tight (ds, du, dv) offsets sized to fit inside the tilted lock-on cylinder for multi-lock salvos
     "tri_wing": (
         (0.0, 0.0, 1.1),
         (3.0, -2.5, -0.9),
@@ -1543,7 +1542,7 @@ def compute_lockon_frame(
     base_right = Vec3(1.0, 0.0, 0.0) if base_right.length() < 1e-4 else base_right.normalize()  # noqa: PLR2004
     base_up = base_right.cross(fwd).normalize()
 
-    # Roll around local +Z (-fwd) by bank_angle so the lock-on rectangle tilts in unison with the ship's wings
+    # Roll around local +Z (-fwd) by bank_angle so the lock-on circle tilts in unison with the ship's wings
     cos_b = math.cos(bank_angle)
     sin_b = math.sin(bank_angle)
     lock_right = (base_right * cos_b + base_up * sin_b).normalize()
@@ -1551,7 +1550,7 @@ def compute_lockon_frame(
     return (lock_right, lock_up, fwd)
 
 
-def is_inside_lockon_prism(
+def is_inside_lockon_cylinder(
     origin: Vec3,
     lock_right: Vec3,
     lock_up: Vec3,
@@ -1559,12 +1558,11 @@ def is_inside_lockon_prism(
     target_pos: Vec3,
     target_radius: float = 0.0,
     *,
-    half_w: float = LOCKON_HALF_W,
-    half_h: float = LOCKON_HALF_H,
+    radius: float = LOCKON_RADIUS,
     min_dist: float = LOCKON_MIN_DIST,
     max_dist: float = LOCKON_MAX_DIST,
 ) -> float | None:
-    """Return depth along lock_forward if target_pos lies inside the tilted rectangular prism, else None."""
+    """Return depth along lock_forward if target_pos lies inside the tilted cylinder, else None."""
     rel = target_pos - origin
     depth = rel.dot(lock_forward)
     if depth < min_dist or depth > max_dist:
@@ -1572,7 +1570,7 @@ def is_inside_lockon_prism(
     local_x = rel.dot(lock_right)
     local_y = rel.dot(lock_up)
     pad = target_radius * 0.5
-    if abs(local_x) <= half_w + pad and abs(local_y) <= half_h + pad:
+    if local_x * local_x + local_y * local_y <= (radius + pad) ** 2:
         return depth
     return None
 
@@ -4352,8 +4350,8 @@ class GameWorld:
         return self.player.world_pos + self.player.aim_dir * AIM_AHEAD_DIST
 
     @property
-    def lockon_rect_center(self) -> Vec3:
-        """World-space center of the tilted 3D lock-on rectangle floating ahead of the craft."""
+    def lockon_circle_center(self) -> Vec3:
+        """World-space center of the tilted 3D lock-on circle floating ahead of the craft."""
         return self.player.world_pos + self.player.lock_forward * LOCKON_FRAME_DIST
 
     @property
@@ -5575,7 +5573,7 @@ class GameWorld:
         return False
 
     def _update_lockon_targets(self, *, acquire: bool = True) -> None:
-        """Scan visible enemies, beacons, and hull turrets inside the tilted rectangular lock-on prism."""
+        """Scan visible enemies, beacons, and hull turrets inside the tilted lock-on cylinder."""
         p = self.player
         candidates: list[LockedTarget] = []
 
@@ -5594,7 +5592,7 @@ class GameWorld:
                 continue
             if enemy.kind == "chain" and enemy.host_cylinder_id > 0 and self._is_enemy_occluded_by_station(enemy):
                 continue
-            depth = is_inside_lockon_prism(
+            depth = is_inside_lockon_cylinder(
                 p.world_pos,
                 p.lock_right,
                 p.lock_up,
@@ -5608,7 +5606,7 @@ class GameWorld:
         for beacon in self.beacons:
             if not beacon.alive:
                 continue
-            depth = is_inside_lockon_prism(
+            depth = is_inside_lockon_cylinder(
                 p.world_pos,
                 p.lock_right,
                 p.lock_up,
@@ -5622,7 +5620,7 @@ class GameWorld:
         for turret in self.turrets:
             if not turret.alive:
                 continue
-            depth = is_inside_lockon_prism(
+            depth = is_inside_lockon_cylinder(
                 p.world_pos,
                 p.lock_right,
                 p.lock_up,
@@ -5636,7 +5634,7 @@ class GameWorld:
         for rock in self.boss_rocks:
             if not rock.alive:
                 continue
-            r_depth = is_inside_lockon_prism(
+            r_depth = is_inside_lockon_cylinder(
                 p.world_pos,
                 p.lock_right,
                 p.lock_up,
@@ -5651,7 +5649,7 @@ class GameWorld:
             if not tank.alive:
                 continue
             tank_center = tank.position + tank.normal * 0.55
-            t_depth = is_inside_lockon_prism(
+            t_depth = is_inside_lockon_cylinder(
                 p.world_pos,
                 p.lock_right,
                 p.lock_up,
@@ -5676,7 +5674,7 @@ class GameWorld:
         if self.active_boss is not None and self.active_boss.alive and not self.active_boss.is_approaching:
             boss = self.active_boss
             if self._is_boss_core_targetable(boss):
-                b_depth = is_inside_lockon_prism(
+                b_depth = is_inside_lockon_cylinder(
                     p.world_pos,
                     p.lock_right,
                     p.lock_up,
@@ -5689,7 +5687,7 @@ class GameWorld:
             for pod in boss.pods:
                 if not pod.alive or boss.is_pod_shielded(pod):
                     continue
-                p_depth = is_inside_lockon_prism(
+                p_depth = is_inside_lockon_cylinder(
                     p.world_pos,
                     p.lock_right,
                     p.lock_up,

@@ -18,9 +18,8 @@ from dswarm.world import (
     CHAIN_SPACING_T,
     CHARGER_HOLD_DIST,
     FLEET_GUN_BEAM_RADIUS,
-    LOCKON_HALF_H,
-    LOCKON_HALF_W,
     LOCKON_MAX_DIST,
+    LOCKON_RADIUS,
     METEOR_CONTACT_RADIUS,
     MOON_BOSS_SEARCHLIGHT_SPEED,
     MOON_BOSS_STANDOFF_S,
@@ -52,7 +51,7 @@ from dswarm.world import (
     compute_moon_beam_geometry,
     compute_outward_ship_frame,
     compute_strike_beam_geometry,
-    is_inside_lockon_prism,
+    is_inside_lockon_cylinder,
     sample_chain_path,
 )
 
@@ -108,11 +107,11 @@ def test_single_button_hold_auto_laser_and_release_missile() -> None:
     world = GameWorld(stage="space")
     for b in world.beacons:
         b.alive = False
-    # Start holding fire continuously before any target enters the lock-on prism
+    # Start holding fire continuously before any target enters the lock-on cylinder
     world.update(0.05, InputState(fire=True))
     assert len(world.missiles) == 0
 
-    # Place a beacon inside the lock-on prism (offset off the central laser sight)
+    # Place a beacon inside the lock-on cylinder (offset off the central laser sight)
     beacon = world.beacons[0]
     beacon.alive = True
     beacon.hp = 3
@@ -170,25 +169,18 @@ def test_instant_laser_hits_enemy_in_single_tick() -> None:
     assert world.lasers[-1].hit_target is True
 
 
-def test_lockon_prism_respects_range_limit_and_bank_tilt() -> None:
+def test_lockon_cylinder_respects_range_limit_and_bank_tilt() -> None:
     origin = Vec3(0.0, 0.0, 0.0)
     fwd = Vec3(0.0, 0.0, -1.0)
     up = Vec3(0.0, 1.0, 0.0)
 
-    # Unbanked frame: wide along X (half_w), shorter along Y (half_h)
-    r0, u0, f0 = compute_lockon_frame(fwd, up, bank_angle=0.0)
-    # Point within half_w on X and inside range locks on
-    assert is_inside_lockon_prism(origin, r0, u0, f0, Vec3(LOCKON_HALF_W - 0.5, 0.0, -40.0)) is not None
-    # Point beyond LOCKON_MAX_DIST does NOT lock on
-    assert is_inside_lockon_prism(origin, r0, u0, f0, Vec3(0.0, 0.0, -(LOCKON_MAX_DIST + 10.0))) is None
-    # Point at Y = LOCKON_HALF_W - 0.5 (> LOCKON_HALF_H) is OUTSIDE unbanked rectangle
-    tall_pt = Vec3(0.0, LOCKON_HALF_W - 0.5, -40.0)
-    assert LOCKON_HALF_W - 0.5 > LOCKON_HALF_H
-    assert is_inside_lockon_prism(origin, r0, u0, f0, tall_pt) is None
-
-    # Banking 90 degrees rotates the wide axis onto Y so tall_pt now falls INSIDE the tilted prism!
-    r90, u90, f90 = compute_lockon_frame(fwd, up, bank_angle=math.pi * 0.5)
-    assert is_inside_lockon_prism(origin, r90, u90, f90, tall_pt) is not None
+    for angle in (0.0, math.pi / 4, math.pi / 2):
+        frame = compute_lockon_frame(fwd, up, bank_angle=angle)
+        edge = LOCKON_RADIUS - 0.01
+        assert is_inside_lockon_cylinder(origin, *frame, Vec3(edge, 0.0, -40.0)) is not None
+        assert is_inside_lockon_cylinder(origin, *frame, Vec3(0.0, edge, -40.0)) is not None
+        assert is_inside_lockon_cylinder(origin, *frame, Vec3(5.0, 4.0, -40.0)) is None
+        assert is_inside_lockon_cylinder(origin, *frame, Vec3(0.0, 0.0, -LOCKON_MAX_DIST - 1)) is None
 
 
 def test_homing_missile_salvo_locks_and_destroys_target() -> None:
@@ -243,7 +235,7 @@ def test_enemy_formations_multi_lock_and_salvo_wipeout() -> None:
         world.update(0.05, InputState())
     assert all(e.active and e.alive for e in squad)
 
-    # Center player aim directly toward the formation centroid and update lock-on prism
+    # Center player aim directly toward the formation centroid and update lock-on cylinder
     centroid = Vec3(
         sum(e.position.x for e in squad) / len(squad),
         sum(e.position.y for e in squad) / len(squad),
@@ -258,7 +250,7 @@ def test_enemy_formations_multi_lock_and_salvo_wipeout() -> None:
 
     locked_ids = {t.target_id for t in world.locked_targets if t.target_kind == "enemy"}
     squad_ids = {e.enemy_id for e in squad}
-    # All (or nearly all) members of the tight formation fit inside the prism at once
+    # All (or nearly all) members of the tight formation fit inside the cylinder at once
     assert len(locked_ids & squad_ids) == len(squad)
 
     # Single missile salvo wipes out every locked enemy in the formation cleanly
@@ -2112,7 +2104,7 @@ def test_lockon_preserves_acquisition_order_over_distance() -> None:
     world._update_lockon_targets()  # noqa: SLF001
     assert [(t.target_kind, t.target_id) for t in world.locked_targets] == [("beacon", far_beacon.beacon_id)]
 
-    # Later a much nearer target enters the lock-on prism -> original target stays first in acquisition order
+    # Later a much nearer target enters the lock-on cylinder -> original target stays first in acquisition order
     near_beacon.alive = True
     near_beacon.position = world.player.world_pos + world.player.lock_forward * 24.0
     world._update_lockon_targets()  # noqa: SLF001

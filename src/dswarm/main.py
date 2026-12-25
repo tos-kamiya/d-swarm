@@ -35,7 +35,7 @@ from dswarm.graphics import (
     build_dome_mesh,
     build_gun_column_mesh,
     build_howitzer_mesh,
-    build_lockon_rect_mesh,
+    build_lockon_circle_mesh,
     build_mesh_voxels,
     build_missile_mesh,
     build_moon_floor_mesh,
@@ -66,8 +66,7 @@ from dswarm.world import (
     FLEET_BOSS_MODEL_SCALE,
     FLEET_BOSS_MOUNT_HEIGHT,
     FLEET_GUN_BEAM_RADIUS,
-    LOCKON_HALF_H,
-    LOCKON_HALF_W,
+    LOCKON_RADIUS,
     MAX_LOCKONS,
     MISSILE_CAPACITY,
     OUTWARD_FLARE_RAD,
@@ -484,12 +483,12 @@ class GameWindow(pyglet.window.Window):
             position=("f", beam_cyl.positions),
             color=("f", beam_cyl.colors),
         )
-        lockon_rect = build_lockon_rect_mesh()
-        self._lockon_rect_vlist = self._unlit_program.vertex_list(
-            lockon_rect.vertex_count,
+        lockon_circle = build_lockon_circle_mesh()
+        self._lockon_circle_vlist = self._unlit_program.vertex_list(
+            lockon_circle.vertex_count,
             gl.GL_LINES,
-            position=("f", lockon_rect.positions),
-            color=("f", lockon_rect.colors),
+            position=("f", lockon_circle.positions),
+            color=("f", lockon_circle.colors),
         )
         self._laser_line_vlist = self._unlit_program.vertex_list(
             2,
@@ -628,7 +627,7 @@ class GameWindow(pyglet.window.Window):
             pyglet.shapes.Line(0, 0, 0, 0, thickness=1, color=(110, 185, 255, 130), batch=self._hud_batch)
             for _ in range(4)
         ]
-        # 2D HUD lock-on diamond marks over enemies/beacons inside the tilted lock-on prism
+        # 2D HUD lock-on diamond marks over enemies/beacons inside the tilted lock-on cylinder
         self._lockon_mark_lines: list[list[pyglet.shapes.Line]] = [
             [
                 pyglet.shapes.Line(0, 0, 0, 0, thickness=2, color=(255, 255, 255, 135), batch=self._hud_batch)
@@ -1056,14 +1055,14 @@ class GameWindow(pyglet.window.Window):
         r = self.world.ring_radius
         return build_basis_matrix(self.world.ring_center_world, p.right, p.up, p.forward, scale=Vec3(r, r, 1.0))
 
-    def _lockon_rect_model_matrix(self) -> Mat4:
+    def _lockon_circle_model_matrix(self) -> Mat4:
         p = self.world.player
         return build_basis_matrix(
-            self.world.lockon_rect_center,
+            self.world.lockon_circle_center,
             p.lock_right,
             p.lock_up,
             p.lock_forward,
-            scale=Vec3(LOCKON_HALF_W, LOCKON_HALF_H, 1.0),
+            scale=Vec3(LOCKON_RADIUS, LOCKON_RADIUS, 1.0),
         )
 
     def _obstacle_model_matrix(self, obs_index: int) -> Mat4:
@@ -2495,13 +2494,13 @@ class GameWindow(pyglet.window.Window):
         gl.glDisable(gl.GL_CULL_FACE)
 
         with self._unlit_program:
-            # Tilted 3D lock-on rectangle floating slightly ahead of the player craft
+            # Tilted 3D lock-on circle floating slightly ahead of the player craft
             self._configure_fog_uniforms(self._unlit_program, fog_on=False)
-            self._unlit_program["model"] = self._lockon_rect_model_matrix()
+            self._unlit_program["model"] = self._lockon_circle_model_matrix()
             has_lock = len(self.world.locked_targets) > 0
             self._unlit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0) if has_lock else (1.0, 1.0, 1.0, 0.72)
             gl.glLineWidth(2.0 * self.scale)
-            self._lockon_rect_vlist.draw(gl.GL_LINES)
+            self._lockon_circle_vlist.draw(gl.GL_LINES)
             gl.glLineWidth(1.2)
 
             if self.world.stage in ("space", "asteroid", "fleet"):

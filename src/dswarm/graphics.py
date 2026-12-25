@@ -922,33 +922,9 @@ def build_beam_cylinder_mesh(radius: float = 1.0, segments: int = 12) -> FlatMes
     return _pack_flat_triangles(triangles, edge_color=white)
 
 
-def build_lockon_rect_mesh() -> LineMeshData:
-    """Build a unit [-1, 1] x [-1, 1] lock-on rectangle frame with corner brackets on the XY plane."""
-    col = (1.0, 1.0, 1.0, 0.45)
-    corner_col = (1.0, 1.0, 1.0, 0.62)
-    positions: list[float] = []
-    colors: list[float] = []
-
-    # Outer rectangle perimeter
-    corners = (
-        (-1.0, -1.0, 0.0),
-        (1.0, -1.0, 0.0),
-        (1.0, 1.0, 0.0),
-        (-1.0, 1.0, 0.0),
-    )
-    for i in range(4):
-        p = corners[i]
-        q = corners[(i + 1) % 4]
-        positions.extend((*p, *q))
-        colors.extend(col * 2)
-
-    # Subtle short depth ticks extending slightly forward (-Z) from the 4 corners to suggest the 3D prism
-    tick_z = -0.35
-    for cx, cy, _ in corners:
-        positions.extend((cx, cy, 0.0, cx, cy, tick_z))
-        colors.extend((*corner_col, col[0], col[1], col[2], 0.10))
-
-    return LineMeshData(positions=tuple(positions), colors=tuple(colors))
+def build_lockon_circle_mesh() -> LineMeshData:
+    """Build the circular lock-on sight on the local XY plane."""
+    return build_ring_guide_mesh(segments=128, color=(1.0, 1.0, 1.0, 0.45))
 
 
 def _moon_facet_color(
