@@ -42,6 +42,7 @@ from dswarm.world import (
     STRONGHOLD_VAULT_HEIGHT,
     STRONGHOLD_WALL_HEIGHT,
     WINGMAN_MAX_PLANAR_OFFSET,
+    BossPod,
     GameWorld,
     Missile,
     Projectile,
@@ -2978,3 +2979,46 @@ def test_stronghold_bosses_wait_in_their_rooms_and_cannot_be_hurt_before_the_fig
         world._apply_damage_to_boss(boss, damage=boss.hp, from_wingman=False)  # noqa: SLF001
         assert not boss.alive
         world.projectiles.clear()  # The last shots of this boss are still in the air
+
+
+def test_cannons_around_the_laser_tower_lock_when_seen_in_the_circle() -> None:
+    world = GameWorld(stage="moon")
+    world.invincible = True
+    world.player.s = MOON_BOSS_TRIGGER_S
+    for _ in range(420):
+        world.update(1 / 60, InputState())
+    world.enemies = []
+    world.moon_tanks = []
+    player, boss = world.player, world.active_boss
+    assert boss is not None
+    cannons = {pod.vertex_index: pod for pod in boss.pods if pod.pod_kind == "laser_cannon"}
+
+    def lock_with_circle_near(cannon: BossPod) -> bool:
+        """Put the circle as near to the cannon on the screen as the sight can move, and return whether it locks."""
+        eye = world.camera.position
+
+        def offset(sight: tuple[int, int]) -> float:
+            turn(sight)
+            return (world.lockon_circle_center - eye).normalize().dot((cannon.position - eye).normalize())
+
+        def turn(sight: tuple[int, int]) -> None:
+            aim = player.forward + player.right * (sight[0] * 0.04) + player.up * (sight[1] * 0.04)
+            frame = compute_lockon_frame(aim.normalize(), player.up, bank_angle=0.0)
+            player.lock_right, player.lock_up, player.lock_forward = frame
+
+        turn(max(itertools.product(range(-12, 13), range(-10, 11)), key=offset))
+        world.locked_targets = []
+        world._update_lockon_targets()  # noqa: SLF001
+        return any(t.key == ("boss_pod", cannon.pod_id) for t in world.locked_targets)
+
+    assert not world._is_behind_moon_tower(cannons[0].position)  # noqa: SLF001  (On top of it)
+    for index in (1, 2, 4):
+        cannon = cannons[index]
+        assert lock_with_circle_near(cannon)
+        hp = cannon.hp
+        world.locked_targets = [t for t in world.locked_targets if t.target_id == cannon.pod_id]
+        world._fire_missile_salvo()  # noqa: SLF001
+        for _ in range(330):
+            world._update_missiles(1 / 60)  # noqa: SLF001
+        assert cannon.hp < hp
+    assert not lock_with_circle_near(cannons[3])  # Hidden behind the tower

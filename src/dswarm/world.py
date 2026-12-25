@@ -392,6 +392,7 @@ MOON_BOSS_SWAY_AMP = 6.5
 MOON_BOSS_SWAY_SPEED = 0.34
 MOON_BOSS_STRIKE_INTERVAL = 3.2
 MOON_BOSS_SURROUND_RADIUS = 30.0
+MOON_TOWER_COVER_RADIUS = 9.0  # What is behind this part of the tower cannot be seen
 # Surround of the planet and stronghold bosses: radius, and heights above the boss of the front, rear, and far slots
 BOSS_SURROUND_PLANET = (36.0, (5.5, 11.5, 20.0))
 BOSS_SURROUND_STRONGHOLD = (20.5, (3.0, 6.0, 9.0))
@@ -5696,6 +5697,29 @@ class GameWorld:
                 return True
         return False
 
+    def _lock_depth_through_circle(self, point: Vec3, radius: float) -> float | None:
+        """Return the depth of a target that the lock-on circle surrounds or touches on the screen, else None.
+
+        The camera is far behind and above the player, so that distant targets off the line of flight appear in the
+        circle although they are outside the cylinder.
+        """
+        p, eye, center = self.player, self.camera.position, self.lockon_circle_center
+        depth = (point - p.world_pos).dot(p.lock_forward)
+        if not LOCKON_FRAME_DIST < depth <= LOCKON_MAX_DIST:
+            return None
+        ray = point - eye
+        along = ray.dot(p.lock_forward)
+        if along <= 1e-4:  # noqa: PLR2004
+            return None
+        scale = (center - eye).dot(p.lock_forward) / along  # From the target to the plane of the circle
+        return depth if (eye + ray * scale - center).length() <= LOCKON_RADIUS + radius * scale else None
+
+    def _is_behind_moon_tower(self, point: Vec3) -> bool:
+        if point.y >= MOON_TOWER_EMITTER_HEIGHT:
+            return False  # On top of it
+        axis, start, end = (Vec3(spot.x, 0.0, spot.z) for spot in (self.moon_tower_base, self.camera.position, point))
+        return _point_to_segment_distance(axis, start, end) < MOON_TOWER_COVER_RADIUS
+
     def _update_lockon_targets(self, dt: float = 0.0, *, acquire: bool = True) -> None:
         """Scan visible enemies, beacons, and hull turrets inside the tilted lock-on cylinder."""
         p = self.player
@@ -5819,6 +5843,8 @@ class GameWorld:
                     pod.position,
                     pod.radius,
                 )
+                if p_depth is None and pod.pod_kind == "laser_cannon" and not self._is_behind_moon_tower(pod.position):
+                    p_depth = self._lock_depth_through_circle(pod.position, pod.radius)
                 if p_depth is not None:
                     candidates.append(LockedTarget("boss_pod", pod.pod_id, pod.position, p_depth, pod.hp))
 
