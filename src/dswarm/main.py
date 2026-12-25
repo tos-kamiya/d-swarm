@@ -90,6 +90,7 @@ from dswarm.world import (
     compute_outward_ship_frame,
     compute_station_hatch_frame,
 )
+from dswarm.wreck import FLASH_TIME, WRECK_SEQUENCES, WreckPart, WreckSequence, build_wreck_parts, wreck_part_matrix
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -312,6 +313,9 @@ CARRIER_MODELS = {
     "turret": "turret",
     "pod": "boss_pod",
 }
+WRECK_NEAR = (2.0, 8.0)  # Distances ahead of the player between which wrecks fade in
+WRECK_FLASH_SIZE = 0.28  # Kept small: the pieces tell the story, not the fire
+WRECK_FLASH_COLOR = (2.6, 1.5, 0.6, 0.9)
 FLEET_SHIP_MODELS = ("gunship", "repair_ship", "mining_ship", "carrier", "ironclad")
 REPAIR_PILLAR_ROOT = 16.5  # Distance of the foot of a pillar from the axis of the repair ship, under its plates
 SPLIT_NEAR_ALPHA = 0.26  # Hull pieces between the camera and the player are see-through
@@ -435,6 +439,10 @@ class GameWindow(pyglet.window.Window):
         self._carrier_voxels = {kind: self._build_carrier_voxels(kind) for kind in CARRIER_MODELS}
         self._solid_enemy_gpus = {
             kind: self._load_solid(name) for kind, name in (("fighter", "fighter"), *SOLID_ENEMY_MODELS.items())
+        }
+        self._wreck_parts = {
+            shape: [self._load_wreck(shape, sequence) for sequence in sequences]
+            for shape, sequences in WRECK_SEQUENCES.items()
         }
         self._rock_gpu = _GpuMesh(build_rock_mesh(), self._lit_program, self._unlit_program)
         self._box_gpu = _GpuMesh(build_box_mesh(), self._lit_program, self._unlit_program)
@@ -1258,6 +1266,10 @@ class GameWindow(pyglet.window.Window):
     def _load_solid(self, name: str) -> _GpuModel:
         return _GpuModel(load_model(name), self._solid_program, self._unlit_program)
 
+    def _load_wreck(self, shape: str, sequence: WreckSequence) -> list[tuple[WreckPart, _GpuModel]]:
+        parts = build_wreck_parts(load_model(f"{shape}_wreck"), sequence)
+        return [(part, _GpuModel(part.model, self._solid_program, self._unlit_program)) for part in parts]
+
     def _enemy_model_matrix(self, enemy: Enemy) -> Mat4:
         if enemy.kind in ("crab", "repair_bot", "howitzer") or (
             enemy.kind == "hatch_drone" and not enemy.hatch_launched
@@ -1278,15 +1290,18 @@ class GameWindow(pyglet.window.Window):
             basis = build_basis_matrix(enemy.position, right, up, fwd * -1.0)
             return basis @ Mat4.from_rotation(enemy.spin_angle, Vec3(0.0, 0.0, 1.0))
 
-        fwd = enemy.facing.normalize() if enemy.facing.length() > 1e-4 else Vec3(0.0, 0.0, 1.0)  # noqa: PLR2004
+        rolls = enemy.kind in ("spiral", "charger", "chain", "hatch_drone")
+        return self._flying_matrix(enemy.position, enemy.facing, enemy.spin_angle if rolls else 0.0)
+
+    @staticmethod
+    def _flying_matrix(position: Vec3, facing: Vec3, spin_angle: float) -> Mat4:
+        """Place a model that faces +Z, rolled around the direction it faces."""
+        fwd = facing.normalize() if facing.length() > 1e-4 else Vec3(0.0, 0.0, 1.0)  # noqa: PLR2004
         ref_up = Vec3(0.0, 1.0, 0.0) if abs(fwd.y) < 0.9 else Vec3(1.0, 0.0, 0.0)  # noqa: PLR2004
-        # The enemies face +Z
         right = ref_up.cross(fwd).normalize()
         up = fwd.cross(right).normalize()
-        basis = build_basis_matrix(enemy.position, right, up, fwd * -1.0)
-        if enemy.kind in ("spiral", "charger", "chain", "hatch_drone"):
-            return basis @ Mat4.from_rotation(enemy.spin_angle, Vec3(0.0, 0.0, 1.0))
-        return basis
+        basis = build_basis_matrix(position, right, up, fwd * -1.0)
+        return basis @ Mat4.from_rotation(spin_angle, Vec3(0.0, 0.0, 1.0))
 
     def _current_fog_color(self) -> tuple[float, float, float]:
         if self.world.stage == "stronghold":
@@ -1596,6 +1611,7 @@ class GameWindow(pyglet.window.Window):
         program["sun_color"] = sun_color
         program["flash"] = 0.0
         program["ghost"] = 0.0
+        program["opacity"] = 1.0
         program["tint"] = (1.0, 1.0, 1.0)
         program["lamp"] = 1.0
         in_stronghold = self.world.stage == "stronghold"
@@ -1629,6 +1645,43 @@ class GameWindow(pyglet.window.Window):
                 self._solid_program["tint"] = draw.tint
                 self._solid_program["lamp"] = draw.lamp
                 draw.gpu.triangles.draw(gl.GL_TRIANGLES)
+
+    def _draw_wrecks(self) -> None:
+        """Draw the enemies that come apart, without the guide lines, which only mark live ones."""
+        if not self.world.wrecks:
+            return
+        p = self.world.player
+        gl.glEnable(gl.GL_BLEND)
+        gl.glBlendFunc(gl.GL_SRC_ALPHA, gl.GL_ONE_MINUS_SRC_ALPHA)
+        with self._solid_program:
+            self._configure_solid_program()
+            for wreck in self.world.wrecks:
+                # Those that the player catches up with must not cover the view
+                near = ((wreck.position - p.world_pos).dot(p.forward) - WRECK_NEAR[0]) / (WRECK_NEAR[1] - WRECK_NEAR[0])
+                opacity = wreck.opacity * max(0.0, min(1.0, near))
+                if opacity <= 0.0:
+                    continue
+                self._solid_program["opacity"] = opacity
+                self._solid_program["lamp"] = wreck.lamp
+                place = self._flying_matrix(wreck.position, wreck.facing, wreck.spin_angle)
+                for part, gpu in self._wreck_parts[wreck.shape][wreck.variant]:
+                    self._solid_program["model"] = place @ wreck_part_matrix(wreck.sequence, part, wreck.age)
+                    gpu.triangles.draw(gl.GL_TRIANGLES)
+        with self._unlit_program:
+            self._configure_fog_uniforms(self._unlit_program, fog_on=False)
+            self._unlit_program["tint_color"] = WRECK_FLASH_COLOR
+            for wreck in self.world.wrecks:
+                place = self._flying_matrix(wreck.position, wreck.facing, wreck.spin_angle)
+                for start, spot in wreck.sequence.flashes:
+                    left = 1.0 - (wreck.age - start) / FLASH_TIME
+                    if 0.0 < left <= 1.0:
+                        size = WRECK_FLASH_SIZE * left
+                        self._unlit_program["model"] = (
+                            place @ Mat4.from_translation(spot) @ Mat4.from_scale(Vec3(size, size, size))
+                        )
+                        self._flame_orb_vlist.draw(gl.GL_TRIANGLES)
+            self._unlit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
+        gl.glDisable(gl.GL_BLEND)
 
     def _draw_roof_cover(self) -> None:
         """Cover the roof of the first room in plain black, so that only its hatch can be seen from above."""
@@ -2565,6 +2618,7 @@ class GameWindow(pyglet.window.Window):
         gl.glDisable(gl.GL_POLYGON_OFFSET_FILL)
         # The ships have no edge lines, so that they need no offset
         self._draw_squadron(player_model, solid_wingman_models)
+        self._draw_wrecks()
 
         # Pass 3: Distance-fogged edge highlights
         if self.edges_enabled:

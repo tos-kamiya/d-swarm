@@ -94,6 +94,7 @@ from dswarm.squadron import (
     StageDebrief,
     needs_wingman_repair,
 )
+from dswarm.wreck import WRECK_MAX_SPEED, WRECK_SEQUENCES, WRECK_TIME, Wreck, wreck_shape
 
 if TYPE_CHECKING:
     from collections.abc import Iterator, Sequence
@@ -1263,6 +1264,8 @@ class Enemy:
     crab_leap_age: float = 0.0
     crab_visible_time: float = 0.0
     host_pillar_id: int = 0
+    last_position: Vec3 | None = None  # In the previous step, while active
+    velocity: Vec3 = field(default_factory=lambda: Vec3(0.0, 0.0, 0.0))  # Measured, for its wreck
 
 
 ENEMY_FORMATIONS: dict[str, tuple[tuple[float, float, float], ...]] = {
@@ -4043,6 +4046,9 @@ class GameWorld:
         self.missiles: list[Missile] = []
         self.locked_targets: list[LockedTarget] = []
         self.bursts: list[BurstEffect] = []
+        self.wrecks: list[Wreck] = []
+        self._wreck_variants: dict[str, int] = {}  # Latest sequence of each shape
+        self._wreck_rng = random.Random(0)  # noqa: S311  (Apart from the one that decides the course of the game)
         self.boss_rocks: list[BossRock] = []
         self.elapsed: float = 0.0
         self.hit_flash_timer: float = 0.0
@@ -4126,6 +4132,7 @@ class GameWorld:
         self.missiles.clear()
         self.locked_targets.clear()
         self.bursts.clear()
+        self.wrecks.clear()
         self.boss_rocks.clear()
         self.tower_strikes.clear()
         self.fleet_gun_beams.clear()
@@ -4668,6 +4675,7 @@ class GameWorld:
         self._update_space_boss(dt, frame)
         self._update_asteroid_boss(dt, frame)
         self._update_enemies(dt)
+        self._measure_enemy_velocities(dt)
         self._update_beacons(dt)
         self._update_boss_rocks(dt)
         was_firing, previous_buttons = self._prev_fire
@@ -8369,6 +8377,8 @@ class GameWorld:
                 burst_col = (1.0, 0.45, 0.25, 1.0)
             self.player.score += bonus if not from_wingman else bonus // 2
             self.bursts.append(BurstEffect(position=enemy.position, color=burst_col))
+            if enemy is not self.supply_carrier or self.stage_cleared:  # That one falls apart into voxels
+                self._add_wreck(enemy)
             self._count_kill(enemy, enemy.facing)
         else:
             self.bursts.append(BurstEffect(position=enemy.position, duration=0.18, color=(0.55, 0.95, 1.0, 1.0)))
@@ -9838,6 +9848,38 @@ class GameWorld:
             if burst.age < burst.duration:
                 alive_bursts.append(burst)
         self.bursts = alive_bursts
+        for wreck in self.wrecks:
+            wreck.advance(dt)
+        self.wrecks = [wreck for wreck in self.wrecks if wreck.age < WRECK_TIME]
+
+    def _measure_enemy_velocities(self, dt: float) -> None:
+        for enemy in self.enemies:
+            if not enemy.alive or not enemy.active:
+                enemy.last_position = None
+                continue
+            if enemy.last_position is not None:
+                enemy.velocity = (enemy.position - enemy.last_position) * (1.0 / dt)
+            enemy.last_position = enemy.position
+
+    def _add_wreck(self, enemy: Enemy) -> None:
+        """Let an enemy come apart, never twice in a row in the same way."""
+        shape = wreck_shape(enemy.kind)
+        if shape is None:
+            return
+        count = len(WRECK_SEQUENCES[shape])
+        variant = (self._wreck_variants.get(shape, 0) + self._wreck_rng.randint(1, count - 1)) % count
+        self._wreck_variants[shape] = variant
+        speed = enemy.velocity.length()
+        self.wrecks.append(
+            Wreck(
+                shape=shape,
+                variant=variant,
+                position=enemy.position,
+                facing=enemy.facing,
+                spin_angle=0.0 if shape == "fighter" else enemy.spin_angle,  # Fighters are never drawn rolled
+                velocity=enemy.velocity * (min(1.0, WRECK_MAX_SPEED / speed) if speed > 0.0 else 0.0),
+            )
+        )
 
     def _hits_obstacle(self, point: Vec3, radius: float) -> bool:
         if any(point_hits_obstacle(point, radius, obs) for obs in self.obstacles):

@@ -713,4 +713,7 @@ CENTERS = {  # Where the previews look
 # Distance at which surfaces darken each other, where the default is too small for the size of the model
 OCCLUSION_REACH = {"laser_cannon": 1.0, "moon_tower": 4.0, "tower_panel": 1.0, "tower_pillar": 1.0}
 
-run(ENEMIES, centers=CENTERS, preview_only=PREVIEW_ONLY, reach=OCCLUSION_REACH)
+# Shapes with sequences in dswarm.wreck
+WRECKS = ("fighter", "chain", "charger", "spiral")
+
+run(ENEMIES, centers=CENTERS, preview_only=PREVIEW_ONLY, reach=OCCLUSION_REACH, wrecks=WRECKS)

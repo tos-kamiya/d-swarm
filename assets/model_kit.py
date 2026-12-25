@@ -299,6 +299,7 @@ def run(
     preview_only=(),
     reach=None,
     rooms=(),
+    wrecks=(),
     preview=render_previews,
     lamps=None,
     axes=toward_plus_z,
@@ -310,7 +311,8 @@ def run(
     centers tells where the previews look. reach is the distance at which surfaces darken each other, for models
     whose size makes the default too small. rooms names the models seen from the inside, which keep all their faces.
     lamps maps names of glowing materials to (color, strength), in addition to the common ones or in place of them.
-    axes and part_of are those of export_model.
+    axes and part_of are those of export_model. wrecks names the models that are exported once more as NAME_wreck, with
+    every block a part of its own that keeps its hidden faces, so that the game can break them up.
     """
     mode, out_name, *only = sys.argv[sys.argv.index("--") + 1 :]
     out = Path(out_name).resolve()
@@ -346,3 +348,12 @@ def run(
             reach=(reach or {}).get(name, AO_DISTANCE),
             is_room=name in rooms,
         )
+        if name in wrecks:
+            export_model(
+                out / f"{name}_wreck.model",
+                model,
+                [M[n] for n in EXPORTED],
+                axes=axes,
+                part_of=lambda block_name, _x: block_name,
+                is_room=True,
+            )

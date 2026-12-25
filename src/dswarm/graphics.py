@@ -255,6 +255,7 @@ uniform vec3 light_dir;
 uniform vec3 sun_color;
 uniform float flash;  // 0 = normal, 1 = white-hot (blinking after a hit)
 uniform float ghost;  // 0 = solid, 1 = see-through with brighter rims
+uniform float opacity;  // Below 1 for wrecks that fade out
 uniform vec3 tint;
 uniform float lamp;  // Brightness of the glowing parts, 1 = normal
 uniform vec3 deep_light;  // Light that shines up from the bottom of a shaft, black = none
@@ -350,7 +351,7 @@ void main()
 
     float fog_factor = clamp((v_view_dist - fog_near) / max(fog_far - fog_near, 0.001), 0.0, 1.0);
     fog_factor = min(fog_factor * fog_factor, fog_max) * fog_enabled;
-    frag_color = vec4(mix(shown, fog_color + deep_light * deep * DEEP_HAZE, fog_factor), alpha);
+    frag_color = vec4(mix(shown, fog_color + deep_light * deep * DEEP_HAZE, fog_factor), alpha * opacity);
 }
 """
 
