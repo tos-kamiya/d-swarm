@@ -740,6 +740,15 @@ class GameWindow(pyglet.window.Window):
             color=(255, 236, 190, 255),
             batch=self._hud_batch,
         )
+        self._score_label = pyglet.text.Label(
+            "",
+            x=width - 16,
+            y=height - 64,
+            anchor_x="right",
+            font_size=24,
+            color=(240, 246, 255, 255),
+            batch=self._hud_batch,
+        )
         self._layout_hud(width, height)
 
     def _create_hud_marks(self) -> None:
@@ -902,6 +911,8 @@ class GameWindow(pyglet.window.Window):
             tick.y = height - 82
         self._message_label.x = width // 2
         self._message_label.y = height * 3 // 4
+        self._score_label.x = width - 16
+        self._score_label.y = height - 64
 
     def on_key_press(self, symbol: int, _modifiers: int) -> None:
         if symbol == key.ESCAPE:
@@ -1073,7 +1084,6 @@ class GameWindow(pyglet.window.Window):
         lock_count = len(self.world.locked_targets)
         self._status_label.text = (
             f"[{self.world.stage.upper()}] HP: {player.hp}/{player.max_hp} | Wingmen: {self.world.wingmen_left} | "
-            f"Score: {player.score:5d} | "
             f"Lock: {lock_count}/{MAX_LOCKONS} | Missiles: {player.missiles_ready} | {stage_info} | {player.section_name} | {inp.device_name}"
         )
         hp_ratio = player.hp / player.max_hp
@@ -1088,6 +1098,7 @@ class GameWindow(pyglet.window.Window):
             else:
                 tick.color = MISSILE_RELOAD_COLOR if idx == player.missiles_ready else MISSILE_EMPTY_COLOR
         self._message_label.text = self._hud_message()
+        self._score_label.text = f"{player.score:,}"
         self._visual_label.text = (
             f"[Tab] Stage: {self.world.stage.upper()}  "
             f"[V] View: {'CLOSE' if self.world.close_view else 'FAR'}  "
