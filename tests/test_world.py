@@ -3092,6 +3092,7 @@ def test_spring_trap_fills_up_with_gas_and_can_be_shot() -> None:
     kills = world.player.kills
     world.damage.apply_damage_to_enemy(trap, damage=SPRINGER_HP - 1, from_wingman=False)
     assert trap.alive
+    assert world.bursts == []  # Nothing to see until it bursts
     world.damage.apply_damage_to_enemy(trap, damage=1, from_wingman=False)
     assert not trap.alive
     assert world.player.kills == kills + 1

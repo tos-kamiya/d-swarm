@@ -100,7 +100,7 @@ class Damage:
                 burst.velocity = _wreck_velocity(enemy)
                 self._add_enemy_wreck(enemy)
             world.count_kill(enemy, enemy.facing)
-        else:
+        elif enemy.kind != "springer":  # Shots pass through a gas bag without a trace until it bursts
             world.bursts.append(BurstEffect(position=enemy.center, duration=0.18, color=(0.55, 0.95, 1.0, 1.0)))
 
     def apply_damage_to_beacon(self, beacon: Beacon, *, damage: int, from_wingman: bool) -> None:
