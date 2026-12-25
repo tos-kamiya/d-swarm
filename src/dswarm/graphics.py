@@ -370,6 +370,7 @@ float layered_noise(vec2 p)
 # Color of the dawn sky in a direction. The ground fades into the same color, so that no seam shows at the horizon
 DAWN_GLSL = """
 uniform vec3 sun_dir;
+uniform float sunlight;  // 1 = the sun is well above the horizon, 0 = it has not risen yet
 uniform float air;      // 0 = seen from orbit, 1 = inside the atmosphere
 uniform vec3 veil_color;
 uniform float veil;  // How far glowing or underground air hides the sky
@@ -379,10 +380,12 @@ vec3 dawn(vec3 dir, float h)
 {
     float side = dot(normalize(dir.xz + vec2(1e-5)), normalize(sun_dir.xz)) * 0.5 + 0.5;
     float depth = mix(0.07, 0.34, air);
-    vec3 zenith = mix(vec3(0.012, 0.02, 0.05), vec3(0.07, 0.11, 0.25), air);
-    vec3 violet = mix(vec3(0.10, 0.10, 0.24), vec3(0.32, 0.25, 0.42), air);
+    vec3 zenith = mix(vec3(0.012, 0.02, 0.05), mix(vec3(0.03, 0.055, 0.16), vec3(0.07, 0.11, 0.25), sunlight), air);
+    vec3 violet = mix(vec3(0.10, 0.10, 0.24), mix(vec3(0.15, 0.15, 0.33), vec3(0.32, 0.25, 0.42), sunlight), air);
     vec3 color = mix(zenith, violet, exp(-h / depth));
     vec3 glow = mix(vec3(0.56, 0.36, 0.43), vec3(0.98, 0.58, 0.28), side * side * side);
+    vec3 first_light = mix(vec3(0.21, 0.19, 0.35), vec3(0.88, 0.45, 0.27), pow(side, 6.0));
+    glow = mix(first_light, glow, sunlight);
     return mix(color, glow, exp(-h / (depth * 0.32)) * mix(0.55, 0.95, side * side));
 }
 """
@@ -422,16 +425,17 @@ void main()
     vec3 color = dawn(dir, max(h, 0.0));
     float facing = max(dot(dir, normalize(sun_dir)), 0.0);
 
-    // Long thin clouds, lit from below by the sun
+    // Long thin clouds, lit from below by the sun, and dark before it rises
     vec2 p = dir.xz / (max(h, 0.0) + 0.16);
     p = vec2(p.x * 0.55, p.y * 1.9);
     float cloud = layered_noise(p);
     cloud = smoothstep(0.52, 0.74, cloud) * smoothstep(0.02, 0.10, h) * (1.0 - smoothstep(0.35, 0.75, h)) * air;
     vec3 lit = mix(vec3(0.42, 0.30, 0.42), vec3(0.96, 0.56, 0.38), facing * facing);
-    color = mix(color, lit, cloud * 0.55);
+    vec3 unlit = mix(vec3(0.10, 0.10, 0.23), vec3(0.50, 0.25, 0.28), facing * facing * facing);
+    color = mix(color, mix(unlit, lit, sunlight), cloud * 0.55);
 
-    // The sun has just come up
-    color += vec3(0.55, 0.30, 0.12) * pow(facing, 60.0) * 0.6;
+    // The sun shines on the squadron in orbit, and sinks behind the horizon during the descent
+    color += vec3(0.55, 0.30, 0.12) * pow(facing, 60.0) * 0.6 * sunlight;
     float disc = smoothstep(0.99915, 0.99945, dot(dir, normalize(sun_dir))) * smoothstep(-0.002, 0.002, h);
     color = mix(color, vec3(1.0, 0.90, 0.70), disc);
     frag_color = vec4(mix(color, veil_color, veil), 1.0);
@@ -548,7 +552,9 @@ void main()
     n = normalize(mix(n, level, orbit));
 
     float sun = max(dot(n, normalize(light_dir)), 0.0);
-    vec3 color = base * (vec3(0.29, 0.29, 0.37) + vec3(0.80, 0.63, 0.45) * sun);
+    vec3 color = base * mix(
+        vec3(0.24, 0.27, 0.40) + vec3(0.32, 0.25, 0.27) * sun, vec3(0.29, 0.29, 0.37) + vec3(0.80, 0.63, 0.45) * sun, sunlight
+    );
 
     vec3 view = v_world_pos - camera_pos;
     vec3 to_camera = normalize(-view);
@@ -561,7 +567,7 @@ void main()
         float fresnel = 0.04 + 0.80 * pow(1.0 - max(dot(to_camera, surface), 0.0), 4.0);
         vec3 water = mix(vec3(0.12, 0.34, 0.38), vec3(0.045, 0.13, 0.25), smoothstep(0.0, 0.03, depth));
         water = mix(water, dawn(mirrored, max(dot(mirrored, level), 0.0)), fresnel);
-        water += vec3(1.0, 0.62, 0.30) * pow(max(dot(mirrored, normalize(sun_dir)), 0.0), 40.0) * 0.55;
+        water += vec3(1.0, 0.62, 0.30) * pow(max(dot(mirrored, normalize(sun_dir)), 0.0), 40.0) * 0.55 * sunlight;
         color = mix(color, water, sea);
     }
 

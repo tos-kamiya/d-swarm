@@ -108,7 +108,7 @@ if TYPE_CHECKING:
     from dswarm.geometry import Obstacle
 
 FOG_COLOR = (0.02, 0.04, 0.08)
-PLANET_ATMO_FOG_COLOR = (0.44, 0.33, 0.41)  # Haze at dawn
+PLANET_ATMO_FOG_COLOR = (0.27, 0.22, 0.36)  # Haze before sunrise
 PLANET_AIR_ALTITUDES = (150.0, 2800.0)  # Inside the atmosphere below the first, and in orbit above the second
 PLANET_UNDERGROUND_ALTITUDE = 6.0  # The light of the dawn fades below it
 STRONGHOLD_FOG_COLOR = (0.06, 0.025, 0.035)
@@ -138,9 +138,12 @@ LIGHT_DIR = (0.45, 0.82, 0.35)
 SUN_COLOR = (3.6, 3.35, 3.0)
 # The sun of the planet rises ahead to the left. It lights the scene from higher up and from the side, as the machines
 # would otherwise be black shapes
-DAWN_SUN_DIR = (-0.50, 0.035, -0.86)
+# The sun is 7 degrees below the horizon of the plains, but in sight from orbit, where the horizon lies lower
+DAWN_SUN_DIR = (-0.50, -0.122, -0.86)
+DAWN_SUNLIGHT_RANGE = 0.12  # The light is at its full strength when the sun is this far above the horizon
 DAWN_LIGHT_DIR = (-0.76, 0.52, -0.22)
 DAWN_SUN_COLOR = (4.3, 3.1, 2.1)
+DAWN_TWILIGHT_COLOR = (2.5, 2.1, 2.3)  # Light of the sky before sunrise
 MAX_DT = 0.05
 KEY_TOGGLE_FOG = ord("1")
 KEY_TOGGLE_SHADOW = ord("2")
@@ -1257,6 +1260,20 @@ class GameWindow(pyglet.window.Window):
         return t * t * (3.0 - 2.0 * t)
 
     @property
+    def _planet_horizon(self) -> float:
+        """Return the height of the horizon in view directions, which sinks as the camera climbs."""
+        away = (self.world.camera.position - PLANET_SPHERE_CENTER).length()
+        return -math.sqrt(1.0 - min(1.0, PLANET_SPHERE_RADIUS / away) ** 2)
+
+    @property
+    def _planet_sunlight(self) -> float:
+        """Return the strength of the direct sunlight: 1 in orbit, and 0 once the sun is behind the horizon."""
+        zenith = (self.world.camera.position - PLANET_SPHERE_CENTER).normalize()
+        height = Vec3(*DAWN_SUN_DIR).normalize().dot(zenith) - self._planet_horizon
+        t = max(0.0, min(1.0, height / DAWN_SUNLIGHT_RANGE))
+        return t * t * (3.0 - 2.0 * t)
+
+    @property
     def _planet_fog_far(self) -> float:
         altitude = max(0.0, self.world.camera.position.y)
         return PLANET_FOG_FAR + (PLANET_FOG_CLIMB[0] + PLANET_FOG_CLIMB[1] * altitude) * altitude
@@ -1267,6 +1284,7 @@ class GameWindow(pyglet.window.Window):
         color = self._current_fog_color()
         flash = max(0.0, self.world.hit_flash_timer) * 1.4
         program["sun_dir"] = DAWN_SUN_DIR
+        program["sunlight"] = self._planet_sunlight
         program["air"] = self._planet_air
         program["veil_color"] = (min(1.0, color[0] + flash), color[1], color[2])
         program["veil"] = max(0.0, min(1.0, max(self.world.turbulence * 0.8, underground, flash)))
@@ -1276,10 +1294,9 @@ class GameWindow(pyglet.window.Window):
         gl.glDisable(gl.GL_CULL_FACE)
         with self._sky_program:
             self._configure_dawn(self._sky_program)
-            away = self.world.camera.position - PLANET_SPHERE_CENTER
-            zenith = away.normalize()
+            zenith = (self.world.camera.position - PLANET_SPHERE_CENTER).normalize()
             self._sky_program["zenith_dir"] = (zenith.x, zenith.y, zenith.z)
-            self._sky_program["horizon"] = -math.sqrt(1.0 - min(1.0, PLANET_SPHERE_RADIUS / away.length()) ** 2)
+            self._sky_program["horizon"] = self._planet_horizon
             self._sky_vlist.draw(gl.GL_TRIANGLES)
 
     def _configure_fog_uniforms(
@@ -1505,7 +1522,12 @@ class GameWindow(pyglet.window.Window):
         cam = self.world.camera.position
         program["camera_pos"] = (cam.x, cam.y, cam.z)
         program["light_dir"] = self._light_dir
-        program["sun_color"] = DAWN_SUN_COLOR if self.world.stage == "planet" else SUN_COLOR
+        sun_color = SUN_COLOR
+        if self.world.stage == "planet":
+            day = self._planet_sunlight
+            r, g, b = (low + (high - low) * day for low, high in zip(DAWN_TWILIGHT_COLOR, DAWN_SUN_COLOR, strict=True))
+            sun_color = (r, g, b)
+        program["sun_color"] = sun_color
         program["flash"] = 0.0
         program["ghost"] = 0.0
         program["tint"] = (1.0, 1.0, 1.0)
@@ -2040,7 +2062,7 @@ class GameWindow(pyglet.window.Window):
                 self._configure_fog_uniforms(self._unlit_program, fog_on=False)
                 self._unlit_program["model"] = Mat4.from_translation(cam.position)
                 # The stars add their light to the sky, and fade as it brightens
-                star = 1.0 - 0.75 * self._planet_air if self.world.stage == "planet" else 1.0
+                star = 1.0 - 0.45 * self._planet_air if self.world.stage == "planet" else 1.0
                 self._unlit_program["tint_color"] = (star, star, star, 1.0)
                 gl.glEnable(gl.GL_BLEND)
                 gl.glBlendFunc(gl.GL_ONE, gl.GL_ONE)
@@ -2367,7 +2389,7 @@ class GameWindow(pyglet.window.Window):
                     self._lit_program, fog_on=self.fog_enabled, fog_max=PLANET_FOG_MAX, fog_far=self._planet_fog_far
                 )
                 self._lit_program["model"] = Mat4()
-                self._lit_program["tint_color"] = (1.0, 0.92, 0.82, 1.0)
+                self._lit_program["tint_color"] = (0.46, 0.47, 0.56, 1.0)  # The sun is always down here
                 gl.glDisable(gl.GL_CULL_FACE)
                 self._grass_gpu.triangles.draw(gl.GL_TRIANGLES)
                 gl.glEnable(gl.GL_CULL_FACE)
