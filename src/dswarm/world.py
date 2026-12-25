@@ -779,6 +779,10 @@ def _supply_kind(source: SupplyCarrier) -> str:
     return "tank" if isinstance(source, MoonTank) else "pod"
 
 
+def _is_aiming(inp: InputState) -> bool:
+    return abs(inp.aim_x) > MANUAL_AIM_DEADBAND or abs(inp.aim_y) > MANUAL_AIM_DEADBAND
+
+
 class GameWorld:
     """Headless 3D rail-shooter simulation supporting Space, Asteroid, Station, Moon, and Planet demos."""
 
@@ -1163,6 +1167,56 @@ class GameWorld:
             self._update_bursts(dt)
             return
 
+        self._update_timers(dt)
+        self._update_speed(dt)
+        frame = self._advance_along_course(dt)
+        self.player.in_choke_zone = frame.u_half < CHOKE_WIDTH_THRESHOLD
+        self.player.section_name = frame.section_name
+        if self.fleet_boss_engaged and self.active_boss is not None:
+            self.player.section_name = f"BOSS: {self.active_boss.name}"
+
+        self._frame = frame
+        self.turbulence = entry_turbulence(frame.position.y) if self.stage == "planet" else 0.0
+        if self.stage == "planet" and self.player.s < self._entry_end_s:
+            self._update_entry_debris()
+        self._steer_player(dt, inp, frame)
+        self._update_aim(dt, inp)
+        self._update_attitude(dt, inp)
+
+        self._update_meteors(dt)
+        self._update_meteor_dodge_slip(dt, inp)
+        self._update_formation(frame, dt)
+        self._update_player_frame(frame)
+        if self.fleet_boss_engaged:
+            self._regrow_fleet_hull_units()  # Before the turret update, which moves them to their current spots
+        self._update_station_turrets(dt)
+        self._update_fleet_boss(dt)
+        self._update_fleet_guns(dt)
+        self._update_moon_stage(dt)
+        self._update_siege_mortar(dt)
+        self._update_stronghold_stage(dt, frame)
+        self._update_space_boss(dt, frame)
+        self._update_asteroid_boss(dt, frame)
+        self._update_enemies(dt)
+        self._measure_enemy_velocities(dt)
+        self._update_beacons(dt)
+        self._update_boss_rocks(dt)
+        self._update_player_weapons(dt, inp)
+
+        self._check_player_collisions(frame)
+        self._update_debrief(dt)
+        self._update_wingman_fire(dt)
+        self._update_projectiles(dt)
+        self._update_missiles(dt)
+        self._update_lasers(dt)
+        self._update_bursts(dt)
+        for voxel_burst in self.voxel_bursts:
+            voxel_burst.age += dt
+        self.voxel_bursts = [voxel_burst for voxel_burst in self.voxel_bursts if voxel_burst.progress < 1.0]
+        self._update_camera(dt)
+
+    def _update_timers(self, dt: float) -> None:
+        """Run down the timers of the player and load the missiles."""
         self.elapsed += dt
         self.hit_flash_timer = max(0.0, self.hit_flash_timer - dt)
         self.player.invuln_timer = max(0.0, self.player.invuln_timer - dt)
@@ -1171,6 +1225,8 @@ class GameWorld:
         self.player.missile_cooldown = max(0.0, self.player.missile_cooldown - dt)
         self._reload_missiles(dt)
 
+    def _update_speed(self, dt: float) -> None:
+        """Bring the squadron to the speed that the stage calls for."""
         target_speed = BASE_SPEED
         if self.stage == "asteroid" and self.asteroid_cleared:
             target_speed = BASE_SPEED + 12.0 * self.asteroid_evade_turn
@@ -1191,114 +1247,119 @@ class GameWorld:
             blend = min(1.0, dt * 6.0)
             self.player.speed += (target_speed - self.player.speed) * blend
 
+    def _advance_along_course(self, dt: float) -> RailFrame:
+        """Move the squadron along its course and return the frame there."""
         if self.stage == "stronghold":
-            frame = self._advance_stronghold_path(dt)
-        elif self.stage == "moon" and (self.moon_boss_engaged or self.player.s >= MOON_BOSS_TRIGGER_S):
-            self.moon_boss_engaged = True
-            self.moon_boss_age += dt
-            if not self.moon_boss_tanks_spawned:
-                self.moon_boss_tanks_spawned = True
-                self._spawn_moon_boss_tank_ring()
-            if self.active_boss is not None and self.active_boss.kind == "moon_tower":
-                self.active_boss.approach_ahead = 0.0
-            remaining_s = max(0.0, MOON_BOSS_STANDOFF_S - self.player.s)
-            if remaining_s > 0.05:  # noqa: PLR2004
-                step_s = min(remaining_s, max(6.0, remaining_s * 1.4) * dt)
-                self.player.s += step_s
-            else:
-                self.player.s = MOON_BOSS_STANDOFF_S
-            base_frame = self.rail.sample(self.player.s)
-            engage_t = min(1.0, self.moon_boss_age / 2.2)
-            sway_u = math.sin(self.moon_boss_age * MOON_BOSS_SWAY_SPEED) * MOON_BOSS_SWAY_AMP * engage_t
-            frame = RailFrame(
-                s=base_frame.s,
-                position=Vec3(
-                    base_frame.position.x + sway_u,
-                    base_frame.position.y + 5.4 * engage_t,
-                    base_frame.position.z,
-                ),
-                forward=base_frame.forward,
-                right=base_frame.right,
-                up=base_frame.up,
-                u_half=base_frame.u_half + 3.0 * engage_t,
-                v_half=base_frame.v_half + 4.1 * engage_t,
-                section_name="STAGE 3 CLEARED" if self.moon_cleared else "BOSS: LASER TOWER",
-            )
+            return self._advance_stronghold_path(dt)
+        if self.stage == "moon" and (self.moon_boss_engaged or self.player.s >= MOON_BOSS_TRIGGER_S):
+            return self._advance_to_moon_boss(dt)
+        return self._advance_on_rail(dt)
+
+    def _advance_to_moon_boss(self, dt: float) -> RailFrame:
+        """Close in on the lunar tower, and hover in front of it."""
+        self.moon_boss_engaged = True
+        self.moon_boss_age += dt
+        if not self.moon_boss_tanks_spawned:
+            self.moon_boss_tanks_spawned = True
+            self._spawn_moon_boss_tank_ring()
+        if self.active_boss is not None and self.active_boss.kind == "moon_tower":
+            self.active_boss.approach_ahead = 0.0
+        remaining_s = max(0.0, MOON_BOSS_STANDOFF_S - self.player.s)
+        if remaining_s > 0.05:  # noqa: PLR2004
+            step_s = min(remaining_s, max(6.0, remaining_s * 1.4) * dt)
+            self.player.s += step_s
         else:
-            next_s = self.player.s + self.player.speed * dt
-            end_s = max(self._start_s + 10.0, self.rail.total_length - END_MARGIN_S)
-            if self.stage == "planet" and next_s >= end_s:
-                self.player.s = end_s
-                self.planet_cleared = True  # Inside the underground base
-            elif next_s >= end_s:
-                in_space_boss = self.stage == "space" and (
-                    (self.active_boss is not None and self.active_boss.alive) or self.space_cleared
-                )
-                in_asteroid_boss = self.stage == "asteroid" and (
-                    (self.active_boss is not None and self.active_boss.alive) or self.asteroid_cleared
-                )
-                if in_space_boss or in_asteroid_boss:
-                    # Seamlessly loop inside the straight boss corridor without resetting the boss
-                    old_frame = self.rail.sample(self.player.s)
-                    loop_s = (
-                        self.rail.total_length * SPACE_BOSS_LOOP_FRAC
-                        if in_space_boss
-                        else min(self.rail.total_length - 120.0, ASTEROID_BOSS_LOOP_S)
-                    )
-                    self.player.s = loop_s
-                    new_frame = self.rail.sample(loop_s)
-                    shift = new_frame.position - old_frame.position
-                    for proj in self.projectiles:
-                        proj.position = proj.position + shift
-                    for missile in self.missiles:
-                        missile.position = missile.position + shift
-                        missile.prev_position = missile.prev_position + shift
-                    for beam in self.lasers:
-                        beam.start = beam.start + shift
-                        beam.end = beam.end + shift
-                    for burst in self.bursts:
-                        burst.position = burst.position + shift
-                    for wreck in self.wrecks:
-                        wreck.position = wreck.position + shift
-                    for beacon in self.beacons:
-                        if beacon.is_launched and beacon.alive:
-                            beacon.position = beacon.position + shift
-                    for rock in self.boss_rocks:
-                        if rock.alive:
-                            rock.position = rock.position + shift
-                    for enemy in self.enemies:
-                        if enemy.alive and enemy.active:
-                            enemy.position = enemy.position + shift
-                    if self.active_boss is not None:
-                        self.active_boss.position = self.active_boss.position + shift
-                        self.active_boss.asteroid_pos = self.active_boss.asteroid_pos + shift
-                        for pod in self.active_boss.pods:
-                            pod.position = pod.position + shift
-                else:
-                    self.player.lap += 1
-                    self.player.s = self._start_s
-                    self.projectiles.clear()
-                    self.lasers.clear()
-                    self.missiles.clear()
-                    self.locked_targets.clear()
-                    self.boss_rocks.clear()
-                    self.tower_strikes.clear()
-                    self._triggered_ridge_ids.clear()
-                    self._respawn_stage_entities()
+            self.player.s = MOON_BOSS_STANDOFF_S
+        base_frame = self.rail.sample(self.player.s)
+        engage_t = min(1.0, self.moon_boss_age / 2.2)
+        sway_u = math.sin(self.moon_boss_age * MOON_BOSS_SWAY_SPEED) * MOON_BOSS_SWAY_AMP * engage_t
+        return RailFrame(
+            s=base_frame.s,
+            position=Vec3(
+                base_frame.position.x + sway_u,
+                base_frame.position.y + 5.4 * engage_t,
+                base_frame.position.z,
+            ),
+            forward=base_frame.forward,
+            right=base_frame.right,
+            up=base_frame.up,
+            u_half=base_frame.u_half + 3.0 * engage_t,
+            v_half=base_frame.v_half + 4.1 * engage_t,
+            section_name="STAGE 3 CLEARED" if self.moon_cleared else "BOSS: LASER TOWER",
+        )
+
+    def _advance_on_rail(self, dt: float) -> RailFrame:
+        """Fly on, and start over at the end of the course or of the corridor of a boss."""
+        next_s = self.player.s + self.player.speed * dt
+        end_s = max(self._start_s + 10.0, self.rail.total_length - END_MARGIN_S)
+        if self.stage == "planet" and next_s >= end_s:
+            self.player.s = end_s
+            self.planet_cleared = True  # Inside the underground base
+        elif next_s >= end_s:
+            in_space_boss = self.stage == "space" and (
+                (self.active_boss is not None and self.active_boss.alive) or self.space_cleared
+            )
+            in_asteroid_boss = self.stage == "asteroid" and (
+                (self.active_boss is not None and self.active_boss.alive) or self.asteroid_cleared
+            )
+            if in_space_boss:
+                self._loop_boss_corridor(self.rail.total_length * SPACE_BOSS_LOOP_FRAC)
+            elif in_asteroid_boss:
+                self._loop_boss_corridor(min(self.rail.total_length - 120.0, ASTEROID_BOSS_LOOP_S))
             else:
-                self.player.s = next_s
-            frame = self.rail.sample(self.player.s)
+                self._start_next_lap()
+        else:
+            self.player.s = next_s
+        return self.rail.sample(self.player.s)
 
-        self.player.in_choke_zone = frame.u_half < CHOKE_WIDTH_THRESHOLD
-        self.player.section_name = frame.section_name
-        if self.fleet_boss_engaged and self.active_boss is not None:
-            self.player.section_name = f"BOSS: {self.active_boss.name}"
+    def _loop_boss_corridor(self, loop_s: float) -> None:
+        """Go back to loop_s inside the straight boss corridor, seamlessly and without resetting the boss."""
+        old_frame = self.rail.sample(self.player.s)
+        self.player.s = loop_s
+        new_frame = self.rail.sample(loop_s)
+        shift = new_frame.position - old_frame.position
+        for proj in self.projectiles:
+            proj.position = proj.position + shift
+        for missile in self.missiles:
+            missile.position = missile.position + shift
+            missile.prev_position = missile.prev_position + shift
+        for beam in self.lasers:
+            beam.start = beam.start + shift
+            beam.end = beam.end + shift
+        for burst in self.bursts:
+            burst.position = burst.position + shift
+        for wreck in self.wrecks:
+            wreck.position = wreck.position + shift
+        for beacon in self.beacons:
+            if beacon.is_launched and beacon.alive:
+                beacon.position = beacon.position + shift
+        for rock in self.boss_rocks:
+            if rock.alive:
+                rock.position = rock.position + shift
+        for enemy in self.enemies:
+            if enemy.alive and enemy.active:
+                enemy.position = enemy.position + shift
+        if self.active_boss is not None:
+            self.active_boss.position = self.active_boss.position + shift
+            self.active_boss.asteroid_pos = self.active_boss.asteroid_pos + shift
+            for pod in self.active_boss.pods:
+                pod.position = pod.position + shift
 
-        # Move player strictly in the (u, v) plane
-        self._frame = frame
-        self.turbulence = entry_turbulence(frame.position.y) if self.stage == "planet" else 0.0
-        if self.stage == "planet" and self.player.s < self._entry_end_s:
-            self._update_entry_debris()
+    def _start_next_lap(self) -> None:
+        """Start the course over with everything back in its place."""
+        self.player.lap += 1
+        self.player.s = self._start_s
+        self.projectiles.clear()
+        self.lasers.clear()
+        self.missiles.clear()
+        self.locked_targets.clear()
+        self.boss_rocks.clear()
+        self.tower_strikes.clear()
+        self._triggered_ridge_ids.clear()
+        self._respawn_stage_entities()
+
+    def _steer_player(self, dt: float, inp: InputState, frame: RailFrame) -> None:
+        """Move the player strictly in the (u, v) plane, within the corridor and outside the ships."""
         steer_u = inp.move_x * PLAYER_STRAFE_SPEED
         steer_v = inp.move_y * PLAYER_STRAFE_SPEED
         if self.turbulence > 0.0:
@@ -1340,7 +1401,9 @@ class GameWorld:
         self.player.offset_u = self.player.u - self.player.base_u
         self.player.offset_v = self.player.v - self.player.base_v
 
-        has_manual_aim = abs(inp.aim_x) > MANUAL_AIM_DEADBAND or abs(inp.aim_y) > MANUAL_AIM_DEADBAND
+    def _update_aim(self, dt: float, inp: InputState) -> None:
+        """Turn the aim to the stick, or let it lead the movement of the craft."""
+        has_manual_aim = _is_aiming(inp)
         if has_manual_aim:
             target_aim_u = inp.aim_x * AIM_STICK_DEFLECT_X
             target_aim_v = inp.aim_y * AIM_STICK_DEFLECT_Y
@@ -1369,6 +1432,8 @@ class GameWorld:
             self.player.released_aim_u = self.player.aim_u
             self.player.released_aim_v = self.player.aim_v
 
+    def _update_attitude(self, dt: float, inp: InputState) -> None:
+        """Bank and pitch the craft with its movement, and shake it after a blow."""
         target_bank = -(inp.move_x * 0.35 + self.player.aim_u * 0.22)
         target_pitch = -inp.move_y * 0.14 + self.player.aim_v * 0.20
         if self.stage == "asteroid" and self.asteroid_cleared and self.asteroid_evade_turn > 1e-4:  # noqa: PLR2004
@@ -1392,28 +1457,12 @@ class GameWorld:
         else:
             self.player.jolt_amp = 0.0
 
-        self._update_meteors(dt)
-        self._update_meteor_dodge_slip(dt, inp)
-        self._update_formation(frame, dt)
-        self._update_player_frame(frame)
-        if self.fleet_boss_engaged:
-            self._regrow_fleet_hull_units()  # Before the turret update, which moves them to their current spots
-        self._update_station_turrets(dt)
-        self._update_fleet_boss(dt)
-        self._update_fleet_guns(dt)
-        self._update_moon_stage(dt)
-        self._update_siege_mortar(dt)
-        self._update_stronghold_stage(dt, frame)
-        self._update_space_boss(dt, frame)
-        self._update_asteroid_boss(dt, frame)
-        self._update_enemies(dt)
-        self._measure_enemy_velocities(dt)
-        self._update_beacons(dt)
-        self._update_boss_rocks(dt)
+    def _update_player_weapons(self, dt: float, inp: InputState) -> None:
+        """Lock on to targets, and fire the laser or the missiles."""
         was_firing, previous_buttons = self._prev_fire
         released = (was_firing and not inp.fire) or bool(previous_buttons - inp.fire_buttons)
         self._prev_fire = (inp.fire, inp.fire_buttons)
-        aiming_stick = has_manual_aim and inp.stick_aim
+        aiming_stick = _is_aiming(inp) and inp.stick_aim
         acquiring = inp.fire or aiming_stick
         # Keep valid locks during the thumb transfer, without scanning for new targets on return.
         retaining = not released and self.player.aim_return_remaining > 0.0 and bool(self.locked_targets)
@@ -1436,18 +1485,6 @@ class GameWorld:
         if inp.fire and not fired_missile and self.player.fire_cooldown <= 0.0 and sight_target is not None:
             self._fire_instant_laser()
             self.player.fire_cooldown = PLAYER_FIRE_INTERVAL
-
-        self._check_player_collisions(frame)
-        self._update_debrief(dt)
-        self._update_wingman_fire(dt)
-        self._update_projectiles(dt)
-        self._update_missiles(dt)
-        self._update_lasers(dt)
-        self._update_bursts(dt)
-        for voxel_burst in self.voxel_bursts:
-            voxel_burst.age += dt
-        self.voxel_bursts = [voxel_burst for voxel_burst in self.voxel_bursts if voxel_burst.progress < 1.0]
-        self._update_camera(dt)
 
     def _update_moon_boss_surround_formation(self, frame: RailFrame, dt: float) -> None:
         """Spread the 5 wingmen away from the player to encircle the lunar tower from 6 directions."""
