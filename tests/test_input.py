@@ -134,6 +134,33 @@ def test_raw_joystick_ignores_shoulders() -> None:
         mgr.close()
 
 
+def test_stick_locks_without_firing_and_hands_off_to_fire_button() -> None:
+    world = GameWorld(stage="space")
+    world.enemies.clear()
+    target, other = world.beacons[:2]
+    del world.beacons[2:]
+    p = world.player
+    target.hp = 100
+    target.position = p.world_pos + p.forward * 40.0
+    other.alive = False
+    world.update(0.02, InputState(aim_x=0.2, stick_aim=True))
+    assert [t.target_id for t in world.locked_targets] == [target.beacon_id]
+    assert not world.lasers
+    assert not world.missiles
+
+    other.alive = True
+    other.position = target.position + p.right * 2.0
+    world.update(0.02, InputState())
+    assert [t.target_id for t in world.locked_targets] == [target.beacon_id]
+    assert not world.missiles
+    world.update(0.02, InputState(fire=True))
+    assert [t.target_id for t in world.locked_targets] == [target.beacon_id, other.beacon_id]
+    assert not world.missiles
+    world.update(0.02, InputState())
+    assert world.missiles
+    assert not world.locked_targets
+
+
 def test_stick_aim_returns_gradually_while_firing() -> None:
     world = GameWorld(stage="space")
     world.invincible = True

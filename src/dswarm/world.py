@@ -4652,8 +4652,12 @@ class GameWorld:
         was_firing, previous_buttons = self._prev_fire
         released = (was_firing and not inp.fire) or bool(previous_buttons - inp.fire_buttons)
         self._prev_fire = (inp.fire, inp.fire_buttons)
-        if inp.fire or released:
-            self._update_lockon_targets(acquire=not released)
+        aiming_stick = has_manual_aim and inp.stick_aim
+        acquiring = inp.fire or aiming_stick
+        # Keep valid locks during the thumb transfer, without scanning for new targets on return.
+        retaining = not released and self.player.aim_return_remaining > 0.0 and bool(self.locked_targets)
+        if acquiring or retaining or released:
+            self._update_lockon_targets(acquire=acquiring and not released)
         self._update_supply_carrier(dt)
 
         sight_origin = self.player.world_pos + self.player.aim_dir * 1.4
@@ -4665,7 +4669,7 @@ class GameWorld:
             self._fire_missile_salvo()
             self.player.missile_cooldown = MISSILE_COOLDOWN
             fired_missile = True
-        if not inp.fire:
+        if not acquiring and not retaining:
             self.locked_targets.clear()
 
         if inp.fire and not fired_missile and self.player.fire_cooldown <= 0.0 and sight_target is not None:

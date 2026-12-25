@@ -59,12 +59,18 @@ hatch run types:check
 ## Controls
 
 - **Move (Screen Plane)**: Left Stick / `W` `A` `S` `D`
-- **Diagonal Aim**: Right Stick / Arrow keys (stick aim eases back over 3 seconds after release)
+- **Diagonal Aim**: Right Stick / Arrow keys (the stick locks targets without firing and keeps in-range locks as aim returns over 3 seconds)
 - **Fire**: `A` / Right Trigger / `Space` / `Z` / `Enter` (hold: auto-laser on sighted targets and missile lock-on; release any of them, even while holding another: homing missiles at locked targets)
 - **Next Stage / Retry**: press Fire after a stage is cleared or failed
 - **Switch Demo Stage**: `Tab` (`space` → `asteroid` → `moon` → `fleet` → `planet` → `stronghold`)
 - **Visual Toggles**: `1` (Distance Fog) / `2` (Drop Shadow) / `3` (Edge Highlights) / `I` (Invert Y)
 - **Reset / Quit**: `R` / `Esc`
+
+### Keyboard aiming
+
+Move with `WASD` using your left hand, hold `Space` with your left thumb to lock on, and aim with the arrow keys using your right hand. The arrow keys alone only move the sight. **Release `Space` while still holding the arrow keys** to launch missiles. Releasing the arrows first lets the sight move back immediately, which can break the lock.
+
+Moving and aiming diagonally while firing requires five simultaneous keys. Some keyboards may miss a key in this combination.
 
 ## Linux Joystick Note
 
