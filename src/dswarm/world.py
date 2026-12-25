@@ -99,6 +99,7 @@ if TYPE_CHECKING:
 
 StageId = Literal["planet", "space", "asteroid", "moon", "fleet", "stronghold"]
 STAGE_ORDER: tuple[StageId, ...] = ("space", "asteroid", "moon", "fleet", "planet", "stronghold")
+ShipType = Literal["gunship", "repair_ship", "mining_ship", "carrier", "ironclad"]
 TargetKind = Literal["enemy", "beacon", "turret", "boss", "boss_pod", "boss_rock", "moon_tank"]
 RoomShape = Literal["square", "dome", "shaft"]
 StrongholdPhase = Literal["orbit", "descent", "cleared"]
@@ -244,6 +245,12 @@ STATION_INTER_WAVE_GAP = 330.0  # Longer enemy-free quiet pause ('間') between 
 # (wave, slot) of each ship that flies abreast of the previous one, and how much farther downrange it sits
 STATION_ABREAST_STAGGERS = {(2, 2): 25.0, (3, 3): 0.0}
 STATION_WAVE_COUNT = 3
+# What the ships of the three waves are for, which only shows in their looks
+STATION_SHIP_TYPES: tuple[ShipType, ...] = (
+    *("gunship", "repair_ship", "mining_ship"),
+    *("carrier", "carrier", "ironclad"),
+    *("ironclad", "ironclad", "ironclad", "carrier"),
+)
 STATION_CYLINDERS_PER_WAVE = 3
 STATION_SPIN_RATE = 0.24  # Base axial rotation (rad/s) so hull turrets & crabs continuously crest the horizon
 STATION_CHAIN_CLEARANCE = 7.2  # Wide radial clearance off station hull for helical chain streams wrapping drums
@@ -670,6 +677,7 @@ class StationCylinder:
     split_entry_dv: float = 0.0
     has_main_guns: bool = False
     is_repair_ship: bool = False
+    ship_type: ShipType = "ironclad"
 
     @property
     def length(self) -> float:
@@ -1975,6 +1983,7 @@ def _build_station_cylinders(rail: RailPath) -> list[StationCylinder]:
                     wave_index=wave_idx,
                     has_main_guns=cid == 1,
                     is_repair_ship=cid == 2,  # noqa: PLR2004
+                    ship_type=STATION_SHIP_TYPES[cid - 1],
                     is_splittable=(wave_idx == 3 and slot_idx == 1),  # noqa: PLR2004
                     carries_boss=(wave_idx == 3 and slot_idx == 2),  # noqa: PLR2004
                     is_boss_escort=(wave_idx == 3 and slot_idx == 3),  # noqa: PLR2004

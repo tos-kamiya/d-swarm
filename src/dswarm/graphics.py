@@ -3,7 +3,6 @@
 # SPDX-License-Identifier: MIT
 from __future__ import annotations
 
-import itertools
 import math
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
@@ -17,8 +16,6 @@ from dswarm.geometry import (
     CRATER_WALL_TOP_Z_RATIO,
     ROCK_FACES,
     ROCK_VERTICES,
-    WARSHIP_FACETS,
-    WARSHIP_PLATES,
     build_broken_sphere,
     compute_face_normal,
     moon_ridges_elevation,
@@ -201,6 +198,7 @@ out vec3 v_normal;
 out vec3 v_color;
 out vec4 v_surface;
 out float v_view_dist;
+out float v_plane_dist;
 
 uniform WindowBlock
 {
@@ -209,6 +207,8 @@ uniform WindowBlock
 } window;
 
 uniform mat4 model;  // Rotation, translation, and uniform scale only
+uniform vec3 plane_origin;
+uniform vec3 plane_normal;
 
 void main()
 {
@@ -220,6 +220,7 @@ void main()
     v_color = color;
     v_surface = surface;
     v_view_dist = length(view_pos.xyz);
+    v_plane_dist = dot(world_pos.xyz - plane_origin, plane_normal);
 }
 """
 
@@ -229,6 +230,7 @@ in vec3 v_normal;
 in vec3 v_color;
 in vec4 v_surface;
 in float v_view_dist;
+in float v_plane_dist;
 
 out vec4 frag_color;
 
@@ -243,6 +245,8 @@ uniform float fog_near;
 uniform float fog_far;
 uniform float fog_max;
 uniform float fog_enabled;
+uniform float clip_mode;   // 0 = full, +1 = far side only (opaque), -1 = near side only (translucent)
+uniform float near_alpha;
 
 const float PI = 3.14159265;
 
@@ -277,6 +281,10 @@ vec3 surroundings(vec3 dir, float roughness)
 
 void main()
 {
+    if (clip_mode * v_plane_dist < 0.0) {
+        discard;
+    }
+
     vec3 n = normalize(v_normal);
     vec3 v = normalize(camera_pos - v_world_pos);
     vec3 sun = normalize(light_dir);
@@ -307,6 +315,13 @@ void main()
     shown = mix(shown, vec3(0.62, 0.88, 1.0), ghost * 0.7);
     // Fade the gaps between the armour plates out, which would only clutter the see-through shape
     float alpha = mix(1.0, (0.14 + 0.22 * rim) * openness, ghost);
+    if (clip_mode > 0.5) {
+        // Subtle glowing seam where the player's plane slices through a hull
+        shown = mix(shown, vec3(1.0, 0.58, 0.22), (1.0 - smoothstep(0.0, 0.38, v_plane_dist)) * 0.65);
+    } else if (clip_mode < -0.5) {
+        shown = mix(shown, vec3(0.45, 0.62, 0.80), 0.25);
+        alpha *= near_alpha;
+    }
 
     float fog_factor = clamp((v_view_dist - fog_near) / max(fog_far - fog_near, 0.001), 0.0, 1.0);
     fog_factor = min(fog_factor * fog_factor, fog_max) * fog_enabled;
@@ -632,86 +647,6 @@ def build_pillar_mesh() -> FlatMeshData:
     return _pack_flat_triangles(triangles, edge_color=(0.64, 0.82, 0.98, 1.0))
 
 
-def _append_crab_body_and_legs(
-    triangles: list[tuple[Vec3, Vec3, Vec3, tuple[float, float, float, float]]],
-    half_width: float,
-    body_y: tuple[float, float],
-    legs: Sequence[tuple[Vec3, Vec3, Vec3]],
-    leg_radii: tuple[float, float, float],
-) -> None:
-    """Append a square block body and mirrored jointed legs, given as right-side (root, knee, foot) points."""
-    top_c = (0.96, 0.34, 0.22, 1.0)
-    side_c = (0.78, 0.22, 0.16, 1.0)
-    bot_c = (0.48, 0.14, 0.14, 1.0)
-    leg_c = (0.94, 0.56, 0.24, 1.0)
-
-    def add_limb(
-        p0: Vec3,
-        p1: Vec3,
-        r0: float,
-        r1: float,
-        col: tuple[float, float, float, float],
-    ) -> None:
-        delta = p1 - p0
-        if delta.length() < 1e-5:  # noqa: PLR2004
-            return
-        axis = delta.normalize()
-        ref = Vec3(0.0, 1.0, 0.0) if abs(axis.y) < 0.9 else Vec3(1.0, 0.0, 0.0)  # noqa: PLR2004
-        side = axis.cross(ref).normalize()
-        up_l = side.cross(axis).normalize()
-        dirs = (side, up_l, side * -1.0, up_l * -1.0)
-        b = [p0 + d * r0 for d in dirs]
-        t = [p1 + d * r1 for d in dirs]
-        for k in range(4):
-            kn = (k + 1) % 4
-            triangles.append((b[k], b[kn], t[kn], col))
-            triangles.append((b[k], t[kn], t[k], col))
-        triangles.append((t[0], t[1], t[2], col))
-        triangles.append((t[0], t[2], t[3], col))
-        triangles.append((b[0], b[2], b[1], col))
-        triangles.append((b[0], b[3], b[2], col))
-
-    h = half_width
-    y0, y1 = body_y
-    b0 = Vec3(-h, y0, -h)
-    b1 = Vec3(h, y0, -h)
-    b2 = Vec3(h, y0, h)
-    b3 = Vec3(-h, y0, h)
-    t0 = Vec3(-h, y1, -h)
-    t1 = Vec3(h, y1, -h)
-    t2 = Vec3(h, y1, h)
-    t3 = Vec3(-h, y1, h)
-    triangles.extend(
-        (
-            # +Y top
-            (t3, t2, t1, top_c),
-            (t3, t1, t0, top_c),
-            # -Y bottom
-            (b0, b1, b2, bot_c),
-            (b0, b2, b3, bot_c),
-            # +Z front
-            (b3, b2, t2, side_c),
-            (b3, t2, t3, side_c),
-            # -Z back
-            (b1, b0, t0, side_c),
-            (b1, t0, t1, side_c),
-            # +X right
-            (b2, b1, t1, side_c),
-            (b2, t1, t2, side_c),
-            # -X left
-            (b0, b3, t3, side_c),
-            (b0, t3, t0, side_c),
-        )
-    )
-
-    r_root, r_knee, r_foot = leg_radii
-    for sign in (1.0, -1.0):
-        for root, knee, foot in legs:
-            p0, p1, p2 = (Vec3(sign * p.x, p.y, p.z) for p in (root, knee, foot))
-            add_limb(p0, p1, r_root, r_knee, leg_c)
-            add_limb(p1, p2, r_knee, r_foot, leg_c)
-
-
 def build_shot_mesh() -> FlatMeshData:
     """Build a small low-poly diamond bolt for player and enemy projectiles."""
     tip = Vec3(0.0, 0.0, -1.0)
@@ -1016,788 +951,6 @@ def build_lockon_rect_mesh() -> LineMeshData:
     return LineMeshData(positions=tuple(positions), colors=tuple(colors))
 
 
-@dataclass(frozen=True, slots=True)
-class WarshipGunPorts:
-    """Layout of shallow round main gun ports sunk into a warship's front end cap."""
-
-    count: int = 4
-    mount_radius: float = 11.0
-    port_radius: float = 3.0
-    depth: float = 1.6
-
-
-def _build_gun_port_cap(
-    corners: list[Vec3],
-    ports: WarshipGunPorts,
-) -> tuple[list[tuple[Vec3, Vec3, Vec3, tuple[float, float, float, float]]], list[tuple[Vec3, Vec3]]]:
-    """Return triangles and rim edges of a front cap (z = 0, facing +Z) with a recess cut out per gun port."""
-    cap_col = (0.20, 0.23, 0.29, 1.0)
-    wall_col = (0.46, 0.27, 0.14, 1.0)
-    floor_col = (0.62, 0.12, 0.10, 1.0)
-    triangles: list[tuple[Vec3, Vec3, Vec3, tuple[float, float, float, float]]] = []
-    rims: list[tuple[Vec3, Vec3]] = []
-    per_port = len(corners) // ports.count
-    rim_sides = 12
-
-    for k in range(ports.count):
-        # Each port owns one convex pie sector of the cap; stitch the sector outline to the round hole
-        outline = [Vec3(0.0, 0.0, 0.0)]
-        outline.extend(corners[(k * per_port + i) % len(corners)] for i in range(per_port + 1))
-        mount = (k + 0.5) * math.tau / ports.count
-        center = Vec3(ports.mount_radius * math.cos(mount), ports.mount_radius * math.sin(mount), 0.0)
-        angles = sorted(
-            {round(math.atan2(v.y - center.y, v.x - center.x) % math.tau, 6) for v in outline}
-            | {round(math.tau * i / rim_sides, 6) for i in range(rim_sides)}
-        )
-        outer: list[Vec3] = []
-        rim: list[Vec3] = []
-        floor: list[Vec3] = []
-        for ang in angles:
-            d = Vec3(math.cos(ang), math.sin(ang), 0.0)
-            reach = math.inf
-            for v0, v1 in itertools.pairwise([*outline, outline[0]]):
-                side = v1 - v0
-                facing = d.x * side.y - d.y * side.x
-                if facing > 1e-9:  # noqa: PLR2004
-                    reach = min(reach, ((v0.x - center.x) * side.y - (v0.y - center.y) * side.x) / facing)
-            outer.append(center + d * reach)
-            rim.append(center + d * ports.port_radius)
-            floor.append(center + d * (ports.port_radius * 0.8) + Vec3(0.0, 0.0, -ports.depth))
-        floor_center = center + Vec3(0.0, 0.0, -ports.depth)
-        for i in range(len(angles)):
-            j = (i + 1) % len(angles)
-            triangles.extend(
-                (
-                    (rim[i], outer[i], outer[j], cap_col),
-                    (rim[i], outer[j], rim[j], cap_col),
-                    (rim[i], rim[j], floor[j], wall_col),
-                    (rim[i], floor[j], floor[i], wall_col),
-                    (floor_center, floor[i], floor[j], floor_col),
-                )
-            )
-            rims.extend(((rim[i], rim[j]), (floor[i], floor[j])))
-    return triangles, rims
-
-
-def _build_warship_sector_mesh(
-    radius: float,
-    length: float,
-    first_facet: int,
-    facet_count: int,
-    angle_offset: float,
-    gun_ports: WarshipGunPorts | None = None,
-) -> FlatMeshData:
-    """Build shingled armor facets, end caps, and (for partial sectors) the two flat cut faces along local -Z."""
-    triangles: list[tuple[Vec3, Vec3, Vec3, tuple[float, float, float, float]]] = []
-    edge_positions: list[float] = []
-    edge_colors: list[float] = []
-    edge_col = (0.42, 0.50, 0.62, 1.0)
-    lip_edge_col = (0.80, 0.90, 1.0, 1.0)
-    seam_edge_col = (0.92, 0.68, 0.34, 1.0)
-    deck_edge_col = (0.56, 0.68, 0.84, 1.0)
-    # Alternating light / dark facets keep the axial rotation readable
-    plate_cols = (
-        ((0.30, 0.33, 0.39, 1.0), (0.25, 0.28, 0.34, 1.0)),
-        ((0.19, 0.22, 0.28, 1.0), (0.16, 0.18, 0.24, 1.0)),
-    )
-    lip_cols = ((0.72, 0.42, 0.18, 1.0), (0.22, 0.44, 0.52, 1.0))
-    side_col = (0.12, 0.14, 0.19, 1.0)
-    cap_cols = ((0.22, 0.25, 0.31, 1.0), (0.17, 0.20, 0.26, 1.0))
-
-    step = 2.0 * math.pi / WARSHIP_FACETS
-    is_closed = facet_count == WARSHIP_FACETS
-
-    def pt(corner: int, scale: float, z: float) -> Vec3:
-        ang = corner * step + angle_offset
-        return Vec3(radius * scale * math.cos(ang), radius * scale * math.sin(ang), z)
-
-    def edge(a: Vec3, b: Vec3, col: tuple[float, float, float, float]) -> None:
-        edge_positions.extend((a.x, a.y, a.z, b.x, b.y, b.z))
-        edge_colors.extend(col * 2)
-
-    def quad(a: Vec3, b: Vec3, c: Vec3, d: Vec3, col: tuple[float, float, float, float]) -> None:
-        triangles.append((a, b, c, col))
-        triangles.append((a, c, d, col))
-
-    starts = (0.0, *(plate[0] for plate in WARSHIP_PLATES[:-1]))
-    last = len(WARSHIP_PLATES) - 1
-    for i, (start, (end, even, odd)) in enumerate(zip(starts, WARSHIP_PLATES, strict=True)):
-        pair = (even, odd)
-        z0, z1 = -length * start, -length * end
-        for f in range(first_facet, first_facet + facet_count):
-            parity = f % 2
-            lead, trail = pair[parity]
-            a0, b0 = pt(f, lead, z0), pt(f + 1, lead, z0)
-            a1, b1 = pt(f, trail, z1), pt(f + 1, trail, z1)
-            quad(a0, a1, b1, b0, plate_cols[parity][i % 2])
-            edge(a0, b0, lip_edge_col)
-            edge(a0, a1, edge_col)
-            edge(b0, b1, edge_col)
-
-            # Sharp raised lip facing the approaching player (+Z)
-            if i > 0:
-                _, prev_even, prev_odd = WARSHIP_PLATES[i - 1]
-                prev = (prev_even, prev_odd)[parity][1]
-                quad(pt(f, prev, z0), a0, b0, pt(f + 1, prev, z0), lip_cols[parity])
-                edge(pt(f, prev, z0), pt(f + 1, prev, z0), edge_col)
-
-            # Side wall down to the neighbouring facet, whose plate sits at another height
-            if f + 1 < first_facet + facet_count or is_closed:
-                n_lead, n_trail = pair[1 - parity]
-                n0, n1 = pt(f + 1, n_lead, z0), pt(f + 1, n_trail, z1)
-                if not (math.isclose(lead, n_lead) and math.isclose(trail, n_trail)):
-                    quad(b0, b1, n1, n0, side_col)
-
-            for is_present, z, scale, cap_sign in ((i == 0, z0, lead, 1), (i == last, z1, trail, -1)):
-                if not is_present:
-                    continue
-                hub = Vec3(0.0, 0.0, z)
-                a, b = pt(f, scale, z), pt(f + 1, scale, z)
-                if gun_ports is None or cap_sign < 0:
-                    triangles.append((hub, a, b, cap_cols[parity]) if cap_sign > 0 else (hub, b, a, cap_cols[parity]))
-                edge(a, b, lip_edge_col)
-
-        if is_closed:
-            continue
-        # Flat radial cut faces: warm core spine -> interior decks -> outer armor
-        edge(Vec3(0.0, 0.0, z0), Vec3(0.0, 0.0, z1), seam_edge_col)
-        for corner, facet, sign in (
-            (first_facet, first_facet, -1),
-            (first_facet + facet_count, first_facet + facet_count - 1, 1),
-        ):
-            lead, trail = pair[facet % 2]
-            for band, (lo, hi) in enumerate(((0.0, 0.36), (0.36, 0.72), (0.72, 1.0))):
-                in0, out0 = pt(corner, lead * lo, z0), pt(corner, lead * hi, z0)
-                in1, out1 = pt(corner, trail * lo, z1), pt(corner, trail * hi, z1)
-                base = ((0.40, 0.30, 0.22), (0.25, 0.29, 0.36), (0.32, 0.34, 0.39))[band]
-                dim = 1.0 if i % 2 == 0 else 0.84
-                col = (base[0] * dim, base[1] * dim, base[2] * dim, 1.0)
-                if sign > 0:
-                    quad(in0, out0, out1, in1, col)
-                else:
-                    quad(in0, in1, out1, out0, col)
-                if band > 0:
-                    edge(in0, in1, deck_edge_col)
-            edge(Vec3(0.0, 0.0, z0), pt(corner, lead, z0), seam_edge_col if i == 0 else deck_edge_col)
-            edge(pt(corner, lead, z0), pt(corner, trail, z1), seam_edge_col)
-            if i == last:
-                edge(Vec3(0.0, 0.0, z1), pt(corner, trail, z1), seam_edge_col)
-
-    if gun_ports is not None:
-        port_triangles, rims = _build_gun_port_cap([pt(f, 1.0, 0.0) for f in range(WARSHIP_FACETS)], gun_ports)
-        triangles.extend(port_triangles)
-        for a, b in rims:
-            edge(a, b, lip_edge_col)
-
-    packed = _pack_flat_triangles(
-        [t for t in triangles if (t[1] - t[0]).cross(t[2] - t[0]).length() > 1e-6],  # noqa: PLR2004
-        edge_color=edge_col,
-    )
-    return FlatMeshData(
-        positions=packed.positions,
-        normals=packed.normals,
-        colors=packed.colors,
-        edge_positions=tuple(edge_positions),
-        edge_colors=tuple(edge_colors),
-    )
-
-
-def build_warship_hull_mesh(
-    radius: float = 18.0,
-    length: float = 155.0,
-    gun_ports: WarshipGunPorts | None = None,
-) -> FlatMeshData:
-    """Build a closed cylindrical alien warship hull clad in sharp shingled armor along local -Z."""
-    return _build_warship_sector_mesh(radius, length, 0, WARSHIP_FACETS, 0.0, gun_ports)
-
-
-def build_warship_split_slice_mesh(
-    radius: float = 18.0, length: float = 155.0, first_facet: int = 0, facet_count: int = 3
-) -> FlatMeshData:
-    """Build one solid axial wedge (centered on +X) of a split warship, with the plates of the given hull facets."""
-    mid_angle = (first_facet + facet_count * 0.5) * 2.0 * math.pi / WARSHIP_FACETS
-    return _build_warship_sector_mesh(radius, length, first_facet, facet_count, -mid_angle)
-
-
-def build_repair_pillars_mesh(
-    pillars: Sequence[tuple[float, float, float]],
-    root_radius: float = 16.5,
-    thickness: float = 0.42,
-) -> FlatMeshData:
-    """Build straight flat-ended round columns given (axial offset, angle, tip radius) in the ship's hull frame."""
-    triangles: list[tuple[Vec3, Vec3, Vec3, tuple[float, float, float, float]]] = []
-    edge_positions: list[float] = []
-    edge_colors: list[float] = []
-    edge_col = (0.70, 0.80, 0.90, 1.0)
-    shaft_cols = ((0.44, 0.49, 0.56, 1.0), (0.34, 0.38, 0.45, 1.0))
-    tip_col = (0.86, 0.58, 0.20, 1.0)
-    sides = 8
-    band_length = 1.2
-
-    for s_local, angle, tip_radius in pillars:
-        outward = Vec3(math.cos(angle), math.sin(angle), 0.0)
-        tangent = Vec3(-math.sin(angle), math.cos(angle), 0.0)
-        axial = Vec3(0.0, 0.0, 1.0)
-        rings = [
-            [
-                Vec3(0.0, 0.0, -s_local)
-                + outward * r
-                + (tangent * math.cos(math.tau * i / sides) + axial * math.sin(math.tau * i / sides)) * thickness
-                for i in range(sides)
-            ]
-            for r in (root_radius, tip_radius - band_length, tip_radius)
-        ]
-        cap_center = Vec3(0.0, 0.0, -s_local) + outward * tip_radius
-        for i in range(sides):
-            j = (i + 1) % sides
-            for ring0, ring1, col in ((rings[0], rings[1], shaft_cols[i % 2]), (rings[1], rings[2], tip_col)):
-                triangles.append((ring0[i], ring0[j], ring1[j], col))
-                triangles.append((ring0[i], ring1[j], ring1[i], col))
-            triangles.append((cap_center, rings[2][i], rings[2][j], tip_col))
-            # Outline the end cap and band; two opposite shaft lines are enough on such thin columns
-            outline = [(rings[1][i], rings[1][j]), (rings[2][i], rings[2][j])]
-            if i % (sides // 2) == 0:
-                outline.append((rings[0][i], rings[2][i]))
-            for p, q in outline:
-                edge_positions.extend((p.x, p.y, p.z, q.x, q.y, q.z))
-                edge_colors.extend(edge_col * 2)
-
-    packed = _pack_flat_triangles(triangles, edge_color=edge_col)
-    return FlatMeshData(
-        positions=packed.positions,
-        normals=packed.normals,
-        colors=packed.colors,
-        edge_positions=tuple(edge_positions),
-        edge_colors=tuple(edge_colors),
-    )
-
-
-def build_repair_bot_mesh() -> FlatMeshData:
-    """Build a boxy unarmed work robot clinging to y = 0, head toward +Z, with two tool arms reaching ahead."""
-    triangles: list[tuple[Vec3, Vec3, Vec3, tuple[float, float, float, float]]] = []
-    edge_positions: list[float] = []
-    edge_colors: list[float] = []
-    body = (0.92, 0.90, 0.84, 1.0)
-    body_side = (0.70, 0.69, 0.66, 1.0)
-    joint = (0.36, 0.40, 0.46, 1.0)
-    lamp = (0.40, 0.92, 1.0, 1.0)
-    torch = (1.0, 0.94, 0.70, 1.0)
-    edge_col = (1.0, 1.0, 1.0, 1.0)
-    # (center, half extents, top color, side color)
-    parts: tuple[
-        tuple[
-            tuple[float, float, float],
-            tuple[float, float, float],
-            tuple[float, float, float, float],
-            tuple[float, float, float, float],
-        ],
-        ...,
-    ] = (
-        ((0.0, 0.75, -0.25), (0.62, 0.40, 0.70), body, body_side),
-        ((0.0, 0.95, 0.72), (0.34, 0.26, 0.24), body, body_side),
-        ((0.0, 1.24, 0.72), (0.22, 0.05, 0.16), lamp, lamp),
-        ((0.78, 0.55, 0.75), (0.12, 0.12, 0.72), joint, joint),
-        ((-0.78, 0.55, 0.75), (0.12, 0.12, 0.72), joint, joint),
-        ((0.62, 0.35, 1.52), (0.16, 0.16, 0.12), torch, torch),
-        ((-0.62, 0.35, 1.52), (0.20, 0.10, 0.12), joint, joint),
-        ((0.70, 0.22, -0.70), (0.14, 0.26, 0.14), joint, joint),
-        ((-0.70, 0.22, -0.70), (0.14, 0.26, 0.14), joint, joint),
-    )
-    for (cx, cy, cz), (hx, hy, hz), top_col, side_col in parts:
-        _append_axis_box(
-            triangles,
-            edge_positions,
-            edge_colors,
-            cx=cx,
-            cy=cy,
-            cz=cz,
-            hx=hx,
-            hy=hy,
-            hz=hz,
-            top_col=top_col,
-            side_col=side_col,
-            edge_col=edge_col,
-        )
-    packed = _pack_flat_triangles(triangles, edge_color=edge_col)
-    return FlatMeshData(
-        positions=packed.positions,
-        normals=packed.normals,
-        colors=packed.colors,
-        edge_positions=tuple(edge_positions),
-        edge_colors=tuple(edge_colors),
-    )
-
-
-def build_station_hatch_bay_mesh(
-    radius: float = 19.044,
-    arc_span: float = math.radians(34.0),
-    axial_len: float = 7.2,
-    arc_segments: int = 6,
-    *,
-    rows: int = 2,
-) -> FlatMeshData:
-    """Build a curved recessed station launch bay elongated along the cylinder arc, hinged at phi=0 (x=0)."""
-    triangles: list[tuple[Vec3, Vec3, Vec3, tuple[float, float, float, float]]] = []
-    edge_positions: list[float] = []
-    edge_colors: list[float] = []
-
-    bay_floor_col = (0.08, 0.11, 0.17, 1.0)
-    bay_strip_col = (0.98, 0.62, 0.18, 1.0)
-    frame_col = (0.34, 0.42, 0.52, 1.0)
-    hinge_col = (0.72, 0.80, 0.90, 1.0)
-    edge_col = (0.58, 0.84, 1.0, 1.0)
-    amber_edge = (1.0, 0.74, 0.28, 1.0)
-
-    def arc_pt(phi: float, r: float, z: float) -> Vec3:
-        return Vec3(r * math.sin(phi), r * math.cos(phi) - radius, z)
-
-    phis = [(arc_span * i) / arc_segments for i in range(arc_segments + 1)]
-    r_floor = radius - 0.14
-    r_rim = radius + 0.18
-    r_skirt = radius - 2.30  # Deep enough to seat into the lowest armor plate
-    z_far = -axial_len * 0.5
-    z_near = axial_len * 0.5
-    if rows <= 1:
-        floor_bands: tuple[tuple[float, float, tuple[float, float, float, float]], ...] = (
-            (z_far, -axial_len * 0.10, bay_floor_col),
-            (-axial_len * 0.10, axial_len * 0.10, bay_strip_col),
-            (axial_len * 0.10, z_near, bay_floor_col),
-        )
-    else:
-        s1_a, s1_b = -axial_len * 0.28, -axial_len * 0.18
-        s2_a, s2_b = axial_len * 0.18, axial_len * 0.28
-        floor_bands = (
-            (z_far, s1_a, bay_floor_col),
-            (s1_a, s1_b, bay_strip_col),
-            (s1_b, s2_a, bay_floor_col),
-            (s2_a, s2_b, bay_strip_col),
-            (s2_b, z_near, bay_floor_col),
-        )
-
-    for i in range(arc_segments):
-        p0, p1 = phis[i], phis[i + 1]
-        for za, zb, col in floor_bands:
-            a = arc_pt(p0, r_floor, za)
-            b = arc_pt(p1, r_floor, za)
-            c = arc_pt(p1, r_floor, zb)
-            d = arc_pt(p0, r_floor, zb)
-            triangles.append((a, d, c, col))
-            triangles.append((a, c, b, col))
-
-        # Near (+Z) and far (-Z) curved armored rim walls seating solidly into the hull
-        n_in0, n_in1 = arc_pt(p0, r_skirt, z_near), arc_pt(p1, r_skirt, z_near)
-        n_out0, n_out1 = arc_pt(p0, r_rim, z_near), arc_pt(p1, r_rim, z_near)
-        triangles.append((n_in0, n_in1, n_out1, frame_col))
-        triangles.append((n_in0, n_out1, n_out0, frame_col))
-
-        f_in0, f_in1 = arc_pt(p0, r_skirt, z_far), arc_pt(p1, r_skirt, z_far)
-        f_out0, f_out1 = arc_pt(p0, r_rim, z_far), arc_pt(p1, r_rim, z_far)
-        triangles.append((f_in0, f_out1, f_in1, frame_col))
-        triangles.append((f_in0, f_out0, f_out1, frame_col))
-
-        for pa, pb in ((n_out0, n_out1), (f_out0, f_out1)):
-            edge_positions.extend((pa.x, pa.y, pa.z, pb.x, pb.y, pb.z))
-            edge_colors.extend(amber_edge * 2)
-
-    # Free-end armored rim cap at phi = arc_span
-    in_far = arc_pt(arc_span, r_skirt, z_far)
-    in_near = arc_pt(arc_span, r_skirt, z_near)
-    out_far = arc_pt(arc_span, r_rim, z_far)
-    out_near = arc_pt(arc_span, r_rim, z_near)
-    triangles.append((in_far, out_far, out_near, frame_col))
-    triangles.append((in_far, out_near, in_near, frame_col))
-    edge_positions.extend((out_far.x, out_far.y, out_far.z, out_near.x, out_near.y, out_near.z))
-    edge_colors.extend(amber_edge * 2)
-
-    # Prominent axial metallic hinge spine along phi = 0 (running parallel to Z / cylinder axis)
-    h_x0, h_x1 = -0.58, 0.22
-    h_y0, h_y1 = -0.35, 0.48
-    hz0, hz1 = z_far - 0.15, z_near + 0.15
-    c000 = Vec3(h_x0, h_y0, hz0)
-    c100 = Vec3(h_x1, h_y0, hz0)
-    c110 = Vec3(h_x1, h_y1, hz0)
-    c010 = Vec3(h_x0, h_y1, hz0)
-    c001 = Vec3(h_x0, h_y0, hz1)
-    c101 = Vec3(h_x1, h_y0, hz1)
-    c111 = Vec3(h_x1, h_y1, hz1)
-    c011 = Vec3(h_x0, h_y1, hz1)
-    triangles.extend(
-        (
-            # Top (+Y)
-            (c010, c011, c111, hinge_col),
-            (c010, c111, c110, hinge_col),
-            # Outer side (-X)
-            (c000, c001, c011, frame_col),
-            (c000, c011, c010, frame_col),
-            # Near (+Z) & Far (-Z) caps
-            (c001, c101, c111, hinge_col),
-            (c001, c111, c011, hinge_col),
-            (c000, c110, c100, hinge_col),
-            (c000, c010, c110, hinge_col),
-        )
-    )
-    for pa, pb in ((c010, c011), (c110, c111), (c011, c111)):
-        edge_positions.extend((pa.x, pa.y, pa.z, pb.x, pb.y, pb.z))
-        edge_colors.extend(edge_col * 2)
-
-    packed = _pack_flat_triangles(triangles, edge_color=edge_col)
-    return FlatMeshData(
-        positions=packed.positions,
-        normals=packed.normals,
-        colors=packed.colors,
-        edge_positions=tuple(edge_positions),
-        edge_colors=tuple(edge_colors),
-    )
-
-
-def build_station_hatch_door_mesh(
-    radius: float = 19.044,
-    arc_span: float = math.radians(34.0),
-    axial_len: float = 7.2,
-    thickness: float = 0.58,
-    arc_segments: int = 6,
-    *,
-    rows: int = 2,
-) -> FlatMeshData:
-    """Build a curved armored station hatch door hinged at phi=0 (x=0, along Z) swinging open around +Z."""
-    triangles: list[tuple[Vec3, Vec3, Vec3, tuple[float, float, float, float]]] = []
-    edge_positions: list[float] = []
-    edge_colors: list[float] = []
-
-    outer_col = (0.48, 0.58, 0.70, 1.0)
-    caution_col = (0.96, 0.68, 0.16, 1.0)
-    inner_col = (0.24, 0.32, 0.42, 1.0)
-    clamp_col = (0.86, 0.42, 0.16, 1.0)
-    side_col = (0.34, 0.42, 0.54, 1.0)
-    edge_col = (0.98, 0.78, 0.34, 1.0)
-
-    def arc_pt(phi: float, r: float, z: float) -> Vec3:
-        return Vec3(r * math.sin(phi), r * math.cos(phi) - radius, z)
-
-    phis = [(arc_span * i) / arc_segments for i in range(arc_segments + 1)]
-    r_in = radius
-    r_out = radius + thickness
-    z_far = -axial_len * 0.5
-    z_near = axial_len * 0.5
-    r1_a, r1_b = -axial_len * 0.32, -axial_len * 0.14
-    r2_a, r2_b = axial_len * 0.14, axial_len * 0.32
-
-    for i in range(arc_segments):
-        p0, p1 = phis[i], phis[i + 1]
-        # Outer armored skin (amber warning stripe on the free swinging tip segment)
-        o_col = caution_col if i == arc_segments - 1 else outer_col
-        a = arc_pt(p0, r_out, z_far)
-        b = arc_pt(p1, r_out, z_far)
-        c = arc_pt(p1, r_out, z_near)
-        d = arc_pt(p0, r_out, z_near)
-        triangles.append((a, d, c, o_col))
-        triangles.append((a, c, b, o_col))
-
-        # Inner bay-facing underside with 1 or 2 parallel clamp rails for waiting mini-fighters
-        row_col = clamp_col if i % 2 == 0 else inner_col
-        if rows <= 1:
-            inner_bands: tuple[tuple[float, float, tuple[float, float, float, float]], ...] = (
-                (z_far, -axial_len * 0.18, inner_col),
-                (-axial_len * 0.18, axial_len * 0.18, row_col),
-                (axial_len * 0.18, z_near, inner_col),
-            )
-        else:
-            inner_bands = (
-                (z_far, r1_a, inner_col),
-                (r1_a, r1_b, row_col),
-                (r1_b, r2_a, inner_col),
-                (r2_a, r2_b, row_col),
-                (r2_b, z_near, inner_col),
-            )
-        for za, zb, col in inner_bands:
-            ia = arc_pt(p0, r_in, za)
-            ib = arc_pt(p1, r_in, za)
-            ic = arc_pt(p1, r_in, zb)
-            id_ = arc_pt(p0, r_in, zb)
-            triangles.append((ia, ic, id_, col))
-            triangles.append((ia, ib, ic, col))
-
-        # Near (+Z) and far (-Z) thickness edges
-        n_in0, n_in1 = arc_pt(p0, r_in, z_near), arc_pt(p1, r_in, z_near)
-        n_out0, n_out1 = arc_pt(p0, r_out, z_near), arc_pt(p1, r_out, z_near)
-        triangles.append((n_in0, n_in1, n_out1, side_col))
-        triangles.append((n_in0, n_out1, n_out0, side_col))
-
-        f_in0, f_in1 = arc_pt(p0, r_in, z_far), arc_pt(p1, r_in, z_far)
-        f_out0, f_out1 = arc_pt(p0, r_out, z_far), arc_pt(p1, r_out, z_far)
-        triangles.append((f_in0, f_out1, f_in1, side_col))
-        triangles.append((f_in0, f_out0, f_out1, side_col))
-
-        for pa, pb in ((n_out0, n_out1), (n_in0, n_in1), (f_out0, f_out1)):
-            edge_positions.extend((pa.x, pa.y, pa.z, pb.x, pb.y, pb.z))
-            edge_colors.extend(edge_col * 2)
-
-    # Hinge-end (phi=0) & free-tip (phi=arc_span) end caps
-    for side_phi, sign in ((0.0, -1.0), (arc_span, 1.0)):
-        in_far = arc_pt(side_phi, r_in, z_far)
-        in_near = arc_pt(side_phi, r_in, z_near)
-        out_far = arc_pt(side_phi, r_out, z_far)
-        out_near = arc_pt(side_phi, r_out, z_near)
-        if sign > 0.0:
-            triangles.append((in_far, out_far, out_near, caution_col))
-            triangles.append((in_far, out_near, in_near, caution_col))
-        else:
-            triangles.append((in_far, out_near, out_far, side_col))
-            triangles.append((in_far, in_near, out_near, side_col))
-        for pa, pb in ((out_far, out_near), (in_far, in_near)):
-            edge_positions.extend((pa.x, pa.y, pa.z, pb.x, pb.y, pb.z))
-            edge_colors.extend(edge_col * 2)
-
-    packed = _pack_flat_triangles(triangles, edge_color=edge_col)
-    return FlatMeshData(
-        positions=packed.positions,
-        normals=packed.normals,
-        colors=packed.colors,
-        edge_positions=tuple(edge_positions),
-        edge_colors=tuple(edge_colors),
-    )
-
-
-def build_hatch_drone_mesh() -> FlatMeshData:
-    """Build a compact delta mini-fighter (nose +Z, belly y=0, dorsal +Y) stowed on station hatch doors."""
-    nose = Vec3(0.0, 0.14, 1.24)
-    dorsal = Vec3(0.0, 0.44, -0.16)
-    belly_f = Vec3(0.0, 0.0, 0.50)
-    belly_r = Vec3(0.0, 0.0, -0.76)
-    wing_l = Vec3(-0.82, 0.10, -0.62)
-    wing_r = Vec3(0.82, 0.10, -0.62)
-    tail_top = Vec3(0.0, 0.34, -0.80)
-
-    hull_hi = (1.0, 0.42, 0.16, 1.0)
-    hull_wing = (0.94, 0.88, 0.78, 1.0)
-    hull_dk = (0.48, 0.20, 0.24, 1.0)
-    thruster = (0.42, 0.94, 1.0, 1.0)
-
-    triangles: list[tuple[Vec3, Vec3, Vec3, tuple[float, float, float, float]]] = [
-        # Upper fuselage & crisp swept delta wings
-        (nose, dorsal, wing_l, hull_wing),
-        (nose, wing_r, dorsal, hull_wing),
-        (dorsal, tail_top, wing_l, hull_hi),
-        (dorsal, wing_r, tail_top, hull_hi),
-        # Flat underside sitting cleanly against the hatch door
-        (nose, wing_l, belly_f, hull_dk),
-        (nose, belly_f, wing_r, hull_dk),
-        (belly_f, wing_l, belly_r, hull_dk),
-        (belly_f, belly_r, wing_r, hull_dk),
-        # Glowing rear thruster transom
-        (tail_top, belly_r, wing_l, thruster),
-        (tail_top, wing_r, belly_r, thruster),
-    ]
-    return _pack_flat_triangles(triangles, edge_color=(1.0, 0.90, 0.52, 1.0))
-
-
-def build_turret_mesh() -> FlatMeshData:
-    """Build a simple single-barrel low-poly turret extending along local +Y (outward normal)."""
-    triangles: list[tuple[Vec3, Vec3, Vec3, tuple[float, float, float, float]]] = []
-    edge_positions: list[float] = []
-    edge_colors: list[float] = []
-    edge_col = (1.0, 0.78, 0.38, 1.0)
-
-    def add_clean_frustum(
-        y0: float,
-        y1: float,
-        r0: float,
-        r1: float,
-        side_col: tuple[float, float, float, float],
-        top_col: tuple[float, float, float, float],
-    ) -> None:
-        b = (
-            Vec3(-r0, y0, r0),
-            Vec3(r0, y0, r0),
-            Vec3(r0, y0, -r0),
-            Vec3(-r0, y0, -r0),
-        )
-        t = (
-            Vec3(-r1, y1, r1),
-            Vec3(r1, y1, r1),
-            Vec3(r1, y1, -r1),
-            Vec3(-r1, y1, -r1),
-        )
-        for k in range(4):
-            kn = (k + 1) % 4
-            triangles.append((b[k], b[kn], t[kn], side_col))
-            triangles.append((b[k], t[kn], t[k], side_col))
-            # Clean perimeter edges only (no diagonal face lines)
-            for p, q in ((b[k], b[kn]), (t[k], t[kn]), (b[k], t[k])):
-                edge_positions.extend((p.x, p.y, p.z, q.x, q.y, q.z))
-                edge_colors.extend(edge_col * 2)
-        triangles.append((t[0], t[1], t[2], top_col))
-        triangles.append((t[0], t[2], t[3], top_col))
-
-    # Simple compact armored base
-    add_clean_frustum(0.0, 0.62, 0.78, 0.52, (0.90, 0.36, 0.16, 1.0), (1.0, 0.60, 0.22, 1.0))
-    # Single central barrel extending straight along +Y
-    add_clean_frustum(0.62, 1.72, 0.17, 0.11, (1.0, 0.76, 0.30, 1.0), (1.0, 0.92, 0.58, 1.0))
-
-    packed = _pack_flat_triangles(triangles, edge_color=edge_col)
-    return FlatMeshData(
-        positions=packed.positions,
-        normals=packed.normals,
-        colors=packed.colors,
-        edge_positions=tuple(edge_positions),
-        edge_colors=tuple(edge_colors),
-    )
-
-
-def build_small_turret_mesh() -> FlatMeshData:
-    """Build a compact hexagonal low-profile pillbox turret for station cut faces along local +Y."""
-    triangles: list[tuple[Vec3, Vec3, Vec3, tuple[float, float, float, float]]] = []
-    edge_positions: list[float] = []
-    edge_colors: list[float] = []
-    edge_col = (1.0, 0.80, 0.48, 1.0)
-    muzzle_edge_col = (1.0, 0.94, 0.72, 1.0)
-
-    sides = 6
-    cos_a = [math.cos((2.0 * math.pi * k) / sides) for k in range(sides)]
-    sin_a = [math.sin((2.0 * math.pi * k) / sides) for k in range(sides)]
-
-    def add_hex_frustum(
-        y0: float,
-        y1: float,
-        r0: float,
-        r1: float,
-        side_col_a: tuple[float, float, float, float],
-        side_col_b: tuple[float, float, float, float],
-        top_col: tuple[float, float, float, float] | None,
-        e_col: tuple[float, float, float, float],
-    ) -> None:
-        b = [Vec3(r0 * cos_a[k], y0, r0 * sin_a[k]) for k in range(sides)]
-        t = [Vec3(r1 * cos_a[k], y1, r1 * sin_a[k]) for k in range(sides)]
-        for k in range(sides):
-            kn = (k + 1) % sides
-            sc = side_col_a if (k % 2 == 0) else side_col_b
-            # Outward-facing CCW around +Y (note +Z toward viewer: b[kn]-b[k] x t[k]-b[k] points outward)
-            triangles.append((b[k], t[kn], b[kn], sc))
-            triangles.append((b[k], t[k], t[kn], sc))
-            for p, q in ((b[k], b[kn]), (t[k], t[kn]), (b[k], t[k])):
-                edge_positions.extend((p.x, p.y, p.z, q.x, q.y, q.z))
-                edge_colors.extend(e_col * 2)
-        if top_col is not None:
-            hub = Vec3(0.0, y1, 0.0)
-            for k in range(sides):
-                kn = (k + 1) % sides
-                triangles.append((hub, t[kn], t[k], top_col))
-
-    # Compact octagonal-feel hexagonal mount collar flush on the cut bulkhead
-    add_hex_frustum(
-        0.0,
-        0.28,
-        0.64,
-        0.52,
-        (0.68, 0.20, 0.26, 1.0),
-        (0.56, 0.16, 0.22, 1.0),
-        None,
-        edge_col,
-    )
-    # Sloped compact armored cupola dome
-    add_hex_frustum(
-        0.28,
-        0.58,
-        0.52,
-        0.26,
-        (0.96, 0.36, 0.24, 1.0),
-        (0.84, 0.28, 0.20, 1.0),
-        (1.0, 0.56, 0.28, 1.0),
-        edge_col,
-    )
-    # Short central emitter nozzle pointing straight out of the cut face (+Y)
-    add_hex_frustum(
-        0.58,
-        0.96,
-        0.14,
-        0.09,
-        (1.0, 0.78, 0.36, 1.0),
-        (0.94, 0.68, 0.28, 1.0),
-        (1.0, 0.96, 0.72, 1.0),
-        muzzle_edge_col,
-    )
-
-    packed = _pack_flat_triangles(triangles, edge_color=edge_col)
-    return FlatMeshData(
-        positions=packed.positions,
-        normals=packed.normals,
-        colors=packed.colors,
-        edge_positions=tuple(edge_positions),
-        edge_colors=tuple(edge_colors),
-    )
-
-
-def build_heavy_turret_mesh() -> FlatMeshData:
-    """Build a reinforced triple-barrel heavy station turret extending along local +Y (outward normal)."""
-    triangles: list[tuple[Vec3, Vec3, Vec3, tuple[float, float, float, float]]] = []
-    edge_positions: list[float] = []
-    edge_colors: list[float] = []
-    edge_col = (1.0, 0.84, 0.36, 1.0)
-
-    def add_box_frustum(
-        cx: float,
-        cz: float,
-        y0: float,
-        y1: float,
-        rx0: float,
-        rz0: float,
-        rx1: float,
-        rz1: float,
-        side_col: tuple[float, float, float, float],
-        top_col: tuple[float, float, float, float],
-    ) -> None:
-        b = (
-            Vec3(cx - rx0, y0, cz + rz0),
-            Vec3(cx + rx0, y0, cz + rz0),
-            Vec3(cx + rx0, y0, cz - rz0),
-            Vec3(cx - rx0, y0, cz - rz0),
-        )
-        t = (
-            Vec3(cx - rx1, y1, cz + rz1),
-            Vec3(cx + rx1, y1, cz + rz1),
-            Vec3(cx + rx1, y1, cz - rz1),
-            Vec3(cx - rx1, y1, cz - rz1),
-        )
-        for k in range(4):
-            kn = (k + 1) % 4
-            triangles.append((b[k], b[kn], t[kn], side_col))
-            triangles.append((b[k], t[kn], t[k], side_col))
-            for p, q in ((b[k], b[kn]), (t[k], t[kn]), (b[k], t[k])):
-                edge_positions.extend((p.x, p.y, p.z, q.x, q.y, q.z))
-                edge_colors.extend(edge_col * 2)
-        triangles.append((t[0], t[1], t[2], top_col))
-        triangles.append((t[0], t[2], t[3], top_col))
-
-    # Wide armored bastion plinth & heavy dark-crimson turret bunker
-    add_box_frustum(0.0, 0.0, 0.0, 0.72, 1.55, 1.35, 1.25, 1.10, (0.44, 0.16, 0.22, 1.0), (0.64, 0.22, 0.28, 1.0))
-    add_box_frustum(0.0, 0.0, 0.72, 1.48, 1.18, 0.96, 0.96, 0.76, (0.86, 0.24, 0.18, 1.0), (1.0, 0.56, 0.22, 1.0))
-    # Triple cannon barrels lined up across the turret crown
-    for bx, h_top in ((-0.54, 2.72), (0.0, 3.05), (0.54, 2.72)):
-        add_box_frustum(bx, 0.0, 1.42, h_top, 0.19, 0.19, 0.13, 0.13, (0.98, 0.70, 0.26, 1.0), (1.0, 0.94, 0.62, 1.0))
-
-    packed = _pack_flat_triangles(triangles, edge_color=edge_col)
-    return FlatMeshData(
-        positions=packed.positions,
-        normals=packed.normals,
-        colors=packed.colors,
-        edge_positions=tuple(edge_positions),
-        edge_colors=tuple(edge_colors),
-    )
-
-
-def build_hull_parasite_mesh() -> FlatMeshData:
-    """Build the Stage 4 boss: a giant hull crab with a plain cube for a body (+Y outward, feet below y=0)."""
-    triangles: list[tuple[Vec3, Vec3, Vec3, tuple[float, float, float, float]]] = []
-    h = 1.8
-    # The feet reach below the mounting point to follow the curve of the hull
-    legs = [
-        (Vec3(h, 1.5, z_root), Vec3(3.7, 2.4, z_knee), Vec3(5.2, -1.5, z_foot))
-        for z_root, z_knee, z_foot in ((1.25, 1.75, 2.2), (0.0, 0.0, 0.0), (-1.25, -1.75, -2.2))
-    ]
-    _append_crab_body_and_legs(triangles, h, (0.3, 0.3 + 2.0 * h), legs, (0.32, 0.26, 0.14))
-    return _pack_flat_triangles(triangles, edge_color=(1.0, 0.82, 0.50, 1.0))
-
-
 def _moon_facet_color(
     a: Vec3,
     b: Vec3,
@@ -1987,47 +1140,6 @@ def build_crater_wall_mesh(
         edge_positions=tuple(edge_positions),
         edge_colors=tuple(edge_colors),
     )
-
-
-def _append_axis_box(
-    triangles: list[tuple[Vec3, Vec3, Vec3, tuple[float, float, float, float]]],
-    edge_positions: list[float],
-    edge_colors: list[float],
-    *,
-    cx: float,
-    cy: float,
-    cz: float,
-    hx: float,
-    hy: float,
-    hz: float,
-    top_col: tuple[float, float, float, float],
-    side_col: tuple[float, float, float, float],
-    edge_col: tuple[float, float, float, float],
-) -> None:
-    """Append an axis-aligned box and its 12 perimeter edges to mesh buffers."""
-    b = (
-        Vec3(cx - hx, cy - hy, cz + hz),
-        Vec3(cx + hx, cy - hy, cz + hz),
-        Vec3(cx + hx, cy - hy, cz - hz),
-        Vec3(cx - hx, cy - hy, cz - hz),
-    )
-    t = (
-        Vec3(cx - hx, cy + hy, cz + hz),
-        Vec3(cx + hx, cy + hy, cz + hz),
-        Vec3(cx + hx, cy + hy, cz - hz),
-        Vec3(cx - hx, cy + hy, cz - hz),
-    )
-    for k in range(4):
-        kn = (k + 1) % 4
-        triangles.append((b[k], b[kn], t[kn], side_col))
-        triangles.append((b[k], t[kn], t[k], side_col))
-        for p, q in ((b[k], b[kn]), (t[k], t[kn]), (b[k], t[k])):
-            edge_positions.extend((p.x, p.y, p.z, q.x, q.y, q.z))
-            edge_colors.extend(edge_col * 2)
-    triangles.append((t[0], t[1], t[2], top_col))
-    triangles.append((t[0], t[2], t[3], top_col))
-    triangles.append((b[0], b[2], b[1], side_col))
-    triangles.append((b[0], b[3], b[2], side_col))
 
 
 def build_impact_marker_mesh(segments: int = 24) -> LineMeshData:

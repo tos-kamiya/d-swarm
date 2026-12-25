@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import math
 import sys
+from functools import partial
 from pathlib import Path
 
 import bpy
@@ -391,7 +392,10 @@ def build_repair_ship():
     hull_guides()
 
 
-def build_pillar(length=30.0):
+PILLAR_LENGTH = 30.0  # The game moves the outer half to stretch or shorten the pillar
+
+
+def build_pillar(length=PILLAR_LENGTH):
     """A pillar of the repair ship, from the hull outward: a thin crane boom with a collar and a lit end."""
     tube("tarnish", (0, 0, 0), (0, 0, 2.4), 0.95, 0.55, sides=6)
     tube("steel", (0, 0, 2.0), (0, 0, length - 1.2), 0.38)
@@ -798,6 +802,13 @@ FLEET = {
     "mining_ship": (build_mining_ship, SHIP, (0.90, 0.72, 0.30)),
     "carrier": (build_carrier, SHIP, (0.36, 0.78, 0.74)),
     "ironclad": (build_ironclad, SHIP, (0.50, 0.58, 0.86)),
+    # Pieces that the game puts together
+    "repair_pillar": (build_pillar, 16.0, (0.72, 0.82, 0.92)),
+    "hatch_bay": (build_hatch_bay, 8.0, (0.36, 0.78, 0.74)),
+    "hatch_door": (build_hatch_door, 8.0, (0.36, 0.78, 0.74)),
+    "hatch_bay_single": (build_hatch_bay_single, 8.0, (0.36, 0.78, 0.74)),
+    "hatch_door_single": (build_hatch_door_single, 8.0, (0.36, 0.78, 0.74)),
+    **{f"split_wedge_{i}": (partial(build_split_wedge, i), SHIP, (0.86, 0.60, 0.40)) for i in range(4)},
 }
 WORLD = None
 if sys.argv[sys.argv.index("--") + 1] == "preview":

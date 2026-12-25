@@ -31,7 +31,6 @@ from dswarm.geometry import (
     raycast_moon_terrain,
     warship_hull_radius,
 )
-from dswarm.graphics import build_warship_hull_mesh
 from dswarm.rail import build_moon_rail, build_prototype_rail
 
 
@@ -226,24 +225,9 @@ def test_annular_sector_2d_and_prism_raycast() -> None:
     assert miss is None
 
 
-def test_warship_hull_keeps_cylindrical_silhouette_and_matches_mesh() -> None:
+def test_warship_hull_keeps_cylindrical_silhouette() -> None:
     radius, length = 18.0, 155.0
     for i in range(200):
         for j in range(72):
             r = warship_hull_radius(length * i / 199, math.tau * j / 72, radius, length)
             assert 0.93 * radius < r < 1.05 * radius
-
-    # Turrets and crabs mount on this profile, so every outer mesh vertex must lie on it (either side of a step)
-    pos = build_warship_hull_mesh(radius, length).positions
-    eps = 1e-5
-    for k in range(0, len(pos), 3):
-        x, y, z = pos[k : k + 3]
-        r = math.hypot(x, y)
-        if r < 1.0:
-            continue
-        candidates = [
-            warship_hull_radius(-z + ds, math.atan2(y, x) + da, radius, length)
-            for ds in (-eps, eps)
-            for da in (-eps, eps)
-        ]
-        assert min(abs(r - c) for c in candidates) < 1e-3

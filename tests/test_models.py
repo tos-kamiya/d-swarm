@@ -5,7 +5,9 @@ from __future__ import annotations
 
 import math
 
-from dswarm.models import SolidModel, build_model_voxels, load_model, parse_model
+from dswarm.geometry import WARSHIP_FACETS, WARSHIP_PLATES, warship_hull_radius
+from dswarm.models import SolidModel, build_model_voxels, build_pillar_rows, load_model, parse_model
+from dswarm.world import STATION_RADIUS, STATION_SEGMENT_LENGTH
 
 
 def test_ship_models_are_well_formed() -> None:
@@ -56,6 +58,20 @@ def test_enemy_models_are_well_formed_and_carry_guide_lines() -> None:
         "tank",
         "laser_cannon",
         "moon_tower",
+        "turret",
+        "small_turret",
+        "heavy_turret",
+        "hatch_drone",
+        "leech",
+        "gunship",
+        "mining_ship",
+        "carrier",
+        "ironclad",
+        *(f"split_wedge_{i}" for i in range(4)),
+        "hatch_bay",
+        "hatch_bay_single",
+        "hatch_door",
+        "hatch_door_single",
     ):
         model = load_model(name)
         _check_model(model)
@@ -64,11 +80,11 @@ def test_enemy_models_are_well_formed_and_carry_guide_lines() -> None:
         assert len(model.line_positions) % 6 == 0
         names = {model.palette[slot].name for slot in model.slots}
         assert {"ceramic", "machine", "lamp"} <= names
-        assert ("rock" in names) == (name in ("beacon", "boss", "mining_robot", "mass_driver"))
+        assert ("rock" in names) == (name in ("beacon", "boss", "mining_robot", "mass_driver", "mining_ship"))
 
 
-def test_moon_plants_are_bare_metal_and_tower_parts_fit_their_targets() -> None:
-    for name in ("refinery", "collector"):
+def test_unarmed_models_are_bare_metal_and_tower_parts_fit_their_targets() -> None:
+    for name in ("refinery", "collector", "repair_ship", "repair_bot", "repair_pillar"):
         model = load_model(name)
         _check_model(model)
         assert model.line_positions
@@ -106,6 +122,59 @@ def test_wingman_voxels_cover_the_model() -> None:
     assert 60 < len(voxels) < 400
     assert math.isclose(max(v.x for v, _ in voxels), max(model.positions[0::3]), abs_tol=size)
     assert len({color for _, color in voxels}) > 2
+
+
+def test_ships_follow_the_hull_that_units_stand_on() -> None:
+    for name in ("gunship", "repair_ship", "mining_ship", "carrier", "ironclad"):
+        model = load_model(name)
+        points = [model.positions[i : i + 3] for i in range(0, len(model.positions), 3)]
+        assert math.isclose(min(z for _, _, z in points), -STATION_SEGMENT_LENGTH, abs_tol=0.5)
+        for x, y, z in points:
+            if z < -2.0:
+                surface = warship_hull_radius(-z, math.atan2(y, x), STATION_RADIUS, STATION_SEGMENT_LENGTH)
+                # The squadron keeps more distance from the hull than this
+                assert math.hypot(x, y) < surface + 1.3
+        # Turrets and crabs stand on this profile, so that every plate must lie on it
+        gaps: dict[tuple[int, int], float] = {}
+        for x, y, z in points:
+            angle = math.atan2(y, x) % math.tau
+            frac = -z / STATION_SEGMENT_LENGTH
+            row = next((i for i, plate in enumerate(WARSHIP_PLATES) if frac <= plate[0]), None)
+            if z > -0.5 or row is None:
+                continue
+            cell = (row, int(angle / math.tau * WARSHIP_FACETS) % WARSHIP_FACETS)
+            surface = warship_hull_radius(-z, angle, STATION_RADIUS, STATION_SEGMENT_LENGTH)
+            gaps[cell] = min(gaps.get(cell, math.inf), abs(math.hypot(x, y) - surface))
+        assert len(gaps) == len(WARSHIP_PLATES) * WARSHIP_FACETS
+        assert max(gaps.values()) < 0.15
+
+
+def test_split_wedges_are_centered_on_the_x_axis() -> None:
+    for index in range(4):
+        model = load_model(f"split_wedge_{index}")
+        angles = [
+            math.atan2(model.positions[i + 1], model.positions[i])
+            for i in range(0, len(model.positions), 3)
+            if math.hypot(model.positions[i], model.positions[i + 1]) > 10.0
+        ]
+        assert math.isclose(min(angles), -math.pi / 4, abs_tol=0.03)
+        assert math.isclose(max(angles), math.pi / 4, abs_tol=0.03)
+
+
+def test_pillar_rows_reach_their_tips() -> None:
+    pillar = load_model("repair_pillar")
+    rows = build_pillar_rows(pillar, [(10.0, 0.4, 58.0), (30.0, 2.0, 23.0)], 16.5)
+    _check_model(rows)
+    assert rows.vertex_count == 2 * pillar.vertex_count
+    half = len(rows.positions) // 2
+    for part, s_local, angle, tip in (
+        (rows.positions[:half], 10.0, 0.4, 58.0),
+        (rows.positions[half:], 30.0, 2.0, 23.0),
+    ):
+        along = [part[i] * math.cos(angle) + part[i + 1] * math.sin(angle) for i in range(0, half, 3)]
+        assert math.isclose(max(along), tip, abs_tol=1e-3)
+        assert math.isclose(min(along), 16.5, abs_tol=1e-3)
+        assert all(abs(z + s_local) < 1.0 for z in part[2::3])
 
 
 def test_other_files_are_rejected() -> None:

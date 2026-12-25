@@ -21,7 +21,6 @@ from dswarm.geometry import (
 )
 from dswarm.graphics import (
     BOSS_ASTEROID_TERRACES,
-    WarshipGunPorts,
     build_basis_matrix,
     build_beam_cylinder_mesh,
     build_boss_asteroid_mesh,
@@ -34,32 +33,21 @@ from dswarm.graphics import (
     build_dashed_segment_positions,
     build_dome_mesh,
     build_gun_column_mesh,
-    build_hatch_drone_mesh,
-    build_heavy_turret_mesh,
-    build_hull_parasite_mesh,
     build_impact_marker_mesh,
     build_lockon_rect_mesh,
     build_missile_mesh,
     build_moon_floor_mesh,
     build_pillar_mesh,
     build_planet_mesh,
-    build_repair_bot_mesh,
-    build_repair_pillars_mesh,
     build_ring_guide_mesh,
     build_rock_mesh,
     build_shadow_disc_mesh,
     build_shaft_mesh,
     build_shot_mesh,
-    build_small_turret_mesh,
     build_spacedust_mesh,
     build_sphere_mesh,
     build_square_room_mesh,
     build_starfield_mesh,
-    build_station_hatch_bay_mesh,
-    build_station_hatch_door_mesh,
-    build_turret_mesh,
-    build_warship_hull_mesh,
-    build_warship_split_slice_mesh,
 )
 from dswarm.models import load_model
 from dswarm.rail import build_moon_rail
@@ -122,21 +110,6 @@ def test_low_poly_meshes_have_unit_normals_and_edges() -> None:
         build_missile_mesh(),
         build_sphere_mesh(),
         build_shot_mesh(),
-        build_warship_hull_mesh(),
-        build_warship_hull_mesh(gun_ports=WarshipGunPorts()),
-        build_warship_split_slice_mesh(first_facet=0),
-        build_warship_split_slice_mesh(first_facet=1),
-        build_repair_pillars_mesh([(10.0, 0.4, 36.0), (14.0, 2.0, 22.0)]),
-        build_repair_bot_mesh(),
-        build_station_hatch_bay_mesh(rows=1),
-        build_station_hatch_bay_mesh(rows=2),
-        build_station_hatch_door_mesh(rows=1),
-        build_station_hatch_door_mesh(rows=2),
-        build_hatch_drone_mesh(),
-        build_turret_mesh(),
-        build_small_turret_mesh(),
-        build_heavy_turret_mesh(),
-        build_hull_parasite_mesh(),
         build_moon_floor_mesh(cols=6, rows=8),
         build_moon_floor_mesh(cols=12, rows=24, ridges=build_moon_crater_ridges(build_moon_rail())),
         build_crater_wall_mesh(),
@@ -247,24 +220,3 @@ def test_crab_mesh_is_compact_and_rotate_euler_xy_matches_mat4() -> None:
     assert math.isclose(rv.x, mv.x, abs_tol=1e-5)
     assert math.isclose(rv.y, mv.y, abs_tol=1e-5)
     assert math.isclose(rv.z, mv.z, abs_tol=1e-5)
-
-
-def test_warship_gun_ports_are_recessed_into_a_gapless_cap() -> None:
-    ports = WarshipGunPorts()
-    radius = 18.0
-    pos = build_warship_hull_mesh(radius=radius, gun_ports=ports).positions
-    verts = [pos[i : i + 3] for i in range(0, len(pos), 3)]
-    # Nothing protrudes ahead of the end cap
-    assert max(v[2] for v in verts) <= 1e-6
-
-    # Cap plate plus the hole outlines (as cut by the recess walls) covers the whole 12-sided end face
-    def area(tri: list[tuple[float, ...]]) -> float:
-        (ax, ay, _), (bx, by, _), (cx, cy, _) = tri
-        return 0.5 * ((bx - ax) * (cy - ay) - (by - ay) * (cx - ax))
-
-    front = [
-        t for t in (verts[i : i + 3] for i in range(0, len(verts), 3)) if min(v[2] for v in t) > -ports.depth - 1e-6
-    ]
-    end_face = 0.5 * 12 * radius**2 * math.sin(math.tau / 12)
-    assert all(area(t) > -1e-6 for t in front)
-    assert math.isclose(sum(area(t) for t in front), end_face, rel_tol=1e-4)

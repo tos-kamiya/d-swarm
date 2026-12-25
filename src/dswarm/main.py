@@ -14,7 +14,6 @@ from pyglet.math import Mat4, Vec3, Vec4
 from pyglet.window import key
 
 from dswarm.cover import GUN_COLUMN_NOTCH, GUN_COLUMN_RADIUS
-from dswarm.geometry import WARSHIP_FACETS
 from dswarm.graphics import (
     OCTAHEDRON_EDGES,
     OCTAHEDRON_FACES,
@@ -23,7 +22,6 @@ from dswarm.graphics import (
     PYRAMID_BARRIER_FACES,
     PYRAMID_BARRIER_VERTICES,
     FlatMeshData,
-    WarshipGunPorts,
     build_basis_matrix,
     build_beam_cylinder_mesh,
     build_bomber_mesh,
@@ -36,17 +34,12 @@ from dswarm.graphics import (
     build_dashed_segment_positions,
     build_dome_mesh,
     build_gun_column_mesh,
-    build_hatch_drone_mesh,
-    build_heavy_turret_mesh,
     build_howitzer_mesh,
-    build_hull_parasite_mesh,
     build_lockon_rect_mesh,
     build_mesh_voxels,
     build_missile_mesh,
     build_moon_floor_mesh,
     build_planet_mesh,
-    build_repair_bot_mesh,
-    build_repair_pillars_mesh,
     build_ring_guide_mesh,
     build_rock_mesh,
     build_shadow_disc_mesh,
@@ -54,23 +47,17 @@ from dswarm.graphics import (
     build_shot_mesh,
     build_siege_fortress_mesh,
     build_siege_mortar_mesh,
-    build_small_turret_mesh,
     build_spacedust_mesh,
     build_sphere_mesh,
     build_square_room_mesh,
     build_starfield_mesh,
-    build_station_hatch_bay_mesh,
-    build_station_hatch_door_mesh,
     build_surface_matrix,
-    build_turret_mesh,
-    build_warship_hull_mesh,
-    build_warship_split_slice_mesh,
     create_lit_fog_program,
     create_solid_program,
     create_unlit_fog_program,
 )
 from dswarm.input import InputManager
-from dswarm.models import SolidModel, build_model_voxels, load_model
+from dswarm.models import SolidModel, build_model_voxels, build_pillar_rows, load_model
 from dswarm.planet import ballistic_position
 from dswarm.squadron import DEBRIEF_TIME, SquadronState, repair_voxel_motion, wrap_around
 from dswarm.world import (
@@ -79,10 +66,6 @@ from dswarm.world import (
     FLEET_BOSS_MODEL_SCALE,
     FLEET_BOSS_MOUNT_HEIGHT,
     FLEET_GUN_BEAM_RADIUS,
-    FLEET_GUN_COUNT,
-    FLEET_GUN_MOUNT_RADIUS,
-    FLEET_GUN_PORT_DEPTH,
-    FLEET_GUN_PORT_RADIUS,
     LOCKON_HALF_H,
     LOCKON_HALF_W,
     MAX_LOCKONS,
@@ -97,13 +80,7 @@ from dswarm.world import (
     SIEGE_MORTAR_OFFSETS,
     SIEGE_RESERVE_DEPTH,
     STAGE_ORDER,
-    STATION_HATCH_ARC_SPAN,
-    STATION_HATCH_AXIAL_LEN,
-    STATION_HATCH_MOUNT_RADIUS,
-    STATION_HATCH_SINGLE_AXIAL_LEN,
     STATION_RADIUS,
-    STATION_SEGMENT_LENGTH,
-    STATION_SPLIT_FIRST_FACET,
     STATION_SPLIT_SLICE_COUNT,
     STATION_TURRET_HEIGHT,
     STATION_VIS_RANGE,
@@ -298,17 +275,21 @@ SUPPLY_MARKER_SCALE = 1.9  # Radius of the marker relative to the enemy
 SUPPLY_MARKER_MIN_ANGLE = 0.045  # Smallest radius relative to the distance from the camera
 CARRIER_VOXEL_SHARE = 0.25  # Part of the voxels that is left of an enemy
 SUPPLY_TINT = (0.42, 1.0, 0.70)  # Marks the voxels as helpful, unlike the red and orange enemies
-SOLID_ENEMY_KINDS = ("spiral", "charger", "chain", "crab")  # Enemies with a solid model of their own
-CARRIER_MODELS = ("fighter", *SOLID_ENEMY_KINDS, "beacon", "tank")
+# Enemies with a solid model of their own, and its name
+SOLID_ENEMY_MODELS = {
+    **{kind: kind for kind in ("spiral", "charger", "chain", "crab", "hatch_drone", "repair_bot")},
+    "sentry": "hatch_drone",
+}
+CARRIER_MODELS = {"fighter": "fighter", **SOLID_ENEMY_MODELS, "beacon": "beacon", "tank": "tank", "turret": "turret"}
+FLEET_SHIP_MODELS = ("gunship", "repair_ship", "mining_ship", "carrier", "ironclad")
+REPAIR_PILLAR_ROOT = 16.5  # Distance of the foot of a pillar from the axis of the repair ship, under its plates
+SPLIT_NEAR_ALPHA = 0.26  # Hull pieces between the camera and the player are see-through
 SOLID_GUIDE_ALPHA = 0.75  # Opaque lines would hide the white shells of distant enemies
+TOUGH_TURRET_TINT = (1.25, 0.78, 0.66)
 LAUNCHED_BEACON_TINT = (1.9, 0.75, 0.38)
 CARRIER_MESH_BUILDERS: dict[str, Callable[[], FlatMeshData]] = {
-    "repair_bot": build_repair_bot_mesh,
-    "hatch_drone": build_hatch_drone_mesh,
-    "sentry": build_hatch_drone_mesh,
     "bomber": build_bomber_mesh,
     "howitzer": build_howitzer_mesh,
-    "turret": build_turret_mesh,
     "pod": build_boss_pod_mesh,
 }
 
@@ -418,13 +399,15 @@ class GameWindow(pyglet.window.Window):
         self._carrier_voxels = {
             kind: self._build_carrier_voxels(kind) for kind in (*CARRIER_MODELS, *CARRIER_MESH_BUILDERS)
         }
-        self._solid_enemy_gpus = {kind: self._load_solid(kind) for kind in ("fighter", *SOLID_ENEMY_KINDS)}
+        self._solid_enemy_gpus = {
+            kind: self._load_solid(name) for kind, name in (("fighter", "fighter"), *SOLID_ENEMY_MODELS.items())
+        }
         self._rock_gpu = _GpuMesh(build_rock_mesh(), self._lit_program, self._unlit_program)
         self._box_gpu = _GpuMesh(build_box_mesh(), self._lit_program, self._unlit_program)
         self._beacon_gpu = self._load_solid("beacon")
-        self._turret_gpu = _GpuMesh(build_turret_mesh(), self._lit_program, self._unlit_program)
-        self._small_turret_gpu = _GpuMesh(build_small_turret_mesh(), self._lit_program, self._unlit_program)
-        self._heavy_turret_gpu = _GpuMesh(build_heavy_turret_mesh(), self._lit_program, self._unlit_program)
+        self._turret_gpu = self._load_solid("turret")
+        self._small_turret_gpu = self._load_solid("small_turret")
+        self._heavy_turret_gpu = self._load_solid("heavy_turret")
         self._moon_tower_gpu = self._load_solid("moon_tower")
         self._moon_laser_cannon_gpu = self._load_solid("laser_cannon")
         self._moon_tower_panel_gpu = self._load_solid("tower_panel")
@@ -433,7 +416,7 @@ class GameWindow(pyglet.window.Window):
         self._moon_tank_gpu = self._load_solid("tank")
         self._dome_gpus: list[_GpuMesh] = []
         self._boss_core_gpu = _GpuMesh(build_boss_core_mesh(), self._lit_program, self._unlit_program)
-        self._hull_parasite_gpu = _GpuMesh(build_hull_parasite_mesh(), self._lit_program, self._unlit_program)
+        self._hull_parasite_gpu = self._load_solid("leech")
         self._boss_pod_gpu = _GpuMesh(build_boss_pod_mesh(), self._lit_program, self._unlit_program)
         self._beacon_carrier_gpu = self._load_solid("boss")
         self._barrier_gen_gpu = self._load_solid("generator")
@@ -441,48 +424,11 @@ class GameWindow(pyglet.window.Window):
         self._boss_pyramid_gpu = _GpuMesh(build_boss_pyramid_mesh(), self._lit_program, self._unlit_program)
         self._mining_robot_gpu = self._load_solid("mining_robot")
         self._mass_driver_gpu = self._load_solid("mass_driver")
-        self._repair_bot_gpu = _GpuMesh(build_repair_bot_mesh(), self._lit_program, self._unlit_program)
-        self._hatch_drone_gpu = _GpuMesh(build_hatch_drone_mesh(), self._lit_program, self._unlit_program)
-        self._hatch_bay_single_gpu = _GpuMesh(
-            build_station_hatch_bay_mesh(
-                radius=STATION_HATCH_MOUNT_RADIUS,
-                arc_span=STATION_HATCH_ARC_SPAN,
-                axial_len=STATION_HATCH_SINGLE_AXIAL_LEN,
-                rows=1,
-            ),
-            self._lit_program,
-            self._unlit_program,
-        )
-        self._hatch_door_single_gpu = _GpuMesh(
-            build_station_hatch_door_mesh(
-                radius=STATION_HATCH_MOUNT_RADIUS,
-                arc_span=STATION_HATCH_ARC_SPAN,
-                axial_len=STATION_HATCH_SINGLE_AXIAL_LEN,
-                rows=1,
-            ),
-            self._lit_program,
-            self._unlit_program,
-        )
-        self._hatch_bay_gpu = _GpuMesh(
-            build_station_hatch_bay_mesh(
-                radius=STATION_HATCH_MOUNT_RADIUS,
-                arc_span=STATION_HATCH_ARC_SPAN,
-                axial_len=STATION_HATCH_AXIAL_LEN,
-                rows=2,
-            ),
-            self._lit_program,
-            self._unlit_program,
-        )
-        self._hatch_door_gpu = _GpuMesh(
-            build_station_hatch_door_mesh(
-                radius=STATION_HATCH_MOUNT_RADIUS,
-                arc_span=STATION_HATCH_ARC_SPAN,
-                axial_len=STATION_HATCH_AXIAL_LEN,
-                rows=2,
-            ),
-            self._lit_program,
-            self._unlit_program,
-        )
+        # Bay and door by number of rows of fighters
+        self._hatch_gpus = {
+            1: (self._load_solid("hatch_bay_single"), self._load_solid("hatch_door_single")),
+            2: (self._load_solid("hatch_bay"), self._load_solid("hatch_door")),
+        }
         self._column_gpu = _GpuMesh(build_column_mesh(), self._lit_program, self._unlit_program)
         self._gun_column_gpu = _GpuMesh(
             build_gun_column_mesh(
@@ -600,10 +546,9 @@ class GameWindow(pyglet.window.Window):
 
         # Stage-dependent world & GPU buffers
         self._planet_gpu: _GpuMesh | None = None
-        self._station_gpu: _GpuMesh | None = None
-        self._station_split_slice_gpus: tuple[_GpuMesh, ...] = ()
-        self._gun_ship_gpu: _GpuMesh | None = None
-        self._repair_pillars_gpu: _GpuMesh | None = None
+        self._fleet_ship_gpus: dict[str, _GpuModel] = {}
+        self._station_split_slice_gpus: tuple[_GpuModel, ...] = ()
+        self._repair_pillars_gpu: _GpuModel | None = None
         self._moon_floor_gpu: _GpuMesh | None = None
         self._dust_vlist: pyglet.graphics.vertexdomain.VertexList | None = None
         self.world = GameWorld(stage=stage)
@@ -741,9 +686,8 @@ class GameWindow(pyglet.window.Window):
     def _load_stage(self, stage: StageId, squadron: SquadronState | None = None) -> None:
         self.world = GameWorld(stage=stage, squadron=squadron)
         self._planet_gpu = None
-        self._station_gpu = None
+        self._fleet_ship_gpus = {}
         self._station_split_slice_gpus = ()
-        self._gun_ship_gpu = None
         self._repair_pillars_gpu = None
         self._moon_floor_gpu = None
         self._dome_gpus = []
@@ -763,48 +707,18 @@ class GameWindow(pyglet.window.Window):
             self.set_caption("dswarm - Enemy Stronghold (Multi-Layer Subterranean Boss Rush)")
         else:
             if stage == "fleet":
-                self._station_gpu = _GpuMesh(
-                    build_warship_hull_mesh(
-                        radius=STATION_RADIUS,
-                        length=STATION_SEGMENT_LENGTH,
+                self._fleet_ship_gpus = {name: self._load_solid(name) for name in FLEET_SHIP_MODELS}
+                self._repair_pillars_gpu = _GpuModel(
+                    build_pillar_rows(
+                        load_model("repair_pillar"),
+                        [(p.s_local, p.base_angle, p.tip_radius) for p in self.world.repair_pillars],
+                        REPAIR_PILLAR_ROOT,
                     ),
-                    self._lit_program,
+                    self._solid_program,
                     self._unlit_program,
                 )
-                self._repair_pillars_gpu = _GpuMesh(
-                    build_repair_pillars_mesh(
-                        [(p.s_local, p.base_angle, p.tip_radius) for p in self.world.repair_pillars]
-                    ),
-                    self._lit_program,
-                    self._unlit_program,
-                )
-                self._gun_ship_gpu = _GpuMesh(
-                    build_warship_hull_mesh(
-                        radius=STATION_RADIUS,
-                        length=STATION_SEGMENT_LENGTH,
-                        gun_ports=WarshipGunPorts(
-                            count=FLEET_GUN_COUNT,
-                            mount_radius=FLEET_GUN_MOUNT_RADIUS,
-                            port_radius=FLEET_GUN_PORT_RADIUS,
-                            depth=FLEET_GUN_PORT_DEPTH,
-                        ),
-                    ),
-                    self._lit_program,
-                    self._unlit_program,
-                )
-                facets_per_slice = WARSHIP_FACETS // STATION_SPLIT_SLICE_COUNT
                 self._station_split_slice_gpus = tuple(
-                    _GpuMesh(
-                        build_warship_split_slice_mesh(
-                            radius=STATION_RADIUS,
-                            length=STATION_SEGMENT_LENGTH,
-                            first_facet=STATION_SPLIT_FIRST_FACET + slice_idx * facets_per_slice,
-                            facet_count=facets_per_slice,
-                        ),
-                        self._lit_program,
-                        self._unlit_program,
-                    )
-                    for slice_idx in range(STATION_SPLIT_SLICE_COUNT)
+                    self._load_solid(f"split_wedge_{slice_idx}") for slice_idx in range(STATION_SPLIT_SLICE_COUNT)
                 )
             dust = build_spacedust_mesh(tuple(f.position for f in self.world.rail.sample_frames))
             self._dust_vlist = self._unlit_program.vertex_list(
@@ -1242,9 +1156,6 @@ class GameWindow(pyglet.window.Window):
     def _enemy_gpu_mesh(self, kind: str) -> _GpuMesh | None:
         """Return the mesh of an enemy that has no solid model yet."""
         return {
-            "hatch_drone": self._hatch_drone_gpu,
-            "sentry": self._hatch_drone_gpu,
-            "repair_bot": self._repair_bot_gpu,
             "bomber": self._bomber_gpu,
             "howitzer": self._howitzer_gpu,
         }.get(kind)
@@ -1445,7 +1356,7 @@ class GameWindow(pyglet.window.Window):
     @staticmethod
     def _build_carrier_voxels(kind: str) -> tuple[float, list[tuple[Vec3, tuple[float, float, float, float]]]]:
         """Return the voxel size and the voxels of an enemy kind."""
-        shape = load_model(kind) if kind in CARRIER_MODELS else CARRIER_MESH_BUILDERS[kind]()
+        shape = load_model(CARRIER_MODELS[kind]) if kind in CARRIER_MODELS else CARRIER_MESH_BUILDERS[kind]()
         extent = max(max(shape.positions[axis::3]) - min(shape.positions[axis::3]) for axis in range(3))
         size = extent / CARRIER_VOXELS_ACROSS
         voxels = build_model_voxels(shape, size) if isinstance(shape, SolidModel) else build_mesh_voxels(shape, size)
@@ -1504,7 +1415,14 @@ class GameWindow(pyglet.window.Window):
                 self._lit_program["tint_color"] = (color[0] * 1.25, color[1] * 1.25, color[2] * 1.25, 1.0)
                 self._box_gpu.triangles.draw(gl.GL_TRIANGLES)
 
-    def _configure_solid_program(self, *, fog_max: float = OBJECT_FOG_MAX, fog_far: float = FOG_FAR) -> None:
+    def _configure_solid_program(
+        self,
+        *,
+        fog_max: float = OBJECT_FOG_MAX,
+        fog_far: float = FOG_FAR,
+        clip_mode: float = 0.0,
+        near_alpha: float = 1.0,
+    ) -> None:
         """Set the uniforms that all solid models of a frame share."""
         program = self._solid_program
         cam = self.world.camera.position
@@ -1514,18 +1432,29 @@ class GameWindow(pyglet.window.Window):
         program["ghost"] = 0.0
         program["tint"] = (1.0, 1.0, 1.0)
         program["lamp"] = 1.0
-        program["fog_color"] = self._current_fog_color()
-        program["fog_near"] = FOG_NEAR
-        program["fog_far"] = fog_far
-        program["fog_max"] = fog_max
-        program["fog_enabled"] = 1.0 if self.fog_enabled else 0.0
+        self._configure_fog_uniforms(
+            program,
+            fog_on=self.fog_enabled,
+            fog_max=fog_max,
+            fog_far=fog_far,
+            clip_mode=clip_mode,
+            near_alpha=near_alpha,
+        )
 
     def _draw_solids(
-        self, draws: list[_SolidDraw], *, fog_max: float = OBJECT_FOG_MAX, fog_far: float = FOG_FAR
+        self,
+        draws: list[_SolidDraw],
+        *,
+        fog_max: float = OBJECT_FOG_MAX,
+        fog_far: float = FOG_FAR,
+        clip_mode: float = 0.0,
+        near_alpha: float = 1.0,
     ) -> None:
         """Draw the solid models of enemies."""
+        if not draws:
+            return
         with self._solid_program:
-            self._configure_solid_program(fog_max=fog_max, fog_far=fog_far)
+            self._configure_solid_program(fog_max=fog_max, fog_far=fog_far, clip_mode=clip_mode, near_alpha=near_alpha)
             for draw in draws:
                 self._solid_program["model"] = draw.model
                 self._solid_program["tint"] = draw.tint
@@ -2044,24 +1973,25 @@ class GameWindow(pyglet.window.Window):
         ghost_wingmen = [(m, ghost) for m, ghost in zip(wingman_models, wingman_ghosting, strict=True) if ghost > 0.0]
         obs_models = [self._obstacle_model_matrix(i) for i in range(len(self.world.obstacles))]
         alive_beacons = [b for b in self.world.beacons if b.alive]
-        visible_cyls = self.world.visible_station_cylinders() if self._station_gpu is not None else []
-        station_models = [
-            self._station_model_matrix(c) for c in visible_cyls if not c.is_splittable and not c.has_main_guns
-        ]
-        repair_ship_models = [self._station_model_matrix(c) for c in visible_cyls if c.is_repair_ship]
-        gun_ship_models = [
-            self._station_model_matrix(c)
+        visible_cyls = self.world.visible_station_cylinders() if self._fleet_ship_gpus else []
+        # The ships and everything mounted on them fade completely into the haze
+        fleet_solid_draws = [
+            _SolidDraw(self._fleet_ship_gpus[c.ship_type], self._station_model_matrix(c))
             for c in (*visible_cyls, *self.world.visible_fleet_formation())
-            if c.has_main_guns
+            if not c.is_splittable
         ]
-        visible_split_pieces = self.world.visible_station_split_pieces() if self._station_split_slice_gpus else []
+        if self._repair_pillars_gpu is not None:
+            fleet_solid_draws.extend(
+                _SolidDraw(self._repair_pillars_gpu, self._station_model_matrix(c))
+                for c in visible_cyls
+                if c.is_repair_ship
+            )
         split_piece_draws = [
-            (self._station_split_piece_model_matrix(p), self._station_split_slice_gpus[p.slice_index])
-            for p in visible_split_pieces
+            _SolidDraw(self._station_split_slice_gpus[p.slice_index], self._station_split_piece_model_matrix(p))
+            for p in (self.world.visible_station_split_pieces() if self._station_split_slice_gpus else [])
         ]
         visible_cyl_by_id = {c.cylinder_id: c for c in visible_cyls}
         visible_cyl_ids = set(visible_cyl_by_id)
-        hatch_draws: list[tuple[Mat4, Mat4, _GpuMesh, _GpuMesh]] = []
         for hatch in self.world.station_hatches:
             h_cyl = visible_cyl_by_id.get(hatch.cylinder_id)
             if h_cyl is None:
@@ -2069,9 +1999,8 @@ class GameWindow(pyglet.window.Window):
             hinge_pos, x_axis, outward, forward_dir = compute_station_hatch_frame(h_cyl, hatch)
             bay_mat = build_basis_matrix(hinge_pos, x_axis, outward, forward_dir)
             door_mat = bay_mat @ Mat4.from_rotation(hatch.open_angle, Vec3(0.0, 0.0, 1.0))
-            bay_gpu = self._hatch_bay_single_gpu if hatch.rows <= 1 else self._hatch_bay_gpu
-            door_gpu = self._hatch_door_single_gpu if hatch.rows <= 1 else self._hatch_door_gpu
-            hatch_draws.append((bay_mat, door_mat, bay_gpu, door_gpu))
+            bay_gpu, door_gpu = self._hatch_gpus[min(hatch.rows, 2)]
+            fleet_solid_draws += [_SolidDraw(bay_gpu, bay_mat), _SolidDraw(door_gpu, door_mat)]
         alive_turrets = [
             t
             for t in self.world.turrets
@@ -2080,38 +2009,42 @@ class GameWindow(pyglet.window.Window):
             and not t.is_cut_turret
             and (t.cylinder_id == 0 or t.cylinder_id in visible_cyl_ids)
         ]
-        turret_models = [
-            build_surface_matrix(
-                t.position - t.normal * STATION_TURRET_HEIGHT,
-                t.normal,
-                scale=1.25 if t.cylinder_id != 0 or t.host_pillar_id != 0 else 1.65,
+        # Guns on other ground are drawn with the enemies around them
+        turret_draws = [
+            _SolidDraw(
+                self._turret_gpu,
+                build_surface_matrix(
+                    t.position - t.normal * STATION_TURRET_HEIGHT,
+                    t.normal,
+                    scale=1.25 if t.cylinder_id != 0 or t.host_pillar_id != 0 else 1.65,
+                ),
             )
             for t in alive_turrets
         ]
-        turret_models.extend(
-            build_surface_matrix(
-                gun.position,
-                gun.normal * math.cos(gun.spin) + Vec3(0.0, 1.0, 0.0) * math.sin(gun.spin),
-                scale=1.65,
+        turret_draws.extend(
+            _SolidDraw(
+                self._turret_gpu,
+                build_surface_matrix(
+                    gun.position,
+                    gun.normal * math.cos(gun.spin) + Vec3(0.0, 1.0, 0.0) * math.sin(gun.spin),
+                    scale=1.65,
+                ),
             )
             for gun in self.world.falling_guns
         )
-        small_cut_turret_draws: list[tuple[Mat4, tuple[float, float, float, float]]] = [
-            (
-                build_surface_matrix(t.pillar_base, t.normal, scale=1.0),
-                (1.18, 0.72, 0.96, 1.0) if t.max_hp >= 2 else (1.0, 1.0, 1.0, 1.0),  # noqa: PLR2004
-            )
-            for t in self.world.turrets
-            if t.alive
-            and t.is_cut_turret
-            and t.cylinder_id in visible_cyl_by_id
-            and visible_cyl_by_id[t.cylinder_id].split_triggered
-        ]
-        heavy_turret_models = [
-            build_surface_matrix(t.pillar_base, t.normal, scale=1.0)
-            for t in self.world.turrets
-            if t.alive and t.is_heavy and t.cylinder_id in visible_cyl_ids
-        ]
+        for t in self.world.turrets:
+            if not t.alive or t.cylinder_id not in visible_cyl_by_id:
+                continue
+            if t.is_heavy:
+                turret_draws.append(_SolidDraw(self._heavy_turret_gpu, build_surface_matrix(t.pillar_base, t.normal)))
+            elif t.is_cut_turret and visible_cyl_by_id[t.cylinder_id].split_triggered:
+                turret_draws.append(
+                    _SolidDraw(
+                        self._small_turret_gpu,
+                        build_surface_matrix(t.pillar_base, t.normal),
+                        tint=TOUGH_TURRET_TINT if t.max_hp > 1 else (1.0, 1.0, 1.0),
+                    )
+                )
         # The tower and its parts stay visible from afar, but plants and tanks fade into the haze with the ground
         moon_solid_draws: list[_SolidDraw] = []
         moon_ground_draws = [
@@ -2150,6 +2083,7 @@ class GameWindow(pyglet.window.Window):
             )
             for b in alive_beacons
         ]
+        (fleet_solid_draws if self.world.stage == "fleet" else solid_draws).extend(turret_draws)
         boss_asteroid_model: Mat4 | None = None
         boss_pod_draws: list[tuple[Mat4, _GpuMesh, tuple[float, float, float, float]]] = []
         boss_is_carrier = False
@@ -2195,13 +2129,17 @@ class GameWindow(pyglet.window.Window):
                     lamp = 2.0 + math.sin(self.world.elapsed * 8.0) if exposed else 1.0
                     solid_draws.append(_SolidDraw(self._beacon_carrier_gpu, carrier_model, lamp=lamp))
                 elif boss_is_parasite:
-                    boss_core_model = build_basis_matrix(
+                    leech_model = build_basis_matrix(
                         boss.position - boss.surface_normal * FLEET_BOSS_MOUNT_HEIGHT,
                         boss.surface_forward.cross(boss.surface_normal).normalize(),
                         boss.surface_normal,
                         boss.surface_forward,
                         Vec3(FLEET_BOSS_MODEL_SCALE, FLEET_BOSS_MODEL_SCALE, FLEET_BOSS_MODEL_SCALE),
                     )
+                    # The lamps pulse while the boss is on the near side of the hull and can be attacked
+                    exposed = boss.surface_normal.dot(cam.position - boss.position) > 0.0
+                    lamp = 2.0 + math.sin(self.world.elapsed * 8.0) if exposed else 1.0
+                    solid_draws.append(_SolidDraw(self._hull_parasite_gpu, leech_model, lamp=lamp))
                 elif boss_is_siege:
                     boss_core_model = Mat4.from_translation(boss.position - Vec3(0.0, SIEGE_BOSS_CORE_HEIGHT, 0.0))
                 elif not boss_is_mining and not boss_is_moon_tower:
@@ -2356,8 +2294,6 @@ class GameWindow(pyglet.window.Window):
                 if boss_core_model is not None:
                     if boss_is_mining:
                         core_gpu = self._boss_pyramid_gpu
-                    elif boss_is_parasite:
-                        core_gpu = self._hull_parasite_gpu
                     elif boss_is_siege:
                         core_gpu = self._siege_fortress_gpu
                     else:
@@ -2384,83 +2320,6 @@ class GameWindow(pyglet.window.Window):
                     self._lit_program["model"] = r_model
                     self._lit_program["tint_color"] = (1.18, 0.72, 0.36, 1.0) if rock.fast else (0.64, 0.50, 0.38, 1.0)
                     self._rock_gpu.triangles.draw(gl.GL_TRIANGLES)
-
-            if self._station_gpu is not None and (station_models or gun_ship_models):
-                self._configure_fog_uniforms(
-                    self._lit_program,
-                    fog_on=self.fog_enabled,
-                    fog_max=1.0,
-                    fog_far=STATION_VIS_RANGE,
-                )
-                for model in station_models:
-                    self._lit_program["model"] = model
-                    self._lit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
-                    self._station_gpu.triangles.draw(gl.GL_TRIANGLES)
-                if self._repair_pillars_gpu is not None:
-                    for model in repair_ship_models:
-                        self._lit_program["model"] = model
-                        self._lit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
-                        self._repair_pillars_gpu.triangles.draw(gl.GL_TRIANGLES)
-                if self._gun_ship_gpu is not None:
-                    for model in gun_ship_models:
-                        self._lit_program["model"] = model
-                        self._lit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
-                        self._gun_ship_gpu.triangles.draw(gl.GL_TRIANGLES)
-                for bay_mat, door_mat, bay_gpu, door_gpu in hatch_draws:
-                    self._lit_program["model"] = bay_mat
-                    self._lit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
-                    bay_gpu.triangles.draw(gl.GL_TRIANGLES)
-                    self._lit_program["model"] = door_mat
-                    self._lit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
-                    door_gpu.triangles.draw(gl.GL_TRIANGLES)
-
-            # 4-way axially split station slabs (far half opaque + cross-section seam highlight at player plane)
-            if split_piece_draws:
-                self._configure_fog_uniforms(
-                    self._lit_program,
-                    fog_on=self.fog_enabled,
-                    fog_max=1.0,
-                    fog_far=STATION_VIS_RANGE,
-                    clip_mode=1.0,
-                )
-                for model, slice_gpu in split_piece_draws:
-                    self._lit_program["model"] = model
-                    self._lit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
-                    slice_gpu.triangles.draw(gl.GL_TRIANGLES)
-                self._configure_fog_uniforms(
-                    self._lit_program,
-                    fog_on=self.fog_enabled,
-                    fog_max=1.0,
-                    fog_far=STATION_VIS_RANGE,
-                    clip_mode=0.0,
-                )
-
-            if turret_models or small_cut_turret_draws or heavy_turret_models:
-                if self.world.stage == "fleet":
-                    self._configure_fog_uniforms(
-                        self._lit_program,
-                        fog_on=self.fog_enabled,
-                        fog_max=1.0,
-                        fog_far=STATION_VIS_RANGE,
-                    )
-                else:
-                    self._configure_fog_uniforms(
-                        self._lit_program,
-                        fog_on=self.fog_enabled,
-                        fog_max=OBJECT_FOG_MAX,
-                    )
-                for model in turret_models:
-                    self._lit_program["model"] = model
-                    self._lit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
-                    self._turret_gpu.triangles.draw(gl.GL_TRIANGLES)
-                for model, tint in small_cut_turret_draws:
-                    self._lit_program["model"] = model
-                    self._lit_program["tint_color"] = tint
-                    self._small_turret_gpu.triangles.draw(gl.GL_TRIANGLES)
-                for model in heavy_turret_models:
-                    self._lit_program["model"] = model
-                    self._lit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
-                    self._heavy_turret_gpu.triangles.draw(gl.GL_TRIANGLES)
 
             self._configure_fog_uniforms(self._lit_program, fog_on=self.fog_enabled, fog_max=OBJECT_FOG_MAX)
 
@@ -2499,6 +2358,8 @@ class GameWindow(pyglet.window.Window):
                 mesh.triangles.draw(gl.GL_TRIANGLES)
 
         self._draw_solids(solid_draws)
+        self._draw_solids(fleet_solid_draws, fog_max=1.0, fog_far=STATION_VIS_RANGE)
+        self._draw_solids(split_piece_draws, fog_max=1.0, fog_far=STATION_VIS_RANGE, clip_mode=1.0)
         self._draw_solids(moon_ground_draws, fog_max=0.72, fog_far=440.0)
         self._draw_solids(moon_solid_draws, fog_max=0.56, fog_far=1800.0)
         gl.glDisable(gl.GL_POLYGON_OFFSET_FILL)
@@ -2570,8 +2431,6 @@ class GameWindow(pyglet.window.Window):
                     if boss_core_model is not None:
                         if boss_is_mining:
                             core_gpu = self._boss_pyramid_gpu
-                        elif boss_is_parasite:
-                            core_gpu = self._hull_parasite_gpu
                         elif boss_is_siege:
                             core_gpu = self._siege_fortress_gpu
                         else:
@@ -2590,36 +2449,11 @@ class GameWindow(pyglet.window.Window):
                         self._unlit_program["model"] = r_model
                         self._rock_gpu.edges.draw(gl.GL_LINES)
 
-                if (
-                    self._station_gpu is not None
-                    and self._station_gpu.edges is not None
-                    and (station_models or gun_ship_models)
-                ):
+                if fleet_solid_draws:
                     self._configure_fog_uniforms(
-                        self._unlit_program,
-                        fog_on=self.fog_enabled,
-                        fog_max=1.0,
-                        fog_far=STATION_VIS_RANGE,
+                        self._unlit_program, fog_on=self.fog_enabled, fog_max=1.0, fog_far=STATION_VIS_RANGE
                     )
-                    for model in station_models:
-                        self._unlit_program["model"] = model
-                        self._station_gpu.edges.draw(gl.GL_LINES)
-                    if self._repair_pillars_gpu is not None and self._repair_pillars_gpu.edges is not None:
-                        for model in repair_ship_models:
-                            self._unlit_program["model"] = model
-                            self._repair_pillars_gpu.edges.draw(gl.GL_LINES)
-                    if self._gun_ship_gpu is not None and self._gun_ship_gpu.edges is not None:
-                        for model in gun_ship_models:
-                            self._unlit_program["model"] = model
-                            self._gun_ship_gpu.edges.draw(gl.GL_LINES)
-                    for bay_mat, door_mat, bay_gpu, door_gpu in hatch_draws:
-                        if bay_gpu.edges is not None:
-                            self._unlit_program["model"] = bay_mat
-                            bay_gpu.edges.draw(gl.GL_LINES)
-                        if door_gpu.edges is not None:
-                            self._unlit_program["model"] = door_mat
-                            door_gpu.edges.draw(gl.GL_LINES)
-
+                    self._draw_solid_guides(fleet_solid_draws)
                 if split_piece_draws:
                     self._configure_fog_uniforms(
                         self._unlit_program,
@@ -2628,45 +2462,7 @@ class GameWindow(pyglet.window.Window):
                         fog_far=STATION_VIS_RANGE,
                         clip_mode=1.0,
                     )
-                    for model, slice_gpu in split_piece_draws:
-                        self._unlit_program["model"] = model
-                        if slice_gpu.edges is not None:
-                            slice_gpu.edges.draw(gl.GL_LINES)
-                    self._configure_fog_uniforms(
-                        self._unlit_program,
-                        fog_on=self.fog_enabled,
-                        fog_max=1.0,
-                        fog_far=STATION_VIS_RANGE,
-                        clip_mode=0.0,
-                    )
-
-                if self._turret_gpu.edges is not None and (
-                    turret_models or small_cut_turret_draws or heavy_turret_models
-                ):
-                    if self.world.stage == "fleet":
-                        self._configure_fog_uniforms(
-                            self._unlit_program,
-                            fog_on=self.fog_enabled,
-                            fog_max=1.0,
-                            fog_far=STATION_VIS_RANGE,
-                        )
-                    else:
-                        self._configure_fog_uniforms(
-                            self._unlit_program,
-                            fog_on=self.fog_enabled,
-                            fog_max=OBJECT_FOG_MAX,
-                        )
-                    for model in turret_models:
-                        self._unlit_program["model"] = model
-                        self._turret_gpu.edges.draw(gl.GL_LINES)
-                    if self._small_turret_gpu.edges is not None:
-                        for model, _tint in small_cut_turret_draws:
-                            self._unlit_program["model"] = model
-                            self._small_turret_gpu.edges.draw(gl.GL_LINES)
-                    if self._heavy_turret_gpu.edges is not None:
-                        for model in heavy_turret_models:
-                            self._unlit_program["model"] = model
-                            self._heavy_turret_gpu.edges.draw(gl.GL_LINES)
+                    self._draw_solid_guides(split_piece_draws)
 
                 self._configure_fog_uniforms(self._unlit_program, fog_on=self.fog_enabled, fog_max=OBJECT_FOG_MAX)
 
@@ -3016,19 +2812,9 @@ class GameWindow(pyglet.window.Window):
                         self._lit_program["model"] = model
                         self._lit_program["tint_color"] = tint
                         pillar_gpu.triangles.draw(gl.GL_TRIANGLES)
-                if split_piece_draws:
-                    self._configure_fog_uniforms(
-                        self._lit_program,
-                        fog_on=self.fog_enabled,
-                        fog_max=1.0,
-                        fog_far=STATION_VIS_RANGE,
-                        clip_mode=-1.0,
-                        near_alpha=0.26,
-                    )
-                    for model, slice_gpu in split_piece_draws:
-                        self._lit_program["model"] = model
-                        self._lit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
-                        slice_gpu.triangles.draw(gl.GL_TRIANGLES)
+            self._draw_solids(
+                split_piece_draws, fog_max=1.0, fog_far=STATION_VIS_RANGE, clip_mode=-1.0, near_alpha=SPLIT_NEAR_ALPHA
+            )
 
             gl.glDisable(gl.GL_POLYGON_OFFSET_FILL)
 
@@ -3055,10 +2841,7 @@ class GameWindow(pyglet.window.Window):
                             clip_mode=-1.0,
                             near_alpha=0.38,
                         )
-                        for model, slice_gpu in split_piece_draws:
-                            self._unlit_program["model"] = model
-                            if slice_gpu.edges is not None:
-                                slice_gpu.edges.draw(gl.GL_LINES)
+                        self._draw_solid_guides(split_piece_draws)
 
             gl.glDepthMask(gl.GL_TRUE)
             gl.glDisable(gl.GL_BLEND)

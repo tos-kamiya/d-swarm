@@ -19,8 +19,12 @@ import zlib
 from array import array
 from dataclasses import dataclass
 from importlib.resources import files
+from typing import TYPE_CHECKING
 
 from pyglet.math import Vec3
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
 
 MODEL_MAGIC = b"DSWARM1\n"
 NORMAL_SCALE = 32767.0
@@ -120,6 +124,43 @@ def parse_model(content: bytes) -> SolidModel:
 def load_model(name: str) -> SolidModel:
     """Load a model that is shipped with the game."""
     return parse_model((files("dswarm") / "assets" / f"{name}.model").read_bytes())
+
+
+def build_pillar_rows(
+    pillar: SolidModel, pillars: Sequence[tuple[float, float, float]], root_radius: float
+) -> SolidModel:
+    """Join copies of a pillar into one model, given (axial offset, angle, tip radius) of each in the ship's hull frame.
+
+    The outer half of a copy moves along its axis, which stretches or shortens the shaft but not its fittings.
+    """
+    length = max(pillar.positions[1::3])
+    positions: list[float] = []
+    normals: list[float] = []
+    lines: list[float] = []
+    for s_local, angle, tip_radius in pillars:
+        cos_a, sin_a = math.cos(angle), math.sin(angle)
+        shift = tip_radius - root_radius - length
+        for source, target in ((pillar.positions, positions), (pillar.line_positions, lines)):
+            for i in range(0, len(source), 3):
+                x, y, z = source[i : i + 3]
+                r = root_radius + y + (shift if y > length * 0.5 else 0.0)
+                target.extend((r * cos_a + x * sin_a, r * sin_a - x * cos_a, z - s_local))
+        for i in range(0, len(pillar.normals), 3):
+            x, y, z = pillar.normals[i : i + 3]
+            normals.extend((y * cos_a + x * sin_a, y * sin_a - x * cos_a, z))
+    count = len(pillars)
+    indices = tuple(i + k * pillar.vertex_count for k in range(count) for i in pillar.indices)
+    return SolidModel(
+        positions=tuple(positions),
+        normals=tuple(normals),
+        slots=pillar.slots * count,
+        openness=pillar.openness * count,
+        indices=indices,
+        palette=pillar.palette,
+        parts={"hull": (0, len(indices))},
+        line_positions=tuple(lines),
+        line_colors=pillar.line_colors * count,
+    )
 
 
 def build_model_voxels(model: SolidModel, size: float) -> list[tuple[Vec3, tuple[float, float, float, float]]]:
