@@ -346,7 +346,7 @@ def test_bosses_of_the_stronghold_leave_wrecks_with_their_pods() -> None:
     for layer, shape in enumerate(("warden", "crusher", "overmind")):
         assert world.stronghold_layer_idx == layer
         world.stronghold_phase = "orbit"
-        world._spawn_layer_boss(layer)  # noqa: SLF001
+        world.stronghold_stage._spawn_layer_boss(layer)  # noqa: SLF001
         world.update(0.02, InputState())
         boss = world.active_boss
         assert boss is not None
@@ -355,7 +355,7 @@ def test_bosses_of_the_stronghold_leave_wrecks_with_their_pods() -> None:
         world._apply_damage_to_boss_pod(pod, damage=pod.hp, from_wingman=False)  # noqa: SLF001
         assert [wreck.shape for wreck in world.wrecks] == ["boss_pod"]
         assert world.wrecks[0].position == pod.position
-        turned = world.stronghold_boss_orientation(boss)
+        turned = world.stronghold_stage.stronghold_boss_orientation(boss)
         world._apply_damage_to_boss(boss, damage=boss.hp, from_wingman=False)  # noqa: SLF001
         assert [wreck.shape for wreck in world.wrecks] == ["boss_pod"] * len(boss.pods) + [shape]
         wreck = world.wrecks[-1]
@@ -370,7 +370,7 @@ def test_squadron_watches_the_boss_of_a_room_fall_apart_before_it_dives() -> Non
     world.stronghold_phase = "orbit"
     layer = world.stronghold_layers[0]
     world.stronghold_y, world.stronghold_radius, world.stronghold_pitch = layer.orbit_y, layer.orbit_radius, 0.0
-    world._spawn_layer_boss(0)  # noqa: SLF001
+    world.stronghold_stage._spawn_layer_boss(0)  # noqa: SLF001
     for _ in range(60):
         world.update(1 / 60, InputState())
     boss = world.active_boss
@@ -445,11 +445,11 @@ def test_guns_of_the_shaft_and_supply_carriers_leave_no_wreck() -> None:
     assert len(world.voxel_bursts) == 1
 
     world = GameWorld(stage="stronghold")
-    world._build_room_cover(0, 0.0)  # noqa: SLF001
+    world.stronghold_stage._build_room_cover(0, 0.0)  # noqa: SLF001
     tower_gun = world.turrets[0]
     world._apply_damage_to_turret(tower_gun, damage=tower_gun.hp, from_wingman=False)  # noqa: SLF001
     assert [wreck.shape for wreck in world.wrecks] == ["turret"]
-    world._build_room_cover(2, 0.0)  # noqa: SLF001
+    world.stronghold_stage._build_room_cover(2, 0.0)  # noqa: SLF001
     shaft_gun = world.turrets[0]
     world._apply_damage_to_turret(shaft_gun, damage=shaft_gun.hp, from_wingman=False)  # noqa: SLF001
     assert len(world.wrecks) == 1

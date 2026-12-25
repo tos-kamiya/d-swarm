@@ -29,7 +29,7 @@ def _world_in_shaft() -> GameWorld:
     world.stronghold_pitch = 0.0
     world.stronghold_y = layer.orbit_y
     world.stronghold_radius = layer.orbit_radius
-    world._spawn_layer_boss(2)  # noqa: SLF001
+    world.stronghold_stage._spawn_layer_boss(2)  # noqa: SLF001
     return world
 
 

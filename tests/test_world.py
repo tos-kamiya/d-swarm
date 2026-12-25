@@ -2964,7 +2964,7 @@ def test_wingmen_chase_the_first_two_stronghold_bosses_in_v_formation() -> None:
                     assert math.hypot(wm.position.x, wm.position.z) < layer.dome_radius - 2.0
         assert inside <= checked * 0.01
         # Two arms that spread out toward the rear
-        world._sweep_timer = 99.0  # noqa: SLF001
+        world.stronghold_stage._sweep_timer = 99.0  # noqa: SLF001
         while world.room_sweep is not None or any(wm.is_hiding for wm in world.wingmen):
             world.update(1.0 / 30.0, InputState())
             assert world.elapsed < 90.0

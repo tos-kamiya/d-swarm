@@ -43,7 +43,7 @@ def _world_with_pillars_up(layer_idx: int = 0) -> GameWorld:
         world.stronghold_radius = layer.orbit_radius
         world.stronghold_pitch = 0.0
         world.stronghold_phase = "orbit"
-        world._spawn_layer_boss(layer_idx)  # noqa: SLF001
+        world.stronghold_stage._spawn_layer_boss(layer_idx)  # noqa: SLF001
         world.update(STEP, InputState())
     while world.stronghold_phase == "descent":
         world.update(STEP, InputState())
@@ -184,7 +184,7 @@ def test_every_room_sweep_leaves_a_shelter_within_reach_all_around_the_room() ->
         while start_angle - world.stronghold_angle < math.tau:
             assert world.elapsed < 200.0
             # Sweep often, but move on to the next pillar in between
-            world._sweep_timer = min(world._sweep_timer, 1.0)  # noqa: SLF001
+            world.stronghold_stage._sweep_timer = min(world.stronghold_stage._sweep_timer, 1.0)  # noqa: SLF001
             world.enemies.clear()
             world.projectiles.clear()
             world.update(STEP, InputState(move_x=math.sin(world.elapsed * 0.9)))
@@ -226,7 +226,7 @@ def test_second_room_starts_with_a_few_plain_columns_already_standing() -> None:
 
 def _world_with_gun_columns() -> GameWorld:
     world = _world_with_pillars_up(1)
-    world._raise_gun_columns()  # noqa: SLF001
+    world.stronghold_stage._raise_gun_columns()  # noqa: SLF001
     return world
 
 
@@ -240,7 +240,7 @@ def test_gun_columns_rise_with_time_or_boss_damage() -> None:
         while not world.turrets:
             world.update(STEP, InputState())
             assert world.elapsed < 60.0
-        assert (world._room_age < 1.0) == hurt  # noqa: SLF001
+        assert (world.stronghold_stage._room_age < 1.0) == hurt  # noqa: SLF001
         guns = [p for p in world.cover_pillars if p.kind == "gun_column"]
         assert len(guns) == 3
         assert all(g.rise < 1.0 for g in guns)
@@ -322,7 +322,7 @@ def test_wingmen_hide_behind_pillars_during_the_sweep_and_return_smoothly() -> N
         assert sweeps >= 2
         assert hidden >= checked * 0.8
         # Without a sweep, everybody finds back into formation
-        world._sweep_timer = 99.0  # noqa: SLF001
+        world.stronghold_stage._sweep_timer = 99.0  # noqa: SLF001
         for _ in range(300):
             world.update(1.0 / 30.0, InputState())
         assert world.room_sweep is None
@@ -402,7 +402,7 @@ def _world_after_sweep_behind_pillar(layer_idx: int) -> GameWorld:
         world.update(STEP, InputState(move_x=move))
         boss.hp = boss.max_hp
         assert world.elapsed < 90.0
-    assert world.is_pillar_ahead
+    assert world.stronghold_stage.is_pillar_ahead
     return world
 
 
@@ -415,7 +415,7 @@ def test_squadron_waits_after_the_sweep_until_the_player_has_cleared_the_pillar(
             while world.elapsed - start < 3.5:
                 waited = world.elapsed - start
                 # A player who needs 1.5 s to react still gets away without a scratch
-                steer = direction if waited > 1.5 and world.is_pillar_ahead else 0.0
+                steer = direction if waited > 1.5 and world.stronghold_stage.is_pillar_ahead else 0.0
                 world.update(STEP, InputState(move_x=steer))
                 if world.sweep_pause is not None:
                     assert world.player.speed < 1.0

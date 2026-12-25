@@ -958,7 +958,7 @@ class GameWindow(pyglet.window.Window):
                 return "SHIELDED"
             is_square = world.stronghold_layers[world.stronghold_layer_idx].shape == "square"
             return f"TAKE COVER BEHIND A {'TOWER' if is_square else 'PILLAR'}!"
-        if world.sweep_pause is not None and world.is_pillar_ahead:
+        if world.sweep_pause is not None and world.stronghold_stage.is_pillar_ahead:
             return "MOVE LEFT OR RIGHT TO CLEAR THE WAY!"
         if world.siege_reserves_rising:
             return "RESERVE MORTARS RISING!"
@@ -1145,7 +1145,7 @@ class GameWindow(pyglet.window.Window):
         else:
             charges = [s.charge_progress for s in self.world.tower_strikes if s.source_turret_id == 0]
             lamp += 2.0 * max(charges, default=0.0)
-        place = Mat4.from_translation(boss.position) @ self.world.stronghold_boss_orientation(boss)
+        place = Mat4.from_translation(boss.position) @ self.world.stronghold_stage.stronghold_boss_orientation(boss)
         return _SolidDraw(self._stronghold_boss_gpus[boss.layer_index], place, lamp=lamp)
 
     def _wingman_model_matrix(
