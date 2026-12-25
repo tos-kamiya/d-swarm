@@ -6,8 +6,9 @@
 
 The commands are those of assets/enemy/build_enemies.py, with this script instead.
 
-The walls are thin sheet metal on a slim frame: buckled sheets, corrugated sheets, and roller doors. The first room is
-a factory hall, whose slender cranes and low transporters move rocket stages and crates. All of them stay out of the
+The walls of the first and third room are thin sheet metal on a slim frame: buckled sheets, corrugated sheets, and
+roller doors. The second room is clad in the dark armor of the warships instead, with glowing channels of energy that
+run over its floor and up its ribs. The first room is a factory hall, whose slender cranes and low transporters move rocket stages and crates. All of them stay out of the
 way of the squadron: the transporters lie under its path, and the jibs of the cranes hang above it.
 
 Axes: +Y is forward and +Z is up. The export turns them into the game's +Z forward and +Y up.
@@ -426,40 +427,150 @@ def on_circle(radius, height, turn):
     return Vector((radius * math.cos(turn), radius * math.sin(turn), height))
 
 
-def build_dome_wall(segments=24):
-    """The drum and the vault, of the same thin sheets between bent ribs."""
-    rng = random.Random(8)  # noqa: S311
+DOME_BAYS = 12  # Between the ribs, each of which continues a line of the floor
+RIB_DEPTH = 2.2
+
+
+def add_plate(sheets, material, corners, toward, *, gap=0.22, lift=0.55, bevel=0.45):
+    """Add a thick plate of armor with sloping edges, apart from its neighbors."""
+    corners = [Vector(c) for c in corners]
+    normal = (corners[1] - corners[0]).cross(corners[3] - corners[0]).normalized()
+    if normal.dot(Vector(toward) - corners[0]) < 0:
+        normal.negate()
+
+    def shrunk(margin):
+        found = []
+        for i, c in enumerate(corners):
+            ahead, behind = (corners[(i + 1) % 4] - c).normalized(), (corners[i - 1] - c).normalized()
+            found.append(c + (ahead + behind) * margin / ahead.cross(behind).length)
+        return found
+
+    # The dark ground is only laid in the gaps, as the export drops large faces whose middle is covered
+    foot = shrunk(gap)
+    face = [c + normal * lift for c in shrunk(gap + bevel)]
+    sheets.add(material, face, toward)
+    for i in range(4):
+        n = (i + 1) % 4
+        sheets.add("black", (corners[i], corners[n], foot[n], foot[i]), toward)
+        edge = (foot[i] + foot[n]) / 2
+        outside = edge + normal + (edge - sum(foot, Vector()) / 4).normalized()
+        sheets.add(material, (foot[i], foot[n], face[n], face[i]), outside)
+
+
+def add_machine_deck(sheets, corners, toward):
+    """Add an open spot between the plates, with the machines behind them and a lit slot."""
+    add_plate(sheets, "machine", corners, toward, lift=0.12, bevel=0.1)
+    middle = between(corners, 0.5, 0.5)
+    inward = Vector((-middle.x, -middle.y, 0)).normalized()
+    for row in range(4):
+        v = 0.2 + 0.2 * row
+        bar = [between(corners, u, w) + inward * 0.4 for u, w in ((0.1, v), (0.9, v), (0.9, v + 0.07), (0.1, v + 0.07))]
+        sheets.add("armor", bar, toward)
+        if row == 1:
+            slot = [(0.2, v + 0.105), (0.3, v + 0.105), (0.3, v + 0.125), (0.2, v + 0.125)]
+            sheets.add("lamp", [between(corners, u, w) + inward * 0.3 for u, w in slot], toward)
+
+
+def build_dome_wall():
+    """The drum and the vault, clad like the warships: interlocking plates of dark armor between heavy ribs."""
     sheets = Sheets()
     profile = dome_profile()
-    for level, ((r0, z0), (r1, z1)) in enumerate(pairwise(profile)):
-        for k in range(segments):
-            a, b = math.tau * k / segments, math.tau * (k + 1) / segments
-            corners = [on_circle(r0, z0, a), on_circle(r0, z0, b), on_circle(r1, z1, b), on_circle(r1, z1, a)]
-            material = "stained" if rng.random() < 0.3 else "sheet"
-            if level == 1:
-                add_corrugated(sheets, corners, (0, 0, 10), 13, material)
-            else:
-                add_buckled(sheets, corners, (0, 0, 10), rng, material, dent=0.6 if level < 5 else 0.25)
+    toward = (0, 0, 10)
+    bay = math.tau / DOME_BAYS
+    for k in range(DOME_BAYS):
+        for level, ((r0, z0), (r1, z1)) in enumerate(pairwise(profile)):
+            # Every bay is flat, or its slanted plates would be twisted
+            start, stop = k * bay, (k + 1) * bay
+            face = [
+                on_circle(r0, z0, start),
+                on_circle(r0, z0, stop),
+                on_circle(r1, z1, stop),
+                on_circle(r1, z1, start),
+            ]
+            # The seam in the middle of a bay swings from side to side, so that the plates interlock
+            low, high = ((0.5 + (0.17 if (k + n) % 2 else -0.17)) for n in (level, level + 1))
+            for half in range(2):
+                a0, b0 = (0.0, low) if half == 0 else (low, 1.0)
+                a1, b1 = (0.0, high) if half == 0 else (high, 1.0)
+                corners = [between(face, u, v) for u, v in ((a0, 0), (b0, 0), (b1, 1), (a1, 1))]
+                if level == 1 and half == k % 2 and k % 3 != 2:
+                    add_machine_deck(sheets, corners, toward)
+                else:
+                    add_plate(sheets, "machine" if (level * 2 + k * 3 + half) % 7 == 0 else "armor", corners, toward)
+    for k in range(DOME_BAYS):
+        add_dome_rib(sheets, profile, bay * k)
     sheets.finish()
-    ribs = Sheets()
-    for k in range(segments):
-        turn = math.tau * k / segments
-        across = Vector((-math.sin(turn), math.cos(turn), 0)) * 0.6
-        points = [on_circle(r, z, turn) for r, z in profile]
-        inside = [on_circle(r - 0.9, max(0.0, z - (0.9 if i > 2 else 0)), turn) for i, (r, z) in enumerate(profile)]
-        # Only the two inner sides, as the dome is see-through from above
-        for (a, b), (c, d) in pairwise(zip(points, inside, strict=True)):
-            for side in (-1, 1):
-                ribs.add("tarnish" if k % 2 else "steel", [a + across * side, c + across * side, d, b], (0, 0, 4))
-        strokes(inside)
-    ribs.finish()
     for r, z in profile[1:3]:
-        ring = [on_circle(r - 0.5, z, math.tau * k / segments) for k in range(segments)]
-        strokes(ring, closed=True)
+        strokes([on_circle(r - 0.7, z, bay * k) for k in range(DOME_BAYS)], closed=True)
+
+
+def add_dome_rib(sheets, profile, turn):
+    """Add a rib with a channel of energy, open at its back, as the dome is see-through from above."""
+    across = Vector((-math.sin(turn), math.cos(turn), 0))
+    root = [on_circle(r, z, turn) for r, z in profile]
+    crest = []
+    for i, (r, z) in enumerate(profile):
+        share = min(1.0, (len(profile) - 1 - i) / 2)  # Runs out toward the opening
+        inward, down = (RIB_DEPTH, 0.0) if i < 2 else (1.8, 1.0) if i == 2 else (0.6, 1.7)
+        crest.append(on_circle(r - inward * share, z - down * share, turn))
+    toward = (0, 0, 4)
+    lift = [(b - a).normalized() * 0.06 for a, b in zip(root[:-1], crest[:-1], strict=True)]
+    lift.append(Vector((0, 0, -0.06)))
+    # Slimmer toward the opening, where the ribs come close to each other
+    slim = [1.0 if i < 5 else 1.0 - 0.18 * (i - 4) for i in range(len(profile))]
+    for i in range(len(profile) - 1):
+        a, b, c, d = root[i], root[i + 1], crest[i + 1], crest[i]
+        for side in (-1, 1):
+            (foot0, edge0, groove0), (foot1, edge1, groove1) = (
+                [across * side * w * share for w in (2.1, 1.25, 0.5)] for share in slim[i : i + 2]
+            )
+            beside = a + across * side * 50 + (d + c - a - b)
+            sheets.add("machine", [a + foot0, b + foot1, c + edge1, d + edge0], beside)
+            sheets.add("armor", [d + edge0, c + edge1, c + groove1 + lift[i + 1], d + groove0 + lift[i]], toward)
+        half0, half1 = (across * 0.5 * share for share in slim[i : i + 2])
+        sheets.add("black", [d - half0, c - half1, c + half1, d + half0], toward)
+        if i < 5:
+            line = across * 0.17
+            points = [d - line + lift[i], c - line + lift[i + 1], c + line + lift[i + 1], d + line + lift[i]]
+            sheets.add("lamp", points, toward)
+    strokes(crest)
+
+
+# Channels of energy on the floor, as those on the towers: distance from the center and offset to the side, by width
+FLOOR_CHANNELS = (
+    (
+        (
+            0.44,
+            ((15.2, 0.0), (27.0, 0.0), (29.2, 2.2), (43.0, 2.2), (47.4, -2.2), (60.0, -2.2), (62.2, 0.0), (86.0, 0.0)),
+        ),
+        (0.26, ((29.0, -2.0), (39.0, -2.0), (42.5, -5.5), (54.0, -5.5))),
+        (0.26, ((65.0, 1.6), (70.0, 1.6), (73.0, 4.6), (81.0, 4.6))),
+    ),
+    (
+        (0.44, ((15.2, 0.0), (34.0, 0.0), (36.4, -2.4), (52.0, -2.4), (54.4, 0.0), (71.0, 0.0), (86.0, 0.0))),
+        (0.26, ((38.0, 1.4), (47.0, 1.4), (50.6, 5.0), (61.0, 5.0))),
+        (0.26, ((58.0, -1.8), (66.0, -1.8), (69.4, -5.2), (78.0, -5.2))),
+    ),
+)
+
+
+def add_floor_channel(sheets, turn, path, width):
+    """Lay a lit line in a dark groove along a path of (distance, offset)."""
+    points = [Vector((x, y, 0)) for x, y in path]
+    for material, half, z in (("black", width / 2 + 0.5, 0.1), ("lamp", width / 2, 0.24)):
+        sides = []
+        for i, p in enumerate(points):
+            ways = [(b - a).normalized() for a, b in pairwise(points[max(0, i - 1) : i + 2])]
+            middle = (ways[0] + ways[-1]).normalized()
+            normal = Vector((-middle.y, middle.x, 0))
+            reach = half / middle.dot(ways[0])
+            sides.append([turn @ (p + normal * reach * s + Vector((0, 0, z))) for s in (-1, 1)])
+        for (a, b), (c, d) in pairwise(sides):
+            sheets.add(material, [a, b, d, c], a + Vector((0, 0, 9)))
 
 
 def build_dome_floor(segments=24):
-    """The floor of the dome, in wedges with dark joints around the round opening."""
+    """The floor of the dome. The lines from its center are channels that feed the ribs of the wall with energy."""
     sheets = Sheets()
     radii = (STRONGHOLD_OCULUS_RADIUS, STRONGHOLD_OCULUS_RADIUS + RIM_WIDTH, 32.5, 51.0, 69.5, DOME_RADIUS)
     for k in range(segments):
@@ -468,10 +579,11 @@ def build_dome_floor(segments=24):
             sheets.add(
                 "floor", [on_circle(r0, 0, a), on_circle(r1, 0, a), on_circle(r1, 0, b), on_circle(r0, 0, b)], (0, 0, 9)
             )
-        turn = Matrix.Rotation(a, 4, "Z")
-        if k % 2 == 0:
-            r = (radii[0] + radii[-1]) / 2
-            box("black", (r, 0, 0.04), (radii[-1] - radii[0], 0.24, 0.08), (turn,))
+    for k in range(DOME_BAYS):
+        turn = Matrix.Rotation(math.tau * k / DOME_BAYS, 4, "Z")
+        for width, path in FLOOR_CHANNELS[k % 2]:
+            add_floor_channel(sheets, turn, path, width)
+        strokes([turn @ Vector((x, y, 0.3)) for x, y in FLOOR_CHANNELS[k % 2][0][1]])
     sheets.finish()
     for i, r in enumerate(radii[:-1]):
         if i == 1:
@@ -481,9 +593,6 @@ def build_dome_floor(segments=24):
             tube("steel" if i == 0 else "black", a, b, 0.3 if i == 0 else 0.1, sides=4)
         if i % 2 == 0:
             strokes([p + Vector((0, 0, 0.3)) for p in ring])
-    for k in range(0, segments, 2):
-        turn = math.tau * k / segments
-        strokes([on_circle(radii[0], 0.2, turn), on_circle(radii[-1], 0.2, turn)])
 
 
 # --- Third room: shaft ---
@@ -583,11 +692,7 @@ def build_hall_scene():
 
 def build_dome_scene():
     build_dome_wall()
-    sheets = Sheets()
-    ring = [math.tau * k / 24 for k in range(25)]
-    for a, b in pairwise(ring):
-        sheets.add("floor", [on_circle(r, 0, t) for r, t in ((14, a), (88, a), (88, b), (14, b))], (0, 0, 9))
-    sheets.finish()
+    build_dome_floor()
     for k in range(5):
         tube("armor", on_circle(66, 0, k * 1.257), on_circle(66, 34, k * 1.257), 3, sides=12)
 
@@ -680,4 +785,4 @@ PREVIEW_ONLY = ("loaded_rocket", "loaded_crates", *SHOTS)
 CENTERS = {"crane": (0, 6, 15), "transporter": (0, 0, 1), "loaded_rocket": (0, 0, 2), "loaded_crates": (0, 0, 2)}
 OCCLUSION_REACH = {"hall_wall": 1.5, "hall_ceiling": 1.5, "dome_wall": 1.5, "shaft_wall": 1.5, "transporter": 0.8}
 
-run(ROOMS, centers=CENTERS, preview_only=PREVIEW_ONLY, reach=OCCLUSION_REACH, preview=preview)
+run(ROOMS, centers=CENTERS, preview_only=PREVIEW_ONLY, reach=OCCLUSION_REACH, rooms=("dome_wall",), preview=preview)

@@ -72,11 +72,20 @@ def bake_openness(tree, point, normal, reach):
 
 
 def export_model(
-    path, collection, palette, *, part_of=lambda _name, _x: "hull", axes=toward_minus_z, lines=(), reach=AO_DISTANCE
+    path,
+    collection,
+    palette,
+    *,
+    part_of=lambda _name, _x: "hull",
+    axes=toward_minus_z,
+    lines=(),
+    reach=AO_DISTANCE,
+    is_room=False,
 ):
     """Write a collection as indexed triangles that are grouped by part, and optionally its guide lines.
 
     lines holds the start, the end, and the color of each guide line. Surfaces within reach darken each other.
+    Hidden triangles are left out, except for a room, whose corners would count as hidden too.
     """
     triangles = collect_triangles(collection, part_of)
     tree = BVHTree.FromPolygons(
@@ -94,7 +103,7 @@ def export_model(
                 baked[key] = bake_openness(tree, corner.lerp(center, 0.06), normal, reach)
             openness.append(baked[key][0])
             visible = visible or baked[key][1]
-        if visible or bake_openness(tree, center, normal, reach)[1]:
+        if is_room or visible or bake_openness(tree, center, normal, reach)[1]:
             parts.setdefault(part, []).append((slots.index(material), corners, normal, openness))
 
     positions, normals = array("f"), array("h")

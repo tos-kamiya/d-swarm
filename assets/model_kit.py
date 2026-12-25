@@ -291,12 +291,12 @@ def render_previews(models, centers, out):
 EXPORTED = ("ceramic", "machine", "black", "rock", "steel", "tarnish", "lamp", "armor", "sheet", "stained", "floor")
 
 
-def run(table, *, centers=None, preview_only=(), reach=None, preview=render_previews):
+def run(table, *, centers=None, preview_only=(), reach=None, rooms=(), preview=render_previews):
     """Build the models that the command line names, and render previews or export them.
 
     table maps names to (builder, radius that the preview has to show, color of the guide lines as displayed).
     centers tells where the previews look. reach is the distance at which surfaces darken each other, for models
-    whose size makes the default too small.
+    whose size makes the default too small. rooms names the models seen from the inside, which keep all their faces.
     """
     mode, out_name, *only = sys.argv[sys.argv.index("--") + 1 :]
     out = Path(out_name).resolve()
@@ -327,4 +327,5 @@ def run(table, *, centers=None, preview_only=(), reach=None, preview=render_prev
             axes=toward_plus_z,
             lines=lines,
             reach=(reach or {}).get(name, AO_DISTANCE),
+            is_room=name in rooms,
         )
