@@ -11,7 +11,7 @@ from pyglet.math import Mat4, Vec3
 from dswarm.cover import arc_ahead, point_hits_cover
 from dswarm.geometry import compute_rock_surface_pose, moon_terrain_height
 from dswarm.input import InputState
-from dswarm.main import compute_edge_warning, compute_ring_projection_segment, enemy_tint_color
+from dswarm.main import compute_edge_warning, compute_ring_projection_segment, enemy_lamp_level
 from dswarm.world import (
     ASTEROID_BOSS_TRIGGER_S,
     BASE_SPEED,
@@ -2508,11 +2508,16 @@ def test_stronghold_multi_layer_dome_boss_rush_and_descent() -> None:
     assert world.stronghold_phase == "cleared"
 
 
-def test_flank_and_swoop_share_identical_visual_tint() -> None:
+def test_only_ramming_enemies_flicker() -> None:
     world = GameWorld(stage="space")
-    flanker = next(e for e in world.enemies if e.kind == "flank")
-    swooper = next(e for e in world.enemies if e.kind == "swoop")
-    assert enemy_tint_color(flanker, 1.0) == enemy_tint_color(swooper, 1.0)
+    for kind in ("flank", "swoop", "chain", "spiral"):
+        assert enemy_lamp_level(next(e for e in world.enemies if e.kind == kind), 1.0) == 1.0
+    charger = next(e for e in world.enemies if e.kind == "charger")
+    crab = next(e for e in GameWorld(stage="asteroid").enemies if e.kind == "crab")
+    assert enemy_lamp_level(crab, 1.0) == 1.0
+    charger.charger_state, crab.crab_state = "lunge", "leaping"
+    for enemy in (charger, crab):
+        assert len({enemy_lamp_level(enemy, t * 0.1) for t in range(5)}) > 1
 
 
 def test_space_stage_spiral_carrier_approaches_slowly_in_helix() -> None:

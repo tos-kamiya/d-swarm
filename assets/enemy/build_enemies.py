@@ -2,7 +2,7 @@
 #
 # SPDX-License-Identifier: MIT
 # ruff: noqa: INP001  (Blender script full of coordinates, not a package)
-"""Model the enemies of the deep space stage, and render previews or export them for the game.
+"""Model the enemies of the deep space and asteroid stages, and render previews or export them for the game.
 
 PYTHONPATH must name the directory of pyglet, because the rocks come from dswarm.geometry:
 
@@ -371,6 +371,59 @@ def build_boss():
         tube("lamp", (x, -1.82, z), (x, -1.86, z), 0.24)
 
 
+def add_leg(root, knee, foot, radius):
+    """Add a mirrored pair of legs: a bare thigh, a joint, and a shin in ceramic with a dark spike below."""
+    root, knee, foot = Vector(root), Vector(knee), Vector(foot)
+    ankle = knee.lerp(foot, 0.72)
+    along = (knee - root).normalized() * radius
+    tube("machine", root, knee, radius, radius * 0.8, sides=6, copies=MIRROR)
+    tube("black", knee - along * 0.9, knee + along * 0.9, radius * 1.25, sides=6, copies=MIRROR)
+    tube("ceramic", knee.lerp(foot, 0.10), ankle, radius * 1.35, radius * 0.8, sides=4, copies=MIRROR)
+    tube("machine", ankle, foot, radius * 0.6, radius * 0.2, sides=4, copies=MIRROR)
+
+
+def build_crab():
+    """A flat hopper with its feet at the origin's height: two ceramic shells over a dark body and six legs."""
+    block("machine", [(x, y, z) for x, y in ((0.34, 0.36), (0.34, -0.36)) for x in (-x, x) for z in (0.13, 0.28)])
+    shell = [
+        *((0.05, 0.46, 0.25), (0.26, 0.46, 0.25), (0.45, 0.24, 0.25), (0.45, -0.24, 0.25), (0.26, -0.44, 0.25)),
+        *((0.05, -0.44, 0.25), (0.05, 0.24, 0.45), (0.22, 0.20, 0.43), (0.22, -0.24, 0.43), (0.05, -0.28, 0.45)),
+    ]
+    block("ceramic", shell, MIRROR)
+    box("black", (0, 0, 0.32), (0.12, 0.74, 0.16))
+    box("lamp", (0.17, 0.37, 0.20), (0.15, 0.05, 0.06), MIRROR)
+    tube("lamp", (0, -0.36, 0.21), (0, -0.40, 0.21), 0.07)
+    for y in (0.28, 0.0, -0.28):
+        add_leg((0.32, y, 0.22), (0.72, y * 1.25, 0.38), (0.92, y * 1.45, 0.0), 0.05)
+
+
+def build_robot():
+    """The giant crab, with its back to the front: claws hold the next rock, and four crabs sit in its shell."""
+    slab = [(1.62, 1.0), (1.0, 1.62)]
+    block("machine", [(a * x, y, b * z) for x, z in slab for a in (-1, 1) for b in (-1, 1) for y in (-0.45, 0.45)])
+    plate = [
+        *((0.20, 0.25, 0.20), (1.90, 0.25, 0.20), (1.90, 0.25, 1.25), (1.25, 0.25, 1.90), (0.20, 0.25, 1.90)),
+        *((0.20, 0.88, 0.20), (1.50, 0.80, 0.20), (1.50, 0.80, 1.05), (1.05, 0.80, 1.50), (0.20, 0.80, 1.50)),
+    ]
+    block("ceramic", plate, QUAD)
+    # Bays with the crabs that jump out when the robot breaks
+    tube("black", (1.0, 0.72, 1.0), (1.0, 0.90, 1.0), 0.44, copies=QUAD)
+    tube("ceramic", (1.0, 0.88, 1.0), (1.0, 1.04, 1.0), 0.33, 0.20, sides=6, copies=QUAD)
+    box("lamp", (1.0, 1.04, 1.0), (0.22, 0.03, 0.07), QUAD)
+    box("lamp", (1.35, 0.46, 0), (0.55, 0.10, 0.14), MIRROR)
+    # Claws around the next rock
+    tube("machine", (0, 0.4, 0), (0, 1.15, 0), 0.80, 0.66)
+    tube("black", (0, 1.1, 0), (0, 1.22, 0), 0.50)
+    rock((0, 1.95, 0), 0.80, 0.9)
+    for turn in around(3, 90):
+        arm = [(0.45, 0.95), (0.70, 0.85), (1.30, 1.75), (1.05, 1.85)]
+        block("machine", [turn @ Vector((x, y, z)) for x, y in arm for z in (-0.15, 0.15)])
+        finger = [(0.98, 1.70, 0.20), (1.38, 1.65, 0.20), (1.22, 2.35, 0.14), (0.62, 2.78, 0.06), (0.92, 2.15, 0.14)]
+        block("ceramic", [turn @ Vector((x, y, z)) for x, y, w in finger for z in (-w, w)])
+    for z in (1.15, 0.0, -1.15):
+        add_leg((1.5, 0.05, z), (3.05, 0.95, z * 1.26), (3.75, -1.65, z * 1.48), 0.24)
+
+
 # Builder, radius that the preview has to show, and color of the guide lines as displayed
 ENEMIES = {
     "fighter": (build_fighter, 1.25, (0.95, 0.30, 0.24)),
@@ -380,6 +433,8 @@ ENEMIES = {
     "beacon": (build_beacon, 2.55, (1.0, 0.72, 0.22)),
     "generator": (build_generator, 1.30, (0.32, 0.85, 0.98)),
     "boss": (build_boss, 2.40, (0.44, 0.50, 0.62)),
+    "crab": (build_crab, 0.82, (0.94, 0.56, 0.24)),
+    "mining_robot": (build_robot, 3.40, (0.98, 0.78, 0.22)),
 }
 
 
@@ -498,7 +553,7 @@ def render_previews():
         CAM.data.lens = 60
         for view, direction in VIEWS.items():
             CAM.location = Vector(direction).normalized() * size * 5.0
-            aim(CAM, (0, 0, 0.25 if enemy_name == "beacon" else 0))
+            aim(CAM, (0, 0, {"beacon": 0.25, "crab": 0.2}.get(enemy_name, 0)))
             SCENE.render.filepath = str(OUT / f"{enemy_name}_{view}.png")
             bpy.ops.render.render(write_still=True)
             if view == "hero":

@@ -33,7 +33,6 @@ from dswarm.graphics import (
     build_boss_pyramid_mesh,
     build_box_mesh,
     build_column_mesh,
-    build_crab_mesh,
     build_dashed_segment_positions,
     build_dome_mesh,
     build_gun_column_mesh,
@@ -44,7 +43,6 @@ from dswarm.graphics import (
     build_lockon_rect_mesh,
     build_mass_driver_mesh,
     build_mesh_voxels,
-    build_mining_robot_mesh,
     build_missile_mesh,
     build_moon_collector_mesh,
     build_moon_floor_mesh,
@@ -272,18 +270,12 @@ def compute_ring_projection_segment(
     return (rim_pt, proj_pt)
 
 
-def enemy_tint_color(enemy: Enemy, elapsed: float = 0.0) -> tuple[float, float, float, float]:
-    """Return the render tint of an enemy: crabs pulse while they leap."""
-    if enemy.kind == "crab" and enemy.crab_state == "leaping":
-        pulse = 0.90 + 0.14 * math.sin(elapsed * 18.0 + enemy.phase)
-        return (min(1.15, pulse + 0.12), pulse, 0.88, 1.0)
-    return (1.0, 1.0, 1.0, 1.0)
-
-
 def enemy_lamp_level(enemy: Enemy, elapsed: float = 0.0) -> float:
-    """Return the brightness of the lamps of a solid enemy: chargers flicker before and during their lunge."""
+    """Return the brightness of the lamps of a solid enemy, which flicker while it is about to ram the player."""
     if enemy.kind == "charger" and enemy.charger_state in ("hold", "lunge"):
         return 2.0 + math.sin(elapsed * 16.0 + enemy.phase)
+    if enemy.kind == "crab" and enemy.crab_state == "leaping":
+        return 2.0 + math.sin(elapsed * 18.0 + enemy.phase)
     return 1.0
 
 
@@ -313,12 +305,11 @@ SUPPLY_MARKER_SCALE = 1.9  # Radius of the marker relative to the enemy
 SUPPLY_MARKER_MIN_ANGLE = 0.045  # Smallest radius relative to the distance from the camera
 CARRIER_VOXEL_SHARE = 0.25  # Part of the voxels that is left of an enemy
 SUPPLY_TINT = (0.42, 1.0, 0.70)  # Marks the voxels as helpful, unlike the red and orange enemies
-SOLID_ENEMY_KINDS = ("spiral", "charger", "chain")  # Enemies with a solid model of their own
+SOLID_ENEMY_KINDS = ("spiral", "charger", "chain", "crab")  # Enemies with a solid model of their own
 CARRIER_MODELS = ("fighter", *SOLID_ENEMY_KINDS, "beacon")
 SOLID_GUIDE_ALPHA = 0.75  # Opaque lines would hide the white shells of distant enemies
 LAUNCHED_BEACON_TINT = (1.9, 0.75, 0.38)
 CARRIER_MESH_BUILDERS: dict[str, Callable[[], FlatMeshData]] = {
-    "crab": build_crab_mesh,
     "repair_bot": build_repair_bot_mesh,
     "hatch_drone": build_hatch_drone_mesh,
     "sentry": build_hatch_drone_mesh,
@@ -457,9 +448,8 @@ class GameWindow(pyglet.window.Window):
         self._barrier_gen_gpu = self._load_solid("generator")
         self._boss_asteroid_gpu = _GpuMesh(build_boss_asteroid_mesh(), self._lit_program, self._unlit_program)
         self._boss_pyramid_gpu = _GpuMesh(build_boss_pyramid_mesh(), self._lit_program, self._unlit_program)
-        self._mining_robot_gpu = _GpuMesh(build_mining_robot_mesh(), self._lit_program, self._unlit_program)
+        self._mining_robot_gpu = self._load_solid("mining_robot")
         self._mass_driver_gpu = _GpuMesh(build_mass_driver_mesh(), self._lit_program, self._unlit_program)
-        self._crab_gpu = _GpuMesh(build_crab_mesh(), self._lit_program, self._unlit_program)
         self._repair_bot_gpu = _GpuMesh(build_repair_bot_mesh(), self._lit_program, self._unlit_program)
         self._hatch_drone_gpu = _GpuMesh(build_hatch_drone_mesh(), self._lit_program, self._unlit_program)
         self._hatch_bay_single_gpu = _GpuMesh(
@@ -1261,7 +1251,6 @@ class GameWindow(pyglet.window.Window):
     def _enemy_gpu_mesh(self, kind: str) -> _GpuMesh | None:
         """Return the mesh of an enemy that has no solid model yet."""
         return {
-            "crab": self._crab_gpu,
             "hatch_drone": self._hatch_drone_gpu,
             "sentry": self._hatch_drone_gpu,
             "repair_bot": self._repair_bot_gpu,
@@ -2277,10 +2266,10 @@ class GameWindow(pyglet.window.Window):
                             moon_tower_pod_draws.append((c_mat, self._moon_laser_cannon_gpu, c_tint))
                     elif boss_is_mining:
                         if pod.pod_kind == "mining_robot":
-                            pod_gpu = self._mining_robot_gpu
-                            p_tint = (1.0, 1.0, 1.0, 1.0)
                             p_mat = build_basis_matrix(pod.position, p_cur.right, p_cur.up, p_cur.forward)
-                        elif pod.pod_kind == "mass_driver":
+                            solid_draws.append(_SolidDraw(self._mining_robot_gpu, p_mat))
+                            continue
+                        if pod.pod_kind == "mass_driver":
                             pod_gpu = self._mass_driver_gpu
                             chg = boss.mass_driver_charge
                             p_tint = (1.0 + 0.35 * chg, 1.0 + 0.25 * chg, 1.0 + 0.40 * chg, 1.0)
@@ -2334,11 +2323,11 @@ class GameWindow(pyglet.window.Window):
         active_meteors = [m for m in self.world.meteors if m.active and not m.passed]
         meteor_models = [self._meteor_model_matrix(m.position, m.rot_x, m.rot_y, m.scale) for m in active_meteors]
         alive_enemies = [e for e in self.world.enemies if e.alive and e.active]
-        enemy_draws: list[tuple[Mat4, _GpuMesh, tuple[float, float, float, float]]] = []
+        enemy_draws: list[tuple[Mat4, _GpuMesh]] = []
         for enemy in alive_enemies:
             model, mesh = self._enemy_model_matrix(enemy), self._enemy_gpu_mesh(enemy.kind)
             if mesh is not None:
-                enemy_draws.append((model, mesh, enemy_tint_color(enemy, self.world.elapsed)))
+                enemy_draws.append((model, mesh))
             else:
                 gpu = self._solid_enemy_gpus.get(enemy.kind, self._solid_enemy_gpus["fighter"])
                 solid_draws.append(_SolidDraw(gpu, model, lamp=enemy_lamp_level(enemy, self.world.elapsed)))
@@ -2540,9 +2529,9 @@ class GameWindow(pyglet.window.Window):
                     pillar_gpu.triangles.draw(gl.GL_TRIANGLES)
                 self._configure_fog_uniforms(self._lit_program, fog_on=self.fog_enabled, fog_max=OBJECT_FOG_MAX)
 
-            for model, mesh, tint in enemy_draws:
+            self._lit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
+            for model, mesh in enemy_draws:
                 self._lit_program["model"] = model
-                self._lit_program["tint_color"] = tint
                 mesh.triangles.draw(gl.GL_TRIANGLES)
 
         self._draw_solids(solid_draws)
@@ -2747,7 +2736,7 @@ class GameWindow(pyglet.window.Window):
                         self._unlit_program, fog_on=self.fog_enabled, fog_max=OBJECT_FOG_MAX, clip_mode=0.0
                     )
 
-                for model, mesh, _tint in enemy_draws:
+                for model, mesh in enemy_draws:
                     if mesh.edges is not None:
                         self._unlit_program["model"] = model
                         mesh.edges.draw(gl.GL_LINES)

@@ -712,19 +712,6 @@ def _append_crab_body_and_legs(
             add_limb(p1, p2, r_knee, r_foot, leg_c)
 
 
-def build_crab_mesh() -> FlatMeshData:
-    """Build a small geometric asteroid hopper: a thick square plate with 6 jointed legs (feet at y=0)."""
-    triangles: list[tuple[Vec3, Vec3, Vec3, tuple[float, float, float, float]]] = []
-    h = 0.42
-    # 3 legs on each side of the square plate, gripping y=0
-    legs = [
-        (Vec3(h, 0.26, z_root), Vec3(0.74, 0.36, z_knee), Vec3(0.90, 0.0, z_foot))
-        for z_root, z_knee, z_foot in ((0.28, 0.34, 0.40), (0.0, 0.0, 0.0), (-0.28, -0.34, -0.40))
-    ]
-    _append_crab_body_and_legs(triangles, h, (0.16, 0.40), legs, (0.052, 0.040, 0.022))
-    return _pack_flat_triangles(triangles, edge_color=(1.0, 0.82, 0.50, 1.0))
-
-
 def build_shot_mesh() -> FlatMeshData:
     """Build a small low-poly diamond bolt for player and enemy projectiles."""
     tip = Vec3(0.0, 0.0, -1.0)
@@ -3356,109 +3343,6 @@ def build_boss_pyramid_mesh() -> FlatMeshData:
         (b0, b2, b1, base_dk),
     ]
     return _pack_flat_triangles(triangles, edge_color=(1.0, 0.92, 0.56, 1.0))
-
-
-def build_mining_robot_mesh() -> FlatMeshData:
-    """Build a giant 6-legged square-plate crab mining robot anchored to the cliff face (dorsal +Z)."""
-    triangles: list[tuple[Vec3, Vec3, Vec3, tuple[float, float, float, float]]] = []
-
-    top_c = (0.98, 0.54, 0.18, 1.0)
-    trim_c = (0.98, 0.78, 0.22, 1.0)
-    side_c = (0.78, 0.30, 0.16, 1.0)
-    bot_c = (0.36, 0.22, 0.20, 1.0)
-    leg_c = (0.94, 0.62, 0.24, 1.0)
-    joint_c = (0.38, 0.42, 0.50, 1.0)
-
-    def add_box(
-        cx: float,
-        cy: float,
-        cz: float,
-        hx: float,
-        hy: float,
-        hz: float,
-        front_col: tuple[float, float, float, float],
-        side_col: tuple[float, float, float, float],
-    ) -> None:
-        x0, x1 = cx - hx, cx + hx
-        y0, y1 = cy - hy, cy + hy
-        z0, z1 = cz - hz, cz + hz
-        v000 = Vec3(x0, y0, z0)
-        v100 = Vec3(x1, y0, z0)
-        v110 = Vec3(x1, y1, z0)
-        v010 = Vec3(x0, y1, z0)
-        v001 = Vec3(x0, y0, z1)
-        v101 = Vec3(x1, y0, z1)
-        v111 = Vec3(x1, y1, z1)
-        v011 = Vec3(x0, y1, z1)
-        triangles.extend(
-            (
-                # +Z dorsal top facing player
-                (v001, v101, v111, front_col),
-                (v001, v111, v011, front_col),
-                # -Z ventral underside facing asteroid cliff
-                (v100, v000, v010, bot_c),
-                (v100, v010, v110, bot_c),
-                # +Y
-                (v011, v111, v110, side_col),
-                (v011, v110, v010, side_col),
-                # -Y
-                (v000, v100, v101, side_col),
-                (v000, v101, v001, side_col),
-                # +X
-                (v101, v100, v110, side_col),
-                (v101, v110, v111, side_col),
-                # -X
-                (v000, v001, v011, side_col),
-                (v000, v011, v010, side_col),
-            )
-        )
-
-    def add_limb(
-        p0: Vec3,
-        p1: Vec3,
-        r0: float,
-        r1: float,
-        col: tuple[float, float, float, float],
-    ) -> None:
-        delta = p1 - p0
-        if delta.length() < 1e-5:  # noqa: PLR2004
-            return
-        axis = delta.normalize()
-        ref = Vec3(0.0, 1.0, 0.0) if abs(axis.y) < 0.9 else Vec3(1.0, 0.0, 0.0)  # noqa: PLR2004
-        side = axis.cross(ref).normalize()
-        up_l = side.cross(axis).normalize()
-        dirs = (side, up_l, side * -1.0, up_l * -1.0)
-        b = [p0 + d * r0 for d in dirs]
-        t = [p1 + d * r1 for d in dirs]
-        for k in range(4):
-            kn = (k + 1) % 4
-            triangles.append((b[k], b[kn], t[kn], col))
-            triangles.append((b[k], t[kn], t[k], col))
-        triangles.append((t[0], t[1], t[2], col))
-        triangles.append((t[0], t[2], t[3], col))
-        triangles.append((b[0], b[2], b[1], col))
-        triangles.append((b[0], b[3], b[2], col))
-
-    # Giant thick square carapace plate (~4x scale of normal crab hopper) + raised central hatch
-    h = 1.75
-    add_box(0.0, 0.0, 0.15, h, h, 0.60, top_c, side_c)
-    add_box(0.0, 0.0, 0.92, 0.95, 0.95, 0.22, trim_c, joint_c)
-
-    # 6 heavy jointed mechanical legs (3 left, 3 right) arching outward (+Z) and gripping the cliff (-Z)
-    leg_layouts = (
-        (1.15, 1.45, 1.70),
-        (0.0, 0.0, 0.0),
-        (-1.15, -1.45, -1.70),
-    )
-    for sign in (1.0, -1.0):
-        for y_root, y_knee, y_foot in leg_layouts:
-            root = Vec3(sign * h, y_root, 0.12)
-            knee = Vec3(sign * 3.10, y_knee, 0.95)
-            foot = Vec3(sign * 3.75, y_foot, -1.65)
-            add_limb(root, knee, 0.24, 0.19, leg_c)
-            add_limb(knee, foot, 0.19, 0.10, joint_c)
-
-    return _pack_flat_triangles(triangles, edge_color=(1.0, 0.86, 0.48, 1.0))
 
 
 def build_mass_driver_mesh() -> FlatMeshData:

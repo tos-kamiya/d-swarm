@@ -30,7 +30,6 @@ from dswarm.graphics import (
     build_boss_pyramid_mesh,
     build_box_mesh,
     build_column_mesh,
-    build_crab_mesh,
     build_crater_wall_mesh,
     build_dashed_segment_positions,
     build_dome_mesh,
@@ -41,7 +40,6 @@ from dswarm.graphics import (
     build_impact_marker_mesh,
     build_lockon_rect_mesh,
     build_mass_driver_mesh,
-    build_mining_robot_mesh,
     build_missile_mesh,
     build_moon_collector_mesh,
     build_moon_floor_mesh,
@@ -128,7 +126,6 @@ def test_low_poly_meshes_have_unit_normals_and_edges() -> None:
         build_beam_cylinder_mesh(segments=8),
         build_rock_mesh(),
         build_box_mesh(),
-        build_crab_mesh(),
         build_pillar_mesh(),
         build_missile_mesh(),
         build_sphere_mesh(),
@@ -167,7 +164,6 @@ def test_low_poly_meshes_have_unit_normals_and_edges() -> None:
         build_boss_pod_mesh(),
         build_boss_asteroid_mesh(),
         build_boss_pyramid_mesh(),
-        build_mining_robot_mesh(),
         build_mass_driver_mesh(),
     ):
         assert mesh.vertex_count > 0
@@ -251,7 +247,7 @@ def test_build_basis_matrix_maps_neg_z_to_forward() -> None:
 
 
 def test_crab_mesh_is_compact_and_rotate_euler_xy_matches_mat4() -> None:
-    crab = build_crab_mesh()
+    crab = load_model("crab")
     std_enemy = load_model("fighter")
     crab_max_x = max(abs(crab.positions[i]) for i in range(0, len(crab.positions), 3))
     std_max_x = max(abs(std_enemy.positions[i]) for i in range(0, len(std_enemy.positions), 3))
