@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import itertools
 import math
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Literal
@@ -784,6 +785,9 @@ class StrikeBeamGeometry:
     reaches_player_plane: bool = True
 
 
+_shot_ids = itertools.count(1)
+
+
 @dataclass(slots=True)
 class Projectile:
     """Laser bolt fired by the player, a wingman, or an enemy."""
@@ -798,6 +802,7 @@ class Projectile:
     is_ballistic: bool = False  # Bent by the planet's gravity
     impact_point: Vec3 | None = None  # Where a ballistic shell was aimed, for the warning ring
     source: str = "shot"
+    shot_id: int = field(default_factory=lambda: next(_shot_ids))
 
 
 @dataclass(slots=True)

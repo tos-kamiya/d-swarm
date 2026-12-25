@@ -9,7 +9,7 @@ import math
 import random
 from collections import Counter, deque
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, TypeAlias
 
 from dswarm.input import InputState
 from dswarm.planet import ballistic_position
@@ -23,6 +23,8 @@ if TYPE_CHECKING:
 
     from dswarm.entities import StageId
     from dswarm.squadron import SquadronState
+
+ThreatKey: TypeAlias = int | tuple[str, int]  # Never a memory address, or the play would not be repeatable
 
 TIME_STEP = 1.0 / 30.0
 STAGE_TIME_LIMIT = 420.0
@@ -55,7 +57,7 @@ SKILLS: dict[str, PilotSkill] = {
 class Threat:
     """Something about to pass through the player's plane, in screen-plane coordinates relative to the path."""
 
-    key: int
+    key: ThreatKey
     time: float  # Seconds until it reaches the player's plane
     u: float
     v: float
@@ -91,7 +93,7 @@ def find_threats(world: GameWorld, enemy_motion: dict[int, tuple[float, float, f
                 time = shell_ahead / closing if closing > 1.0 else -1.0
                 _, u, v = _planar(world, ballistic_position(proj.position, proj.velocity, max(0.0, time)))
             if time > 0.0:
-                yield Threat(id(proj), time, u, v, proj.radius, 0.12, 4.0)
+                yield Threat(("shot", proj.shot_id), time, u, v, proj.radius, 0.12, 4.0)
             continue
         ahead, u, v = _planar(world, proj.position)
         rel_velocity = proj.velocity - p.forward * speed
@@ -100,7 +102,7 @@ def find_threats(world: GameWorld, enemy_motion: dict[int, tuple[float, float, f
             continue
         time = ahead / closing
         yield Threat(
-            id(proj),
+            ("shot", proj.shot_id),
             time,
             u + rel_velocity.dot(p.right) * time,
             v + rel_velocity.dot(p.up) * time,
@@ -206,7 +208,7 @@ class SimulatedPilot:
     def __init__(self, skill: PilotSkill, rng: random.Random) -> None:
         self.skill = skill
         self.rng = rng
-        self._noticed: dict[int, bool] = {}
+        self._noticed: dict[ThreatKey, bool] = {}
         self._moves: deque[tuple[float, float, float]] = deque()  # (time to act, move_x, move_y)
         self._move = (0.0, 0.0)
         self._next_decision = 0.0
@@ -257,7 +259,7 @@ class SimulatedPilot:
             device_name=self.skill.name,
         )
 
-    def _notices(self, key: int) -> bool:
+    def _notices(self, key: ThreatKey) -> bool:
         if key not in self._noticed:
             self._noticed[key] = self.rng.random() >= self.skill.miss_rate
         return self._noticed[key]

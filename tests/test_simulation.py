@@ -6,7 +6,9 @@ from __future__ import annotations
 import random
 from dataclasses import replace
 
-from dswarm.simulation import SKILLS, SimulatedPilot, simulate_stage
+from dswarm.entities import Projectile
+from dswarm.simulation import SKILLS, SimulatedPilot, find_threats, simulate_stage
+from dswarm.world import GameWorld
 
 
 def test_simulated_run_is_repeatable_and_accounts_for_all_damage() -> None:
@@ -15,6 +17,17 @@ def test_simulated_run_is_repeatable_and_accounts_for_all_damage() -> None:
     assert first == second
     assert first.kills > 0
     assert sum(first.damage_by_source.values()) == first.total_damage
+
+
+def test_shots_are_told_apart_by_their_own_numbers() -> None:
+    world = GameWorld(stage="space", seed=1)
+    p = world.player
+    for side in (0.0, 1.0):
+        place = p.world_pos + p.forward * 30.0 + p.right * side
+        world.projectiles.append(Projectile(position=place, velocity=p.forward * -40.0, friendly=False, ttl=5.0))
+    keys = [threat.key for threat in find_threats(world, {}) if isinstance(threat.key, tuple)]
+    assert keys == [("shot", proj.shot_id) for proj in world.projectiles]
+    assert len(set(keys)) == 2
 
 
 def test_careful_pilot_takes_less_damage_than_a_blind_one() -> None:
