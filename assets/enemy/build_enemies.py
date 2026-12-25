@@ -20,153 +20,30 @@ The unarmed plants of the moon have no shells: they are thin, bare metal.
 from __future__ import annotations
 
 import math
-import os
 import sys
-from itertools import pairwise
 from pathlib import Path
 
-import bmesh
-import bpy
 from mathutils import Matrix, Vector
 
-sys.path[:0] = [
-    str(Path(__file__).resolve().parents[1]),
-    str(Path(__file__).resolve().parents[2] / "src"),
-    *os.environ.get("PYTHONPATH", "").split(os.pathsep),
-]
-from export_model import AO_DISTANCE, export_model, toward_plus_z  # noqa: E402
-
-from dswarm.geometry import ROCK_FACES, ROCK_VERTICES  # noqa: E402
-
-MODE, OUT_NAME, *ONLY = sys.argv[sys.argv.index("--") + 1 :]
-OUT = Path(OUT_NAME).resolve()
-OUT.mkdir(parents=True, exist_ok=True)
-
-ONE = (Matrix(),)
-MIRROR = (Matrix(), Matrix.Scale(-1, 4, (1, 0, 0)))
-FLIP = (Matrix(), Matrix.Scale(-1, 4, (0, 0, 1)))
-QUAD = tuple(a @ b for a in MIRROR for b in FLIP)
-
-
-def around(count, start=0.0):
-    """Return turns around the forward axis."""
-    return tuple(Matrix.Rotation(math.radians(start) + math.tau * i / count, 4, "Y") for i in range(count))
-
-
-def around_up(count, start=0.0):
-    """Return turns around the vertical axis."""
-    return tuple(Matrix.Rotation(math.radians(start) + math.tau * i / count, 4, "Z") for i in range(count))
-
-
-# --- Materials ---
-
-
-def make_material(name, color, *, metallic=0.0, rough=0.5, glow=0.0, coat=0.0):
-    mat = bpy.data.materials.new(name)
-    mat.use_nodes = True
-    bsdf = mat.node_tree.nodes["Principled BSDF"]
-    bsdf.inputs["Base Color"].default_value = (*color, 1)
-    bsdf.inputs["Metallic"].default_value = metallic
-    bsdf.inputs["Roughness"].default_value = rough
-    bsdf.inputs["Coat Weight"].default_value = coat
-    bsdf.inputs["Emission Color"].default_value = (*color, 1)
-    bsdf.inputs["Emission Strength"].default_value = glow
-    return mat
-
-
-def make_palette():
-    return {
-        "ceramic": make_material("ceramic", (0.80, 0.79, 0.76), rough=0.32, coat=0.4),
-        "machine": make_material("machine", (0.075, 0.080, 0.090), metallic=0.5, rough=0.45),
-        "black": make_material("black", (0.018, 0.019, 0.022), metallic=0.4, rough=0.55),
-        "rock": make_material("rock", (0.27, 0.25, 0.23), rough=0.95),
-        "steel": make_material("steel", (0.50, 0.52, 0.54), metallic=0.40, rough=0.42),
-        "tarnish": make_material("tarnish", (0.21, 0.20, 0.19), metallic=0.35, rough=0.6),
-        "lamp": make_material("lamp", (1.0, 0.09, 0.004), glow=1.7),
-    }
-
-
-# --- Shapes: convex blocks with flat faces ---
-
-
-def link(name, bm, material):
-    mesh = bpy.data.meshes.new(name)
-    bm.to_mesh(mesh)
-    bm.free()
-    mesh.materials.append(M[material])
-    obj = bpy.data.objects.new(name, mesh)
-    COLLECTION.objects.link(obj)
-
-
-def block(material, points, copies=ONE):
-    """Add the convex hull of some points once per copy."""
-    for matrix in copies:
-        bm = bmesh.new()
-        for p in points:
-            bm.verts.new(matrix @ Vector(p))
-        found = bmesh.ops.convex_hull(bm, input=bm.verts)
-        loose = {e for e in found["geom_interior"] + found["geom_unused"] if isinstance(e, bmesh.types.BMVert)}
-        bmesh.ops.delete(bm, geom=list(loose), context="VERTS")
-        bmesh.ops.dissolve_limit(bm, angle_limit=math.radians(1), verts=bm.verts, edges=bm.edges)
-        bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
-        link(material, bm, material)
-
-
-def box(material, center, size, copies=ONE):
-    c, h = Vector(center), Vector(size) / 2
-    corners = [c + Vector((x * h.x, y * h.y, z * h.z)) for x in (-1, 1) for y in (-1, 1) for z in (-1, 1)]
-    block(material, corners, copies)
-
-
-def tube(material, start, end, r0, r1=None, *, sides=8, copies=ONE):
-    a, b = Vector(start), Vector(end)
-    turn = (b - a).to_track_quat("Z", "Y")
-    points = []
-    for center, radius in ((a, r0), (b, r0 if r1 is None else r1)):
-        for i in range(sides):
-            t = math.tau * (i + 0.5) / sides
-            points.append(center + turn @ Vector((radius * math.cos(t), radius * math.sin(t), 0)))
-    block(material, points, copies)
-
-
-def cage(points, copies=ONE):
-    """Add the edges of a convex hull to the guide lines: a coarse frame around a part, not its outline in detail."""
-    for matrix in copies:
-        bm = bmesh.new()
-        for p in points:
-            bm.verts.new(matrix @ Vector(p))
-        bmesh.ops.convex_hull(bm, input=bm.verts)
-        bmesh.ops.dissolve_limit(bm, angle_limit=math.radians(1), verts=bm.verts, edges=bm.edges)
-        LINES.extend(tuple(v.co.copy() for v in e.verts) for e in bm.edges)
-        bm.free()
-
-
-def strokes(points, copies=ONE, *, closed=False):
-    """Add a chain of guide lines."""
-    path = [*points, points[0]] if closed else points
-    LINES.extend((m @ Vector(a), m @ Vector(b)) for m in copies for a, b in pairwise(path))
-
-
-def octahedron(center, radius):
-    c = Vector(center)
-    return [c + Vector(d) * radius * s for d in ((1, 0, 0), (0, 1, 0), (0, 0, 1)) for s in (-1, 1)]
-
-
-def polar(radius, degrees, y):
-    t = math.radians(degrees)
-    return (radius * math.cos(t), y, radius * math.sin(t))
-
-
-def rock(center, radius, turn=0.0):
-    """Add an asteroid of the game."""
-    bm = bmesh.new()
-    spin = Matrix.Rotation(turn, 3, Vector((0.4, 0.3, 1)).normalized())
-    verts = [bm.verts.new(Vector(center) + spin @ Vector((v.x, -v.z, v.y)) * radius) for v in ROCK_VERTICES]
-    for face in ROCK_FACES:
-        bm.faces.new([verts[i] for i in face])
-    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
-    link("rock", bm, "rock")
-
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from model_kit import (
+    FLIP,
+    MIRROR,
+    QUAD,
+    add_pipe,
+    around,
+    around_up,
+    block,
+    box,
+    cage,
+    octahedron,
+    place,
+    polar,
+    rock,
+    run,
+    strokes,
+    tube,
+)
 
 # --- Enemies ---
 
@@ -499,14 +376,6 @@ def build_robot():
         strokes([(3.38, 1.0, z * 1.26), (4.0, -1.5, z * 1.48)], MIRROR)
 
 
-def add_pipe(points, radius):
-    """Run a dark pipe through some points, with a flange at every bend."""
-    for a, b in pairwise(points):
-        tube("machine", a, b, radius, sides=6)
-    for p in points[1:-1]:
-        box("black", p, (radius * 2.6,) * 3)
-
-
 def build_mass_driver():
     """An ore plant on the ground at the rear, with tanks, stacks, and a hopper around the rails that point forward."""
     ground = -2.0
@@ -717,16 +586,6 @@ def build_tower_pillar():
     cage([(x, y, z) for x in (-1.8, 1.8) for y in (-1.8, 1.8) for z in (-2.7, 2.7)])
 
 
-def place(build, position, scale=1.0):
-    """Add another model at some position, for previews only."""
-    known, first = set(COLLECTION.objects), len(LINES)
-    build()
-    move = Matrix.Translation(position) @ Matrix.Scale(scale, 4)
-    for obj in set(COLLECTION.objects) - known:
-        obj.matrix_world = move
-    LINES[first:] = [(move @ a, move @ b) for a, b in LINES[first:]]
-
-
 def build_tower_assembled():
     """The tower as the boss fight starts, but with one panel gone."""
     build_moon_tower()
@@ -854,128 +713,4 @@ CENTERS = {  # Where the previews look
 # Distance at which surfaces darken each other, where the default is too small for the size of the model
 OCCLUSION_REACH = {"laser_cannon": 1.0, "moon_tower": 4.0, "tower_panel": 1.0, "tower_pillar": 1.0}
 
-EXPORTED = ("ceramic", "machine", "black", "rock", "steel", "tarnish", "lamp")
-
-
-# --- Preview renders ---
-
-
-def add_guides(lines, radius, color):
-    """Overlay the lines of the pilot's display."""
-    guides = bpy.data.collections.new("guides")
-    paint = make_material("guide", [c**2.2 for c in color], glow=1.2)
-    bpy.context.scene.collection.children.link(guides)
-    for a, b in lines:
-        curve = bpy.data.curves.new("guide", "CURVE")
-        curve.dimensions = "3D"
-        curve.bevel_depth = radius * 0.007
-        curve.materials.append(paint)
-        spline = curve.splines.new("POLY")
-        spline.points.add(1)
-        for point, corner in zip(spline.points, (a, b), strict=True):
-            point.co = (*corner, 1)
-        guides.objects.link(bpy.data.objects.new("guide", curve))
-    return guides
-
-
-def aim(obj, target):
-    obj.rotation_euler = (Vector(target) - obj.location).to_track_quat("-Z", "Y").to_euler()
-
-
-def setup_scene():
-    scene = bpy.context.scene
-    scene.render.engine = "CYCLES"
-    scene.cycles.samples = 48
-    scene.cycles.use_denoising = True
-    prefs = bpy.context.preferences.addons["cycles"].preferences
-    for kind in ("OPTIX", "CUDA"):
-        try:
-            prefs.compute_device_type = kind
-            prefs.get_devices()
-        except TypeError:
-            continue
-        if any(d.type == kind for d in prefs.devices):
-            for device in prefs.devices:
-                device.use = device.type == kind
-            scene.cycles.device = "GPU"
-            break
-    scene.view_settings.view_transform = "AgX"
-    scene.view_settings.look = "AgX - Medium High Contrast"
-    scene.render.resolution_x, scene.render.resolution_y = 480, 320
-    world = bpy.data.worlds.new("w")
-    scene.world = world
-    world.use_nodes = True
-    world.node_tree.nodes["Background"].inputs[0].default_value = (0.02, 0.028, 0.045, 1)
-    cam = bpy.data.objects.new("cam", bpy.data.cameras.new("cam"))
-    scene.collection.objects.link(cam)
-    scene.camera = cam
-    lights = []
-    for pos, energy, color, size in (
-        ((-3, 4, 5), 520, (1, 0.95, 0.88), 2.0),
-        ((5, 2, 1), 120, (0.55, 0.70, 1), 4),
-        ((1, 3, -5), 70, (0.6, 0.75, 1), 4),
-        ((2, -6, 3), 300, (1, 0.95, 0.9), 3),
-    ):
-        obj = bpy.data.objects.new("l", bpy.data.lights.new("l", "AREA"))
-        obj.data.color = color
-        scene.collection.objects.link(obj)
-        lights.append((obj, Vector(pos), energy, size))
-    return scene, cam, lights
-
-
-VIEWS = {"hero": (-0.62, 0.95, 0.45), "front": (0, 1, 0.10), "side": (-1, 0.02, 0.06), "rear": (0.55, -0.95, 0.45)}
-
-bpy.ops.wm.read_factory_settings(use_empty=True)
-bpy.context.preferences.addons.get("cycles") or bpy.ops.preferences.addon_enable(module="cycles")
-M = make_palette()
-SCENE, CAM, LIGHTS = setup_scene()
-MODELS = {}
-for enemy_name, (build, size, tone) in ENEMIES.items():
-    if (ONLY and enemy_name not in ONLY) or (MODE == "export" and enemy_name in PREVIEW_ONLY):
-        continue
-    COLLECTION = bpy.data.collections.new(enemy_name)
-    SCENE.collection.children.link(COLLECTION)
-    LINES = []
-    build()
-    count = sum(len(p.vertices) - 2 for o in COLLECTION.objects for p in o.data.polygons)
-    sys.stdout.write(f"MODEL {enemy_name}: {count} triangles, {len(LINES)} lines\n")
-    MODELS[enemy_name] = (COLLECTION, size, add_guides(LINES, size, tone), [(a, b, tone) for a, b in LINES])
-
-
-def render_previews():
-    for enemy_name, (_, size, _, _) in MODELS.items():
-        for other, (model, _, lines, _) in MODELS.items():
-            model.hide_render = other != enemy_name
-            lines.hide_render = True
-        center = Vector(CENTERS.get(enemy_name, (0, 0, 0)))
-        for lamp, place, power, width in LIGHTS:
-            lamp.location = center + place * size / 1.8
-            lamp.data.energy = power * (size / 1.8) ** 2
-            lamp.data.size = width * size / 1.8
-            aim(lamp, center)
-        CAM.data.lens = 60
-        CAM.data.clip_end = size * 12
-        for view, direction in VIEWS.items():
-            CAM.location = center + Vector(direction).normalized() * size * 5.0
-            aim(CAM, center)
-            SCENE.render.filepath = str(OUT / f"{enemy_name}_{view}.png")
-            bpy.ops.render.render(write_still=True)
-            if view == "hero":
-                MODELS[enemy_name][2].hide_render = False
-                SCENE.render.filepath = str(OUT / f"{enemy_name}_guide.png")
-                bpy.ops.render.render(write_still=True)
-                MODELS[enemy_name][2].hide_render = True
-
-
-if MODE == "export":
-    for enemy_name, (model, _, _, lines) in MODELS.items():
-        export_model(
-            OUT / f"{enemy_name}.model",
-            model,
-            [M[n] for n in EXPORTED],
-            axes=toward_plus_z,
-            lines=lines,
-            reach=OCCLUSION_REACH.get(enemy_name, AO_DISTANCE),
-        )
-else:
-    render_previews()
+run(ENEMIES, centers=CENTERS, preview_only=PREVIEW_ONLY, reach=OCCLUSION_REACH)
