@@ -251,7 +251,7 @@ def _supply_kind(source: SupplyCarrier) -> str:
         return "beacon"
     if isinstance(source, StationTurret):
         return "turret"
-    return "tank" if isinstance(source, MoonTank) else "pod"
+    return "pod"
 
 
 class GameWorld:
@@ -405,9 +405,6 @@ class GameWorld:
         """Place the enemies, guns, and bosses that wait in the scenery of the stage."""
         stage = self.stage
         self.beacons: list[Beacon] = build_space_beacons(self.rail) if stage == "space" else []
-        self.moon_tanks: list[MoonTank] = (
-            build_moon_tanks(self.rail, self.moon_plants, self.crater_ridges) if stage == "moon" else []
-        )
         self.turrets: list[StationTurret] = []
         self.enemies: list[Enemy] = []
         self.active_boss: DomeBoss | None = None  # The planet's comes with the mission state
@@ -416,7 +413,10 @@ class GameWorld:
         elif stage == "asteroid":
             self.enemies = build_asteroid_enemies(self.rail, self.meteors)
         elif stage == "moon":
-            self.enemies = build_moon_enemies(self.rail)
+            formations = build_moon_enemies(self.rail)
+            first_id = max(e.enemy_id for e in formations) + 1
+            tanks = build_moon_tanks(self.rail, self.moon_plants, self.crater_ridges, first_id)
+            self.enemies = [*tanks, *formations]
             self.active_boss = build_moon_tower_boss(self.moon_tower_base, self.crater_ridges)
         elif stage == "fleet":
             self.enemies = build_station_enemies(self.rail, self.station_cylinders, self.station_hatches)
@@ -1281,7 +1281,7 @@ class GameWorld:
         self._kills_until_supply = self.rng.randint(*SUPPLY_KILLS)
         self._supply_mark_delay = SUPPLY_INTERVAL
         self.supplies_taken += 1
-        max_hp = 1 if isinstance(source, MoonTank) else 2 if isinstance(source, Beacon) else source.max_hp
+        max_hp = 2 if isinstance(source, Beacon) else source.max_hp
         p = self.player
         p.hp = min(p.max_hp, p.hp + (SUPPLY_HEAL_SMALL if max_hp <= 1 else SUPPLY_HEAL))
         self.voxel_bursts.append(VoxelBurst(kind=_supply_kind(source), facing=facing, position=source.position))
@@ -1348,9 +1348,6 @@ class GameWorld:
                 and self.weapons.is_turret_visible_to_player(turret)
             ):
                 yield turret
-        for tank in self.moon_tanks:
-            if tank.alive and ("moon_tank", tank.tank_id) not in chased:
-                yield tank
         boss = self.active_boss
         if self.stage == "stronghold" and boss is not None and boss.alive and not boss.is_approaching:
             for pod in boss.pods:
@@ -1415,8 +1412,8 @@ class GameWorld:
         for enemy in self.enemies:
             if not enemy.alive or not enemy.active:
                 continue
-            if enemy.kind == "repair_bot":
-                continue  # Harmless by itself; only its pillar can hurt
+            if enemy.kind in ("repair_bot", "tank"):
+                continue  # Harmless by themselves; only the pillar of the robot can hurt
             if (self.player.world_pos - enemy.position).length() <= enemy.radius + PLAYER_RADIUS:
                 enemy.alive = False
                 self.bursts.append(BurstEffect(position=enemy.position, color=(1.0, 0.36, 0.16, 1.0)))
@@ -1602,6 +1599,11 @@ class GameWorld:
             piece.split_age = 0.0
         for enemy in self.enemies:
             enemy.alive = True
+            if isinstance(enemy, MoonTank):  # Goes on with its patrol
+                enemy.hp = enemy.max_hp
+                enemy.burst_left = 0
+                enemy.burst_timer = 0.0
+                continue
             enemy.active = False
             enemy.entry_t = 0.0
             enemy.age = 0.0
@@ -1676,11 +1678,6 @@ class GameWorld:
         for turret in self.turrets:
             turret.alive = True
             turret.hp = turret.max_hp
-        for tank in self.moon_tanks:
-            tank.alive = True
-            tank.hp = 1
-            tank.burst_left = 0
-            tank.burst_timer = 0.0
 
     def predict_player_position(self, flight_time: float, du: float = 0.0, dv: float = 0.0) -> Vec3:
         """Return where the player will be after flight_time seconds if it holds its place on the screen."""

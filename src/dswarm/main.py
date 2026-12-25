@@ -99,7 +99,6 @@ from dswarm.wreck import (
     build_wreck_parts,
     carrier_orientation,
     mining_orientation,
-    perched_orientation,
     wreck_part_matrix,
 )
 
@@ -338,7 +337,8 @@ SUPPLY_TINT = (0.42, 1.0, 0.70)  # Marks the voxels as helpful, unlike the red a
 # Enemies with a solid model of their own, and its name
 SOLID_ENEMY_MODELS = {
     **{
-        kind: kind for kind in ("spiral", "charger", "chain", "crab", "hatch_drone", "repair_bot", "bomber", "howitzer")
+        kind: kind
+        for kind in ("spiral", "charger", "chain", "crab", "hatch_drone", "repair_bot", "bomber", "howitzer", "tank")
     },
     "sentry": "hatch_drone",
 }
@@ -346,7 +346,6 @@ CARRIER_MODELS = {
     "fighter": "fighter",
     **SOLID_ENEMY_MODELS,
     "beacon": "beacon",
-    "tank": "tank",
     "turret": "turret",
     "pod": "boss_pod",
 }
@@ -589,7 +588,6 @@ class GameWindow(pyglet.window.Window):
         self._moon_tower_panel_gpu = self._load_solid("tower_panel")
         self._moon_tower_pillar_gpu = self._load_solid("tower_pillar")
         self._moon_plant_gpus = {kind: self._load_solid(kind) for kind in ("refinery", "collector")}
-        self._moon_tank_gpu = self._load_solid("tank")
         self._stronghold_boss_gpus = tuple(self._load_solid(name) for name in STRONGHOLD_BOSS_SHAPES)
         self._hull_parasite_gpu = self._load_solid("leech")
         self._boss_pod_gpu = self._load_solid("boss_pod")
@@ -2420,7 +2418,7 @@ class GameWindow(pyglet.window.Window):
         scene.solids += self._energy_tower_draws
         self._collect_fleet(scene)
         (scene.fleet if world.stage == "fleet" else scene.solids).extend(self._turret_draws())
-        scene.moon_ground = self._moon_ground_draws()
+        scene.moon_ground = self._moon_plant_draws()
         tower_lamp = self._collect_boss(scene)
         if world.stage == "moon" and not world.moon_cleared:
             tower_model = Mat4.from_translation(world.moon_tower_base)
@@ -2439,7 +2437,8 @@ class GameWindow(pyglet.window.Window):
             if enemy.alive and enemy.active:
                 gpu = self._solid_enemy_gpus.get(enemy.kind, self._solid_enemy_gpus["fighter"])
                 model = Mat4.from_translation(enemy.position) @ enemy_orientation(enemy)
-                scene.solids.append(_SolidDraw(gpu, model, lamp=enemy_lamp_level(enemy, world.elapsed)))
+                draws = scene.moon_ground if enemy.kind == "tank" else scene.solids
+                draws.append(_SolidDraw(gpu, model, lamp=enemy_lamp_level(enemy, world.elapsed)))
         return scene
 
     def _collect_fleet(self, scene: _Scene) -> None:
@@ -2503,8 +2502,8 @@ class GameWindow(pyglet.window.Window):
         )
         return draws
 
-    def _moon_ground_draws(self) -> list[_SolidDraw]:
-        draws = [
+    def _moon_plant_draws(self) -> list[_SolidDraw]:
+        return [
             _SolidDraw(
                 self._moon_plant_gpus[p.kind],
                 Mat4.from_translation(p.position)
@@ -2513,15 +2512,6 @@ class GameWindow(pyglet.window.Window):
             )
             for p in self.world.moon_plants
         ]
-        draws.extend(
-            _SolidDraw(
-                self._moon_tank_gpu,
-                Mat4.from_translation(tank.position) @ perched_orientation(tank.normal, tank.facing),
-            )
-            for tank in self.world.moon_tanks
-            if tank.alive
-        )
-        return draws
 
     def _collect_boss(self, scene: _Scene) -> float:
         """Add the boss and its parts, and return the brightness of the lamps on the lunar tower."""

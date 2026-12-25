@@ -526,7 +526,6 @@ SHOT_TARGET_ORDER: tuple[TargetKind, ...] = (
     "boss_pod",
     "boss",
     "enemy",
-    "moon_tank",
 )
 MISSILE_HIT_MARGINS: dict[TargetKind, float] = {"boss_rock": 0.70, "boss_pod": 0.70, "boss": 0.85}  # Others than usual
 BOSSES_WITHOUT_CORE: tuple[BossKind, ...] = ("asteroid_mining", "moon_tower")  # Only their pods can be hit by shots

@@ -9,7 +9,7 @@ import math
 from pyglet.math import Mat4, Vec3
 
 from dswarm.cover import arc_ahead, point_hits_cover
-from dswarm.entities import Missile, Projectile, StageId
+from dswarm.entities import Missile, MoonTank, Projectile, StageId
 from dswarm.geometry import compute_rock_surface_pose, moon_terrain_height
 from dswarm.input import InputState
 from dswarm.main import compute_edge_warning, compute_ring_projection_segment, enemy_lamp_level
@@ -1783,7 +1783,8 @@ def test_moon_stage_crater_cover_and_telegraphed_tower_laser() -> None:
     assert world.moon_tower_active is False
     assert world.moon_blade_laser is None
     assert len(world.tower_strikes) == 0
-    assert all(not e.active for e in world.enemies)
+    aerial = [e for e in world.enemies if e.kind != "tank"]
+    assert all(not e.active for e in aerial)
 
     # Continuing into mid-Wave 1 activates the first aerial enemy formation while the tower stays silent
     for _ in range(85):  # +4.25s (s ~ 164 -> 266)
@@ -1791,11 +1792,11 @@ def test_moon_stage_crater_cover_and_telegraphed_tower_laser() -> None:
     assert world.moon_tower_active is False
     assert world.moon_blade_laser is None
     assert len(world.tower_strikes) == 0
-    assert any(e.active for e in world.enemies)
+    assert any(e.active for e in aerial)
 
     # No aerial formations trigger during the quiet inter-wave mare pause between Wave 1 and Wave 2
     wave1_end_s = wave1_ridges[-1].s
-    assert not any(wave1_end_s <= e.trigger_s <= MOON_WAVE2_TRIGGER_S for e in world.enemies)
+    assert not any(wave1_end_s <= e.trigger_s <= MOON_WAVE2_TRIGGER_S for e in aerial)
 
     # Entering Wave 2 activates the distant tower's continuous sweeping laser blade
     blade_world = GameWorld(stage="moon")
@@ -2001,8 +2002,6 @@ def test_moon_stage_valley_plants_are_grounded_and_unarmed() -> None:
     # Disable enemies, escort tanks, and tower hazards; the plants themselves never fire
     for enemy in world.enemies:
         enemy.alive = False
-    for tank in world.moon_tanks:
-        tank.alive = False
     world.moon_blade_laser = None
     first_valley_plant = next(p for p in world.moon_plants if world.crater_ridges[0].s < p.s < world.crater_ridges[1].s)
     world.player.s = max(0.0, first_valley_plant.s - 30.0)
@@ -2012,18 +2011,23 @@ def test_moon_stage_valley_plants_are_grounded_and_unarmed() -> None:
     assert not any(not proj.friendly for proj in world.projectiles)
 
 
+def _moon_tanks(world: GameWorld) -> list[MoonTank]:
+    return [e for e in world.enemies if isinstance(e, MoonTank)]
+
+
 def test_moon_stage_mini_tanks_patrol_near_plants_and_jolt_ship_harmlessly() -> None:
     world = GameWorld(stage="moon")
-    assert len(world.moon_tanks) >= len(world.moon_plants)
+    tanks = _moon_tanks(world)
+    assert len(tanks) >= len(world.moon_plants)
     plants_by_id = {p.plant_id: p for p in world.moon_plants}
 
     # Plant-escort tanks spawn near their assigned plant, plus exactly 1 lone scout in the quiet mare pause
-    lone_tanks = [t for t in world.moon_tanks if t.plant_id == 0]
+    lone_tanks = [t for t in tanks if t.plant_id == 0]
     assert len(lone_tanks) == 1
     wave1_end_z = world.crater_ridges[2].position.z
     wave2_start_z = world.crater_ridges[3].position.z
     assert wave2_start_z < lone_tanks[0].position.z < wave1_end_z
-    for tank in world.moon_tanks:
+    for tank in tanks:
         if tank.plant_id > 0:
             plant = plants_by_id[tank.plant_id]
             horiz_dist = math.hypot(tank.position.x - plant.position.x, tank.position.z - plant.position.z)
@@ -2033,10 +2037,10 @@ def test_moon_stage_mini_tanks_patrol_near_plants_and_jolt_ship_harmlessly() -> 
 
     # Isolate tanks in the first valley to verify slow movement and rapid harmless autocannon bursts
     for enemy in world.enemies:
-        enemy.alive = False
+        enemy.alive = enemy.kind == "tank"
     world.moon_blade_laser = None
     valley_plant = next(p for p in world.moon_plants if world.crater_ridges[0].s < p.s < world.crater_ridges[1].s)
-    tank = next(t for t in world.moon_tanks if t.plant_id == valley_plant.plant_id)
+    tank = next(t for t in tanks if t.plant_id == valley_plant.plant_id)
     start_pos = tank.position
 
     world.player.s = max(0.0, valley_plant.s - 60.0)
@@ -2075,7 +2079,7 @@ def test_moon_stage_mini_tanks_patrol_near_plants_and_jolt_ship_harmlessly() -> 
     assert (world.player.aim_dir - aim_before).length() > 0.05
 
     # Aiming directly at a tiny tank lets the player destroy it with the forward laser
-    aim_to_tank = (tank.position + tank.normal * 0.55 - world.player.world_pos).normalize()
+    aim_to_tank = (tank.position + tank.surface_normal * 0.55 - world.player.world_pos).normalize()
     world.player.aim_dir = aim_to_tank
     assert world.weapons._fire_instant_laser() is True  # noqa: SLF001
     assert tank.alive is False
@@ -2083,26 +2087,24 @@ def test_moon_stage_mini_tanks_patrol_near_plants_and_jolt_ship_harmlessly() -> 
     # Tiny lunar tanks can also be locked onto and destroyed by homing missiles
     missile_world = GameWorld(stage="moon")
     for enemy in missile_world.enemies:
-        enemy.alive = False
+        enemy.alive = enemy.kind == "tank"
     missile_world.moon_blade_laser = None
     target_plant = next(
         p
         for p in missile_world.moon_plants
         if missile_world.crater_ridges[0].s < p.s < missile_world.crater_ridges[1].s
     )
-    target_tank = next(t for t in missile_world.moon_tanks if t.plant_id == target_plant.plant_id)
+    target_tank = next(t for t in _moon_tanks(missile_world) if t.plant_id == target_plant.plant_id)
     missile_world.player.s = max(0.0, target_plant.s - 44.0)
     missile_world.player.offset_v = 1.5
     missile_world.update(0.05, InputState())
 
     _aim_circle_at(missile_world, target_tank.center)  # The tank may be far aside, depending on the terrain
     missile_world.weapons._update_lockon_targets()  # noqa: SLF001
-    assert any(
-        t.target_kind == "moon_tank" and t.target_id == target_tank.tank_id for t in missile_world.locked_targets
-    )
+    assert any(t.target_kind == "enemy" and t.target_id == target_tank.enemy_id for t in missile_world.locked_targets)
 
     missile_world.weapons._fire_missile_salvo()  # noqa: SLF001
-    assert any(m.target_kind == "moon_tank" and m.target_id == target_tank.tank_id for m in missile_world.missiles)
+    assert any(m.target_kind == "enemy" and m.target_id == target_tank.enemy_id for m in missile_world.missiles)
     for _ in range(90):
         missile_world.weapons.update_missiles(0.04)
         if not target_tank.alive:
@@ -2261,7 +2263,7 @@ def test_moon_tower_boss_barrier_pillar_and_armor_panel_routes() -> None:
 
     # Dozens of tiny 4-legged tanks spawn in an outer 360-degree ring around the boss, player, and wingmen,
     # scaled to 3/4 density (21 tanks) to make room for the 4 NSEW ground laser cannons
-    boss_ring_tanks = [t for t in w_a.moon_tanks if t.is_boss_escort]
+    boss_ring_tanks = [t for t in _moon_tanks(w_a) if t.is_boss_escort]
     assert len(boss_ring_tanks) == 21
     ring_quadrants = {(t.position.x >= tower.x, t.position.z >= tower.z) for t in boss_ring_tanks}
     assert len(ring_quadrants) == 4

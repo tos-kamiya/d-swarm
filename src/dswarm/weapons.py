@@ -25,7 +25,6 @@ from dswarm.entities import (
     LaserBeam,
     LockedTarget,
     Missile,
-    MoonTank,
     Projectile,
     StationTurret,
 )
@@ -84,7 +83,7 @@ if TYPE_CHECKING:
 
 def target_center(target: Target) -> Vec3:
     """Return the point to aim at."""
-    return target.center if isinstance(target, MoonTank) else target.position
+    return target.center if isinstance(target, Enemy) else target.position
 
 
 def is_aiming(inp: InputState) -> bool:
@@ -387,7 +386,7 @@ class Weapons:
 
         for enemy in world.enemies:
             if enemy.alive and enemy.active:
-                check_candidate("enemy", enemy.enemy_id, enemy.position, enemy.radius)
+                check_candidate("enemy", enemy.enemy_id, enemy.center, enemy.radius)
 
         for beacon in world.beacons:
             if beacon.alive:
@@ -403,10 +402,6 @@ class Weapons:
         for rock in world.boss_rocks:
             if rock.alive:
                 check_candidate("boss_rock", rock.rock_id, rock.position, rock.radius)
-
-        for tank in world.moon_tanks:
-            if tank.alive:
-                check_candidate("moon_tank", tank.tank_id, tank.center, tank.radius)
 
         if world.active_boss is not None and world.active_boss.alive and not world.active_boss.is_approaching:
             boss = world.active_boss
@@ -473,9 +468,11 @@ class Weapons:
                 and world.fleet_stage.is_enemy_occluded_by_station(enemy)
             ):
                 continue
-            depth = self._lock_depth(enemy.position, enemy.radius)
-            if depth is not None:
-                candidates.append(LockedTarget("enemy", enemy.enemy_id, enemy.position, depth, enemy.hp))
+            center = enemy.center
+            depth = self._lock_depth(center, enemy.radius)
+            if depth is None or (enemy.kind == "tank" and world.moon_stage.is_behind_terrain(center)):
+                continue
+            candidates.append(LockedTarget("enemy", enemy.enemy_id, center, depth, enemy.hp))
 
         for beacon in world.beacons:
             if not beacon.alive:
@@ -497,25 +494,6 @@ class Weapons:
             r_depth = self._lock_depth(rock.position, rock.radius)
             if r_depth is not None:
                 candidates.append(LockedTarget("boss_rock", rock.rock_id, rock.position, r_depth, rock.hp))
-
-        for tank in world.moon_tanks:
-            if not tank.alive:
-                continue
-            tank_center = tank.center
-            t_depth = self._lock_depth(tank_center, tank.radius)
-            if t_depth is not None:
-                to_tank = tank_center - p.world_pos
-                dist = to_tank.length()
-                if dist > 1e-4:  # noqa: PLR2004
-                    hit = raycast_moon_terrain(
-                        p.world_pos,
-                        to_tank * (1.0 / dist),
-                        world.crater_ridges,
-                        max_distance=dist,
-                    )
-                    if hit is not None and hit.distance < dist - 1.5:
-                        continue
-                candidates.append(LockedTarget("moon_tank", tank.tank_id, tank_center, t_depth, tank.hp))
 
         if world.active_boss is not None and world.active_boss.alive and not world.active_boss.is_approaching:
             boss = world.active_boss
@@ -625,8 +603,6 @@ class Weapons:
             yield from ((turret.turret_id, turret) for turret in world.turrets if turret.alive)
         elif kind == "boss_rock":
             yield from ((rock.rock_id, rock) for rock in world.boss_rocks if rock.alive)
-        elif kind == "moon_tank":
-            yield from ((tank.tank_id, tank) for tank in world.moon_tanks if tank.alive)
         elif boss is None:
             return
         elif kind == "boss":
@@ -731,7 +707,7 @@ class Weapons:
             for e in world.enemies
             if e.alive
             and e.active
-            and e.kind not in ("spiral", "chain", "repair_bot")
+            and e.kind not in ("spiral", "chain", "repair_bot", "tank")
             and not (e.kind == "crab" and e.crab_state == "perched")
             and e.s > world.player.s + 10.0
             and e is not world.supply_carrier  # Left to the player

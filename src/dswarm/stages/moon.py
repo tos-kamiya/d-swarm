@@ -19,7 +19,7 @@ from dswarm.geometry import (
     point_to_segment_distance,
     raycast_moon_terrain,
 )
-from dswarm.poses import tower_part_placement, worn_tint
+from dswarm.poses import enemy_orientation, tower_part_placement, worn_tint
 from dswarm.rail import RailFrame
 from dswarm.tuning import (
     MOON_BOSS_GROUND_CANNON_INTERVAL,
@@ -52,10 +52,9 @@ from dswarm.tuning import (
     TOWER_BLADE_TRAIL_LEN,
     TOWER_BLADE_WINDUP_TIME,
 )
-from dswarm.wreck import perched_orientation
 
 if TYPE_CHECKING:
-    from dswarm.entities import BossPod, DomeBoss
+    from dswarm.entities import BossPod, DomeBoss, Enemy
     from dswarm.geometry import CraterRidge
     from dswarm.world import GameWorld
 
@@ -441,7 +440,8 @@ class MoonStage:
         """Spawn dozens of tiny 4-legged patrol tanks encircling the tower, player, and wingmen."""
         world = self.world
         tower = world.moon_tower_base
-        next_id = max((t.tank_id for t in world.moon_tanks), default=0) + 1
+        next_id = max(e.enemy_id for e in world.enemies) + 1
+        next_number = max(e.number for e in world.enemies if isinstance(e, MoonTank)) + 1
         # Two concentric outer rings (9 inner + 12 outer = 21 tanks, 3/4 of the original 28-tank surround)
         ring_specs: tuple[tuple[int, float, float, float], ...] = (
             (9, 58.0, 4.5, 0.12),
@@ -462,9 +462,10 @@ class MoonStage:
                 tz = -math.sin(ang) * direction_sign
                 # Mix of tanks targeting the player (~40%, disrupting aim) and surrounding wingmen (~60%)
                 targets_player = spawn_idx % 5 in (0, 2)
-                world.moon_tanks.append(
+                world.enemies.append(
                     MoonTank(
-                        tank_id=next_id,
+                        enemy_id=next_id + spawn_idx,
+                        number=next_number + spawn_idx,
                         plant_id=-1,
                         anchor_x=tower.x,
                         anchor_z=tower.z,
@@ -472,7 +473,7 @@ class MoonStage:
                         orbit_angle=ang,
                         orbit_speed=orbit_speed,
                         position=Vec3(wx, wy, wz),
-                        normal=wn,
+                        surface_normal=wn,
                         facing=Vec3(tx, 0.0, tz).normalize(),
                         fire_timer=0.35 + ((spawn_idx * 29) % 14) * 0.16,
                         walk_phase=spawn_idx * 0.9,
@@ -480,7 +481,6 @@ class MoonStage:
                         aim_player=targets_player,
                     )
                 )
-                next_id += 1
                 spawn_idx += 1
 
     def _select_boss_tank_target(self, tank: MoonTank) -> Vec3:
@@ -491,97 +491,88 @@ class MoonStage:
         nearest_wm = min(world.wingmen, key=lambda wm: (wm.position - tank.position).length())
         return nearest_wm.position
 
-    def _update_moon_tanks(self, dt: float) -> None:
-        """Advance slow-moving tiny 4-legged lunar tanks and fire harmless autocannon bursts."""
+    def update_tank(self, tank: MoonTank, dt: float) -> None:
+        """Advance a slow-moving tiny lunar tank and fire its harmless autocannon bursts."""
         world = self.world
-        if not world.moon_tanks:
-            return
         p_pos = world.player.world_pos
         p_fwd = world.player.forward
-        for tank in world.moon_tanks:
-            if not tank.alive:
-                continue
-            tank.orbit_angle += tank.orbit_speed * dt
-            tank.walk_phase += dt * 9.5
+        tank.orbit_angle += tank.orbit_speed * dt
+        tank.walk_phase += dt * 9.5
+        if tank.is_boss_escort:
+            wx = tank.anchor_x + math.sin(tank.orbit_angle) * tank.orbit_radius
+            wz = tank.anchor_z + math.cos(tank.orbit_angle) * tank.orbit_radius
+        else:
+            wx = tank.anchor_x + math.cos(tank.orbit_angle) * tank.orbit_radius
+            wz = tank.anchor_z + math.sin(tank.orbit_angle) * tank.orbit_radius
+        wy = moon_terrain_height(wx, wz, world.crater_ridges)
+        wn = moon_terrain_normal(wx, wz, world.crater_ridges)
+        bob = abs(math.sin(tank.walk_phase)) * 0.06
+        tank.position = Vec3(wx, wy + bob, wz)
+        tank.surface_normal = wn
+
+        target_pos = self._select_boss_tank_target(tank) if tank.is_boss_escort else p_pos
+        to_target = target_pos - tank.position
+        dist = to_target.length()
+        ahead = (tank.position - p_pos).dot(p_fwd)
+
+        if (tank.is_boss_escort and 1e-3 < dist < MOON_BOSS_TANK_FIRE_RANGE) or (  # noqa: PLR2004
+            not tank.is_boss_escort and 4.0 < ahead < MOON_TANK_FIRE_RANGE and dist > 1e-3  # noqa: PLR2004
+        ):
+            horiz = to_target - wn * to_target.dot(wn)
+            if horiz.length() > 1e-3:  # noqa: PLR2004
+                tank.facing = horiz.normalize()
+        else:
+            sign = 1.0 if tank.orbit_speed >= 0.0 else -1.0
             if tank.is_boss_escort:
-                wx = tank.anchor_x + math.sin(tank.orbit_angle) * tank.orbit_radius
-                wz = tank.anchor_z + math.cos(tank.orbit_angle) * tank.orbit_radius
+                tan_vec = Vec3(math.cos(tank.orbit_angle) * sign, 0.0, -math.sin(tank.orbit_angle) * sign)
             else:
-                wx = tank.anchor_x + math.cos(tank.orbit_angle) * tank.orbit_radius
-                wz = tank.anchor_z + math.sin(tank.orbit_angle) * tank.orbit_radius
-            wy = moon_terrain_height(wx, wz, world.crater_ridges)
-            wn = moon_terrain_normal(wx, wz, world.crater_ridges)
-            bob = abs(math.sin(tank.walk_phase)) * 0.06
-            tank.position = Vec3(wx, wy + bob, wz)
-            tank.normal = wn
+                tan_vec = Vec3(-math.sin(tank.orbit_angle) * sign, 0.0, math.cos(tank.orbit_angle) * sign)
+            horiz = tan_vec - wn * tan_vec.dot(wn)
+            if horiz.length() > 1e-3:  # noqa: PLR2004
+                tank.facing = horiz.normalize()
 
-            target_pos = self._select_boss_tank_target(tank) if tank.is_boss_escort else p_pos
-            to_target = target_pos - tank.position
-            dist = to_target.length()
-            ahead = (tank.position - p_pos).dot(p_fwd)
+        if tank.is_boss_escort:
+            in_fire_zone = not world.moon_cleared and MOON_TANK_MIN_FIRE_DIST <= dist <= MOON_BOSS_TANK_FIRE_RANGE
+        else:
+            in_fire_zone = (
+                MOON_TANK_MIN_AHEAD < ahead < MOON_TANK_FIRE_RANGE
+                and MOON_TANK_MIN_FIRE_DIST <= dist <= MOON_TANK_FIRE_RANGE
+            )
+        if not in_fire_zone:
+            tank.burst_left = 0
+            return
 
-            if (tank.is_boss_escort and 1e-3 < dist < MOON_BOSS_TANK_FIRE_RANGE) or (  # noqa: PLR2004
-                not tank.is_boss_escort and 4.0 < ahead < MOON_TANK_FIRE_RANGE and dist > 1e-3  # noqa: PLR2004
-            ):
-                horiz = to_target - wn * to_target.dot(wn)
-                if horiz.length() > 1e-3:  # noqa: PLR2004
-                    tank.facing = horiz.normalize()
-            else:
-                sign = 1.0 if tank.orbit_speed >= 0.0 else -1.0
-                if tank.is_boss_escort:
-                    tan_vec = Vec3(math.cos(tank.orbit_angle) * sign, 0.0, -math.sin(tank.orbit_angle) * sign)
-                else:
-                    tan_vec = Vec3(-math.sin(tank.orbit_angle) * sign, 0.0, math.cos(tank.orbit_angle) * sign)
-                horiz = tan_vec - wn * tan_vec.dot(wn)
-                if horiz.length() > 1e-3:  # noqa: PLR2004
-                    tank.facing = horiz.normalize()
-
-            if tank.is_boss_escort:
-                in_fire_zone = not world.moon_cleared and MOON_TANK_MIN_FIRE_DIST <= dist <= MOON_BOSS_TANK_FIRE_RANGE
-            else:
-                in_fire_zone = (
-                    MOON_TANK_MIN_AHEAD < ahead < MOON_TANK_FIRE_RANGE
-                    and MOON_TANK_MIN_FIRE_DIST <= dist <= MOON_TANK_FIRE_RANGE
-                )
-            if not in_fire_zone:
-                tank.burst_left = 0
-                continue
-
-            if tank.burst_left > 0:
-                tank.burst_timer -= dt
-                if tank.burst_timer <= 0.0:
-                    self._spawn_moon_tank_shot(tank, target_pos)
-                    tank.burst_left -= 1
-                    tank.burst_timer = MOON_TANK_BURST_INTERVAL
-                    if tank.burst_left == 0:
-                        if tank.is_boss_escort:
-                            span = MOON_BOSS_TANK_COOLDOWN_MAX - MOON_BOSS_TANK_COOLDOWN_MIN
-                            tank.fire_timer = MOON_BOSS_TANK_COOLDOWN_MIN + ((tank.tank_id * 37) % 10) / 9.0 * span
-                        else:
-                            span = MOON_TANK_COOLDOWN_MAX - MOON_TANK_COOLDOWN_MIN
-                            tank.fire_timer = MOON_TANK_COOLDOWN_MIN + ((tank.tank_id * 37) % 10) / 9.0 * span
-            else:
-                tank.fire_timer -= dt
-                if tank.fire_timer <= 0.0:
-                    muzzle = tank.position + tank.normal * 0.85
-                    ray = target_pos - muzzle
-                    ray_len = ray.length()
-                    if ray_len > 1e-3:  # noqa: PLR2004
-                        hit = raycast_moon_terrain(
-                            muzzle, ray * (1.0 / ray_len), world.crater_ridges, max_distance=ray_len
-                        )
-                        if hit is None or hit.distance >= ray_len - 1.5:
-                            tank.burst_left = (
-                                MOON_BOSS_TANK_BURST_COUNT if tank.is_boss_escort else MOON_TANK_BURST_COUNT
-                            )
-                            tank.burst_timer = 0.0
-                        else:
-                            tank.fire_timer = 0.55
+        if tank.burst_left > 0:
+            tank.burst_timer -= dt
+            if tank.burst_timer <= 0.0:
+                self._spawn_moon_tank_shot(tank, target_pos)
+                tank.burst_left -= 1
+                tank.burst_timer = MOON_TANK_BURST_INTERVAL
+                if tank.burst_left == 0:
+                    if tank.is_boss_escort:
+                        span = MOON_BOSS_TANK_COOLDOWN_MAX - MOON_BOSS_TANK_COOLDOWN_MIN
+                        tank.fire_timer = MOON_BOSS_TANK_COOLDOWN_MIN + ((tank.number * 37) % 10) / 9.0 * span
+                    else:
+                        span = MOON_TANK_COOLDOWN_MAX - MOON_TANK_COOLDOWN_MIN
+                        tank.fire_timer = MOON_TANK_COOLDOWN_MIN + ((tank.number * 37) % 10) / 9.0 * span
+        else:
+            tank.fire_timer -= dt
+            if tank.fire_timer <= 0.0:
+                muzzle = tank.position + tank.surface_normal * 0.85
+                ray = target_pos - muzzle
+                ray_len = ray.length()
+                if ray_len > 1e-3:  # noqa: PLR2004
+                    hit = raycast_moon_terrain(muzzle, ray * (1.0 / ray_len), world.crater_ridges, max_distance=ray_len)
+                    if hit is None or hit.distance >= ray_len - 1.5:
+                        tank.burst_left = MOON_BOSS_TANK_BURST_COUNT if tank.is_boss_escort else MOON_TANK_BURST_COUNT
+                        tank.burst_timer = 0.0
+                    else:
+                        tank.fire_timer = 0.55
 
     def _spawn_moon_tank_shot(self, tank: MoonTank, target_pos: Vec3 | None = None) -> None:
         """Fire a weak harmless autocannon tracer round toward the player or a wingman."""
         world = self.world
-        muzzle = tank.position + tank.normal * 0.82 + tank.facing * 0.85
+        muzzle = tank.position + tank.surface_normal * 0.82 + tank.facing * 0.85
         aim_base = world.player.world_pos if target_pos is None else target_pos
         if not tank.is_boss_escort:
             flight_t = min(1.4, (aim_base - muzzle).length() / MOON_TANK_SHOT_SPEED)
@@ -598,7 +589,7 @@ class MoonStage:
         up = right.cross(base_dir).normalize()
         # Tighter spread during boss hover so encircling tanks consistently pepper & disrupt aim
         spread_scale = 0.020 if tank.is_boss_escort else 0.032
-        spread_phase = world.elapsed * 19.0 + tank.tank_id * 1.7 + tank.burst_left * 2.1
+        spread_phase = world.elapsed * 19.0 + tank.number * 1.7 + tank.burst_left * 2.1
         spread_r = math.sin(spread_phase) * spread_scale
         spread_u = math.cos(spread_phase * 1.3) * (spread_scale * 0.85)
         shot_dir = (base_dir + right * spread_r + up * spread_u).normalize()
@@ -620,7 +611,6 @@ class MoonStage:
             return
 
         self.update_moon_cover()
-        self._update_moon_tanks(dt)
 
         if world.moon_cleared:
             world.moon_blade_laser = None
@@ -745,7 +735,7 @@ class MoonStage:
             remaining.append(strike)
         world.tower_strikes = remaining
 
-    def apply_damage_to_moon_tank(self, tank: MoonTank, *, damage: int, from_wingman: bool) -> None:
+    def apply_damage_to_tank(self, tank: Enemy, *, damage: int, from_wingman: bool) -> None:
         world = self.world
         tank.hp -= damage
         if tank.hp <= 0:
@@ -753,10 +743,20 @@ class MoonStage:
             world.add_score(50, tank.center, from_wingman=from_wingman)
             world.bursts.append(BurstEffect(position=tank.center, duration=0.32))
             if tank is not world.supply_carrier or world.stage_cleared:  # That one falls apart into voxels on the spot
-                world.add_wreck(
-                    "tank", tank.position, perched_orientation(tank.normal, tank.facing), Vec3(0.0, 0.0, 0.0)
-                )
+                world.add_wreck("tank", tank.position, enemy_orientation(tank), Vec3(0.0, 0.0, 0.0))
             world.count_kill(tank, tank.facing)
+
+    def is_behind_terrain(self, point: Vec3) -> bool:
+        """Return True if a crater rim lies between the player and a point close above the ground."""
+        world = self.world
+        to_point = point - world.player.world_pos
+        dist = to_point.length()
+        if dist <= 1e-4:  # noqa: PLR2004
+            return False
+        hit = raycast_moon_terrain(
+            world.player.world_pos, to_point * (1.0 / dist), world.crater_ridges, max_distance=dist
+        )
+        return hit is not None and hit.distance < dist - 1.5
 
     def apply_damage_to_tower_part(self, pod: BossPod, boss: DomeBoss, *, damage: int, from_wingman: bool) -> None:
         """Hurt a part of the laser tower. All of its pillars share the HP of the boss."""

@@ -1687,10 +1687,11 @@ def build_moon_tanks(
     rail: RailPath,
     plants: list[MoonPlant],
     ridges: list[CraterRidge],
+    first_id: int,
 ) -> list[MoonTank]:
     """Place tiny 4-legged patrol tanks near valley plants plus one lone scout in the inter-wave mare."""
     tanks: list[MoonTank] = []
-    tank_id = 1
+    number = 1
     for idx, plant in enumerate(plants):
         # 1 patrol tank per valley plant (~3/4 of the prior double-escort density)
         orbit_r = 4.6 + ((idx * 3) % 4) * 0.75
@@ -1705,7 +1706,8 @@ def build_moon_tanks(
         tz = math.cos(angle0) * direction_sign
         tanks.append(
             MoonTank(
-                tank_id=tank_id,
+                enemy_id=first_id + number - 1,
+                number=number,
                 plant_id=plant.plant_id,
                 anchor_x=plant.position.x,
                 anchor_z=plant.position.z,
@@ -1713,13 +1715,13 @@ def build_moon_tanks(
                 orbit_angle=angle0,
                 orbit_speed=orbit_speed,
                 position=Vec3(wx, wy, wz),
-                normal=wn,
+                surface_normal=wn,
                 facing=Vec3(tx, 0.0, tz).normalize(),
-                fire_timer=0.45 + (tank_id % 5) * 0.22,
-                walk_phase=tank_id * 1.1,
+                fire_timer=0.45 + (number % 5) * 0.22,
+                walk_phase=number * 1.1,
             )
         )
-        tank_id += 1
+        number += 1
 
     # Place a single solitary patrol tank in the middle of the quiet mare pause between Wave 1 and Wave 2
     sorted_ridges = sorted(ridges, key=lambda r: r.s)
@@ -1740,7 +1742,8 @@ def build_moon_tanks(
             wn = moon_terrain_normal(wx, wz, ridges)
             tanks.append(
                 MoonTank(
-                    tank_id=tank_id,
+                    enemy_id=first_id + number - 1,
+                    number=number,
                     plant_id=0,
                     anchor_x=anchor_x,
                     anchor_z=anchor_z,
@@ -1748,13 +1751,13 @@ def build_moon_tanks(
                     orbit_angle=angle0,
                     orbit_speed=orbit_speed,
                     position=Vec3(wx, wy, wz),
-                    normal=wn,
+                    surface_normal=wn,
                     facing=Vec3(-math.sin(angle0), 0.0, math.cos(angle0)).normalize(),
                     fire_timer=0.45,
                     walk_phase=0.8,
                 )
             )
-            tank_id += 1
+            number += 1
             break
     return tanks
 

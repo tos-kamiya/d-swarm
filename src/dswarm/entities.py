@@ -60,7 +60,7 @@ if TYPE_CHECKING:
 
 StageId = Literal["planet", "space", "asteroid", "moon", "fleet", "stronghold"]
 ShipType = Literal["gunship", "repair_ship", "mining_ship", "carrier", "ironclad"]
-TargetKind = Literal["enemy", "beacon", "turret", "boss", "boss_pod", "boss_rock", "moon_tank"]
+TargetKind = Literal["enemy", "beacon", "turret", "boss", "boss_pod", "boss_rock"]
 RoomShape = Literal["square", "dome", "shaft"]
 StrongholdPhase = Literal["orbit", "descent", "cleared"]
 ChargerState = Literal["rush", "hold", "lunge"]
@@ -527,36 +527,6 @@ class DomeBoss:
 
 
 @dataclass(slots=True)
-class MoonTank:
-    """Tiny rounded 4-legged patrol tank near a lunar plant firing harmless autocannon tracers."""
-
-    tank_id: int
-    plant_id: int
-    anchor_x: float
-    anchor_z: float
-    orbit_radius: float
-    orbit_angle: float
-    orbit_speed: float
-    position: Vec3
-    normal: Vec3
-    facing: Vec3
-    radius: float = MOON_TANK_RADIUS
-    hp: int = 1
-    alive: bool = True
-    fire_timer: float = 0.75
-    burst_left: int = 0
-    burst_timer: float = 0.0
-    walk_phase: float = 0.0
-    is_boss_escort: bool = False
-    aim_player: bool = True
-
-    @property
-    def center(self) -> Vec3:
-        """Return the middle of the hull, as the position is on the ground."""
-        return self.position + self.normal * 0.55
-
-
-@dataclass(slots=True)
 class ScorePopup:
     """Points of a target that the player has destroyed, shown for a moment at the place where it was seen."""
 
@@ -727,7 +697,7 @@ class Enemy:
     """Low-poly enemy unit with archetype-specific entry, movement, and attack behaviors."""
 
     enemy_id: int
-    kind: str  # "flank", "swoop", "choke", "spiral", "charger", "chain", "bomber", "howitzer", "sentry", ...
+    kind: str  # "flank", "swoop", "choke", "spiral", "charger", "chain", "bomber", "howitzer", "sentry", "tank", ...
     trigger_s: float
     base_s: float
     s: float
@@ -779,6 +749,55 @@ class Enemy:
     host_pillar_id: int = 0
     last_position: Vec3 | None = None  # In the previous step, while active
     velocity: Vec3 = field(default_factory=lambda: Vec3(0.0, 0.0, 0.0))  # Measured, for its wreck
+
+    @property
+    def center(self) -> Vec3:
+        """Return the point to aim at."""
+        return self.position
+
+
+@dataclass(slots=True, kw_only=True)
+class MoonTank(Enemy):
+    """Tiny rounded patrol tank on four wheeled legs near a lunar plant, firing harmless autocannon tracers.
+
+    It circles its anchor on the ground from the start of the stage, and has no place on the flight path.
+    """
+
+    enemy_id: int
+    kind: str = "tank"
+    trigger_s: float = 0.0
+    base_s: float = 0.0
+    s: float = 0.0
+    u: float = 0.0
+    v: float = 0.0
+    spawn_u: float = 0.0
+    spawn_v: float = 0.0
+    target_u: float = 0.0
+    target_v: float = 0.0
+    close_speed: float = 0.0
+    position: Vec3
+    radius: float = MOON_TANK_RADIUS
+    hp: int = 1
+    max_hp: int = 1
+    active: bool = True
+    fire_timer: float = 0.75
+    number: int  # Counted from 1 among the tanks. Varies their timing and spread
+    plant_id: int
+    anchor_x: float
+    anchor_z: float
+    orbit_radius: float
+    orbit_angle: float
+    orbit_speed: float
+    burst_left: int = 0
+    burst_timer: float = 0.0
+    walk_phase: float = 0.0
+    is_boss_escort: bool = False
+    aim_player: bool = True
+
+    @property
+    def center(self) -> Vec3:
+        """Return the middle of the hull, as the position is on the ground."""
+        return self.position + self.surface_normal * 0.55
 
 
 @dataclass(frozen=True, slots=True)
@@ -867,5 +886,5 @@ class CameraState:
     smooth_v: float = 0.0
 
 
-SupplyCarrier: TypeAlias = Enemy | Beacon | StationTurret | MoonTank | BossPod
+SupplyCarrier: TypeAlias = Enemy | Beacon | StationTurret | BossPod
 Target: TypeAlias = SupplyCarrier | BossRock | DomeBoss  # Whatever the squadron can shoot

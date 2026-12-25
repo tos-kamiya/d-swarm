@@ -111,7 +111,7 @@ def find_threats(world: GameWorld, enemy_motion: dict[int, tuple[float, float, f
             4.0 if proj.damage > 0 else 0.5,
         )
     for enemy in world.enemies:
-        if enemy.alive and enemy.active and enemy.kind not in ("repair_bot", "howitzer", "bomber"):
+        if enemy.alive and enemy.active and enemy.kind not in ("repair_bot", "howitzer", "bomber", "tank"):
             ahead, u, v = _planar(world, enemy.position)
             motion_ahead, motion_u, motion_v = enemy_motion.get(enemy.enemy_id, (-speed, 0.0, 0.0))
             if ahead > 0.0 and motion_ahead < -1.0:
@@ -348,7 +348,7 @@ class SimulatedPilot:
 
     def _targets(self, world: GameWorld) -> Iterator[tuple[object, Vec3]]:
         for enemy in world.enemies:
-            if enemy.alive and enemy.active and enemy.kind != "repair_bot":
+            if enemy.alive and enemy.active and enemy.kind not in ("repair_bot", "tank"):
                 yield ("enemy", enemy.enemy_id), enemy.position
         for turret in world.turrets:
             if turret.alive and world.weapons.is_turret_visible_to_player(turret):

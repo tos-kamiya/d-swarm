@@ -35,7 +35,7 @@ if TYPE_CHECKING:
 def enemy_orientation(enemy: Enemy) -> Mat4:
     """Return how the model of an enemy is turned, alive or as a wreck."""
     if (
-        enemy.kind in ("repair_bot", "howitzer")
+        enemy.kind in ("repair_bot", "howitzer", "tank")
         or (enemy.kind == "crab" and enemy.crab_state == "perched")
         or (enemy.kind == "hatch_drone" and not enemy.hatch_launched)
     ):

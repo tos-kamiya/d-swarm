@@ -31,6 +31,7 @@
 | 6 | 小さな掃除 | 済み |
 | 7 | 共通の敵・武器・ダメージを `GameWorld` から出す | 済み。`enemies.py`、`weapons.py`、`damage.py`、`poses.py` |
 | 8 | `main.py` の長い関数を分ける | 済み。`_draw_tower_strikes` と `GameWindow.__init__` |
+| 9 | 月の戦車を、ほかの雑魚敵と同じ `Enemy` として扱う | 済み。`Enemy` の派生クラス `MoonTank`（`kind` は `tank`） |
 
 ### 1. `__init__` と `reset()`
 
@@ -88,6 +89,14 @@
 ### 8. `main.py` の長い関数
 
 レーザーの描画は、線の種類ごとのメソッドと、1本を表す `_Beam` に分けた。`__init__` は、モデル、線や円などの形、HUD を作るメソッドに分けた。
+
+### 9. 月の戦車
+
+`world.moon_tanks` と標的の種類 `moon_tank` をなくし、`world.enemies` に入れた。動きは `EnemyMotion.update_enemies` から `MoonStage.update_tank`、ダメージは `apply_damage_to_enemy` から `MoonStage.apply_damage_to_tank` に渡す。
+
+- `world.enemies` では編隊より前に置く。弾を撃つ順番（`shot_id`）が前と同じになる。
+- 発砲の間隔と弾の散り方は `number`（戦車だけの通し番号）で決まる。`enemy_id` は編隊の番号の続きなので、使うと挙動が変わる。
+- ほかの雑魚敵と違う点は、前の挙動のまま残した。撃破数（`player.kills`）に入らない、僚機の撃破でも点が半分にならない、体当たりの判定がない、僚機と模擬プレイヤーは狙わない。戦車は照準を乱すだけの最も弱い雑魚敵なので、**ほかの雑魚敵に揃えない**と決めた。
 
 ### 次の候補
 

@@ -16,7 +16,6 @@ from dswarm.entities import (
     BurstEffect,
     DomeBoss,
     Enemy,
-    MoonTank,
     StationTurret,
 )
 from dswarm.poses import (
@@ -65,8 +64,6 @@ class Damage:
             self.apply_damage_to_turret(target, damage=damage, from_wingman=from_wingman)
         elif isinstance(target, BossRock):
             world.asteroid_stage.apply_damage_to_boss_rock(target, damage=damage, from_wingman=from_wingman)
-        elif isinstance(target, MoonTank):
-            world.moon_stage.apply_damage_to_moon_tank(target, damage=damage, from_wingman=from_wingman)
         elif isinstance(target, DomeBoss):
             self.apply_damage_to_boss(target, damage=damage, from_wingman=from_wingman)
         else:
@@ -74,6 +71,9 @@ class Damage:
 
     def apply_damage_to_enemy(self, enemy: Enemy, *, damage: int, from_wingman: bool) -> None:
         world = self.world
+        if enemy.kind == "tank":
+            world.moon_stage.apply_damage_to_tank(enemy, damage=damage, from_wingman=from_wingman)
+            return
         enemy.hp -= damage
         if enemy.hp <= 0:
             enemy.alive = False

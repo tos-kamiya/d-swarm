@@ -103,7 +103,7 @@ def test_all_shots_vanish_and_points_stop_after_a_clear() -> None:
     for stage in STAGE_ORDER:
         world = GameWorld(stage=stage, seed=1)
         world.invincible = True
-        targets: list[SupplyCarrier] = [*world.beacons, *world.turrets, *world.enemies, *world.moon_tanks]
+        targets: list[SupplyCarrier] = [*world.beacons, *world.turrets, *world.enemies]
         target = targets[0]
         for friendly in (True, False):
             shot = Projectile(position=target.position, velocity=Vec3(0.0, 0.0, 1.0), friendly=friendly, ttl=9.0)

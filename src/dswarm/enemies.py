@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING
 
 from dswarm.entities import (
     Enemy,
+    MoonTank,
     Projectile,
 )
 from dswarm.geometry import (
@@ -83,6 +84,9 @@ class EnemyMotion:
             if not enemy.alive:
                 continue
 
+            if isinstance(enemy, MoonTank):
+                world.moon_stage.update_tank(enemy, dt)
+                continue
             if enemy.kind == "chain":
                 self._update_chain_enemy(enemy, dt)
                 continue
