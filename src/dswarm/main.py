@@ -54,6 +54,7 @@ from dswarm.models import SolidModel, build_model_voxels, build_pillar_rows, loa
 from dswarm.placement import compute_barrier_basis, compute_station_hatch_frame
 from dswarm.planet import ENTRY_SPEED, ballistic_position
 from dswarm.squadron import DEBRIEF_TIME, SquadronState, repair_voxel_motion, wrap_around
+from dswarm.stages.moon import compute_moon_beam_geometry
 from dswarm.tuning import (
     AIM_AHEAD_DIST,
     BALLISTIC_EXTRA_TTL,
@@ -77,7 +78,6 @@ from dswarm.tuning import (
 )
 from dswarm.world import (
     GameWorld,
-    compute_moon_beam_geometry,
     compute_outward_ship_frame,
     enemy_orientation,
     leech_placement,

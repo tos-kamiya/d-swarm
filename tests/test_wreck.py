@@ -215,12 +215,12 @@ def test_loose_pieces_fall_where_the_sequence_says_so() -> None:
 def test_moon_tanks_leave_wrecks_unless_they_carry_supplies() -> None:
     world = GameWorld(stage="moon")
     tank, carrier = world.moon_tanks[:2]
-    world._apply_damage_to_moon_tank(tank, damage=1)  # noqa: SLF001
+    world.moon_stage.apply_damage_to_moon_tank(tank, damage=1)
     assert [wreck.shape for wreck in world.wrecks] == ["tank"]
     assert world.wrecks[0].position == tank.position
     assert (world.wrecks[0].locate(Vec3(0.0, 1.0, 0.0)) - tank.position - tank.normal).length() < 1e-4
     world.supply_carrier = carrier
-    world._apply_damage_to_moon_tank(carrier, damage=1)  # noqa: SLF001
+    world.moon_stage.apply_damage_to_moon_tank(carrier, damage=1)
     assert len(world.wrecks) == 1
     assert len(world.voxel_bursts) == 1
 

@@ -46,7 +46,7 @@ def test_attacks_hurt_much_more_than_collisions() -> None:
     assert world.player.hp == PLAYER_MAX_HP - COLLISION_DAMAGE
     # A scrape protects against further scrapes, but not against a shot
     world._damage_player_by_collision("obstacle")  # noqa: SLF001
-    world._damage_player("shot")  # noqa: SLF001
+    world.damage_player("shot")
     assert world.player.hp == PLAYER_MAX_HP - COLLISION_DAMAGE - ATTACK_DAMAGE
     assert [(e.cause, e.source) for e in world.damage_log] == [("collision", "obstacle"), ("attack", "shot")]
 
@@ -54,7 +54,7 @@ def test_attacks_hurt_much_more_than_collisions() -> None:
 def test_running_out_of_hp_fails_the_stage_until_it_is_restarted() -> None:
     world = GameWorld(stage="space", squadron=SquadronState(hp=ATTACK_DAMAGE, wingmen=3))
     assert len(world.wingmen) == 3
-    world._damage_player("shot")  # noqa: SLF001
+    world.damage_player("shot")
     assert world.mission_failed
     s_before = world.player.s
     world.update(0.05, InputState())
