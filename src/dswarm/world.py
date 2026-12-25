@@ -417,7 +417,7 @@ class GameWorld:
             formations = build_moon_enemies(self.rail)
             first_id = max(e.enemy_id for e in formations) + 1
             tanks = build_moon_tanks(self.rail, self.moon_plants, self.crater_ridges, first_id)
-            traps = build_spring_traps(self.rail, self.moon_plants, self.crater_ridges, first_id + len(tanks))
+            traps = build_spring_traps(self.rail, self.moon_plants, self.crater_ridges, first_id + len(tanks), self.rng)
             self.enemies = [*tanks, *traps, *formations]
             self.active_boss = build_moon_tower_boss(self.moon_tower_base, self.crater_ridges)
         elif stage == "fleet":

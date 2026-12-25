@@ -372,6 +372,7 @@ MOON_TOWER_FOG = (0.56, 1800.0)
 FLEET_FOG = (1.0, STATION_VIS_RANGE)
 FLEET_GUN_SHAPES = ("turret", "small_turret", "heavy_turret")  # The other units have the fog of the enemies
 MOON_GROUND_SHAPES = ("tank", "springer")
+SPRING_TRAP_VIEW = (-30.0, 260.0)  # Distances ahead of the player between which the many traps are drawn
 MOON_TOWER_SHAPES = ("moon_tower", "tower_panel", "tower_pillar", "laser_cannon", "generator")
 WRECK_NEAR = (2.0, 8.0)  # Distances ahead of the player between which wrecks fade in
 WRECK_FLASH_SIZE = 0.28  # Kept small, where the pieces break off
@@ -2452,6 +2453,10 @@ class GameWindow(pyglet.window.Window):
         ]
         for enemy in world.enemies:
             if enemy.alive and enemy.active:
+                if isinstance(enemy, SpringTrap) and not (
+                    SPRING_TRAP_VIEW[0] < enemy.s - world.player.s < SPRING_TRAP_VIEW[1]
+                ):
+                    continue
                 gpu = self._solid_enemy_gpus.get(enemy.kind, self._solid_enemy_gpus["fighter"])
                 model = Mat4.from_translation(enemy.position) @ enemy_orientation(enemy)
                 draws = scene.moon_ground if enemy.kind in MOON_GROUND_SHAPES else scene.solids

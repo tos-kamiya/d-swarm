@@ -39,8 +39,9 @@ from dswarm.tuning import (
     SPACE_BOSS_TRIGGER_FRAC,
     SPACE_RING_RADIUS,
     SPACE_WINGMAN_COUNT,
-    SPRINGER_COUNTS,
-    SPRINGER_MAX_U,
+    SPRINGER_COLUMNS,
+    SPRINGER_ROWS,
+    SPRINGER_SPACING,
     SPRINGER_TRIGGER_U,
     STAGE_ORDER,
     START_S,
@@ -3025,18 +3026,40 @@ def _run_over_trap(*, aside: float = 0.0, dodge: float = 0.0) -> tuple[GameWorld
     return world, trap, states
 
 
-def test_spring_traps_lie_on_the_valley_floors_clear_of_the_plants() -> None:
+def test_spring_traps_lie_in_rows_with_gaps_on_the_valley_floors() -> None:
     for seed in range(8):
         world = GameWorld(stage="moon", seed=seed)
         traps = [e for e in world.enemies if isinstance(e, SpringTrap)]
-        assert len(traps) == sum(SPRINGER_COUNTS)
         assert len({e.enemy_id for e in world.enemies}) == len(world.enemies)
         for trap in traps:
             assert trap.active  # Seen from the start
             ground = moon_terrain_height(trap.position.x, trap.position.z, world.crater_ridges)
             assert math.isclose(trap.position.y, ground, abs_tol=1e-4)
-            assert abs(trap.u) <= SPRINGER_MAX_U
-            assert all((trap.position - plant.position).length() > 8.0 for plant in world.moon_plants)
+            assert all((trap.position - plant.position).length() > 4.0 for plant in world.moon_plants)
+        rows = [[t.u for t in row] for _, row in itertools.groupby(traps, key=lambda t: t.base_s)]
+        assert len(rows) == sum(SPRINGER_ROWS)
+        end = (SPRINGER_COLUMNS - 1) / 2.0 * SPRINGER_SPACING
+        for row in rows:
+            assert len(row) >= 3
+            # Somewhere the player can pass without setting off a trap
+            lanes = [u / 4.0 for u in range(int(-end * 4.0), int(end * 4.0) + 1)]
+            assert any(all(abs(u - lane) > SPRINGER_TRIGGER_U for u in row) for lane in lanes)
+
+
+def test_gap_in_a_row_of_spring_traps_is_safe_and_the_row_is_not() -> None:
+    for in_gap in (True, False):
+        world = GameWorld(stage="moon", seed=3)
+        first = next(e for e in world.enemies if isinstance(e, SpringTrap))
+        row = [e for e in world.enemies if isinstance(e, SpringTrap) and e.base_s == first.base_s]
+        world.enemies = [*row]
+        lanes = [u / 4.0 for u in range(-44, 45)]
+        lane = max(lanes, key=lambda u: min(abs(u - t.u) for t in row)) if in_gap else row[2].u
+        world.player.s = first.base_s - 40.0
+        while world.player.s < first.base_s + 12.0:
+            world.player.offset_u, world.player.offset_v = lane, -1.0
+            world.update(1.0 / 60.0, InputState())
+        assert all(t.trap_state == "coiled" for t in row) == in_gap
+        assert any(event.source == "springer ram" for event in world.damage_log) != in_gap
 
 
 def test_spring_trap_jumps_at_the_player_who_passes_over_it() -> None:

@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import replace
-from itertools import pairwise
+from itertools import combinations, pairwise
 from typing import TYPE_CHECKING
 
 from pyglet.math import Vec3
@@ -121,8 +121,13 @@ from dswarm.tuning import (
     SPIRAL_CLOSE_SPEED,
     SPIRAL_RADIUS_U,
     SPIRAL_RADIUS_V,
-    SPRINGER_COUNTS,
-    SPRINGER_MAX_U,
+    SPRINGER_COLUMNS,
+    SPRINGER_GAP_COLUMNS,
+    SPRINGER_GAPS,
+    SPRINGER_PLANT_GAP,
+    SPRINGER_ROWS,
+    SPRINGER_SPACING,
+    SPRINGER_TANK_GAP,
     START_S,
     STATION_ABREAST_STAGGERS,
     STATION_BOTTOM_CENTER_V,
@@ -159,6 +164,7 @@ from dswarm.tuning import (
 )
 
 if TYPE_CHECKING:
+    import random
     from collections.abc import Sequence
 
     from dswarm.cover import CoverPillar
@@ -1767,50 +1773,69 @@ def build_moon_tanks(
     return tanks
 
 
+def _spring_trap_gaps() -> list[frozenset[int]]:
+    """Return all ways to leave gaps in a row of traps, with a trap at least between any two of them."""
+    starts = range(SPRINGER_COLUMNS - SPRINGER_GAP_COLUMNS + 1)
+    return [
+        frozenset(first + i for first in firsts for i in range(SPRINGER_GAP_COLUMNS))
+        for firsts in combinations(starts, SPRINGER_GAPS)
+        if all(b - a > SPRINGER_GAP_COLUMNS for a, b in pairwise(firsts))
+    ]
+
+
 def build_spring_traps(
     rail: RailPath,
     plants: list[MoonPlant],
     ridges: list[CraterRidge],
     first_id: int,
+    rng: random.Random,
 ) -> list[SpringTrap]:
-    """Lay the spring traps out one behind another in the valleys, clear of the plants and the tanks around them."""
+    """Lay the spring traps out in rows across the valleys, with gaps where the player can slip through.
+
+    The gaps differ from one row to the next, and keep clear of the plants and the tanks around them if possible.
+    """
     traps: list[SpringTrap] = []
     # The quiet mare stays free
     valleys = [(r0, r1) for r0, r1 in pairwise(sorted(ridges, key=lambda r: r.s)) if r1.s - r0.s <= 240.0]  # noqa: PLR2004
-    offsets = [SPRINGER_MAX_U * i / 6.0 for i in range(-6, 7)]
-    for (r0, r1), count in zip(valleys, SPRINGER_COUNTS, strict=True):
+    all_gaps = _spring_trap_gaps()
+    for (r0, r1), count in zip(valleys, SPRINGER_ROWS, strict=True):
         first_s, last_s = r0.s + r0.depth * 0.65 + 14.0, r1.s - r1.depth * 0.65 - 6.0
         step = (last_s - first_s) / count
-        for idx in range(count):
-            best: tuple[float, float, float, Vec3] | None = None
-            for ds in (0.1, 0.3, 0.5, 0.7, 0.9):
-                s = first_s + (idx + ds) * step
-                frame = rail.sample(s)
-                for u in offsets:
-                    x, z = frame.position.x + u, frame.position.z
-                    spot = Vec3(x, moon_terrain_height(x, z, ridges), z)
-                    if moon_ridges_elevation(x, z, ridges) > 0.8:  # noqa: PLR2004
+        previous: frozenset[int] = frozenset()
+        for row in range(count):
+            choices: list[tuple[float, float, frozenset[int], dict[int, Vec3]]] = []
+            for share in (0.3, 0.4, 0.5, 0.6, 0.7):
+                s = first_s + (row + share) * step
+                spots: dict[int, Vec3] = {}
+                costs = [0.0] * SPRINGER_COLUMNS
+                for column in range(SPRINGER_COLUMNS):
+                    spot = rail.sample(s).to_world((column - (SPRINGER_COLUMNS - 1) / 2.0) * SPRINGER_SPACING, 0.0)
+                    gap = min((math.hypot(spot.x - p.position.x, spot.z - p.position.z) for p in plants), default=99.0)
+                    if gap < SPRINGER_PLANT_GAP or moon_ridges_elevation(spot.x, spot.z, ridges) > 0.8:  # noqa: PLR2004
+                        costs[column] = 100.0  # No room for a trap
                         continue
-                    taken = [p.position for p in plants] + [t.home for t in traps]
-                    clearance = min((math.hypot(x - o.x, z - o.z) for o in taken), default=math.inf)
-                    if best is None or clearance > best[0]:
-                        best = (clearance, s, u, spot)
-            if best is None:
-                continue
-            _, s, u, spot = best
-            normal = moon_terrain_normal(spot.x, spot.z, ridges)
-            traps.append(
-                SpringTrap(
-                    enemy_id=first_id + len(traps),
-                    base_s=s,
-                    s=s,
-                    u=u,
-                    position=spot,
-                    surface_normal=normal,
-                    home=spot,
-                    home_normal=normal,
+                    costs[column] = 1.0 if gap < SPRINGER_TANK_GAP else 0.0
+                    spots[column] = Vec3(spot.x, moon_terrain_height(spot.x, spot.z, ridges), spot.z)
+                for gaps in all_gaps:
+                    cost = sum(costs[c] for c in range(SPRINGER_COLUMNS) if c not in gaps) + 3.0 * len(gaps & previous)
+                    choices.append((cost + rng.random(), s, gaps, spots))
+            _, s, previous, spots = min(choices, key=lambda choice: choice[0])
+            for column, spot in spots.items():
+                if column in previous:
+                    continue
+                normal = moon_terrain_normal(spot.x, spot.z, ridges)
+                traps.append(
+                    SpringTrap(
+                        enemy_id=first_id + len(traps),
+                        base_s=s,
+                        s=s,
+                        u=(column - (SPRINGER_COLUMNS - 1) / 2.0) * SPRINGER_SPACING,
+                        position=spot,
+                        surface_normal=normal,
+                        home=spot,
+                        home_normal=normal,
+                    )
                 )
-            )
     return traps
 
 
