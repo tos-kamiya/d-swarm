@@ -528,6 +528,7 @@ class GameWorld:
             self.siege_hold_s = next(f.s for f in frames if f.position.z <= SIEGE_STANDOFF_Z)
         # Enemy Stronghold
         self.cover_pillars: list[CoverPillar] = []
+        self.old_pillars: list[CoverPillar] = []  # Of the last room, out of reach. Only for show
         self.room_sweep: RoomSweep | None = None
         self.sweep_pause: float | None = None  # Time since the end of a sweep while the squadron still waits
         self.sheltering_pillar_id = 0  # Pillar currently between the boss and the player, or 0

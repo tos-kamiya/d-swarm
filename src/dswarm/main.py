@@ -2825,7 +2825,9 @@ class GameWindow(pyglet.window.Window):
         if world.stage == "moon" and not world.moon_cleared:
             tower_model = Mat4.from_translation(world.moon_tower_base)
             scene.moon.append(_SolidDraw(self._moon_tower_gpu, tower_model, lamp=tower_lamp))
-        scene.covers = [self._cover_draw(p) for p in world.cover_pillars if p.current_height > 0.0]
+        scene.covers = [
+            self._cover_draw(p) for p in (*world.cover_pillars, *world.old_pillars) if p.current_height > 0.0
+        ]
         for rock in world.boss_rocks:
             if rock.alive:
                 size = Vec3(rock.radius * 1.08, rock.radius * 0.94, rock.radius * 1.04)

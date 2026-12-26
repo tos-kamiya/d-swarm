@@ -227,6 +227,28 @@ def test_second_room_starts_with_a_few_plain_columns_already_standing() -> None:
     assert all(abs(arc_ahead(world.stronghold_angle, c, radius)) > 25.0 for c in columns)
 
 
+def test_only_the_pillars_in_the_way_of_the_dive_vanish() -> None:
+    for layer_idx in range(2):
+        for flown in range(6):  # The fight may end anywhere on the track
+            for side in (-1.0, 0.0, 1.0):
+                world = _world_with_pillars_up(layer_idx)
+                world.stronghold_angle -= flown * math.tau / 6
+                world.invincible = True
+                before = list(world.cover_pillars)
+                boss = world.active_boss
+                assert boss is not None
+                world.damage.apply_damage_to_boss(boss, damage=boss.hp, from_wingman=False)
+                left = world.old_pillars
+                assert all(pillar in before for pillar in left)
+                if layer_idx == 0:
+                    assert len(before) / 3 < len(left) < len(before)
+                while world.player.world_pos.y > before[0].base.y:
+                    world.update(STEP, InputState(move_x=side))
+                    ships = [world.player.world_pos, *(wm.position for wm in world.wingmen)]
+                    for spot in (*ships, world.camera.position):
+                        assert point_hits_cover(spot, 1.0, left) is None
+
+
 def _world_with_gun_columns(guns: int = 2) -> GameWorld:
     world = _world_with_pillars_up(1)
     world.stronghold_stage._raise_gun_columns(guns)  # noqa: SLF001

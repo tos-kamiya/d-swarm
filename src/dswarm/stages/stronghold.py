@@ -20,6 +20,7 @@ from dswarm.cover import (
     find_clear_offset,
     point_hits_cover,
     raycast_cover,
+    split_for_dive,
 )
 from dswarm.entities import BurstEffect, Enemy, FallingGun, Projectile, RoomSweep, StationTurret, TowerLaserStrike
 from dswarm.geometry import Obstacle, point_to_segment_distance
@@ -683,8 +684,10 @@ class StrongholdStage:
     def spawn_descent_gauntlet(self, next_layer_idx: int) -> None:
         """Spawn a short normal-stage descent gauntlet inside the R=14 central shaft between drums."""
         world = self.world
-        # The pillars of the room vanish behind the squadron
-        for pillar in world.cover_pillars:
+        # Only the pillars in the way of the dive vanish, and all guns blow up with the boss
+        world.old_pillars, blocking = split_for_dive(world.cover_pillars, self._dive_course(next_layer_idx))
+        world.bursts.extend(BurstEffect(position=gun.position) for gun in world.turrets if gun.alive)
+        for pillar in blocking:
             if abs(arc_ahead(world.stronghold_angle, pillar, world.stronghold_radius)) < 60.0:  # noqa: PLR2004
                 world.bursts.append(
                     BurstEffect(
@@ -788,6 +791,26 @@ class StrongholdStage:
                     formation_id=next_layer_idx,
                 )
             )
+
+    def _dive_course(self, next_layer_idx: int) -> list[Vec3]:
+        """Return places along the coming flight from the end of a fight down to the floor of the room."""
+        world = self.world
+        radius, height, angle = world.stronghold_radius, world.stronghold_y, world.stronghold_angle
+        floor_y = world.stronghold_layers[next_layer_idx - 1].floor_y
+        layer = world.stronghold_layers[next_layer_idx]
+        drop = height - layer.orbit_y
+        level = world.player.speed * STRONGHOLD_DESCENT_DELAY
+        course: list[Vec3] = []
+        step, fallen, flown = 1.0, 0.0, 0.0
+        while height - fallen > floor_y:
+            r = radius
+            if flown >= level:
+                fallen += step * abs(math.sin(STRONGHOLD_DESCENT_PITCH))
+                r = self._descent_radius(radius, layer.orbit_radius, fallen / drop, drop)
+            angle -= step / max(18.0, r)
+            flown += step
+            course.append(Vec3(math.cos(angle) * r, height - fallen, math.sin(angle) * r))
+        return course
 
     @staticmethod
     def _descent_radius(start_r: float, end_r: float, progress: float, drop: float) -> float:

@@ -30,6 +30,8 @@ TOWER_GRID_STEP = 28.0  # Grid of the towers that stand away from the track
 TOWER_GRID_REACH = 3  # Grid steps from the center to the outermost towers
 TOWER_TRACK_CLEARANCE = 13.5  # Free space on both sides of the flight path, apart from the towers on the track
 TOWER_CENTER_CLEARANCE = 22.0  # Free space around the central shaft
+DIVE_CENTER_CLEARANCE = 26.0  # The same once the boss is gone, for the dive into the shaft
+DIVE_CLEARANCE = 19.0  # Free space on both sides of the course of that dive, for the wingmen and the camera too
 
 # Plain round columns of the second room: a few shields at first, joined by columns that bring up guns
 COLUMN_RADIUS = 3.0
@@ -149,6 +151,21 @@ def build_gun_column(
         u=u,
         facing=toward.normalize(),
     )
+
+
+def split_for_dive(
+    pillars: Iterable[CoverPillar], course: Iterable[Vec3]
+) -> tuple[list[CoverPillar], list[CoverPillar]]:
+    """Return the pillars that may stay, and those in the way of a dive from the track down the central shaft."""
+    spots = list(course)
+    staying: list[CoverPillar] = []
+    blocking: list[CoverPillar] = []
+    for pillar in pillars:
+        near = math.hypot(pillar.base.x, pillar.base.z) - pillar.outer_radius < DIVE_CENTER_CLEARANCE or any(
+            math.hypot(pillar.base.x - p.x, pillar.base.z - p.z) - pillar.outer_radius < DIVE_CLEARANCE for p in spots
+        )
+        (blocking if near else staying).append(pillar)
+    return staying, blocking
 
 
 def _is_in_notch(point: Vec3, radius: float, column: CoverPillar) -> bool:
