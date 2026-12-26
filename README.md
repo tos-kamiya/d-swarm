@@ -1,52 +1,112 @@
-# dswarm
+# D-SWARM
 
-Pyglet-based 3D rail shooter project managed with [Hatch](https://hatch.pypa.io/).
+A 3D rail shooter for gamepad or keyboard. Launch from a carrier near Mars, and lead your five wingmen through six stages: from deep space over the moon and through an alien fleet, down to a planet and into the stronghold below its surface. Sweep the enemies with your laser, lock on to up to six of them, and let go of the button to send the missiles.
 
-See [docs/specification.md](docs/specification.md) for the game design and architecture specification.
+![The carrier of the opening in front of Phobos and Mars](https://raw.githubusercontent.com/tos-kamiya/d-swarm/main/docs/screenshots/opening.png)
 
-## Requirements & Libraries
+| Fleet | Planet | Stronghold |
+| --- | --- | --- |
+| ![Repair ship with long pillars](https://raw.githubusercontent.com/tos-kamiya/d-swarm/main/docs/screenshots/fleet.png) | ![Energy towers at dawn](https://raw.githubusercontent.com/tos-kamiya/d-swarm/main/docs/screenshots/planet.png) | ![Boss among the towers of the first room](https://raw.githubusercontent.com/tos-kamiya/d-swarm/main/docs/screenshots/stronghold.png) |
 
-- **Python**: `>=3.10` (managed by Hatch)
-- **pyglet** (`>=2.1.0`): OpenGL 3.3 Core 3D rendering, windowing, audio, and built-in controller/joystick input (`pyglet.input.ControllerManager` / `pyglet.input.get_joysticks`)
-- **numpy** (`>=2.0.0`): 3D math, vertex/instance buffers, physics, and simulation
-- **pillow** (`>=10.0.0`): Texture and image loading
+See the [release notes](https://github.com/tos-kamiya/d-swarm/blob/main/release-notes.md) for what is new.
 
-## Playing (Hatch)
+## Requirements
 
-Play the carrier launch opening and all six stages. Press fire to skip the opening. Release the button before firing in combat.
+- **OS**: Linux. This is the only system the game has been tested on.
+- **Graphics**: a GPU and driver with OpenGL 3.3 or later
+- **Python**: 3.10 or later
+- **Controls**: a gamepad with two sticks, or a keyboard
+
+The game has no sound yet.
+
+## Installation
+
+Install the game with [pipx](https://pipx.pypa.io/):
+
+```console
+pipx install d-swarm
+```
+
+Then start it. The package is called `d-swarm`, but the command is `dswarm`:
+
+```console
+dswarm
+```
+
+To update or remove it:
+
+```console
+pipx upgrade d-swarm
+pipx uninstall d-swarm
+```
+
+## Playing
+
+The game starts with the launch from the carrier, and leads through all six stages. It ends with a movie and your result, which you only see if you have come all the way from the first stage.
+
+Press fire to skip the opening or the ending. The ending ignores the button for its first second, and also if you still hold it down from the last fight. The result is always shown.
+
+To start directly at a stage, with full HP and all wingmen:
+
+```console
+dswarm --stage moon
+```
+
+| Name | Stage |
+| --- | --- |
+| `space` | 1: Borderline (fixed wide ring formation and enemy beacons) |
+| `asteroid` | 2: Asteroids (crossing meteors) |
+| `moon` | 3: Moon (crater walls as cover from a distant laser tower) |
+| `fleet` | 4: Fleet (rotating warships) |
+| `planet` | 5: Dawn (shaky atmospheric entry, air and ground forces, gravity-curved shells) |
+| `stronghold` | 6: Stronghold (three underground rooms whose pillars are obstacles and shields) |
+
+`dswarm --help` lists all options.
+
+## Controls
+
+- **Move (Screen Plane)**: Left Stick / `W` `A` `S` `D`
+- **Diagonal Aim**: Right Stick / Arrow keys (the stick locks targets without firing and keeps in-range locks as aim returns over 3 seconds)
+- **Fire**: `A` / Right Trigger / `Space` / `Z` / `Enter` (hold: auto-laser on sighted targets and missile lock-on; release any of them, even while holding another: homing missiles at locked targets)
+- **Next Stage / Retry**: press Fire after a stage is cleared or failed
+- **Switch View**: `LB` / `V` (far: see more around you; close: a wider lock-on range)
+- **Switch Stage**: `Tab` (`space` → `asteroid` → `moon` → `fleet` → `planet` → `stronghold`)
+- **Visual Toggles**: `1` (Distance Fog) / `2` (Drop Shadow) / `3` (Edge Highlights) / `I` (Invert Y)
+- **Reset / Quit**: `R` / `Esc`
+
+### Keyboard aiming
+
+Move with `WASD` using your left hand, hold `Space` with your left thumb to lock on, and aim with the arrow keys using your right hand. The arrow keys alone only move the sight. **Release `Space` while still holding the arrow keys** to launch missiles. Releasing the arrows first lets the sight move back immediately, which can break the lock.
+
+Moving and aiming diagonally while firing requires five simultaneous keys. Some keyboards may miss a key in this combination.
+
+## Rules
+
+- The ship has 100 HP. Flying into scenery costs 3 HP, being hit by an enemy attack costs 12.
+- If 40 HP or more are missing when a stage is cleared, one wingman is spent to repair the ship completely.
+- About one in 20 enemies carries supplies and is circled by a white dashed ring. Shoot it down to regain 5 or 10 HP at once.
+- Up to 20 missiles are ready at a time, shown by the ticks below the HP bar. One more is reloaded every second. Up to 6 targets are locked, but never more than there are missiles. The laser is unlimited.
+- HP and wingmen carry over to the next stage. At 0 HP, one wingman leaves formation and you return after 2 seconds with full HP and 3 seconds of invulnerability. If no wingmen remain when you are shot down, press fire to retry with the HP, wingmen and score you had at the start of the stage.
+
+## Linux Joystick Note
+
+The game reads Linux evdev devices (`/dev/input/event*`). If it does not react to your controller, check the permissions of the device (for example, add your user to the `input` group or make sure that udev grants `uaccess`).
+
+## Development
+
+The project is managed with [Hatch](https://hatch.pypa.io/). The game itself only depends on [pyglet](https://pyglet.org/) (`>=2.1.0`) for rendering, windows, and controllers. Hatch also installs pillow for the tools.
+
+See the [specification](https://github.com/tos-kamiya/d-swarm/blob/main/docs/specification.md) (Japanese) for the game design and architecture.
+
+Run the game from a checkout of the repository. Options go at the end:
 
 ```console
 hatch run play
-```
-
-Start directly at a stage with full HP and all wingmen, skipping the opening:
-
-```console
-hatch run space-stage      # Stage 1: Borderline (fixed wide ring formation & enemy beacons)
-hatch run asteroid-stage   # Stage 2: Asteroid Belt (crossing meteors, edge warnings, plane-split translucency)
-hatch run moon-stage       # Stage 3: Moon (crater wall cover & distant laser tower impact markers)
-hatch run fleet-stage      # Stage 4: Alien Fleet (3 waves of 3 rotating cylindrical warships)
-hatch run planet-stage     # Stage 5: Planet Descent (shaky atmospheric entry, air & ground forces, gravity-curved shells)
-hatch run stronghold-stage # Stage 6: Enemy Stronghold (3 basement rooms whose pillars are obstacles and shields)
-```
-
-Add `--debug` to any of these commands to show the state of the game, the display settings, and the frame rate:
-
-```bash
-hatch run play --debug
-```
-
-The game ends with a movie, which only plays if you have come all the way from the first stage. To watch the opening or the ending alone:
-
-```bash
-hatch run opening
-hatch run ending --wingmen 3  # With 0 to 5 wingmen left
-```
-
-Inspect connected controllers and joysticks:
-
-```console
-hatch run joystick-check
+hatch run moon-stage           # Or space-stage, asteroid-stage, fleet-stage, planet-stage, stronghold-stage
+hatch run play --debug         # Show the state of the game, the display settings, and the frame rate
+hatch run opening              # The opening alone
+hatch run ending --wingmen 3   # The ending alone, with 0 to 5 wingmen left
+hatch run joystick-check       # Inspect connected controllers and joysticks
 ```
 
 Let simulated players of four skill levels play without a window, for tuning the difficulty:
@@ -66,35 +126,6 @@ hatch check fmt
 hatch run types:check
 ```
 
-## Rules
-
-- The ship has 100 HP. Flying into scenery costs 3 HP, being hit by an enemy attack costs 12.
-- If 40 HP or more are missing when a stage is cleared, one wingman is spent to repair the ship completely.
-- About one in 20 enemies carries supplies and is circled by a white dashed ring. Shoot it down to regain 5 or 10 HP at once.
-- Up to 20 missiles are ready at a time, shown by the ticks below the HP bar. One more is reloaded every second. Up to 6 targets are locked, but never more than there are missiles. The laser is unlimited.
-- HP and wingmen carry over to the next stage. At 0 HP, one wingman leaves formation and you return after 2 seconds with full HP and 3 seconds of invulnerability. If no wingmen remain when you are shot down, press fire to retry with the HP, wingmen and score you had at the start of the stage.
-
-## Controls
-
-- **Move (Screen Plane)**: Left Stick / `W` `A` `S` `D`
-- **Diagonal Aim**: Right Stick / Arrow keys (the stick locks targets without firing and keeps in-range locks as aim returns over 3 seconds)
-- **Fire**: `A` / Right Trigger / `Space` / `Z` / `Enter` (hold: auto-laser on sighted targets and missile lock-on; release any of them, even while holding another: homing missiles at locked targets)
-- **Next Stage / Retry**: press Fire after a stage is cleared or failed
-- **Switch View**: `LB` / `V` (far: see more around you; close: a wider lock-on range)
-- **Switch Stage**: `Tab` (`space` → `asteroid` → `moon` → `fleet` → `planet` → `stronghold`)
-- **Visual Toggles**: `1` (Distance Fog) / `2` (Drop Shadow) / `3` (Edge Highlights) / `I` (Invert Y)
-- **Reset / Quit**: `R` / `Esc`
-
-### Keyboard aiming
-
-Move with `WASD` using your left hand, hold `Space` with your left thumb to lock on, and aim with the arrow keys using your right hand. The arrow keys alone only move the sight. **Release `Space` while still holding the arrow keys** to launch missiles. Releasing the arrows first lets the sight move back immediately, which can break the lock.
-
-Moving and aiming diagonally while firing requires five simultaneous keys. Some keyboards may miss a key in this combination.
-
-## Linux Joystick Note
-
-`pyglet.input` reads Linux evdev devices (`/dev/input/event*`). If a connected joystick/controller is not detected by `hatch run joystick-check`, verify device permissions (for example, adding your user to the `input` group or ensuring udev grants `uaccess`).
-
 ## License
 
-`dswarm` is distributed under the terms of the [MIT](https://spdx.org/licenses/MIT.html) license.
+D-SWARM is distributed under the terms of the [MIT](https://spdx.org/licenses/MIT.html) license.

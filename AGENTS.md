@@ -31,6 +31,8 @@ Guidelines for coding agents working on `dswarm`.
 - `src/dswarm/simulation.py` — Simulated player with skill levels, used by `tools/simulate_player.py`.
 - `src/dswarm/input.py` — `InputManager` (`ControllerManager` with hot-plug, raw `Joystick` fallback, keyboard fallback), deadzone math, and CLI joystick checker.
 - `assets/ship/build_ship.py` — Blender script that models the player ship and wingman. Same commands as the enemy script; export again after changing it.
+- `assets/ship/build_carrier.py` — Blender script that models the carrier of the opening. Same commands as the enemy script.
+- `assets/ship/hex_carrier.blend` — The carrier for looking at in Blender, saved by the preview of its script. Only in the repository, not in the package.
 - `assets/enemy/build_enemies.py` — Blender script that models the enemies of the deep space, asteroid, and moon stages. Its docstring has the preview and export commands; export again after changing it.
 - `assets/fleet/build_fleet.py` — Blender script that models the ships of the fleet stage and the units on them. Same commands as the enemy script.
 - `assets/planet/build_planet.py` — Blender script that models the enemies, the boss fortress, and the energy towers of the planet stage. Same commands as the enemy script.
@@ -43,6 +45,7 @@ Guidelines for coding agents working on `dswarm`.
 - `release-notes.md` — Release history for players. Add an entry whenever the version changes, covering everything since the last one.
 - `docs/specification.md` — Game specification (Japanese). Keep it in step with every gameplay change.
 - `docs/characters.md` / `docs/characters/` — Table of the characters with their internal names and stages (Japanese) / its images, saved by `hatch run capture catalog docs/characters`. Keep both in step with the models.
+- `docs/screenshots/` — Images in `README.md`, which links to them by absolute URLs, as PyPI shows it too.
 - `tools/simulate_player.py` — Simulated play of all stages for difficulty tuning.
 - `tools/simulate_fleet_boss.py` — Headless player simulation of the Stage 4 boss fight for difficulty tuning (Stage 4 only).
 - `tools/capture.py` — Saves images of the game for checking its visuals (needs a display or `xvfb-run`).
