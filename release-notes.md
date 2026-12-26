@@ -1,5 +1,18 @@
 # dswarm Release Notes
 
+## 0.3.1
+
+- Watch your squadron launch from its carrier when the game starts. The six
+  ships ride the lifts to the flight decks and are shot along the
+  catapults. Press fire to skip the launch. It is not shown when you start
+  from a chosen stage or retry.
+- Fly with the close view (`LB` / `V`) much nearer to your ship. It is now a
+  choice for experts: it is easier to lock on to several targets at once,
+  but harder to notice threats from the sides. The far view is unchanged
+  and is still the one you start with.
+- Keep the ship on the screen in the close view. The camera follows it
+  faster, and no longer comes too near in the shafts of the stronghold.
+
 ## 0.3.0
 
 - Stay in the fight when your ship is destroyed. Spend one wingman to
