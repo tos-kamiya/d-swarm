@@ -1,5 +1,18 @@
 # dswarm Release Notes
 
+## 0.4.0
+
+- Install the game with `pipx install d-swarm`, and start it with `dswarm`.
+- See how it ends. Clear all six stages from the first one on, and your
+  squadron escapes from the collapsing stronghold and flies home. The result
+  then lists your score and the enemies destroyed in each stage, and how
+  many wingmen have returned. Press fire to skip the movie.
+- Launch without delay. The elevators of the carrier have no doors anymore,
+  and the second wave is already racing along the catapult when you see it.
+- Leave a room of the stronghold standing. When its boss falls, only the
+  towers and columns in the way of your dive vanish, and the guns on the
+  others blow up.
+
 ## 0.3.7
 
 - Learn the way over the moon. Its craters, plants, and gas bags are now in
