@@ -52,9 +52,9 @@ def test_attacks_hurt_much_more_than_collisions() -> None:
     assert [(e.cause, e.source) for e in world.damage_log] == [("collision", "obstacle"), ("attack", "shot")]
 
 
-def test_running_out_of_hp_fails_the_stage_until_it_is_restarted() -> None:
-    world = GameWorld(stage="space", squadron=SquadronState(hp=ATTACK_DAMAGE, wingmen=3))
-    assert len(world.wingmen) == 3
+def test_last_ship_lost_fails_the_stage_until_it_is_restarted() -> None:
+    world = GameWorld(stage="space", squadron=SquadronState(hp=ATTACK_DAMAGE, wingmen=0))
+    assert not world.wingmen
     world.damage_player("shot")
     assert world.mission_failed
     s_before = world.player.s
@@ -64,7 +64,7 @@ def test_running_out_of_hp_fails_the_stage_until_it_is_restarted() -> None:
     assert not world.mission_failed
     # The retry starts with what the squadron had when it entered the stage
     assert world.player.hp == ATTACK_DAMAGE
-    assert len(world.wingmen) == 3
+    assert not world.wingmen
 
 
 def test_score_adds_up_over_the_stages_and_a_retry_takes_back_that_of_the_stage() -> None:
@@ -348,3 +348,37 @@ def test_supply_marker_does_not_hop_between_enemies() -> None:
     for _ in range(20):
         world.update_supply_carrier(0.05)
     assert world.supply_carrier is second
+
+
+def test_wingman_replaces_player_in_flight() -> None:
+    world = GameWorld(stage="space", squadron=SquadronState(hp=ATTACK_DAMAGE, wingmen=2))
+    world.enemies.clear()
+    world.player.score = 500
+    world.damage_player("shot")
+    assert not world.mission_failed
+    assert len(world.wingmen) == world.wingmen_left == 1
+    start = world.player.s
+    for _ in range(19):
+        world.update(0.1, InputState(fire=True, move_x=1.0))
+    assert world.player.s > start
+    assert world.player.hp == 0
+    assert not world.prev_fire[0]
+    world.update(0.1, InputState())
+    assert world.squadron_after_stage() == SquadronState(hp=PLAYER_MAX_HP, wingmen=1, score=500)
+    for _ in range(29):
+        world.update(0.1, InputState())
+    world.damage_player("shot")
+    world.damage_player_by_collision("wall")
+    assert world.player.hp == PLAYER_MAX_HP
+    world.update(0.11, InputState())
+    world.damage_player("shot")
+    assert world.player.hp == PLAYER_MAX_HP - ATTACK_DAMAGE
+
+
+def test_clear_during_replacement_does_not_spend_another_wingman() -> None:
+    world = GameWorld(stage="space", squadron=SquadronState(hp=1, wingmen=2))
+    world.damage_player_by_collision("wall")
+    _clear_space_stage(world)
+    assert world.debrief is not None
+    assert world.debrief.hp_at_clear == PLAYER_MAX_HP
+    assert world.wingmen_left == 1

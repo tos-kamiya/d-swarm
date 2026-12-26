@@ -171,7 +171,7 @@ class Weapons:
         was_firing, previous_buttons = world.prev_fire
         released = (was_firing and not inp.fire) or bool(previous_buttons - inp.fire_buttons)
         world.prev_fire = (inp.fire, inp.fire_buttons)
-        if world.stage_cleared:
+        if world.stage_cleared or world.respawn_timer > 0.0 or world.mission_failed:
             world.locked_targets.clear()
             world.laser_sight_locked = False
             world.update_supply_carrier(dt)

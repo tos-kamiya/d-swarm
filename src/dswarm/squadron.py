@@ -16,6 +16,8 @@ DamageCause = Literal["collision", "attack"]
 PLAYER_MAX_HP = 100
 COLLISION_DAMAGE = 3  # Scraping walls, rocks, pillars, and other scenery
 ATTACK_DAMAGE = 12  # Enemy shots, lasers, thrown rocks, and ramming enemies
+RESPAWN_TIME = 2.0
+RESPAWN_INVULN_TIME = 3.0
 ATTACK_INVULN_TIME = 1.1  # Full invulnerability after an enemy attack lands
 COLLISION_INVULN_TIME = 1.2  # Protects against further collisions only, never against attacks
 

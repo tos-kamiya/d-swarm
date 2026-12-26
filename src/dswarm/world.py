@@ -108,6 +108,8 @@ from dswarm.squadron import (
     COLLISION_DAMAGE,
     COLLISION_INVULN_TIME,
     REPAIR_ABSORB_START,
+    RESPAWN_INVULN_TIME,
+    RESPAWN_TIME,
     SUPPLY_FIRST_KILLS,
     SUPPLY_HEAL,
     SUPPLY_HEAL_SMALL,
@@ -479,6 +481,7 @@ class GameWorld:
         self.damage_log: list[DamageEvent] = []
         self.mission_failed = False
         self.mission_failed_age = 0.0
+        self.respawn_timer = 0.0
         self.debrief: StageDebrief | None = None
         self.voxel_bursts: list[VoxelBurst] = []
         self.supplies_taken = 0
@@ -542,7 +545,7 @@ class GameWorld:
 
     def _update_debrief(self, dt: float) -> None:
         """After a clear, spend one wingman to repair a badly damaged player before the next stage."""
-        if not self.stage_cleared:
+        if not self.stage_cleared or self.respawn_timer > 0.0 or self.mission_failed:
             return
         if self.debrief is None:
             self.debrief = StageDebrief(hp_at_clear=self.player.hp)
@@ -621,6 +624,17 @@ class GameWorld:
             return
 
         self._update_timers(dt)
+        if self.respawn_timer > 0.0:
+            self.respawn_timer = max(0.0, self.respawn_timer - dt)
+            if self.respawn_timer == 0.0:
+                self.player.hp = self.player.max_hp
+                self.player.invuln_timer = RESPAWN_INVULN_TIME
+            else:
+                inp = type(inp)()
+                # Return to the normal flight path through the usual terrain constraints.
+                blend = max(0.0, 1.0 - dt / self.respawn_timer)
+                self.player.offset_u *= blend
+                self.player.offset_v *= blend
         self._update_speed(dt)
         frame = self._advance_along_course(dt)
         self.player.in_choke_zone = frame.u_half < CHOKE_WIDTH_THRESHOLD
@@ -659,7 +673,8 @@ class GameWorld:
         self.asteroid_stage.update_boss_rocks(dt)
         self.weapons.update_player_weapons(dt, inp)
 
-        self._check_player_collisions(frame)
+        if self.respawn_timer == 0.0:
+            self._check_player_collisions(frame)
         self._update_debrief(dt)
         self.weapons.update_wingman_fire(dt)
         self.weapons.update_projectiles(dt)
@@ -1559,7 +1574,17 @@ class GameWorld:
             return
         self.player.hp = max(0, self.player.hp - amount)
         if self.player.hp == 0:
-            self.mission_failed = True
+            self.locked_targets.clear()
+            self.laser_sight_locked = False
+            self.prev_fire = (False, frozenset())
+            self.player.invuln_timer = RESPAWN_TIME + RESPAWN_INVULN_TIME
+            if self.wingmen:
+                replacement = min(self.wingmen, key=lambda wm: (wm.position - self.player.world_pos).length())
+                self.wingmen.remove(replacement)
+                self.wingmen_left -= 1
+                self.respawn_timer = RESPAWN_TIME
+            else:
+                self.mission_failed = True
             self.bursts.append(BurstEffect(position=self.player.world_pos, duration=1.2, color=(1.0, 0.55, 0.25, 1.0)))
 
     def _respawn_stage_entities(self) -> None:
