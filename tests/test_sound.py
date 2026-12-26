@@ -12,18 +12,26 @@ import pytest
 
 from dswarm.entities import WorldEvent
 from dswarm.input import InputState
-from dswarm.sound import SOUND_NAMES, SoundEffects, open_speaker
+from dswarm.sound import SOUND_NAMES, SilentSpeaker, SoundEffects, open_speaker
 from dswarm.world import GameWorld
 
 FRAME = 1 / 60
 
 
-class Heard:
+class Heard(SilentSpeaker):
     """Notes the sounds instead of playing them."""
 
     def __init__(self) -> None:
         self.sounds: list[tuple[str, float]] = []
-        self.effects = SoundEffects(lambda name, volume: self.sounds.append((name, volume)))
+        self.loop = 0.0
+        self.effects = SoundEffects(self)
+
+    def play(self, name: str, volume: float) -> None:
+        self.sounds.append((name, volume))
+
+    def set_loop(self, name: str, volume: float) -> None:
+        assert name == "entry"
+        self.loop = volume
 
     def names(self, *events: WorldEvent, has_air: bool = False, frames: int = 1) -> list[str]:
         self.sounds.clear()
@@ -119,7 +127,7 @@ def test_mute() -> None:
 
 def test_the_game_goes_on_without_an_audio_device() -> None:
     with patch("dswarm.sound.Speaker", side_effect=OSError):
-        open_speaker()("hit", 1.0)
+        open_speaker().play("hit", 1.0)
 
 
 def test_air_is_only_near_the_planet_and_in_the_stronghold() -> None:
@@ -129,6 +137,25 @@ def test_air_is_only_near_the_planet_and_in_the_stronghold() -> None:
     assert not world.has_air  # Still in orbit
     world.player.world_pos = world.player.world_pos * 0.0
     assert world.has_air
+
+
+def test_the_entry_roars_as_strongly_as_it_shakes() -> None:
+    heard = Heard()
+
+    def loop_after(seconds: float, roar: float) -> float:
+        for _ in range(round(seconds / FRAME)):
+            heard.effects.update((), FRAME, has_air=True, roar=roar)
+        return heard.loop
+
+    assert loop_after(1.0, 0.0) == 0.0
+    assert 0.0 < loop_after(FRAME, 1.0) < 0.1  # Without a click
+    full = loop_after(1.0, 1.0)
+    assert loop_after(1.0, 0.5) == pytest.approx(0.5 * full)
+    heard.effects.hush()
+    assert heard.loop == 0.0
+    assert loop_after(1.0, 1.0) == pytest.approx(full)
+    heard.effects.muted = True
+    assert loop_after(FRAME, 1.0) == 0.0
 
 
 def test_events_last_for_one_frame() -> None:

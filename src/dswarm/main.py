@@ -69,7 +69,7 @@ from dswarm.poses import (
     turret_placement,
     worn_tint,
 )
-from dswarm.sound import SoundEffects, open_speaker
+from dswarm.sound import SilentSpeaker, SoundEffects, open_speaker
 from dswarm.squadron import (
     DEBRIEF_TIME,
     RESPAWN_TIME,
@@ -622,7 +622,7 @@ class GameWindow(pyglet.window.Window):
             super().__init__(width=width, height=height, caption=caption, resizable=True)
 
         self.debug = debug  # Show the state of the game, the settings, and the frame rate
-        self.sounds = SoundEffects(open_speaker() if volume > 0.0 else lambda _name, _volume: None, volume)
+        self.sounds = SoundEffects(open_speaker() if volume > 0.0 else SilentSpeaker(), volume)
         self._pause = PauseSwitch()
         self._had_focus = False
         self.input_manager = InputManager(window=self, on_device_lost=self.pause)
@@ -1183,6 +1183,7 @@ class GameWindow(pyglet.window.Window):
             # What is pressed meanwhile is not a new press after the pause
             self._prev_fire_buttons = inp.fire_buttons
             self._prev_switch_view = inp.switch_view
+            self.sounds.hush()
             return
         if self.ending_time is not None:
             self._update_ending(dt, fire_pressed=bool(inp.fire_buttons - self._prev_fire_buttons))
@@ -1210,7 +1211,8 @@ class GameWindow(pyglet.window.Window):
             self.world.close_view = not self.world.close_view
         self._prev_switch_view = inp.switch_view
         self.world.update(clamped_dt, inp)
-        self.sounds.update(self.world.events, clamped_dt, has_air=self.world.has_air)
+        roar = 0.0 if self.world.mission_failed else self.world.turbulence
+        self.sounds.update(self.world.events, clamped_dt, has_air=self.world.has_air, roar=roar)
         self._handle_stage_flow(fire_pressed=bool(inp.fire_buttons - self._prev_fire_buttons))
         self._prev_fire_buttons = inp.fire_buttons
         if self._ending_flash >= 1.0:

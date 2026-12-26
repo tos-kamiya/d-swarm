@@ -146,9 +146,12 @@ def _thin(samples: Samples, cutoff: float) -> Samples:
     return samples
 
 
-def laser_g(seed: int = 40) -> Samples:
-    """Smooth and high."""
-    return _thin(noise(0.3, glide(12000, 7500, 0.25), _flow(0.3), seed=seed, band=True, damping=0.7), 3500)
+def laser_l(seed: int = 40) -> Samples:
+    """Noise alone, but narrow and saturated, so that it nearly whistles."""
+    narrow = noise(0.3, glide(7600, 5600, 0.25), lambda _t: 1.0, seed=seed, band=True, damping=0.12)
+    peak = max(map(abs, narrow))
+    level = _flow(0.3)
+    return _thin([level(i / RATE) * v for i, v in enumerate(drive([v / peak for v in narrow], 3.0))], 2500)
 
 
 # Lock-on: a dry blip, always at the same pitch, as a row of up to six must not become a melody
@@ -294,9 +297,44 @@ def alarm_a() -> Samples:
     return mix(*[(at, 1.0, _blip(420, 0.11, 2.2)) for at in (0.0, 0.17)])
 
 
+# The air roars around the ship during the entry into the atmosphere. Played over and over without a seam
+
+ENTRY_LENGTH = 4.0
+ENTRY_OVERLAP = 0.5
+
+
+def _endless_noise(cutoff: float, seed: int, *, band: bool) -> Samples:
+    """Return noise whose end leads over to its start."""
+    whole = noise(ENTRY_LENGTH + ENTRY_OVERLAP, lambda _t: cutoff, lambda _t: 1.0, seed=seed, band=band)
+    count, overlap = round(ENTRY_LENGTH * RATE), round(ENTRY_OVERLAP * RATE)
+    out = whole[:count]
+    for i in range(overlap):
+        turn = 0.5 * math.pi * i / overlap
+        out[i] = math.sin(turn) * whole[i] + math.cos(turn) * whole[count + i]
+    return out
+
+
+def _roar(rumble: float, body: float, hiss: float) -> Samples:
+    """Return a jet: a deep rumble, a body in the middle, and hiss, all of which surge a little."""
+    layers = mix(
+        (0.0, rumble, _endless_noise(230, 80, band=False)),
+        (0.0, body, _endless_noise(620, 81, band=True)),
+        (0.0, hiss, _endless_noise(2400, 82, band=True)),
+    )
+    turn = math.tau / len(layers)  # Whole numbers of surges, so that they fit the loop as well
+    return drive(
+        [v * (1.0 + 0.12 * math.sin(3 * turn * i) + 0.08 * math.sin(7 * turn * i)) for i, v in enumerate(layers)], 1.5
+    )
+
+
+def entry_a() -> Samples:
+    """Deep roar."""
+    return _roar(2.4, 1.3, 0.2)
+
+
 CANDIDATES: dict[str, tuple[Callable[[], Samples], ...]] = {
-    "alarm": (alarm_a,),
-    "laser": (laser_g,),
+    "entry": (entry_a,),
+    "laser": (laser_l,),
     "lock": (lock_g,),
     "missile": (missile_k,),
     "damage": (damage_j,),
@@ -305,10 +343,11 @@ CANDIDATES: dict[str, tuple[Callable[[], Samples], ...]] = {
     "kill": (kill_c,),
     "shield": (shield_b,),
     "boom": (boom_a,),
+    "alarm": (alarm_a,),
 }
 # The sounds of the game by the names of their files
 CHOSEN: dict[str, Callable[[], Samples]] = {
-    **{f"laser_{i + 1}": partial(laser_g, 40 + i) for i in range(4)},
+    **{f"laser_{i + 1}": partial(laser_l, 40 + i) for i in range(4)},
     **{f"missile_{count}": partial(missile_k, count) for count in range(1, 7)},
     "lock": lock_g,
     "hit": damage_j,
@@ -318,11 +357,13 @@ CHOSEN: dict[str, Callable[[], Samples]] = {
     "shield": shield_b,
     "boom": boom_a,
     "alarm": alarm_a,
+    "entry": entry_a,
 }
 TITLES = {
     "shield": "バリアに弾かれる音（空気のあるステージだけ）",
     "boom": "ボスの爆発（空気のあるステージだけ）",
     "alarm": "警告",
+    "entry": "大気圏突入",
     "laser": "自機のレーザー",
     "lock": "ロックオン成立",
     "missile": "ミサイル発射",
@@ -332,7 +373,8 @@ TITLES = {
     "kill": "撃破の確認音（宇宙で爆発音の代わりに鳴らす場合）",
 }
 LABELS = {
-    "laser_g": "滑らかで高い「サー」（決定）",
+    "laser_l": "ノイズを絞った、笛に近い音（決定）",
+    "entry_a": "低く深い「ゴー」（決定）",
     "lock_g": "素直な「ピ」（決定）",
     "missile_k": "「カチッ」を発射数だけ続ける（決定）",
     "damage_j": "爆発音の出だしだけ（決定）",
@@ -366,6 +408,13 @@ def in_use(name: str, sound: Callable[..., Samples]) -> Samples | None:
     return None
 
 
+def finish_loop(samples: Samples) -> Samples:
+    """Bring the peak to the common level, but leave the ends as they are."""
+    middle = sum(samples) / len(samples)
+    peak = max(abs(value - middle) for value in samples)
+    return [PEAK * (value - middle) / peak for value in samples]
+
+
 def save(path: Path, samples: Samples) -> None:
     """Write a mono WAV file of 16 bits."""
     data = array("h", (round(32767 * value) for value in samples))
@@ -386,8 +435,10 @@ def preview(out: Path) -> None:
         rows.append(f"<h2>{html.escape(TITLES[kind])}</h2>")
         for sound in sounds:
             name = sound.__name__
-            save(out / f"{name}.wav", finish(sound()))
-            players = f'<span>単発 <audio controls src="{name}.wav"></audio></span>'
+            is_loop = kind == "entry"
+            save(out / f"{name}.wav", (finish_loop if is_loop else finish)(sound()))
+            title, loop = ("くり返し", " loop") if is_loop else ("単発", "")
+            players = f'<span>{title} <audio controls{loop} src="{name}.wav"></audio></span>'
             repeated = in_use(name, sound)
             if repeated is not None:
                 save(out / f"{name}_in_use.wav", finish(repeated))
@@ -414,7 +465,7 @@ audio {{ height: 2.2rem; width: 15rem; }}
 def export(out: Path) -> None:
     """Save the sounds that the game plays."""
     for name, sound in CHOSEN.items():
-        save(out / f"{name}.wav", finish(sound()))
+        save(out / f"{name}.wav", (finish_loop if name == "entry" else finish)(sound()))
 
 
 def main() -> None:

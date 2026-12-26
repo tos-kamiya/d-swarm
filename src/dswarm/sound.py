@@ -18,7 +18,7 @@ import pyglet
 from dswarm.tuning import MAX_LOCKONS
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable
+    from collections.abc import Iterable
 
     from dswarm.entities import WorldEvent
 
@@ -26,7 +26,7 @@ logger = logging.getLogger(__name__)
 
 LASER_VARIANTS = 4  # The same noise over and over would rattle
 VOLUMES = {
-    "laser": 0.35,  # Heard all the time
+    "laser": 0.27,  # Heard all the time
     "lock": 0.25,
     "missile": 0.6,
     "hit": 0.8,
@@ -36,6 +36,7 @@ VOLUMES = {
     "boom": 1.0,
     "shield": 0.4,
     "alarm": 0.4,
+    "entry": 0.8,
 }
 SCRAPE_VOLUME = 0.5  # Of a hit, for flying into scenery
 LOCK_INTERVAL = 0.07  # Several targets locked at once are still heard one by one
@@ -44,15 +45,41 @@ SHIELD_INTERVAL = 0.06  # The same for shots that a barrier stops
 SOUND_NAMES = (
     *(f"laser_{i + 1}" for i in range(LASER_VARIANTS)),
     *(f"missile_{i + 1}" for i in range(MAX_LOCKONS)),
-    *("lock", "hit", "loss", "blast", "kill", "boom", "shield", "alarm"),
+    *("lock", "hit", "loss", "blast", "kill", "boom", "shield", "alarm", "entry"),
 )
+ROAR_FADE_TIME = 0.25  # Of the entry, from silence to full volume and back
 
 
-def _play_nothing(_name: str, _volume: float) -> None:
-    pass
+class SilentSpeaker:
+    """Stands in for the speaker where nothing shall be heard, and says what a speaker can do."""
+
+    def play(self, name: str, volume: float) -> None:
+        """Play a sound once."""
+
+    def set_loop(self, name: str, volume: float) -> None:
+        """Play a sound over and over from now on, or change its volume. Zero ends it."""
 
 
-class Speaker:
+def _endless_source(data: bytes, audio_format: Any) -> Any:
+    """Return a source that repeats its data without a gap, unlike the loops of pyglet."""
+
+    class Endless(pyglet.media.StreamingSource):  # type: ignore[misc,name-defined]
+        def __init__(self) -> None:
+            self.audio_format = audio_format
+            self._position = 0
+
+        def get_audio_data(self, num_bytes: float, _compensation_time: float = 0.0) -> Any:
+            count = audio_format.align(int(num_bytes))
+            start = self._position
+            repeats = (start + count) // len(data) + 1
+            self._position = (start + count) % len(data)
+            piece = (data * repeats)[start : start + count]
+            return pyglet.media.codecs.AudioData(piece, len(piece), 0.0, len(piece) / audio_format.bytes_per_second)
+
+    return Endless()
+
+
+class Speaker(SilentSpeaker):
     """Plays the sounds of the package through pyglet."""
 
     def __init__(self) -> None:
@@ -64,6 +91,7 @@ class Speaker:
             for name in SOUND_NAMES
         }
         self._players: list[Any] = []
+        self._loops: dict[str, Any] = {}
 
     def play(self, name: str, volume: float) -> None:
         player: Any = pyglet.media.Player()
@@ -79,31 +107,53 @@ class Speaker:
         self._players.append(player)
         player.play()
 
+    def set_loop(self, name: str, volume: float) -> None:
+        player = self._loops.get(name)
+        if volume <= 0.0:
+            if player is not None:
+                del self._loops[name]
+                player.delete()
+            return
+        if player is None:
+            player = self._loops[name] = pyglet.media.Player()
+            source: Any = self._sources[name].get_queue_source()
+            data = source.get_audio_data(1 << 24)
+            player.queue(_endless_source(bytes(data.data), source.audio_format))
+            player.volume = volume
+            player.play()
+        player.volume = volume
 
-def open_speaker() -> Callable[[str, float], None]:
-    """Return what plays a sound of a name at a volume. Without a working device, the game stays silent."""
+
+def open_speaker() -> SilentSpeaker:
+    """Return the speaker. Without a working device, the game stays silent."""
     try:
-        return Speaker().play
+        return Speaker()
     except Exception:  # noqa: BLE001  (The drivers of pyglet raise errors of many kinds)
         logger.warning("No sound, as the audio device cannot be used", exc_info=True)
-        return _play_nothing
+        return SilentSpeaker()
 
 
 class SoundEffects:
     """Chooses the sounds for what has happened in the world."""
 
-    def __init__(self, play: Callable[[str, float], None], volume: float = 1.0) -> None:
+    def __init__(self, speaker: SilentSpeaker, volume: float = 1.0) -> None:
         self.muted = False
-        self._play = play
+        self._speaker = speaker
         self._volume = volume
         self._laser_count = 0
         self._locks_waiting = 0
         self._lock_delay = 0.0
         self._kill_delay = 0.0
         self._shield_delay = 0.0
+        self._roar = 0.0
 
-    def update(self, events: Iterable[WorldEvent], dt: float, *, has_air: bool) -> None:
-        """Play the sounds of a frame. What happens to enemies is heard only where there is air."""
+    def update(self, events: Iterable[WorldEvent], dt: float, *, has_air: bool, roar: float = 0.0) -> None:
+        """Play the sounds of a frame. What happens to enemies is heard only where there is air.
+
+        The roar is the strength of the entry into the atmosphere, from 0 to 1.
+        """
+        step = dt / ROAR_FADE_TIME
+        self._set_roar(min(self._roar + step, max(self._roar - step, roar)))
         self._shield_delay = max(0.0, self._shield_delay - dt)
         self._lock_delay = max(0.0, self._lock_delay - dt)
         self._kill_delay = max(0.0, self._kill_delay - dt)
@@ -136,6 +186,14 @@ class SoundEffects:
             self._locks_waiting -= 1
             self._lock_delay = LOCK_INTERVAL
 
+    def hush(self) -> None:
+        """End what would go on by itself, for a pause."""
+        self._set_roar(0.0)
+
+    def _set_roar(self, roar: float) -> None:
+        self._roar = roar
+        self._speaker.set_loop("entry", 0.0 if self.muted else VOLUMES["entry"] * roar * self._volume)
+
     def _start(self, kind: str, name: str, share: float = 1.0) -> None:
         if not self.muted:
-            self._play(name, VOLUMES[kind] * share * self._volume)
+            self._speaker.play(name, VOLUMES[kind] * share * self._volume)
