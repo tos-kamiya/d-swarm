@@ -40,6 +40,7 @@ from dswarm.tuning import (
     GUN_COLUMN_SPACING_ARC,
     GUN_COLUMN_WAVE_SIZE,
     GUN_COLUMN_WAVES,
+    OVERMIND_BURST_INTERVAL,
     PLAYER_RADIUS,
     SENTRY_FIRE_INTERVAL,
     SENTRY_HP,
@@ -80,6 +81,7 @@ from dswarm.tuning import (
     SWEEP_PAUSE_TIMES,
     TOWER_TURRET_INTERVAL,
     TOWER_TURRET_RANGE,
+    WARDEN_BURST_INTERVAL,
     WHIP_CLAW_TIP,
     WHIP_CLAWS,
     WHIP_CURL,
@@ -1017,7 +1019,7 @@ class StrongholdStage:
                             source="boss shot",
                         )
                     )
-            boss.fire_timer = 2.5 - boss.layer_index * 0.2
+            boss.fire_timer = WARDEN_BURST_INTERVAL if boss.layer_index == 0 else OVERMIND_BURST_INTERVAL
 
         # Final Boss (Layer 3): periodic telegraphed core laser strike projected onto player's plane
         if boss.layer_index == 2:  # noqa: PLR2004

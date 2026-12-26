@@ -384,6 +384,9 @@ STRONGHOLD_SHAFT_RADIUS = 5.0  # Spiral inward cleanly through the R=14 central 
 STRONGHOLD_BOSS_ARC_RATIO = 0.50  # Distance kept ahead by the boss, relative to the radius of the flight path
 STRONGHOLD_BOSS_SHAPES = ("warden", "crusher", "overmind")  # By layer
 STRONGHOLD_POD_TURN = 0.85  # Speed of the pods around a boss, relative to its spin
+# Between the bursts of three shots of the first and the last boss. The last one also has the lasers of the wall
+WARDEN_BURST_INTERVAL = 2.5
+OVERMIND_BURST_INTERVAL = 3.5
 # The second boss lashes out with a whip of shots from each of its claws
 WHIP_CLAWS = 4
 WHIP_CLAW_TIP = (4.1, 1.2)  # In front of the boss and away from its middle, as in the model
