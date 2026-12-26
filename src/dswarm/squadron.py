@@ -7,9 +7,12 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 from pyglet.math import Vec3
+
+if TYPE_CHECKING:
+    from dswarm.entities import StageId
 
 DamageCause = Literal["collision", "attack"]
 
@@ -42,6 +45,15 @@ class SquadronState:
     hp: int = PLAYER_MAX_HP
     wingmen: int = SQUADRON_WINGMEN
     score: int = 0
+
+
+@dataclass(frozen=True, slots=True)
+class StageResult:
+    """What the squadron has achieved in one stage, for the result after the ending."""
+
+    stage: StageId
+    score: int
+    destroyed: int  # Enemies, beacons, guns, and parts of bosses, including those that fell to wingmen
 
 
 @dataclass(frozen=True, slots=True)

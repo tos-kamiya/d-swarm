@@ -119,6 +119,7 @@ from dswarm.squadron import (
     DamageEvent,
     SquadronState,
     StageDebrief,
+    StageResult,
     needs_wingman_repair,
 )
 from dswarm.stages.asteroid import AsteroidStage
@@ -562,6 +563,12 @@ class GameWorld:
     def stage_score(self) -> int:
         """Return the points won in this stage alone."""
         return self.player.score - self.squadron.score
+
+    @property
+    def stage_result(self) -> StageResult:
+        """Return what the squadron has achieved in this stage so far."""
+        p = self.player
+        return StageResult(self.stage, self.stage_score, p.kills + p.beacons_destroyed + p.turrets_destroyed)
 
     def _update_debrief(self, dt: float) -> None:
         """After a clear, spend one wingman to repair a badly damaged player before the next stage."""

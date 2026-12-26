@@ -737,6 +737,7 @@ class MoonStage:
         tank.hp -= damage
         if tank.hp <= 0:
             tank.alive = False
+            world.player.kills += 1
             world.add_score(50, tank.center, from_wingman=from_wingman)
             world.bursts.append(BurstEffect(position=tank.center, duration=0.32))
             if tank is not world.supply_carrier or world.stage_cleared:  # That one falls apart into voxels on the spot

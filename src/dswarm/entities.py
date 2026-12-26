@@ -131,7 +131,7 @@ class PlayerState:
     score: int = 0  # Total of all stages so far
     kills: int = 0
     beacons_destroyed: int = 0
-    turrets_destroyed: int = 0
+    turrets_destroyed: int = 0  # Neither these nor the beacons are among the kills
     lap: int = 1
     in_choke_zone: bool = False
     section_name: str = "HIGH ORBIT"

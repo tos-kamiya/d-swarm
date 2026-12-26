@@ -7,14 +7,14 @@ import argparse
 import itertools
 import math
 from dataclasses import dataclass, field, replace
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 import pyglet
 from pyglet import gl
 from pyglet.math import Mat4, Vec3, Vec4
 from pyglet.window import key
 
-from dswarm import opening
+from dswarm import ending, opening
 from dswarm.entities import SpringTrap
 from dswarm.factory import CRANES, TRANSPORTERS, WORKSTATIONS
 from dswarm.geometry import PLANET_SPHERE_CENTER, PLANET_SPHERE_RADIUS
@@ -68,7 +68,15 @@ from dswarm.poses import (
     turret_placement,
     worn_tint,
 )
-from dswarm.squadron import DEBRIEF_TIME, RESPAWN_TIME, SquadronState, repair_voxel_motion, wrap_around
+from dswarm.squadron import (
+    DEBRIEF_TIME,
+    RESPAWN_TIME,
+    SQUADRON_WINGMEN,
+    SquadronState,
+    StageResult,
+    repair_voxel_motion,
+    wrap_around,
+)
 from dswarm.stages.moon import compute_moon_beam_geometry
 from dswarm.tuning import (
     AIM_AHEAD_DIST,
@@ -130,6 +138,8 @@ if TYPE_CHECKING:
         Wingman,
     )
     from dswarm.geometry import Obstacle, RayHit
+
+Movie = Literal["opening", "ending"]
 
 FOG_COLOR = (0.02, 0.04, 0.08)
 PLANET_ATMO_FOG_COLOR = (0.27, 0.22, 0.36)  # Haze before sunrise
@@ -201,6 +211,37 @@ DAWN_SUNLIGHT_RANGE = 0.12  # The light is at its full strength when the sun is 
 DAWN_LIGHT_DIR = (-0.76, 0.52, -0.22)
 DAWN_SUN_COLOR = (4.3, 3.1, 2.1)
 DAWN_TWILIGHT_COLOR = (2.5, 2.1, 2.3)  # Light of the sky before sunrise
+# Radius at the distance of the sun and color of the light that Mars is in the ending
+HOME_GLARE = ((46.0, (1.0, 0.36, 0.16, 0.30)), (9.0, (1.0, 0.62, 0.42, 1.0)))
+# Radius relative to the shaft and color of the blue light that breaks out of the stronghold
+COLUMN_LAYERS = tuple(
+    (1.3 - 0.13 * i, (0.03 + 0.05 * i, 0.32 + 0.06 * i, 0.85 + 0.02 * i, 0.07 + 0.012 * i)) for i in range(9)
+)
+COLUMN_FADE = 60.0  # Height over which its tip fades out
+SURGE_LAYERS = 9
+SURGE_STEP = 9.0
+SURGE_REACH = 34.0  # The blue light brushes along the walls this far above its front
+ENDING_BURN = (0.16, 0.10, 2.6)  # Radius of the exhaust, how it grows with the burn, and length
+ORBIT_FILL = 0.7  # Darker than in the game, brighter than in the opening
+SURGE_RADII = (62.0, 30.0)  # In the shaft and above it
+SURGE_SHAFT_TOP = 36.0
+TITLE_SIZE = 54
+TITLE_PLACE = (0.06, 0.82)  # Shares of the window. The same in the opening and after the ending
+# Columns of the result after the ending, as shares of the width: names, scores, and enemies destroyed
+RESULT_COLUMNS = (0.06, 0.40, 0.58)
+RESULT_TOTAL = (0.665, 24)  # Height on the screen and font size
+RESULT_HEAD = (0.585, 11)
+RESULT_ROW = (0.535, 15)
+RESULT_ROW_STEP = 0.048
+RESULT_WINGMEN = (0.215, 18)
+RESULT_DELAY = 0.18  # From one line to the next
+# Made up for the ending alone, to check how the result looks
+SAMPLE_RESULTS = tuple(
+    StageResult(stage, score, destroyed)
+    for stage, score, destroyed in zip(
+        STAGE_ORDER, (18450, 21017, 12380, 41260, 14900, 32048), (96, 88, 61, 214, 57, 143), strict=True
+    )
+)
 MAX_DT = 0.05
 KEY_TOGGLE_FOG = ord("1")
 KEY_TOGGLE_SHADOW = ord("2")
@@ -566,7 +607,10 @@ class GameWindow(pyglet.window.Window):
         stage: StageId = "planet",
         play_opening: bool = False,
         debug: bool = False,
+        movie: Movie | None = None,
+        movie_wingmen: int = SQUADRON_WINGMEN,
     ) -> None:
+        """Open the window. With a movie, show nothing but that, with some number of wingmen left at the ending."""
         config = gl.Config(double_buffer=True, depth_size=24, sample_buffers=1, samples=4)  # type: ignore[abstract]
         try:
             super().__init__(width=width, height=height, caption=caption, resizable=True, config=config)
@@ -606,13 +650,21 @@ class GameWindow(pyglet.window.Window):
         self._moon_floor_gpu: _GpuMesh | None = None
         self._dust_vlist: pyglet.graphics.vertexdomain.VertexList | None = None
         self.world = GameWorld(stage=stage)
+        self._movie = movie
         self.opening_time: float | None = None
+        self.ending_time: float | None = None
+        self._sun_dir = Vec3(*DAWN_SUN_DIR)
+        self._deep_light_top = SHAFT_LIGHT_TOP
         self._load_stage(stage)
         self._skip_held = False
         self._plays_arrival = play_opening  # Neither that nor the title when the game starts directly at a stage
-        if play_opening and stage == "space":
+        self._stage_results: list[StageResult] = []  # Of the stages before this one
+        self._is_campaign = play_opening  # Only those who have come all the way from the first stage see the ending
+        if (play_opening and stage == "space") or movie == "opening":
             self.opening_time = 0.0
             self._prepare_opening()
+        elif movie == "ending":
+            self._start_ending(tuple(range(1, movie_wingmen + 1)), SAMPLE_RESULTS)
 
         self._create_hud(width, height)
         self._create_hud_marks()
@@ -942,6 +994,7 @@ class GameWindow(pyglet.window.Window):
 
     def _load_stage(self, stage: StageId, squadron: SquadronState | None = None) -> None:
         self._end_opening()
+        self._end_ending()
         self._plays_arrival = True
         previous = self.world
         self.world = GameWorld(stage=stage, squadron=squadron, close_view=previous.close_view)
@@ -1026,12 +1079,16 @@ class GameWindow(pyglet.window.Window):
             cur_idx = STAGE_ORDER.index(self.world.stage)
             next_stage = STAGE_ORDER[(cur_idx + 1) % len(STAGE_ORDER)]
             self._load_stage(next_stage)
+            self._is_campaign = False
         elif symbol == key.I:
             self.input_manager.invert_y = not self.input_manager.invert_y
         elif symbol == key.R:
             self._restart_stage()
 
     def _restart_stage(self) -> None:
+        if self.ending_time is not None:
+            self.ending_time = 0.0  # Watch it again
+            return
         self._end_opening()
         self._plays_arrival = True
         self.world.reset()
@@ -1046,6 +1103,7 @@ class GameWindow(pyglet.window.Window):
             if world.mission_failed_age >= RETRY_DELAY:
                 self._restart_stage()
         elif world.debrief is not None and world.debrief.is_ready_for_next_stage and world.next_stage is not None:
+            self._stage_results.append(world.stage_result)
             self._load_stage(world.next_stage, world.squadron_after_stage())
 
     def _hud_message(self) -> str:
@@ -1056,7 +1114,7 @@ class GameWindow(pyglet.window.Window):
         debrief = world.debrief
         if debrief is not None:
             if world.next_stage is None:
-                return "ALL STAGES CLEARED!"
+                return "" if self._is_campaign else "ALL STAGES CLEARED!"  # The ending follows at once
             if debrief.repairing_slot is not None and debrief.age < DEBRIEF_TIME:
                 if debrief.repaired:
                     return "WINGMAN SPENT - HULL REPAIRED"
@@ -1080,7 +1138,7 @@ class GameWindow(pyglet.window.Window):
     def _result_lines(self) -> tuple[str, str]:
         """Return the points of the stage and in total once it is cleared."""
         world = self.world
-        if world.debrief is None or world.mission_failed:
+        if world.debrief is None or world.mission_failed or (self._is_campaign and world.next_stage is None):
             return "", ""
         return f"STAGE SCORE  {world.stage_score:,}", f"TOTAL SCORE  {world.player.score:,}"
 
@@ -1091,9 +1149,20 @@ class GameWindow(pyglet.window.Window):
     def update(self, dt: float) -> None:
         clamped_dt = min(dt, MAX_DT)
         inp = self.input_manager.poll()
+        if self.ending_time is not None:
+            self._update_ending(dt, fire_pressed=bool(inp.fire_buttons - self._prev_fire_buttons))
+            self._prev_fire_buttons = inp.fire_buttons
+            self._skip_held = inp.fire
+            return
         if self.opening_time is not None:
             self.opening_time += min(dt, 0.1)
+            if self._skip_held:
+                self._skip_held = inp.fire  # Still from the result of the ending
+                return
             if not inp.fire and self.opening_time < opening.DURATION:
+                return
+            if self._movie == "opening":
+                self.close()
                 return
             self._end_opening()
             self._skip_held = inp.fire
@@ -1108,6 +1177,10 @@ class GameWindow(pyglet.window.Window):
         self.world.update(clamped_dt, inp)
         self._handle_stage_flow(fire_pressed=bool(inp.fire_buttons - self._prev_fire_buttons))
         self._prev_fire_buttons = inp.fire_buttons
+        if self._ending_flash >= 1.0:
+            results = (*self._stage_results, self.world.stage_result)
+            self._start_ending(tuple(wm.slot_index for wm in self.world.wingmen), results)
+            return
 
         player = self.world.player
         if self.world.stage == "space":
@@ -1528,7 +1601,7 @@ class GameWindow(pyglet.window.Window):
     def _planet_sunlight(self) -> float:
         """Return the strength of the direct sunlight: 1 in orbit, and 0 once the sun is behind the horizon."""
         zenith = (self.world.camera.position - PLANET_SPHERE_CENTER).normalize()
-        height = Vec3(*DAWN_SUN_DIR).normalize().dot(zenith) - self._planet_horizon
+        height = self._sun_dir.normalize().dot(zenith) - self._planet_horizon
         t = max(0.0, min(1.0, height / DAWN_SUNLIGHT_RANGE))
         return t * t * (3.0 - 2.0 * t)
 
@@ -1542,7 +1615,7 @@ class GameWindow(pyglet.window.Window):
         underground = (PLANET_UNDERGROUND_ALTITUDE - self.world.player.world_pos.y) / 22.0
         color = self._current_fog_color()
         flash = max(0.0, self.world.hit_flash_timer) * 1.4
-        program["sun_dir"] = DAWN_SUN_DIR
+        program["sun_dir"] = tuple(self._sun_dir)
         program["sunlight"] = self._planet_sunlight
         program["air"] = self._planet_air
         program["veil_color"] = (min(1.0, color[0] + flash), color[1], color[2])
@@ -1796,7 +1869,9 @@ class GameWindow(pyglet.window.Window):
         program["lamp"] = 1.0
         in_stronghold = self.world.stage == "stronghold"
         program["deep_light"] = SHAFT_LIGHT if in_stronghold else (0.0, 0.0, 0.0)
-        program["deep_range"] = (self.world.stronghold_layers[-1].floor_y, SHAFT_LIGHT_TOP) if in_stronghold else (0, 1)
+        program["deep_range"] = (
+            (self.world.stronghold_layers[-1].floor_y, self._deep_light_top) if in_stronghold else (0, 1)
+        )
         self._configure_fog_uniforms(
             program,
             fog_on=self.fog_enabled,
@@ -1838,24 +1913,27 @@ class GameWindow(pyglet.window.Window):
         with self._unlit_program:
             self._configure_fog_uniforms(self._unlit_program, fog_on=False)
             for burst in blasts:
-                left = 1.0 - burst.age / burst.lifetime
-                radius = burst.blast_radius * (0.35 + 0.65 * (1.0 - left**3))
                 r, g, b, _ = burst.color
-                for share, whiteness, alpha in BLAST_LAYERS:
-                    size = radius * share
-                    self._unlit_program["model"] = Mat4.from_translation(burst.position) @ Mat4.from_scale(
-                        Vec3(size, size, size)
-                    )
-                    self._unlit_program["tint_color"] = (
-                        r + (1.0 - r) * whiteness,
-                        g + (1.0 - g) * whiteness,
-                        b + (0.85 - b) * whiteness,
-                        alpha * left**1.5,
-                    )
-                    self._blast_vlist.draw(gl.GL_TRIANGLES)
+                self._draw_blast(burst.position, burst.blast_radius, burst.age / burst.lifetime, (r, g, b))
             self._unlit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
         gl.glDepthMask(gl.GL_TRUE)
         gl.glDisable(gl.GL_BLEND)
+
+    def _draw_blast(self, position: Vec3, radius: float, age: float, color: tuple[float, float, float]) -> None:
+        """Draw one ball of light, whose age runs from 0 to 1, with the unlit program in use."""
+        left = 1.0 - age
+        radius *= 0.35 + 0.65 * (1.0 - left**3)
+        r, g, b = color
+        for share, whiteness, alpha in BLAST_LAYERS:
+            size = radius * share
+            self._unlit_program["model"] = Mat4.from_translation(position) @ Mat4.from_scale(Vec3(size, size, size))
+            self._unlit_program["tint_color"] = (
+                r + (1.0 - r) * whiteness,
+                g + (1.0 - g) * whiteness,
+                b + (0.85 - b) * whiteness,
+                alpha * left**1.5,
+            )
+            self._blast_vlist.draw(gl.GL_TRIANGLES)
 
     def _turret_draw(self, turret: StationTurret) -> _SolidDraw:
         shape, foot, turned, tint = turret_placement(turret)
@@ -1919,7 +1997,7 @@ class GameWindow(pyglet.window.Window):
             self._unlit_program["model"] = Mat4.from_translation(Vec3(0.0, height, 0.0))
             self._roof_cover_vlist.draw(gl.GL_TRIANGLES)
 
-    def _draw_shaft_glow(self) -> None:
+    def _draw_shaft_glow(self, strength: float = 1.0) -> None:
         """Draw the light at the bottom of the shaft, and the air above it that it makes glow."""
         layer = self.world.stronghold_layers[-1]
         gl.glEnable(gl.GL_BLEND)
@@ -1932,7 +2010,7 @@ class GameWindow(pyglet.window.Window):
                 size = Mat4.from_scale(Vec3(radius, 1.0, radius))
                 shimmer = 1.0 + 0.06 * math.sin(self.world.elapsed * 1.7 + height)
                 self._unlit_program["model"] = Mat4.from_translation(Vec3(0.0, layer.floor_y + height, 0.0)) @ size
-                self._unlit_program["tint_color"] = (*SHAFT_GLOW_COLOR, brightness * shimmer)
+                self._unlit_program["tint_color"] = (*SHAFT_GLOW_COLOR, brightness * shimmer * strength)
                 self._glow_disc_vlist.draw(gl.GL_TRIANGLES)
             self._unlit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
         gl.glDepthMask(gl.GL_TRUE)
@@ -2452,12 +2530,23 @@ class GameWindow(pyglet.window.Window):
         self._body_program = create_body_program()
         self._mars_gpu = _GpuMesh(build_mars_mesh(), self._body_program, self._unlit_program)
         self._phobos_gpu = _GpuMesh(build_phobos_mesh(), self._body_program, self._unlit_program)
-        self._opening_title = pyglet.text.Label(
-            "D - S W A R M", weight="bold", italic=True, anchor_y="center", color=(239, 248, 255, 255)
-        )
+        self._opening_title = self._create_title()
         self._opening_skip = pyglet.text.Label(
             "FIRE   /   SKIP", anchor_x="right", anchor_y="center", color=(172, 211, 235, 220)
         )
+
+    @staticmethod
+    def _create_title() -> pyglet.text.Label:
+        return pyglet.text.Label(
+            "D - S W A R M", weight="bold", italic=True, anchor_y="center", color=(239, 248, 255, 255)
+        )
+
+    def _draw_title(self, title: pyglet.text.Label, opacity: float) -> None:
+        """Draw the logo of the game where the opening shows it."""
+        title.font_size = max(1, TITLE_SIZE * min(self.width / 1280, self.height / 720))
+        title.x, title.y = round(self.width * TITLE_PLACE[0]), round(self.height * TITLE_PLACE[1])
+        title.opacity = round(255 * opacity)
+        title.draw()
 
     def _end_opening(self) -> None:
         if self.opening_time is None:
@@ -2506,11 +2595,8 @@ class GameWindow(pyglet.window.Window):
         self.view = Mat4()
         scale = min(self.width / 1280, self.height / 720)
         if t < opening.DECK_CUT:
-            title = self._opening_title
-            title.font_size = max(1, 54 * scale)
-            title.x, title.y = self.width * 0.06, self.height * 0.82
-            title.opacity = round(255 * opening.ease(t, 0.2, 1) * (1 - opening.ease(t, 2.7, opening.DECK_CUT)))
-            title.draw()
+            shown = opening.ease(t, 0.2, 1) * (1 - opening.ease(t, 2.7, opening.DECK_CUT))
+            self._draw_title(self._opening_title, shown)
         skip = self._opening_skip
         skip.font_size = max(1, 11 * scale)
         skip.x, skip.y = self.width * 0.96, self.height * 0.065
@@ -2575,14 +2661,19 @@ class GameWindow(pyglet.window.Window):
 
     def _draw_sun(self, eye: Vec3) -> None:
         """Draw the sun with its glare. Whatever is drawn later hides it."""
-        away = Vec3(*opening.SUN).normalize()
+        self._draw_glare(eye, Vec3(*opening.SUN).normalize(), SUN_GLARE)
+
+    def _draw_glare(
+        self, eye: Vec3, away: Vec3, layers: Sequence[tuple[float, tuple[float, float, float, float]]]
+    ) -> None:
+        """Draw layers of light around a direction, from the outer ones to the inner ones."""
         right = away.cross(Vec3(0.0, 1.0, 0.0)).normalize()
         gl.glEnable(gl.GL_BLEND)
         gl.glBlendFunc(gl.GL_SRC_ALPHA, gl.GL_ONE)
         with self._unlit_program:
             self._configure_fog_uniforms(self._unlit_program, fog_on=False)
             # The disc is level, so that its upper side has to turn to the camera
-            for radius, color in SUN_GLARE:
+            for radius, color in layers:
                 size = Vec3(radius, radius, radius)
                 self._unlit_program["model"] = build_basis_matrix(
                     eye + away * opening.BODY_DISTANCE, right, away * -1.0, right.cross(away * -1.0), scale=size
@@ -2591,6 +2682,256 @@ class GameWindow(pyglet.window.Window):
                 self._glow_disc_vlist.draw(gl.GL_TRIANGLES)
             self._unlit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
         gl.glDisable(gl.GL_BLEND)
+
+    @property
+    def _ending_flash(self) -> float:
+        """Return how far the white flash has come that leads from the last fight to the ending, from 0 to 1."""
+        debrief = self.world.debrief
+        if not self._is_campaign or debrief is None or self.world.next_stage is not None:
+            return 0.0
+        return opening.ease(debrief.age, ending.FLASH_START, ending.FLASH_END)
+
+    def _start_ending(self, slots: tuple[int, ...], results: Sequence[StageResult]) -> None:
+        """Load both places of the ending, which only wingmen in the given slots have lived to see."""
+        if self.world.stage != "stronghold":
+            self._load_stage("stronghold")
+        stronghold = self.world
+        rooms = self._room_draws
+        self._load_stage("planet")
+        self._ending_worlds: dict[ending.Place, GameWorld] = {"stronghold": stronghold, "planet": self.world}
+        for world in self._ending_worlds.values():
+            world.hit_flash_timer = 0.0
+        # The cranes are the last ones in the first room, which comes first
+        crane_gpu = self._load_solid("crane")
+        first = len(rooms) - len(self._build_room(stronghold.stronghold_layers[1]))
+        first -= len(self._build_room(stronghold.stronghold_layers[2])) + len(CRANES)
+        self._ending_cranes = [replace(draw, gpu=crane_gpu) for draw in rooms[first : first + len(CRANES)]]
+        self._room_draws = rooms[:first] + rooms[first + len(CRANES) :]
+        self._ending_slots = slots
+        self._ending_title = self._create_title()
+        self._ending_hint = pyglet.text.Label("", anchor_x="right", anchor_y="center", color=(172, 211, 235, 220))
+        self._ending_result = self._create_result(results, len(slots))
+        self.set_caption("dswarm")
+        self.ending_time = 0.0
+
+    @staticmethod
+    def _create_result(
+        results: Sequence[StageResult], wingmen: int
+    ) -> list[tuple[float, int, list[pyglet.text.Label]]]:
+        """Return the lines of the result: height on the screen, font size, and a label for each column."""
+        bright, plain, dim = (239, 248, 255, 255), (214, 226, 240, 255), (130, 160, 184, 255)
+        score, destroyed = sum(result.score for result in results), sum(result.destroyed for result in results)
+        lines: list[tuple[float, int, tuple[int, int, int, int], tuple[str, ...]]] = [
+            (*RESULT_TOTAL, bright, ("TOTAL SCORE", f"{score:,}", f"{destroyed:,}")),
+            (*RESULT_HEAD, dim, ("STAGE", "SCORE", "ENEMIES DESTROYED")),
+        ]
+        for row, result in enumerate(results):
+            name = f"{STAGE_ORDER.index(result.stage) + 1:02}   {STAGE_TITLES[result.stage]}"
+            height = RESULT_ROW[0] - RESULT_ROW_STEP * row
+            lines.append((height, RESULT_ROW[1], plain, (name, f"{result.score:,}", f"{result.destroyed:,}")))
+        lines.append((*RESULT_WINGMEN, bright, ("WINGMEN RETURNED", f"{wingmen} / {SQUADRON_WINGMEN}")))
+        return [
+            (
+                height,
+                size,
+                [
+                    pyglet.text.Label(text, anchor_x="right" if column else "left", anchor_y="center", color=color)
+                    for column, text in enumerate(texts)
+                ],
+            )
+            for height, size, color, texts in lines
+        ]
+
+    def _end_ending(self) -> None:
+        if self.ending_time is None:
+            return
+        self.ending_time = None
+        self._sun_dir = Vec3(*DAWN_SUN_DIR)
+        self._deep_light_top = SHAFT_LIGHT_TOP
+        self._ending_cranes = []
+        cells = [label for _, _, line in self._ending_result for label in line]
+        for label in (self._ending_title, self._ending_hint, *cells):
+            label.delete()
+
+    def _update_ending(self, dt: float, *, fire_pressed: bool) -> None:
+        """Fire skips the movie, but never the result. After that, it starts the game anew."""
+        if self.ending_time is None:
+            return
+        end = ending.duration(self._ending_slots)
+        self.ending_time += min(dt, 0.1)
+        if not fire_pressed:
+            return
+        if ending.SKIP_GUARD <= self.ending_time < end:
+            self.ending_time = end
+        elif self.ending_time >= end + ending.RESULT_HOLD:
+            if self._movie == "ending":
+                self.close()
+                return
+            self._load_stage(STAGE_ORDER[0])
+            self._stage_results.clear()
+            self._is_campaign = True
+            self.opening_time = 0.0
+            self._prepare_opening()
+
+    def _draw_ending(self, t: float) -> None:
+        end = ending.duration(self._ending_slots)
+        if t >= end:
+            self._draw_result(t - end)
+            return
+        frame = ending.ending_frame(t, self._ending_slots)
+        world = self.world = self._ending_worlds[frame.place]
+        world.elapsed = t
+        world.camera.position, world.camera.target, world.camera.up = frame.eye, frame.target, frame.up
+        world.player.world_pos = frame.eye
+        self._sun_dir = frame.sun_dir
+        in_stronghold = frame.place == "stronghold"
+        if frame.surge is not None:
+            self._deep_light_top = frame.surge + SURGE_REACH
+        aspect = max(1, self.width) / max(1, self.height)
+        # As in the opening, preserve the horizontal framing on narrow windows
+        widen = max(1.0, (4 / 3) / aspect)
+        fov = math.degrees(2 * math.atan(math.tan(math.radians(frame.fov / 2)) * widen))
+        self.projection = Mat4.perspective_projection(aspect, 0.4, 2200.0 if in_stronghold else 70000.0, fov)
+        self.view = Mat4.look_at(frame.eye, frame.target, frame.up)
+        if not in_stronghold:
+            self._draw_dawn_sky()
+            self._draw_stars()
+        if frame.shows_home:
+            self._draw_glare(frame.eye, ending.HOME, HOME_GLARE)
+        gl.glEnable(gl.GL_DEPTH_TEST)
+        gl.glEnable(gl.GL_CULL_FACE)
+        if in_stronghold:
+            self._draw_solids(self._room_draws, fog_max=0.78, fog_far=ROOM_FOG_FAR)
+            cranes = frame.cranes or [draw.model for draw in self._ending_cranes]
+            falling = [replace(d, model=m) for d, m in zip(self._ending_cranes, cranes, strict=True)]
+            falling += [_SolidDraw(self._cover_gpus["column"], model) for model in frame.columns]
+            falling += [_SolidDraw(self._cover_gpus["tower"], model) for model in frame.towers]
+            self._draw_solids(falling, fog_max=0.78, fog_far=ROOM_FOG_FAR)
+            self._draw_shaft_glow(frame.glow)
+            self._draw_core(frame)
+        else:
+            self._draw_planet_ground()
+            self._draw_rocks_and_ground(_Scene(player=Mat4(), wingmen=[], ghost_wingmen=[]))
+            self._draw_solids(self._energy_tower_draws)
+        with self._solid_program:
+            self._configure_solid_program(fog_max=0.0)
+            if frame.shows_home:
+                self._solid_program["light_dir"] = tuple(frame.sun_dir)
+                self._solid_program["fill"] = ORBIT_FILL
+            for slot, model in frame.ships:
+                self._solid_program["model"] = model
+                (self._wingman_gpu if slot else self._player_gpu).triangles.draw(gl.GL_TRIANGLES)
+        self._draw_ending_lights(t, frame)
+        self._draw_ending_overlay(t, frame)
+
+    def _draw_core(self, frame: ending.EndingFrame) -> None:
+        """Draw the last boss as it comes apart."""
+        if frame.core is None:
+            return
+        sequence = WRECK_SEQUENCES["overmind"][0]
+        with self._solid_program:
+            self._configure_solid_program()
+            self._solid_program["lamp"] = frame.core_lamp
+            for part, gpu in self._wreck_parts["overmind"][0]:
+                self._solid_program["model"] = frame.core @ wreck_part_matrix(sequence, part, frame.core_clock)
+                gpu.triangles.draw(gl.GL_TRIANGLES)
+
+    def _draw_ending_lights(self, t: float, frame: ending.EndingFrame) -> None:
+        """Add the blue light that pursues the squadron, the explosions, and the exhaust."""
+        gl.glEnable(gl.GL_BLEND)
+        gl.glBlendFunc(gl.GL_SRC_ALPHA, gl.GL_ONE)
+        gl.glDepthMask(gl.GL_FALSE)
+        program = self._unlit_program
+        with program:
+            self._configure_fog_uniforms(program, fog_on=False)
+            gl.glDisable(gl.GL_CULL_FACE)
+            if frame.surge is not None:
+                bottom = ending.SHAFT_FLOOR
+                if frame.surge > SURGE_SHAFT_TOP:  # Down in the shaft, only its front is in sight
+                    self._draw_light_column(Vec3(0.0, bottom, 0.0), frame.surge - bottom, 11.0, t)
+                for i in range(SURGE_LAYERS):
+                    height = frame.surge - SURGE_STEP * i
+                    radius = SURGE_RADII[0] if height < SURGE_SHAFT_TOP else SURGE_RADII[1]
+                    program["model"] = Mat4.from_translation(Vec3(0.0, height, 0.0)) @ Mat4.from_scale(
+                        Vec3(radius, 1.0, radius)
+                    )
+                    program["tint_color"] = (*SHAFT_GLOW_COLOR, 0.24 - 0.015 * i)
+                    self._glow_disc_vlist.draw(gl.GL_TRIANGLES)
+            if frame.column > 0.0:
+                foot = ending.SHAFT_MOUTH - Vec3(0.0, 30.0, 0.0)
+                self._draw_light_column(foot, frame.column, 13.0, t)
+                program["model"] = Mat4.from_translation(foot + Vec3(0.0, 34.0, 0.0)) @ Mat4.from_scale(
+                    Vec3(95.0, 1.0, 95.0)
+                )
+                program["tint_color"] = (*SHAFT_GLOW_COLOR, min(0.6, 0.01 * frame.column))
+                self._glow_disc_vlist.draw(gl.GL_TRIANGLES)
+            length = ENDING_BURN[2] * frame.burn
+            for slot, model in frame.ships:
+                flicker = 1.0 + 0.05 * math.sin(86 * t + slot)
+                self._draw_exhaust(model, ENDING_BURN[0] + ENDING_BURN[1] * min(frame.burn, 2.0), length * flicker)
+            gl.glBlendFunc(gl.GL_SRC_ALPHA, gl.GL_ONE_MINUS_SRC_ALPHA)
+            gl.glEnable(gl.GL_CULL_FACE)
+            for blast in frame.blasts:
+                self._draw_blast(blast.position, blast.radius, blast.age, (1.0, 0.65, 0.22))
+            program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
+        gl.glDepthMask(gl.GL_TRUE)
+        gl.glDisable(gl.GL_BLEND)
+
+    def _draw_light_column(self, foot: Vec3, height: float, radius: float, t: float) -> None:
+        """Draw an upright beam of blue light with the unlit program in use. It gets thinner in steps toward its tip."""
+        axes = (Vec3(1.0, 0.0, 0.0), Vec3(0.0, 0.0, 1.0), Vec3(0.0, 1.0, 0.0))
+        for share, color in COLUMN_LAYERS:
+            width = radius * share * (1.0 + 0.03 * math.sin(31.0 * t + 9.0 * share))
+            for step in range(3):
+                length = max(0.0, height - COLUMN_FADE * step / 3)
+                self._unlit_program["model"] = build_basis_matrix(foot, *axes, Vec3(width, width, length))
+                self._unlit_program["tint_color"] = (*color[:3], color[3] / 3)
+                self._beam_cyl_vlist.draw(gl.GL_TRIANGLES)
+
+    def _draw_ending_overlay(self, t: float, frame: ending.EndingFrame) -> None:
+        """Draw the hint how to skip, and the fades."""
+        gl.glDisable(gl.GL_DEPTH_TEST)
+        gl.glDisable(gl.GL_CULL_FACE)
+        self.projection = Mat4.orthogonal_projection(0, self.width, 0, self.height, -1, 1)
+        self.view = Mat4()
+        if t >= ending.SKIP_GUARD:
+            self._draw_ending_hint("FIRE   /   SKIP")
+        self._draw_blackout(frame.white, white=True)
+        self._draw_blackout(frame.black)
+
+    def _draw_ending_hint(self, text: str, opacity: float = 1.0) -> None:
+        """Tell in the corner what the fire button does."""
+        hint = self._ending_hint
+        if hint.text != text:
+            hint.text = text
+        hint.font_size = max(1, 11 * min(self.width / 1280, self.height / 720))
+        hint.x, hint.y = round(self.width * 0.96), round(self.height * 0.065)
+        hint.opacity = round(220 * opacity)
+        hint.draw()
+
+    def _draw_result(self, age: float) -> None:
+        """Show the logo, the score, what each stage has added to it, and who has returned, among the stars."""
+        self.projection = Mat4.perspective_projection(max(1, self.width) / max(1, self.height), 0.4, 2200.0, 56.0)
+        self.view = Mat4.look_at(Vec3(0.0, 0.0, 0.0), ending.HOME, Vec3(0.0, 1.0, 0.0))
+        self.world = self._ending_worlds["planet"]
+        self.world.camera.position = ending.ORBIT_CENTER  # Of the stars, which are bright only outside of the air
+        self._draw_stars(Vec3(0.0, 0.0, 0.0))
+        gl.glDisable(gl.GL_DEPTH_TEST)
+        gl.glDisable(gl.GL_CULL_FACE)
+        self.projection = Mat4.orthogonal_projection(0, self.width, 0, self.height, -1, 1)
+        self.view = Mat4()
+        self._draw_blackout(0.45 + 0.55 * (1 - opening.ease(age, 0.0, ending.RESULT_FADE)))
+        scale = min(self.width / 1280, self.height / 720)
+        self._draw_title(self._ending_title, opening.ease(age, 0.2, 1.0))
+        for index, (height, size, cells) in enumerate(self._ending_result):
+            start = 0.6 + RESULT_DELAY * index
+            # The labels must lie on whole pixels, or their edges would be cut off
+            for label, column in zip(cells, RESULT_COLUMNS, strict=False):
+                label.font_size = max(1, size * scale)
+                label.x, label.y = round(self.width * column), round(self.height * height)
+                label.opacity = round(255 * opening.ease(age, start, start + 0.5))
+                label.draw()
+        self._draw_ending_hint("PRESS FIRE", opening.ease(age, ending.RESULT_HOLD, ending.RESULT_HOLD + 0.5))
 
     def _draw_mars_and_phobos(self, eye: Vec3) -> None:
         """Draw the bodies behind everything else but the stars."""
@@ -2610,9 +2951,10 @@ class GameWindow(pyglet.window.Window):
             self._phobos_gpu.triangles.draw(gl.GL_TRIANGLES)
         gl.glClear(gl.GL_DEPTH_BUFFER_BIT)
 
-    def _draw_blackout(self, opacity: float) -> None:
-        """Darken the whole window."""
+    def _draw_blackout(self, opacity: float, *, white: bool = False) -> None:
+        """Darken the whole window, or blind the audience."""
         if opacity > 0.0:
+            self._blackout.color = (255, 255, 255) if white else (0, 0, 0)
             self._blackout.width, self._blackout.height = self.width, self.height
             self._blackout.opacity = round(255 * opacity)
             self._blackout.draw()
@@ -2704,11 +3046,14 @@ class GameWindow(pyglet.window.Window):
             gl.glClearColor(min(1.0, base_bg[0] + flash), base_bg[1], base_bg[2], 1.0)
         else:
             gl.glClearColor(base_bg[0], base_bg[1], base_bg[2], 1.0)
-        if self.opening_time is not None:
+        if self.opening_time is not None or self.ending_time is not None:
             gl.glClearColor(*opening.SPACE_COLOR, 1.0)
         self.clear()
         if self.opening_time is not None:
             self._draw_opening(self.opening_time)
+            return
+        if self.ending_time is not None:
+            self._draw_ending(self.ending_time)
             return
 
         self.world.view_aspect = max(self.width, 1) / max(self.height, 1)
@@ -2761,6 +3106,7 @@ class GameWindow(pyglet.window.Window):
             self._draw_arrival_exhaust(scene)
         self._draw_hud(projection, view)
         self._draw_stage_start()
+        self._draw_blackout(self._ending_flash, white=True)
 
     def _draw_stars(self, eye: Vec3 | None = None) -> None:
         """Draw the unfogged starfield and the drifting space dust, which the stronghold hides."""
@@ -3531,11 +3877,21 @@ class GameWindow(pyglet.window.Window):
 def main(argv: Sequence[str] | None = None) -> None:
     """Launch the game from its first stage or the given one."""
     parser = argparse.ArgumentParser(description="dswarm 3D shooter")
-    parser.add_argument(
+    start = parser.add_mutually_exclusive_group()
+    start.add_argument(
         "--stage",
         choices=STAGE_ORDER,
         default=None,
-        help="Start directly at a stage, skipping the opening.",
+        help="Start directly at a stage, skipping the opening. The last stage then has no ending.",
+    )
+    start.add_argument("--opening", action="store_true", help="Play the opening alone, then quit. For debugging.")
+    start.add_argument("--ending", action="store_true", help="Play the ending alone, then quit. For debugging.")
+    parser.add_argument(
+        "--wingmen",
+        type=int,
+        choices=range(SQUADRON_WINGMEN + 1),
+        default=SQUADRON_WINGMEN,
+        help="Number of wingmen left in the ending of --ending (default: %(default)s).",
     )
     parser.add_argument(
         "--debug",
@@ -3543,7 +3899,14 @@ def main(argv: Sequence[str] | None = None) -> None:
         help="Show the state of the game, the display settings, and the frame rate.",
     )
     args = parser.parse_args(argv)
-    GameWindow(stage=args.stage or STAGE_ORDER[0], play_opening=args.stage is None, debug=args.debug)
+    movie: Movie | None = "opening" if args.opening else "ending" if args.ending else None
+    GameWindow(
+        stage=args.stage or STAGE_ORDER[0],
+        play_opening=args.stage is None and movie is None,
+        debug=args.debug,
+        movie=movie,
+        movie_wingmen=args.wingmen,
+    )
     pyglet.app.run()
 
 

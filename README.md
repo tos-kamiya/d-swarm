@@ -36,6 +36,13 @@ Add `--debug` to any of these commands to show the state of the game, the displa
 hatch run play --debug
 ```
 
+The game ends with a movie, which only plays if you have come all the way from the first stage. To watch the opening or the ending alone:
+
+```bash
+hatch run opening
+hatch run ending --wingmen 3  # With 0 to 5 wingmen left
+```
+
 Inspect connected controllers and joysticks:
 
 ```console

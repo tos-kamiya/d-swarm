@@ -560,7 +560,8 @@ uniform float veil;  // How far glowing or underground air hides the sky
 // h is the height above the horizon
 vec3 dawn(vec3 dir, float h)
 {
-    float side = dot(normalize(dir.xz + vec2(1e-5)), normalize(sun_dir.xz)) * 0.5 + 0.5;
+    // Rounding could make it negative right across from the sun, for which pow() is undefined
+    float side = max(dot(normalize(dir.xz + vec2(1e-5)), normalize(sun_dir.xz)) * 0.5 + 0.5, 0.0);
     float depth = mix(0.07, 0.34, air);
     vec3 zenith = mix(vec3(0.012, 0.02, 0.05), mix(vec3(0.03, 0.055, 0.16), vec3(0.07, 0.11, 0.25), sunlight), air);
     vec3 violet = mix(vec3(0.10, 0.10, 0.24), mix(vec3(0.15, 0.15, 0.33), vec3(0.32, 0.25, 0.42), sunlight), air);

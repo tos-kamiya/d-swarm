@@ -14,6 +14,7 @@ Guidelines for coding agents working on `dswarm`.
 - `src/dswarm/main.py` — `GameWindow`, main loop, 3D scene pass, and 2D HUD pass.
 - `src/dswarm/graphics.py` — OpenGL 3.3 Core shaders (`WindowBlock` UBO) and CPU-side mesh builders.
 - `src/dswarm/models.py` / `src/dswarm/assets/` — Loader of the solid ship models / the exported `.model` files.
+- `src/dswarm/opening.py` / `src/dswarm/ending.py` — Movies before the first stage and after the last one: where the ships and the camera are at any instant. `main.py` draws them.
 - `src/dswarm/world.py` — `GameWorld`: headless game state, the course of a frame, formation, collisions, and camera.
 - `src/dswarm/enemies.py` — `EnemyMotion` (`world.enemy_motion`): how the enemies that several stages share move and fire.
 - `src/dswarm/weapons.py` — `Weapons` (`world.weapons`): aiming, lock-on, lasers, missiles, and shots.
@@ -53,10 +54,12 @@ Always run commands and manage dependencies through Hatch (edit `pyproject.toml`
 ```bash
 hatch run play             # Play the whole game from the first stage
 hatch run planet-stage     # Start from a certain stage (space | asteroid | moon | fleet | planet | stronghold)
+hatch run opening          # Play the opening alone, then quit
+hatch run ending           # Play the ending alone, then quit (args: --wingmen 0-5)
 hatch run joystick-check   # Inspect connected controllers / joysticks
 hatch run simulate-fleet-boss  # Simulate the Stage 4 boss fight (args: fight | watch)
 hatch run simulate-player  # Simulate players on all stages (args: stage | campaign)
-hatch run capture          # Save images of the game (args: times | closest | stages | siege | catalog | sheet)
+hatch run capture          # Save images of the game (args: times | ending | closest | stages | siege | catalog | sheet)
 hatch test                 # Run pytest unit tests
 hatch check code           # Run ruff linter (add --fix to auto-fix)
 hatch check fmt            # Check ruff formatting (add --fix to format)

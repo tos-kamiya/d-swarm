@@ -5,6 +5,7 @@
 """Save images of the game while a simulated player flies, for checking its visuals.
 
 times:   one stage at the given times.
+ending:  the ending at the given times, with some number of wingmen left.
 closest: every kind of enemy of one stage at its closest approach, as the whole screen and enlarged.
 stages:  all stages at the same time, for a quick check that nothing broke.
 siege:   the phases of the boss fight of the planet stage.
@@ -125,6 +126,16 @@ def _capture_times(out: Path, stage: StageId, times: Sequence[float], skill: str
     for time in sorted(times):
         recorder.run(time - recorder.time)
         recorder.save(f"{stage}_{time:05.1f}")
+
+
+def _capture_ending(out: Path, times: Sequence[float], wingmen: int) -> None:
+    out.mkdir(parents=True, exist_ok=True)
+    window = GameWindow(movie="ending", movie_wingmen=wingmen)
+    window.switch_to()
+    for time in times:
+        window.ending_time = time
+        window.on_draw()
+        pyglet.image.get_buffer_manager().get_color_buffer().save(str(out / f"ending_{time:05.1f}.png"))
 
 
 def _capture_stages(out: Path, time: float) -> None:
@@ -362,11 +373,12 @@ def main() -> None:
     modes = parser.add_subparsers(dest="mode", required=True)
 
     times = modes.add_parser("times", help="one stage at the given times")
+    movie = modes.add_parser("ending", help="the ending at the given times")
     closest = modes.add_parser("closest", help="every kind of enemy of one stage at its closest approach")
     stages = modes.add_parser("stages", help="all stages at the same time")
     siege = modes.add_parser("siege", help="phases of the boss fight of the planet stage")
     catalog = modes.add_parser("catalog", help="every character by itself")
-    for mode in (times, closest, stages, siege, catalog):
+    for mode in (times, movie, closest, stages, siege, catalog):
         mode.add_argument("out", type=Path, help="folder for the images")
     for mode in (times, closest):
         mode.add_argument("stage", choices=STAGE_ORDER)
@@ -374,6 +386,8 @@ def main() -> None:
         mode.add_argument("--attack-from", type=float, default=0.0, help="when the player starts to play (default: 0)")
     times.add_argument("times", type=float, nargs="+", help="seconds from the start of the stage")
     closest.add_argument("end", type=float, help="when to stop, in seconds")
+    movie.add_argument("times", type=float, nargs="+", help="seconds from the start of the ending")
+    movie.add_argument("--wingmen", type=int, choices=range(6), default=5, help="wingmen left (default: 5)")
     stages.add_argument("--time", type=float, default=12.0, help="seconds from the start of each stage (default: 12)")
 
     sheet = modes.add_parser("sheet", help="put images together into one")
@@ -385,6 +399,8 @@ def main() -> None:
     args = parser.parse_args()
     if args.mode == "times":
         _capture_times(args.out, args.stage, args.times, args.skill, args.attack_from)
+    elif args.mode == "ending":
+        _capture_ending(args.out, args.times, args.wingmen)
     elif args.mode == "closest":
         _capture_closest(args.out, args.stage, args.end, args.skill, args.attack_from)
     elif args.mode == "stages":
