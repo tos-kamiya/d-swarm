@@ -9,6 +9,7 @@ from unittest.mock import patch
 from pyglet.math import Mat4, Vec3, Vec4
 
 from dswarm import opening
+from dswarm.input import InputState
 from dswarm.main import main
 from dswarm.world import GameWorld
 
@@ -80,18 +81,35 @@ def test_clamps_carry_the_ships_to_the_lip_and_stay_there() -> None:
     assert -36.5 < clamp.z < -34
 
 
-def test_opening_joins_the_initial_camera_and_formation_without_simulating_combat() -> None:
+def test_opening_ends_with_the_squadron_flying_away_without_simulating_combat() -> None:
     world = GameWorld(stage="space")
     before = world.squadron_after_stage()
     for i in range(int(opening.DURATION * 30)):
         frame = opening.launch_frame(world, i / 30)
         assert (frame.target - frame.eye).cross(frame.up).length() > 0
-    end = opening.launch_frame(world, opening.DURATION)
+    dash, end = (opening.launch_frame(world, t) for t in (opening.DASH, opening.DURATION))
     assert world.elapsed == 0
     assert world.squadron_after_stage() == before
-    assert (end.eye - world.camera.position).length() < 1e-5
-    assert (end.target - world.camera.target).length() < 1e-5
-    for matrix, destination in zip(
-        end.ships, [world.player.world_pos, *(wm.position for wm in world.wingmen)], strict=True
-    ):
-        assert (_position(matrix) - destination).length() < 1e-5
+    for near, far in zip(dash.ships, end.ships, strict=True):
+        assert (_position(far) - end.eye).length() > (_position(near) - dash.eye).length() + 100
+
+
+def test_ships_arrive_in_the_first_stage_from_behind_the_camera() -> None:
+    world = GameWorld(stage="space")
+    camera_back = (world.player.world_pos - world.camera.position).dot(world.player.forward)
+    for index in range(opening.SHIP_COUNT):
+        offsets = [opening.arrival_offset(step * opening.ARRIVAL / 100, index) for step in range(101)]
+        assert offsets[0] > camera_back + 5
+        assert offsets == sorted(offsets, reverse=True)
+        assert math.isclose(offsets[-1], 0, abs_tol=1e-9)
+
+
+def test_no_fight_starts_while_the_ships_arrive() -> None:
+    world = GameWorld(stage="space")
+    while world.elapsed < opening.ARRIVAL:
+        world.update(1 / 60, InputState())
+        assert not world.projectiles
+        assert not world.lasers
+        near = [enemy.position for enemy in world.enemies if enemy.active] + [b.position for b in world.beacons]
+        assert all((position - world.player.world_pos).length() > 10 for position in near)
+    assert not world.damage_log

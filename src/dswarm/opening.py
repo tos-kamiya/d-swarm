@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026-present Toshihiro Kamiya <kamiya@mbj.nifty.com>
 #
 # SPDX-License-Identifier: MIT
-"""Carrier launch in the reference frame of the squadron, before the first simulation tick."""
+"""Carrier launch in the reference frame of the squadron, and its arrival in the first stage."""
 
 from __future__ import annotations
 
@@ -12,7 +12,6 @@ from typing import TYPE_CHECKING
 from pyglet.math import Mat4, Vec3
 
 from dswarm.graphics import build_basis_matrix
-from dswarm.tuning import OUTWARD_FLARE_RAD
 from dswarm.world import compute_outward_ship_frame
 
 if TYPE_CHECKING:
@@ -24,8 +23,9 @@ LAUNCH = 7.7
 RAIL_TIME = 1.8
 CLEAR = LAUNCH + RAIL_TIME
 BOW_CUT = CLEAR + 0.55  # The camera stays at the lip for a moment, with the empty clamps
-STAGE_TITLE = BOW_CUT + 3.75
-DURATION = BOW_CUT + 5.7
+DASH = BOW_CUT + 3.3  # The ships leave the camera behind
+FADE_OUT = BOW_CUT + 4.3
+DURATION = BOW_CUT + 5.3
 RAIL_LENGTH = 60.5  # From the shuttle at +24 to the lip at -36.5 in hex_carrier.model
 DECK_RADIUS = 16.55
 LIFT_DEPTH = 4.1
@@ -36,6 +36,16 @@ RELEASE_START = 49.0
 BRAKE_START = 53.0
 CLAMP_STOP = 59.2  # Leaves the carriages on the deck, just short of the lip
 CHASE_STOP = 53.2
+SHIP_COUNT = 6
+
+# Start of the first stage, apart from the launch. Times in seconds of the stage
+ARRIVAL_FADE = 0.7
+ARRIVAL_START = 0.35
+ARRIVAL_STAGGER = 0.09  # Each wingman follows a little later than the one before
+ARRIVAL_FLIGHT = 1.9
+ARRIVAL = ARRIVAL_START + ARRIVAL_STAGGER * (SHIP_COUNT - 1) + ARRIVAL_FLIGHT
+ARRIVAL_DISTANCE = 34.0  # Behind the far camera, so that the ships come in past it
+STAGE_TITLE_END = 4.2
 
 
 def ease(t: float, start: float, end: float) -> float:
@@ -56,6 +66,12 @@ def brake(distance: float, start: float, stop: float) -> float:
     # The ships cover twice the braking distance meanwhile, as their speed hardly changes
     u = min(1.0, (distance - start) / (2 * (stop - start)))
     return start + (stop - start) * u * (2 - u)
+
+
+def arrival_offset(elapsed: float, index: int) -> float:
+    """Return how far behind its place a ship still is. The player has index 0."""
+    u = min(1.0, max(0.0, (elapsed - ARRIVAL_START - ARRIVAL_STAGGER * index) / ARRIVAL_FLIGHT))
+    return ARRIVAL_DISTANCE * (1.0 - u) ** 3
 
 
 @dataclass(frozen=True)
@@ -102,19 +118,15 @@ def launch_frame(world: GameWorld, t: float) -> LaunchFrame:
     # The floor of the lift is level with the deck, so that the ships come out straight ahead
     radius = DECK_RADIUS + lift * (1 - transfer)
     spread = ease(t, BOW_CUT, BOW_CUT + 1.95)
-    settle = ease(t, BOW_CUT + 1.8, BOW_CUT + 5.1)
     radius += 7.08 * spread
+    dash = 230 * max(0.0, (t - DASH) / (DURATION - DASH)) ** 2
     ships = []
-    destinations = [(player.world_pos, player.outward_dir), *((wm.position, wm.outward_dir) for wm in world.wingmen)]
-    for index, (position, outward) in enumerate(destinations):
-        angle = math.tau * index / 6
+    for index in range(SHIP_COUNT):
+        angle = math.tau * index / SHIP_COUNT
         radial = up * math.cos(angle) - right * math.sin(angle)
-        origin = center + radial * radius - forward * (LIFT_DISTANCE * (1 - transfer))
-        direction = radial.lerp(outward, settle).normalize()
-        flare = math.radians(8) if index == 0 else OUTWARD_FLARE_RAD
-        pitch = 0.1 * math.sin(math.pi * spread) + flare * settle
-        axes = compute_outward_ship_frame(forward, direction, flare_rad=pitch)
-        ships.append(build_basis_matrix(origin.lerp(position, settle), *axes))
+        origin = center + radial * radius + forward * (dash - LIFT_DISTANCE * (1 - transfer))
+        axes = compute_outward_ship_frame(forward, radial, flare_rad=0.1 * math.sin(math.pi * spread))
+        ships.append(build_basis_matrix(origin, *axes))
 
     # Establish the carrier, watch the lead ship come out of its lift, then ride through the three coil frames.
     if t < DECK_CUT:
@@ -137,18 +149,14 @@ def launch_frame(world: GameWorld, t: float) -> LaunchFrame:
         target = center + up * 16.9 + forward * (2 + u * 5)
         fov = 55 + u * 17
     else:
-        # Orbit outside the ring, then match the exact initial chase camera.
+        # Orbit outside the ring, then watch the squadron fly away.
         orbit = ease(t, BOW_CUT + 0.65, BOW_CUT + 4.05)
         angle = math.pi * orbit
         # Pass close above the lead ship while crossing the formation plane.
         flyby = math.sin(angle) ** 4
         eye = center + (forward * math.cos(angle) + right * math.sin(angle)) * (51 - 34 * flyby)
         eye += up * (27 * flyby)
-        join = ease(t, BOW_CUT + 3.35, DURATION)
-        camera = world.camera
-        eye = eye.lerp(camera.position, join)
-        target = (center + up * (23 * flyby)).lerp(camera.target, join)
-        up = up.lerp(camera.up, join).normalize()
-        fov = 58 + 4 * join
+        target = center + up * (23 * flyby)
+        fov = 58.0
     carriage = brake(distance, BRAKE_START, CLAMP_STOP)
     return LaunchFrame(eye, target, up, fov, carrier, tuple(ships), lift, door, clamp, carriage)
