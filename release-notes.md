@@ -1,5 +1,15 @@
 # dswarm Release Notes
 
+## 0.3.4
+
+- Meet more enemies where there was little to shoot at. In the fleet, two
+  more squadrons come at you before the repair ship. In the asteroid belt,
+  three chargers rush in before the boss.
+- Get into the asteroid belt sooner. The wait between the first enemy and
+  the first squadron is shorter.
+- Your wingmen no longer fire all at once at empty space. They wait until
+  a squadron is in place, and open fire one after another.
+
 ## 0.3.3
 
 - Enter the first stage as the Borderline between your side and the enemy.
