@@ -1,4 +1,4 @@
-# dswarm Release Notes
+# d-swarm Release Notes
 
 ## 0.4.0
 
