@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import math
+from collections import Counter
 
 from pyglet.math import Vec3
 
@@ -447,3 +448,30 @@ def test_squadron_does_not_wait_forever_after_the_sweep() -> None:
         world.update(STEP, InputState())
         assert world.elapsed - start < SWEEP_PAUSE_TIMES[1] + 0.2
     assert world.elapsed - start > SWEEP_PAUSE_TIMES[1] - 0.2
+
+
+def test_both_guns_of_a_tower_or_column_earn_the_squadron_bonus() -> None:
+    def bonuses(world: GameWorld) -> list[int]:
+        return [popup.points for popup in world.score_popups if popup.is_bonus]
+
+    towers = GameWorld(stage="stronghold")
+    sizes = Counter(t.squad_key for t in towers.turrets)
+    assert None not in sizes
+    assert Counter(sizes.values()) == {2: 13, 1: 24}
+    alone = next(t for t in towers.turrets if sizes[t.squad_key] == 1)
+    towers.damage.apply_damage_to_turret(alone, damage=alone.hp, from_wingman=False)
+    assert bonuses(towers) == []
+
+    columns = _world_with_gun_columns()
+    columns.enemies.clear()
+    columns.wingmen.clear()
+    pairs = Counter(t.squad_key for t in columns.turrets)
+    assert set(pairs.values()) == {2}
+
+    for world, key in ((towers, next(k for k, n in sizes.items() if n == 2)), (columns, next(iter(pairs)))):
+        for gun in [t for t in world.turrets if t.squad_key == key]:
+            assert bonuses(world) == []
+            world.damage.apply_damage_to_turret(gun, damage=gun.hp, from_wingman=False)
+            points = bonuses(world)
+            world.update(STEP, InputState())
+        assert points == [200]

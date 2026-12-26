@@ -447,7 +447,8 @@ class StrongholdStage:
             host = self.gun_column_by_id(turret.host_pillar_id)
             if host is not None:
                 turret.position = Vec3(turret.position.x, sum(host.notch_heights) * 0.5, turret.position.z)
-        world.turrets = [t for t in world.turrets if t.alive]
+        # A destroyed gun still counts for the bonus until the other one on its column is gone too
+        world.turrets = [t for t in world.turrets if t.alive or t.host_pillar_id in armed]
 
     def _raise_gun_columns(self) -> None:
         world = self.world

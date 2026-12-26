@@ -1211,6 +1211,7 @@ def build_tower_turrets(towers: list[CoverPillar], layer: StrongholdLayer) -> li
                     normal=normal,
                     radius=1.9,
                     fire_timer=0.6 + (turret_id % 4) * 0.7,
+                    tower_id=tower.pillar_id,
                 )
             )
     return turrets

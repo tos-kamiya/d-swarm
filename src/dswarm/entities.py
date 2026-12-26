@@ -307,14 +307,19 @@ class StationTurret:
     cut_side: int = 0  # -1 (-half_arc wall) or +1 (+half_arc wall)
     cut_radial: float = 0.0  # Distance from wedge central spine along the flat cut face (m)
     host_pillar_id: int = 0  # Stronghold gun column that carries it
+    tower_id: int = 0  # Stronghold tower that carries it
     respawn_timer: float = 0.0  # Until a destroyed gun on the shaft wall is replaced
     emerge: float = 1.0  # Below 1 while a new gun on the shaft wall still comes out
     shot_down_by: Literal["", "player", "wingman"] = ""
 
     @property
     def squad_key(self) -> tuple[str, int, float] | None:
-        """Return what all guns on its cut face have in common, or None for a gun elsewhere."""
-        return ("turret", self.cylinder_id, self.cut_group) if self.cut_group > 0 else None
+        """Return what all guns on its cut face, column, or tower have in common, or None for a gun elsewhere."""
+        if self.cut_group > 0:
+            return ("turret", self.cylinder_id, self.cut_group)
+        if self.host_pillar_id > 0:
+            return ("column", self.host_pillar_id, 0.0)
+        return ("tower", self.tower_id, 0.0) if self.tower_id > 0 else None
 
 
 @dataclass(slots=True)
