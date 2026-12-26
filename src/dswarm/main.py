@@ -13,6 +13,7 @@ import pyglet
 from pyglet import gl
 from pyglet.math import Mat4, Vec3, Vec4
 from pyglet.window import key
+from wakepy import keep
 
 from dswarm import ending, opening
 from dswarm.entities import SpringTrap
@@ -3898,6 +3899,11 @@ def main(argv: Sequence[str] | None = None) -> None:
         action="store_true",
         help="Show the state of the game, the display settings, and the frame rate.",
     )
+    parser.add_argument(
+        "--allow-screensaver",
+        action="store_true",
+        help="Do not keep the screensaver and display sleep off while the game runs.",
+    )
     args = parser.parse_args(argv)
     movie: Movie | None = "opening" if args.opening else "ending" if args.ending else None
     GameWindow(
@@ -3907,7 +3913,12 @@ def main(argv: Sequence[str] | None = None) -> None:
         movie=movie,
         movie_wingmen=args.wingmen,
     )
-    pyglet.app.run()
+    if args.allow_screensaver:
+        pyglet.app.run()
+        return
+    # The desktop does not take the input of a gamepad for a sign of life
+    with keep.presenting(on_fail="pass"):
+        pyglet.app.run()
 
 
 if __name__ == "__main__":

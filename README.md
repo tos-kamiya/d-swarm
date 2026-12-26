@@ -75,6 +75,8 @@ d-swarm --stage moon
 | `planet` | 5: Dawn (shaky atmospheric entry, air and ground forces, gravity-curved shells) |
 | `stronghold` | 6: Stronghold (three underground rooms whose pillars are obstacles and shields) |
 
+The game keeps the screensaver and display sleep off while it runs, as the desktop may not notice the input of a gamepad. Add `--allow-screensaver` to let them start as usual.
+
 `d-swarm --help` lists all options.
 
 ## Controls
@@ -108,7 +110,7 @@ The game reads Linux evdev devices (`/dev/input/event*`). If it does not react t
 
 ## Development
 
-The project is managed with [Hatch](https://hatch.pypa.io/). The game itself only depends on [pyglet](https://pyglet.org/) (`>=2.1.0`) for rendering, windows, and controllers. Hatch also installs pillow for the tools.
+The project is managed with [Hatch](https://hatch.pypa.io/). The game itself only depends on [pyglet](https://pyglet.org/) (`>=2.1.0`) for rendering, windows, and controllers, and on [wakepy](https://wakepy.readthedocs.io/) for keeping the screensaver off. Hatch also installs pillow for the tools.
 
 See the [specification](https://github.com/tos-kamiya/d-swarm/blob/main/docs/specification.md) (Japanese) for the game design and architecture.
 

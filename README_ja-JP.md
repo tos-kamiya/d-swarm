@@ -75,6 +75,8 @@ d-swarm --stage moon
 | `planet` | 5: Dawn（機体が揺れる大気圏突入、空と地上の敵、重力で曲がる砲弾） |
 | `stronghold` | 6: Stronghold（地下の3つの部屋。柱は障害物にも盾にもなる） |
 
+ゲームパッドの操作はデスクトップに認識されないことがあるため、ゲーム中はスクリーンセーバーと画面の自動消灯を抑止します。通常どおり働かせるには `--allow-screensaver` を付けます。
+
 すべてのオプションは `d-swarm --help` で確認できます。
 
 ## 操作方法
@@ -108,7 +110,7 @@ Linux の evdev デバイス（`/dev/input/event*`）から入力を読み取り
 
 ## 開発
 
-プロジェクトの管理には [Hatch](https://hatch.pypa.io/) を使っています。ゲーム本体が依存するのは、描画、ウィンドウ、コントローラー入力を担う [pyglet](https://pyglet.org/)（`>=2.1.0`）だけです。Hatch の環境には、ツール用の pillow も入ります。
+プロジェクトの管理には [Hatch](https://hatch.pypa.io/) を使っています。ゲーム本体が依存するのは、描画、ウィンドウ、コントローラー入力を担う [pyglet](https://pyglet.org/)（`>=2.1.0`）と、スクリーンセーバーを抑止する [wakepy](https://wakepy.readthedocs.io/) だけです。Hatch の環境には、ツール用の pillow も入ります。
 
 ゲームの設計と構成は[仕様書](https://github.com/tos-kamiya/d-swarm/blob/main/docs/specification.md)をご覧ください。
 

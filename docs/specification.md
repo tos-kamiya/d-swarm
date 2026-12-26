@@ -6,7 +6,8 @@
 
 - **タイトル**: `dswarm`
 - **ジャンル**: 3D 降下型オンレールシューティング（Steep-Dive 3D Rail Shooter）
-- **技術基盤**: Python (`>=3.10`) / pyglet 2.1+ (OpenGL 3.3 Core) / Hatch
+- **技術基盤**: Python (`>=3.10`) / pyglet 2.1+ (OpenGL 3.3 Core) / wakepy / Hatch
+- **スクリーンセーバー**: ゲームの実行中は、`wakepy` でスクリーンセーバーと画面の自動消灯を抑止する（ゲームパッドの入力はデスクトップの操作とみなされないことがあるため）。抑止できない環境でもゲームは動く。`--allow-screensaver` で抑止しない
 - **操作デバイス**: ゲームコントローラー・ジョイスティック（`pyglet.input`）＋キーボード対応
 
 ### コアコンセプト
@@ -517,7 +518,7 @@ OpenGL 描画とシミュレーションを分離し、ヘッドレスでの単�
 - `src/dswarm/models.py`: 自機・僚機モデル（`src/dswarm/assets/*.model`）の読み込みと、修理演出用のボクセル化
 - `src/dswarm/ending.py`: 全ステージのクリア後の脱出の、カメラ・機体・崩れる部屋・光の動き
 - `src/dswarm/opening.py`: 初回発進時のカメラ・昇降台・固定具・2陣に分かれた6機の動きと、ステージ1の開始時に機体が手前から入ってくる動き
-- `src/dswarm/main.py`: `GameWindow`、起動オプション `--stage` と `--debug`、ステージ切替、複数パス描画パイプライン、2段階照準レティクル、ロックオンマーク、画面端の半透明三角警告・HUD、クリア後・失敗後の進行
+- `src/dswarm/main.py`: `GameWindow`、起動オプション `--stage`、`--debug`、`--allow-screensaver`、ステージ切替、複数パス描画パイプライン、2段階照準レティクル、ロックオンマーク、画面端の半透明三角警告・HUD、クリア後・失敗後の進行
 - `tools/simulate_player.py`: 模擬プレイヤーのコマンド。`tools/simulate_fleet_boss.py` はステージ4のボス戦専用
 
 ### 7.1 プレイヤーシミュレーター（難易度調整用）

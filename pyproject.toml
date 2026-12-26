@@ -28,6 +28,7 @@ classifiers = [
 ]
 dependencies = [
   "pyglet>=2.1.0",
+  "wakepy>=1.0",
 ]
 
 [project.scripts]
@@ -72,6 +73,7 @@ capture = "python tools/capture.py {args}"
 [tool.hatch.envs.types]
 extra-dependencies = [
   "mypy>=1.0.0",
+  "pytest",
 ]
 [tool.hatch.envs.types.scripts]
 check = "mypy --install-types --non-interactive {args:src/dswarm tests tools}"
