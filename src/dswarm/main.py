@@ -564,6 +564,7 @@ class GameWindow(pyglet.window.Window):
         *,
         stage: StageId = "planet",
         play_opening: bool = False,
+        debug: bool = False,
     ) -> None:
         config = gl.Config(double_buffer=True, depth_size=24, sample_buffers=1, samples=4)  # type: ignore[abstract]
         try:
@@ -571,6 +572,7 @@ class GameWindow(pyglet.window.Window):
         except pyglet.window.NoSuchConfigException:
             super().__init__(width=width, height=height, caption=caption, resizable=True)
 
+        self.debug = debug  # Show the state of the game, the settings, and the frame rate
         self.input_manager = InputManager(window=self)
 
         # Visual toggles (1: Fog, 2: Shadow/Depth, 3: Edges)
@@ -750,6 +752,7 @@ class GameWindow(pyglet.window.Window):
     def _create_hud(self, width: int, height: int) -> None:
         """Create the labels and meters of the 2D HUD."""
         self._hud_batch = pyglet.graphics.Batch()
+        self._debug_batch = pyglet.graphics.Batch()
         self._fps_display = pyglet.window.FPSDisplay(self)
         self._status_label = pyglet.text.Label(
             "",
@@ -757,7 +760,7 @@ class GameWindow(pyglet.window.Window):
             y=height - 24,
             font_size=12,
             color=(230, 238, 250, 255),
-            batch=self._hud_batch,
+            batch=self._debug_batch,
         )
         self._visual_label = pyglet.text.Label(
             "",
@@ -765,7 +768,7 @@ class GameWindow(pyglet.window.Window):
             y=height - 46,
             font_size=10,
             color=(155, 205, 240, 255),
-            batch=self._hud_batch,
+            batch=self._debug_batch,
         )
         self._help_label = pyglet.text.Label(
             "Move: L-Stick/WASD | Aim: R-Stick/Arrows | Fire (Hold:Laser+Lock / Release:Missile): A/RT/Space | LB/V:View | Tab:Stage | 1:Fog 2:Shadow 3:Edges I:InvertY R:Reset Esc:Quit",
@@ -816,9 +819,9 @@ class GameWindow(pyglet.window.Window):
         self._score_label = pyglet.text.Label(
             "",
             x=width - 16,
-            y=height - 64,
+            y=height - 24,
             anchor_x="right",
-            font_size=24,
+            font_size=12,
             color=(240, 246, 255, 255),
             batch=self._hud_batch,
         )
@@ -997,16 +1000,17 @@ class GameWindow(pyglet.window.Window):
     def _layout_hud(self, width: int, height: int) -> None:
         self._status_label.y = height - 24
         self._visual_label.y = height - 46
-        self._hp_back.y = self._hp_fill.y = height - 68
+        meter_y = height - (68 if self.debug else 24)  # Below the lines for debugging, if they are there
+        self._hp_back.y = self._hp_fill.y = meter_y
         for tick in self._missile_ticks:
-            tick.y = height - 82
+            tick.y = meter_y - 14
         self._message_label.x = width // 2
         self._message_label.y = height * 3 // 4
         for idx, label in enumerate(self._result_labels):
             label.x = width // 2
             label.y = height * 3 // 4 - 38 - 28 * idx
         self._score_label.x = width - 16
-        self._score_label.y = height - 64
+        self._score_label.y = height - 24
 
     def on_key_press(self, symbol: int, _modifiers: int) -> None:
         if symbol == key.ESCAPE:
@@ -1212,7 +1216,7 @@ class GameWindow(pyglet.window.Window):
             else:
                 tick.color = MISSILE_RELOAD_COLOR if idx == player.missiles_ready else MISSILE_EMPTY_COLOR
         self._message_label.text = self._hud_message()
-        self._score_label.text = f"{player.score:,}"
+        self._score_label.text = f"score: {player.score:,}"
         for result_label, line in zip(self._result_labels, self._result_lines(), strict=True):
             result_label.text = line
         self._visual_label.text = (
@@ -3516,7 +3520,9 @@ class GameWindow(pyglet.window.Window):
         self.projection = Mat4.orthogonal_projection(0, self.width, 0, self.height, -1, 1)
         self.view = Mat4()
         self._hud_batch.draw()
-        self._fps_display.draw()
+        if self.debug:
+            self._debug_batch.draw()
+            self._fps_display.draw()
 
 
 def main(argv: Sequence[str] | None = None) -> None:
@@ -3528,8 +3534,13 @@ def main(argv: Sequence[str] | None = None) -> None:
         default=None,
         help="Start directly at a stage, skipping the opening.",
     )
+    parser.add_argument(
+        "--debug",
+        action="store_true",
+        help="Show the state of the game, the display settings, and the frame rate.",
+    )
     args = parser.parse_args(argv)
-    GameWindow(stage=args.stage or STAGE_ORDER[0], play_opening=args.stage is None)
+    GameWindow(stage=args.stage or STAGE_ORDER[0], play_opening=args.stage is None, debug=args.debug)
     pyglet.app.run()
 
 

@@ -7,6 +7,9 @@
 - See the number and name of every stage as it begins, not only of the first.
   They are not shown when you start the game from a chosen stage.
 - The title in the opening now reads D-SWARM.
+- Play with a cleaner screen. The two lines at the top and the frame rate
+  only show when you start the game with `--debug`. The score is now a
+  small line in the upper right corner.
 
 ## 0.3.2
 

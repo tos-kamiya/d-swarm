@@ -20,11 +20,13 @@ from dswarm.world import GameWorld
 def test_explicit_stage_bypasses_the_opening() -> None:
     with patch("dswarm.main.GameWindow") as window, patch("pyglet.app.run"):
         main([])
-        window.assert_called_with(stage="space", play_opening=True)
+        window.assert_called_with(stage="space", play_opening=True, debug=False)
         main(["--stage", "space"])
-        window.assert_called_with(stage="space", play_opening=False)
+        window.assert_called_with(stage="space", play_opening=False, debug=False)
         main(["--stage", "moon"])
-        window.assert_called_with(stage="moon", play_opening=False)
+        window.assert_called_with(stage="moon", play_opening=False, debug=False)
+        main(["--stage", "moon", "--debug"])
+        window.assert_called_with(stage="moon", play_opening=False, debug=True)
 
 
 def _position(matrix: Mat4) -> Vec3:

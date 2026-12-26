@@ -30,6 +30,12 @@ hatch run planet-stage     # Stage 5: Planet Descent (shaky atmospheric entry, a
 hatch run stronghold-stage # Stage 6: Enemy Stronghold (3 basement rooms whose pillars are obstacles and shields)
 ```
 
+Add `--debug` to any of these commands to show the state of the game, the display settings, and the frame rate:
+
+```bash
+hatch run play --debug
+```
+
 Inspect connected controllers and joysticks:
 
 ```console
