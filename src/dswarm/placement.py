@@ -1873,13 +1873,18 @@ def build_moon_enemies(rail: RailPath) -> list[Enemy]:
     formation_specs: list[tuple[str, str, float, float, float, float, float, float, float]] = [
         # Wave 1: aerial enemies begin partway through (after the opening valley & Ridge 1)
         ("tri_wing", "flank", 225.0 / total, 90.0, -2.5, 3.0, 0.30, 1.40, 7.5),
+        ("diamond", "swoop", 310.0 / total, 94.0, -0.15, 3.4, 0.12, 1.40, 8.0),
         ("echelon_right", "flank", 395.0 / total, 92.0, 2.5, 3.1, -0.28, 1.45, 8.0),
         # Quiet inter-wave mare pause (s = 485..675): no aerial formations
         # Wave 2: tower active + aerial overlook formations across all Wave 2 basins
         ("tri_wing", "flank", 780.0 / total, 90.0, -2.5, 3.0, 0.30, 1.40, 7.5),
+        ("line_abreast", "swoop", 872.0 / total, 94.0, -0.15, 3.4, 0.14, 1.42, 8.0),
         ("echelon_right", "flank", 965.0 / total, 92.0, 2.5, 3.1, -0.28, 1.45, 8.0),
+        ("v_wedge", "flank", 1060.0 / total, 92.0, -2.5, 3.0, 0.24, 1.44, 8.0),
         ("tri_wing", "swoop", 1155.0 / total, 94.0, 0.15, 3.4, -0.15, 1.38, 8.0),
+        ("v_wedge", "flank", 1250.0 / total, 92.0, 2.5, 3.0, -0.24, 1.44, 8.0),
         ("echelon_left", "flank", 1345.0 / total, 92.0, -2.4, 2.9, 0.26, 1.48, 8.5),
+        ("diamond", "swoop", 1420.0 / total, 94.0, 0.15, 3.4, -0.12, 1.40, 8.5),
     ]
     enemies: list[Enemy] = []
     for fid, (pattern, kind, trig_frac, ahead, su_m, sv_m, tu_r, tv_r, close_spd) in enumerate(

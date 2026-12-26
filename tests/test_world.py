@@ -1821,6 +1821,9 @@ def test_moon_stage_crater_cover_and_sweeping_tower_laser() -> None:
     # No aerial formations trigger during the quiet inter-wave mare pause between Wave 1 and Wave 2
     wave1_end_s = wave1_ridges[-1].s
     assert not any(wave1_end_s <= e.trigger_s <= MOON_WAVE2_TRIGGER_S for e in aerial)
+    # In Wave 2 they keep coming, all the way to the tower
+    triggers = sorted({e.trigger_s for e in aerial if e.trigger_s > MOON_WAVE2_TRIGGER_S})
+    assert all(s1 - s0 <= BASE_SPEED * 4.5 for s0, s1 in itertools.pairwise([*triggers, MOON_BOSS_TRIGGER_S]))
 
     # Entering Wave 2 activates the distant tower's continuous sweeping laser blade
     blade_world = GameWorld(stage="moon")
