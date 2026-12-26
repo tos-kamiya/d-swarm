@@ -756,6 +756,11 @@ class Enemy:
     host_hatch_id: int = 0
     host_group: int = 0  # Row on the hull or hatch whose members earn a bonus together; 0 for none
     hatch_slot: int = 0
+    # Place of a parked fighter on a cut face of the ship that splits, as for the guns there; a side of 0 for all others
+    cut_rel_slice: int = 0
+    cut_side: int = 0
+    cut_radial: float = 0.0
+    split_piece_id: int = 0
     hatch_launched: bool = False
     hatch_launch_age: float = 0.0
     crab_state: CrabState = "perched"

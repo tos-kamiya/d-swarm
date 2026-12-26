@@ -452,7 +452,7 @@ def test_the_units_on_the_fleet_ships_earn_the_bonus_by_row_hatch_and_cut_face()
     world = GameWorld(stage="fleet")
     rows = Counter(e.squad_key for e in world.enemies if e.host_group > 0)
     sizes = {kind: sorted(n for key, n in rows.items() if key and key[0] == kind) for kind in ("crab", "hatch_drone")}
-    assert sizes == {"crab": [3] * 12, "hatch_drone": [5] * 5 + [10] * 3}
+    assert sizes == {"crab": [3] * 12, "hatch_drone": [5] * 9 + [10] * 3}
     escorts = {c.cylinder_id for c in world.station_cylinders if c.is_boss_escort}
     replaced = [e for e in world.enemies if e.kind == "hatch_drone" and e.host_cylinder_id in escorts]
     assert replaced
@@ -465,3 +465,25 @@ def test_the_units_on_the_fleet_ships_earn_the_bonus_by_row_hatch_and_cut_face()
         assert not any(popup.is_bonus for popup in world.score_popups)
         world.damage.apply_damage_to_turret(gun, damage=gun.hp, from_wingman=False)
     assert [popup.points for popup in world.score_popups if popup.is_bonus] == [500]
+
+
+def test_the_fighters_parked_in_the_split_ship_stay_on_its_walls_and_hold_fire() -> None:
+    world = GameWorld(stage="fleet")
+    parked = [e for e in world.enemies if e.cut_side != 0]
+    assert len(parked) == 20
+    ship = world.station_cyl_by_id[parked[0].host_cylinder_id]
+    assert ship.is_splittable
+    world.enemies = parked
+    world.turrets = []
+    world.invincible = True
+    world.player.s = ship.s_start - 130.0
+    world.update(1.0 / 60.0, InputState())
+    assert not any(e.active for e in parked)  # Still inside the closed ship
+    hittable: set[int] = set()
+    while world.player.s < ship.s_end:
+        world.update(1.0 / 60.0, InputState())
+        assert not any(e.hatch_launched for e in parked)
+        assert all(p.friendly for p in world.projectiles)
+        ahead = [e for e in parked if e.alive and e.active and e.base_s > world.player.s + 10.0]
+        hittable |= {e.enemy_id for e in ahead if not world.fleet_stage.is_enemy_occluded_by_station(e)}
+    assert len(hittable) == 20

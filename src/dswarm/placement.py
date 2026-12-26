@@ -85,6 +85,8 @@ from dswarm.tuning import (
     MOON_TANK_PATROL_SPEED,
     MOON_TOWER_EMITTER_HEIGHT,
     OCTAHEDRON_LOCAL_DIRS,
+    PARKED_DRONE_ROWS,
+    PARKED_DRONE_SPACING,
     PYRAMID_LOCAL_VERTS,
     REPAIR_BOT_DROP,
     REPAIR_BOT_RADIUS,
@@ -1557,6 +1559,43 @@ def build_station_enemies(
                         hatch_slot=slot_idx,
                         hatch_launched=False,
                         surface_normal=normal,
+                    )
+                )
+
+    # Wave 3 Drum 2 (splittable): fighters parked on the cut faces, which neither take off nor fire
+    for cyl in cylinders:
+        if not cyl.is_splittable:
+            continue
+        for r_idx, (rel_slice, cut_side, first_s, cut_radial) in enumerate(PARKED_DRONE_ROWS):
+            for slot_idx in range(STATION_HATCH_COLS):
+                s_off = first_s + slot_idx * PARKED_DRONE_SPACING
+                host_s = cyl.s_start + s_off
+                enemies.append(
+                    Enemy(
+                        enemy_id=len(enemies) + 1,
+                        kind="hatch_drone",
+                        trigger_s=host_s,
+                        base_s=host_s,
+                        s=host_s,
+                        u=cyl.center_u,
+                        v=cyl.center_v,
+                        spawn_u=cyl.center_u,
+                        spawn_v=cyl.center_v,
+                        target_u=cyl.center_u,
+                        target_v=cyl.center_v,
+                        close_speed=0.0,
+                        position=cyl.axis_origin + cyl.axis_dir * s_off,
+                        facing=cyl.axis_dir * -1.0,
+                        radius=STATION_HATCH_DRONE_RADIUS,
+                        hp=1,
+                        max_hp=1,
+                        fire_timer=999.0,
+                        host_cylinder_id=cyl.cylinder_id,
+                        host_group=r_idx + 1,
+                        hatch_slot=slot_idx,
+                        cut_rel_slice=rel_slice,
+                        cut_side=cut_side,
+                        cut_radial=cut_radial,
                     )
                 )
 

@@ -69,7 +69,15 @@ from dswarm.tuning import (
 from dswarm.wreck import HullMount, Wreck, basis_orientation
 
 if TYPE_CHECKING:
-    from dswarm.entities import DomeBoss, Enemy, StationCylinder, StationHatch, StationSplitPiece, Wingman
+    from dswarm.entities import (
+        DomeBoss,
+        Enemy,
+        StationCylinder,
+        StationHatch,
+        StationSplitPiece,
+        StationTurret,
+        Wingman,
+    )
     from dswarm.rail import RailFrame
     from dswarm.world import GameWorld
 
@@ -236,6 +244,39 @@ class FleetStage:
                 piece.center_v = clv + math.sin(mid) * r_disp
                 piece.axis_origin = start_frame.to_world(piece.center_u, piece.center_v)
 
+    def _cut_face_spot(
+        self, cyl: StationCylinder, unit: StationTurret | Enemy, s: float
+    ) -> tuple[int, Vec3, Vec3] | None:
+        """Return the piece of the split ship that carries the unit, the point on the cut face under it, and its normal."""
+        slice_index = (cyl.split_seam_index + unit.cut_rel_slice) % STATION_SPLIT_SLICE_COUNT
+        for piece in self.world.station_split_pieces:
+            if piece.cylinder_id == cyl.cylinder_id and piece.slice_index == slice_index:
+                break
+        else:
+            return None
+        wall_ang = piece.angle + unit.cut_side * piece.half_arc
+        wall_dir = (piece.right * math.cos(wall_ang) + piece.up * math.sin(wall_ang)).normalize()
+        norm_ang = wall_ang + unit.cut_side * (math.pi * 0.5)
+        normal = (piece.right * math.cos(norm_ang) + piece.up * math.sin(norm_ang)).normalize()
+        axis_pt = piece.axis_origin + piece.axis_dir * (s - piece.s_start)
+        return piece.piece_id, axis_pt + wall_dir * unit.cut_radial, normal
+
+    def _update_parked_drone(self, enemy: Enemy, cyl: StationCylinder) -> None:
+        """Carry a fighter that never takes off along with the cut face on which it is parked."""
+        world = self.world
+        if world.player.s > enemy.base_s + ENEMY_DESPAWN_BEHIND:
+            enemy.alive = False
+            enemy.active = False
+            return
+        spot = self._cut_face_spot(cyl, enemy, enemy.base_s) if cyl.split_triggered else None
+        enemy.active = spot is not None
+        if spot is None:
+            return
+        enemy.split_piece_id, base, normal = spot
+        enemy.position = base + normal * 0.08
+        enemy.surface_normal = normal
+        enemy.facing = cyl.axis_dir * -1.0
+
     def update_station_turrets(self, dt: float) -> None:
         """Rotate station cylinder drums and fire visible hull and heavy 3-shot turrets, or those on the towers of the planet."""
         world = self.world
@@ -249,27 +290,16 @@ class FleetStage:
         self._update_station_split_pieces(dt)
 
         sector_step = (2.0 * math.pi) / STATION_SPLIT_SLICE_COUNT
-        split_by_cyl_slice: dict[tuple[int, int], StationSplitPiece] = {
-            (p.cylinder_id, p.slice_index): p for p in world.station_split_pieces
-        }
         for turret in world.turrets:
             t_cyl = world.station_cyl_by_id.get(turret.cylinder_id)
             if t_cyl is not None and turret.alive:
                 if turret.is_cut_turret:
                     if not t_cyl.split_triggered:
                         continue
-                    target_slice = (t_cyl.split_seam_index + turret.cut_rel_slice) % STATION_SPLIT_SLICE_COUNT
-                    cut_piece = split_by_cyl_slice.get((t_cyl.cylinder_id, target_slice))
-                    if cut_piece is None:
+                    spot = self._cut_face_spot(t_cyl, turret, turret.s)
+                    if spot is None:
                         continue
-                    turret.split_piece_id = cut_piece.piece_id
-                    wall_ang = cut_piece.angle + turret.cut_side * cut_piece.half_arc
-                    wall_dir = (cut_piece.right * math.cos(wall_ang) + cut_piece.up * math.sin(wall_ang)).normalize()
-                    norm_ang = wall_ang + turret.cut_side * (math.pi * 0.5)
-                    normal = (cut_piece.right * math.cos(norm_ang) + cut_piece.up * math.sin(norm_ang)).normalize()
-                    s_local = turret.s - cut_piece.s_start
-                    axis_pt = cut_piece.axis_origin + cut_piece.axis_dir * s_local
-                    base_pos = axis_pt + wall_dir * turret.cut_radial
+                    turret.split_piece_id, base_pos, normal = spot
                     turret.pillar_base = base_pos
                     turret.normal = normal
                     turret.position = base_pos + normal * STATION_SMALL_TURRET_HEIGHT
@@ -690,6 +720,10 @@ class FleetStage:
             if cyl is None:
                 enemy.alive = False
                 enemy.active = False
+                return
+
+            if enemy.cut_side != 0:
+                self._update_parked_drone(enemy, cyl)
                 return
 
             if enemy.host_hatch_id == 0:

@@ -1517,6 +1517,8 @@ class GameWorld:
                 continue
             if enemy.kind in ("repair_bot", "tank"):
                 continue  # Harmless by themselves; only the pillar of the robot can hurt
+            if enemy.cut_side != 0:
+                continue  # Parked on a wall that already hurts, like the guns there
             if (self.player.world_pos - enemy.center).length() <= enemy.radius + PLAYER_RADIUS:
                 enemy.alive = False
                 self.bursts.append(BurstEffect(position=enemy.center, color=(1.0, 0.36, 0.16, 1.0)))

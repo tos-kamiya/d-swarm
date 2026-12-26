@@ -249,7 +249,7 @@ class Damage:
             or (enemy.kind == "crab" and enemy.crab_state == "perched")
         )
         if is_attached:
-            world.fleet_stage.mount_last_wreck_on_hull(enemy.host_cylinder_id)
+            world.fleet_stage.mount_last_wreck_on_hull(enemy.host_cylinder_id, enemy.split_piece_id)
 
     def add_beacon_wreck(self, beacon: Beacon) -> None:
         world = self.world

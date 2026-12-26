@@ -1389,7 +1389,9 @@ def test_fleet_stage_wave2_perched_drones_and_drum2_hatches() -> None:
 
     # Wave 2 Cylinder 1 (upper-left) has hull-perched mini-fighters (no hatches)
     perched_drones = [
-        e for e in world.enemies if e.kind == "hatch_drone" and e.host_hatch_id == 0 and e.host_cylinder_id < 10
+        e
+        for e in world.enemies
+        if e.kind == "hatch_drone" and e.host_hatch_id == 0 and e.host_cylinder_id < 10 and e.cut_side == 0
     ]
     assert len(perched_drones) == 20
     assert all(e.host_cylinder_id == cyl4.cylinder_id for e in perched_drones)

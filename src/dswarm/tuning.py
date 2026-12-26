@@ -202,6 +202,9 @@ STATION_SPLIT_CENTER_TIME = (
 )
 STATION_SPLIT_CANYON_OFFSET = 6.2  # Lateral offset off (0, 0) so the player steers into the wide parallel gap
 STATION_SMALL_TURRET_HEIGHT = 0.42  # Hit-sphere center offset above the flat cut face for small pillbox turrets
+PARKED_DRONE_SPACING = 4.0  # Between the fighters of a row on a cut face, along the ship
+# Rows of fighters parked on the cut faces: slice relative to the seam, side, distance of the first from the bow, radius
+PARKED_DRONE_ROWS = ((1, 1, 38.0, 4.0), (0, -1, 62.0, 7.0), (1, 1, 92.0, 4.0), (0, -1, 104.0, 7.0))
 STATION_SMALL_TURRET_RADIUS = 1.05  # Compact hitbox radius for cut-face small turrets
 # Anti-ship main guns sunk into the near end caps of the first warship and its battle formation. Their single salvo passes the squadron while the
 # ship itself is still hidden in the fog, and deals no damage: the guns are meant for ships, not small fighters.
