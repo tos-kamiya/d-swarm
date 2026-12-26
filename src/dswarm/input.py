@@ -12,11 +12,14 @@ from pyglet import input as pyglet_input
 from pyglet.window import key
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from pyglet.input.base import Controller, Joystick
     from pyglet.window import Window
 
 TRIGGER_FIRE_THRESHOLD = 0.25
 JOYSTICK_VIEW_BUTTON = 4  # The left shoulder of common pads
+JOYSTICK_PAUSE_BUTTON = 7  # Start of common pads
 FIRE_KEYS = {"space": key.SPACE, "z": key.Z, "enter": key.ENTER}
 
 
@@ -52,6 +55,22 @@ class InputState:
     device_name: str = "Keyboard"
     stick_aim: bool = False
     switch_view: bool = False  # Held; a new press switches between the far and the close camera
+    pause: bool = False  # Held; a new press pauses the game or resumes it
+
+
+@dataclass(slots=True)
+class PauseSwitch:
+    """Whether the game is paused. Only a new press of the pause button resumes it."""
+
+    paused: bool = False
+    _held: bool = False
+
+    def update(self, *, held: bool) -> bool:
+        """Take the state of the pause button in this frame, and return whether the game is paused."""
+        if held and not self._held:
+            self.paused = not self.paused
+        self._held = held
+        return self.paused
 
 
 class InputManager:
@@ -63,7 +82,10 @@ class InputManager:
         deadzone: float = 0.15,
         *,
         invert_y: bool = False,
+        on_device_lost: Callable[[], None] | None = None,
     ) -> None:
+        """Open the first device. When the one in use is disconnected, on_device_lost is called."""
+        self._on_device_lost = on_device_lost
         self.deadzone = deadzone
         self.invert_y = invert_y
         self._window = window
@@ -116,8 +138,13 @@ class InputManager:
 
     def _on_controller_disconnect(self, controller: Controller) -> None:
         if self._controller is controller:
-            self._close_devices()
-            self._attach_initial_device()
+            self._replace_lost_device()
+
+    def _replace_lost_device(self) -> None:
+        self._close_devices()
+        self._attach_initial_device()
+        if self._on_device_lost is not None:
+            self._on_device_lost()
 
     def _close_devices(self) -> None:
         if self._controller is not None:
@@ -133,12 +160,16 @@ class InputManager:
 
     def poll(self) -> InputState:
         """Return the current combined input state."""
+        # No event tells that a raw joystick is gone, but pyglet closes its device then
+        if self._joystick is not None and not self._joystick.device.is_open:
+            self._replace_lost_device()
         move_x = 0.0
         move_y = 0.0
         aim_x = 0.0
         aim_y = 0.0
         fire_buttons: set[str] = set()
         switch_view = bool(self._keys[key.V])
+        pause = bool(self._keys[key.P])
 
         # Keyboard: WASD moves across screen plane, Arrow keys aim diagonally into depth
         if self._keys[key.D]:
@@ -175,6 +206,7 @@ class InputManager:
             if ctrl.righttrigger > TRIGGER_FIRE_THRESHOLD:
                 fire_buttons.add("righttrigger")
             switch_view = switch_view or bool(ctrl.leftshoulder)
+            pause = pause or bool(ctrl.start)
         # Raw joystick fallback (x/y = move, rx/ry = diagonal aim)
         elif self._joystick is not None:
             joy: Any = self._joystick
@@ -187,6 +219,8 @@ class InputManager:
                 fire_buttons.add("button0")
             if len(buttons) > JOYSTICK_VIEW_BUTTON and buttons[JOYSTICK_VIEW_BUTTON]:
                 switch_view = True
+            if len(buttons) > JOYSTICK_PAUSE_BUTTON and buttons[JOYSTICK_PAUSE_BUTTON]:
+                pause = True
 
         if self.invert_y:
             move_y = -move_y
@@ -202,6 +236,7 @@ class InputManager:
             device_name=self.active_device_name,
             stick_aim=not keyboard_aim and bool(aim_x or aim_y),
             switch_view=switch_view,
+            pause=pause,
         )
 
 

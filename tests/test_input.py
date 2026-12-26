@@ -6,11 +6,12 @@ from __future__ import annotations
 import math
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import patch
 
 from pyglet.window import key
 
 from dswarm.entities import LockedTarget
-from dswarm.input import InputManager, InputState, apply_deadzone, clamp
+from dswarm.input import InputManager, InputState, PauseSwitch, apply_deadzone, clamp
 from dswarm.tuning import MISSILE_CAPACITY, MISSILE_RELOAD_TIME
 from dswarm.world import GameWorld
 
@@ -58,6 +59,7 @@ def test_controller_stick_down_moves_down() -> None:
             righty=1.0,
             a=True,
             leftshoulder=False,
+            start=False,
             rightshoulder=False,
             righttrigger=0.0,
             close=lambda: None,
@@ -90,6 +92,7 @@ def test_only_a_and_right_trigger_fire_on_controller() -> None:
             righty=0.0,
             a=False,
             leftshoulder=False,
+            start=False,
             rightshoulder=False,
             righttrigger=0.0,
             close=lambda: None,
@@ -114,7 +117,7 @@ def test_raw_joystick_ignores_shoulders() -> None:
     try:
         controls = [SimpleNamespace(raw_name=name, value=False) for name in ("BTN_A", "BTN_X", "BTN_TL", "BTN_TR")]
         joy: Any = SimpleNamespace(
-            device=SimpleNamespace(name="FakeStick"),
+            device=SimpleNamespace(name="FakeStick", is_open=True),
             x=0.0,
             y=0.0,
             rx=0.0,
@@ -308,7 +311,7 @@ def test_left_shoulder_and_v_switch_the_view() -> None:
         mgr._keys.on_key_release(key.V, 0)  # noqa: SLF001
         axes = {"x": 0.0, "y": 0.0, "rx": 0.0, "ry": 0.0}
         joy: Any = SimpleNamespace(
-            device=SimpleNamespace(name="FakeStick"), **axes, buttons=[False] * 4, close=lambda: None
+            device=SimpleNamespace(name="FakeStick", is_open=True), **axes, buttons=[False] * 4, close=lambda: None
         )
         mgr._joystick = joy  # noqa: SLF001
         assert not mgr.poll().switch_view  # Too few buttons
@@ -318,10 +321,83 @@ def test_left_shoulder_and_v_switch_the_view() -> None:
         assert not state.fire
         mgr._joystick = None  # noqa: SLF001
         sticks = {"leftx": 0.0, "lefty": 0.0, "rightx": 0.0, "righty": 0.0, "righttrigger": 0.0}
-        pad: Any = SimpleNamespace(name="FakePad", **sticks, a=False, leftshoulder=True, close=lambda: None)
+        pad: Any = SimpleNamespace(
+            name="FakePad", **sticks, a=False, leftshoulder=True, start=False, close=lambda: None
+        )
         mgr._controller = pad  # noqa: SLF001
         state = mgr.poll()
         assert state.switch_view
         assert not state.fire
+    finally:
+        mgr.close()
+
+
+def test_start_and_p_pause() -> None:
+    mgr = InputManager()
+    try:
+        mgr._close_devices()  # noqa: SLF001
+        assert not mgr.poll().pause
+        mgr._keys.on_key_press(key.P, 0)  # noqa: SLF001
+        assert mgr.poll().pause
+        mgr._keys.on_key_release(key.P, 0)  # noqa: SLF001
+        axes = {"x": 0.0, "y": 0.0, "rx": 0.0, "ry": 0.0}
+        device = SimpleNamespace(name="FakeStick", is_open=True)
+        joy: Any = SimpleNamespace(device=device, **axes, buttons=[False] * 7, close=lambda: None)
+        mgr._joystick = joy  # noqa: SLF001
+        assert not mgr.poll().pause  # Too few buttons
+        joy.buttons = [False] * 7 + [True]
+        assert mgr.poll().pause
+        mgr._joystick = None  # noqa: SLF001
+        sticks = {"leftx": 0.0, "lefty": 0.0, "rightx": 0.0, "righty": 0.0, "righttrigger": 0.0}
+        pad: Any = SimpleNamespace(
+            name="FakePad", **sticks, a=False, leftshoulder=False, start=True, close=lambda: None
+        )
+        mgr._controller = pad  # noqa: SLF001
+        state = mgr.poll()
+        assert state.pause
+        assert not state.fire
+    finally:
+        mgr.close()
+
+
+def test_only_a_new_press_switches_the_pause() -> None:
+    switch = PauseSwitch()
+    assert not switch.update(held=False)
+    assert switch.update(held=True)
+    assert switch.update(held=True)
+    assert switch.update(held=False)
+    assert not switch.update(held=True)
+    assert not switch.update(held=False)
+
+
+def test_a_pause_from_outside_waits_for_the_button() -> None:
+    switch = PauseSwitch()
+    switch.paused = True  # The window has lost the focus
+    assert switch.update(held=False)
+    switch.paused = True  # Once more, without resuming the game
+    assert switch.update(held=False)
+    assert not switch.update(held=True)
+
+
+def test_losing_the_device_in_use_is_reported() -> None:
+    lost: list[str] = []
+    mgr = InputManager(on_device_lost=lambda: lost.append("lost"))
+    try:
+        with patch.object(mgr, "_attach_initial_device"):
+            mgr._close_devices()  # noqa: SLF001
+            pad: Any = SimpleNamespace(name="FakePad", close=lambda: None)
+            other: Any = SimpleNamespace(name="OtherPad", close=lambda: None)
+            mgr._controller = pad  # noqa: SLF001
+            mgr._on_controller_disconnect(other)  # noqa: SLF001
+            assert not lost
+            mgr._on_controller_disconnect(pad)  # noqa: SLF001
+            assert len(lost) == 1
+            device = SimpleNamespace(name="FakeStick", is_open=False)
+            joy: Any = SimpleNamespace(device=device, close=lambda: None)
+            mgr._joystick = joy  # noqa: SLF001
+            assert mgr.poll().device_name == "Keyboard"
+            assert len(lost) == 2
+            mgr.poll()
+            assert len(lost) == 2
     finally:
         mgr.close()

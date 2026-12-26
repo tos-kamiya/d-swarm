@@ -58,7 +58,7 @@ from dswarm.graphics import (
     create_solid_program,
     create_unlit_fog_program,
 )
-from dswarm.input import InputManager
+from dswarm.input import InputManager, PauseSwitch
 from dswarm.models import SolidModel, build_model_voxels, build_pillar_rows, load_model, pick_triangles
 from dswarm.placement import compute_barrier_basis, compute_station_hatch_frame
 from dswarm.planet import ENTRY_SPEED, ballistic_position
@@ -244,6 +244,7 @@ SAMPLE_RESULTS = tuple(
     )
 )
 MAX_DT = 0.05
+PAUSE_DIMMING = 0.55  # Opacity of the black over the scene
 KEY_TOGGLE_FOG = ord("1")
 KEY_TOGGLE_SHADOW = ord("2")
 KEY_TOGGLE_EDGES = ord("3")
@@ -619,7 +620,9 @@ class GameWindow(pyglet.window.Window):
             super().__init__(width=width, height=height, caption=caption, resizable=True)
 
         self.debug = debug  # Show the state of the game, the settings, and the frame rate
-        self.input_manager = InputManager(window=self)
+        self._pause = PauseSwitch()
+        self._had_focus = False
+        self.input_manager = InputManager(window=self, on_device_lost=self.pause)
 
         # Visual toggles (1: Fog, 2: Shadow/Depth, 3: Edges)
         self.fog_enabled = True
@@ -825,7 +828,7 @@ class GameWindow(pyglet.window.Window):
             batch=self._debug_batch,
         )
         self._help_label = pyglet.text.Label(
-            "Move: L-Stick/WASD | Aim: R-Stick/Arrows | Fire (Hold:Laser+Lock / Release:Missile): A/RT/Space | LB/V:View | Tab:Stage | 1:Fog 2:Shadow 3:Edges I:InvertY R:Reset Esc:Quit",
+            "Move: L-Stick/WASD | Aim: R-Stick/Arrows | Fire (Hold:Laser+Lock / Release:Missile): A/RT/Space | LB/V:View | Start/P:Pause | Tab:Stage | 1:Fog 2:Shadow 3:Edges I:InvertY R:Reset Esc:Quit",
             x=12,
             y=14,
             font_size=10,
@@ -881,6 +884,12 @@ class GameWindow(pyglet.window.Window):
         )
         self._stage_title = pyglet.text.Label("", anchor_x="center", anchor_y="center", weight="bold")
         self._blackout = pyglet.shapes.Rectangle(0, 0, width, height, color=(0, 0, 0, 255))
+        self._pause_title = pyglet.text.Label(
+            "PAUSED", anchor_x="center", anchor_y="center", weight="bold", color=(239, 248, 255, 255)
+        )
+        self._pause_hint = pyglet.text.Label(
+            "START  /  P   TO RESUME", anchor_x="center", anchor_y="center", color=(172, 211, 235, 255)
+        )
         self._layout_hud(width, height)
 
     def _create_hud_marks(self) -> None:
@@ -1081,10 +1090,25 @@ class GameWindow(pyglet.window.Window):
             next_stage = STAGE_ORDER[(cur_idx + 1) % len(STAGE_ORDER)]
             self._load_stage(next_stage)
             self._is_campaign = False
+            self._pause.paused = False
         elif symbol == key.I:
             self.input_manager.invert_y = not self.input_manager.invert_y
         elif symbol == key.R:
             self._restart_stage()
+            self._pause.paused = False
+
+    def on_activate(self) -> None:
+        self._had_focus = True
+
+    def on_deactivate(self) -> None:
+        """Pause when the window loses the focus. It stays paused when the focus returns."""
+        # X11 may report a loss while the window opens, before it has ever had the focus
+        if self._had_focus:
+            self.pause()
+
+    def pause(self) -> None:
+        """Stop the game or the movie until the player resumes it."""
+        self._pause.paused = True
 
     def _restart_stage(self) -> None:
         if self.ending_time is not None:
@@ -1150,6 +1174,11 @@ class GameWindow(pyglet.window.Window):
     def update(self, dt: float) -> None:
         clamped_dt = min(dt, MAX_DT)
         inp = self.input_manager.poll()
+        if self._pause.update(held=inp.pause):
+            # What is pressed meanwhile is not a new press after the pause
+            self._prev_fire_buttons = inp.fire_buttons
+            self._prev_switch_view = inp.switch_view
+            return
         if self.ending_time is not None:
             self._update_ending(dt, fire_pressed=bool(inp.fire_buttons - self._prev_fire_buttons))
             self._prev_fire_buttons = inp.fire_buttons
@@ -3041,6 +3070,24 @@ class GameWindow(pyglet.window.Window):
         gl.glDisable(gl.GL_BLEND)
 
     def on_draw(self) -> None:
+        self._draw_frame()
+        if self._pause.paused:
+            self._draw_pause()
+
+    def _draw_pause(self) -> None:
+        """Darken the frozen scene, and tell how to go on."""
+        gl.glDisable(gl.GL_DEPTH_TEST)
+        gl.glDisable(gl.GL_CULL_FACE)
+        self.projection = Mat4.orthogonal_projection(0, self.width, 0, self.height, -1, 1)
+        self.view = Mat4()
+        self._draw_blackout(PAUSE_DIMMING)
+        scale = min(self.width / 1280, self.height / 720)
+        for label, size, height in ((self._pause_title, 34, 0.53), (self._pause_hint, 13, 0.45)):
+            label.font_size = max(1, size * scale)
+            label.x, label.y = round(self.width / 2), round(self.height * height)
+            label.draw()
+
+    def _draw_frame(self) -> None:
         base_bg = self._current_fog_color()
         if self.world.hit_flash_timer > 0.0:
             flash = self.world.hit_flash_timer * 1.4
