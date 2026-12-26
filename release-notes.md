@@ -1,5 +1,17 @@
 # dswarm Release Notes
 
+## 0.3.0
+
+- Stay in the fight when your ship is destroyed. Spend one wingman to
+  return after two seconds with full HP and three seconds of invulnerability.
+  The ship blinks faster just before protection ends. Your score, the
+  damage dealt to bosses, and the progress of the battle carry on.
+- Use an offscreen wingman first, choosing the nearest if several qualify.
+  If all are visible, the nearest leaves formation. A stage retry is only
+  needed if you lose your ship with no wingmen left.
+- Watch the ship break apart in three different ways. The cockpit stays
+  intact as the nose, wings, and engines tumble past the camera.
+
 ## 0.2.0
 
 - Give the bosses of the Enemy Stronghold attack patterns of their own.
