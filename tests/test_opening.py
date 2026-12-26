@@ -12,7 +12,8 @@ from pyglet.math import Mat4, Vec3, Vec4
 from dswarm import opening
 from dswarm.graphics import build_mars_mesh, build_phobos_mesh
 from dswarm.input import InputState
-from dswarm.main import main
+from dswarm.main import main, stage_title
+from dswarm.tuning import STAGE_ORDER
 from dswarm.world import GameWorld
 
 
@@ -195,3 +196,11 @@ def test_the_sun_lights_the_visible_ships_and_moves_its_shadow_map_by_whole_texe
         if opening.CHASE_CUT <= step / 10 < opening.CLEARS[0]:
             spot = projection @ view @ Vec4(*_position(frame.ships[0]), 1)
             assert max(abs(spot.x), abs(spot.y), abs(spot.z)) < 1
+
+
+def test_every_stage_has_a_numbered_title() -> None:
+    titles = [stage_title(stage) for stage in STAGE_ORDER]
+    assert titles[0] == "01    /    B U F F E R   Z O N E"
+    assert titles[1] == "02    /    A S T E R O I D S"
+    assert titles[3] == "04    /    F L E E T"
+    assert [title[:2] for title in titles] == ["01", "02", "03", "04", "05", "06"]

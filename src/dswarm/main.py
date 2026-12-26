@@ -177,6 +177,14 @@ PLANET_GUIDE_FAR = 480.0  # The guide lines on the ground are gone at this dista
 OBJECT_FOG_MAX = 0.90
 LIGHT_DIR = (0.45, 0.82, 0.35)
 SUN_COLOR = (3.6, 3.35, 3.0)
+STAGE_TITLES: dict[StageId, str] = {
+    "space": "BUFFER ZONE",
+    "asteroid": "ASTEROIDS",
+    "moon": "MOON",
+    "fleet": "FLEET",
+    "planet": "PLANET DESCENT",
+    "stronghold": "ENEMY STRONGHOLD",
+}
 SHADOW_UNIT = 5  # Texture unit that nothing else uses
 # Radius at the distance of Mars and color of the layers of light around the sun in the opening
 SUN_GLARE = (
@@ -406,6 +414,12 @@ HALL_ENTRY_DEPTH = 8.0  # Below the roof, over which the black outside gives way
 SHAFT_BAND_HEIGHT = 18.0  # That of the model, which repeats down the shaft
 
 
+def stage_title(stage: StageId) -> str:
+    """Return the number and the name of a stage in spaced letters."""
+    name = "   ".join(" ".join(word) for word in STAGE_TITLES[stage].split())
+    return f"{STAGE_ORDER.index(stage) + 1:02}    /    {name}"
+
+
 class _GpuMesh:
     """Uploaded flat-shaded triangle list + optional edge-highlight line list."""
 
@@ -593,7 +607,7 @@ class GameWindow(pyglet.window.Window):
         self.opening_time: float | None = None
         self._load_stage(stage)
         self._skip_held = False
-        self._plays_arrival = play_opening  # Not when the game starts directly at the stage
+        self._plays_arrival = play_opening  # Neither that nor the title when the game starts directly at a stage
         if play_opening and stage == "space":
             self.opening_time = 0.0
             self._prepare_opening()
@@ -809,9 +823,7 @@ class GameWindow(pyglet.window.Window):
             color=(240, 246, 255, 255),
             batch=self._hud_batch,
         )
-        self._stage_title = pyglet.text.Label(
-            "01    /    B U F F E R   Z O N E", anchor_x="center", anchor_y="center", weight="bold"
-        )
+        self._stage_title = pyglet.text.Label("", anchor_x="center", anchor_y="center", weight="bold")
         self._blackout = pyglet.shapes.Rectangle(0, 0, width, height, color=(0, 0, 0, 255))
         self._layout_hud(width, height)
 
@@ -2638,17 +2650,21 @@ class GameWindow(pyglet.window.Window):
         gl.glDisable(gl.GL_BLEND)
 
     def _draw_stage_start(self) -> None:
-        """Show the name of the first stage and fade in from black."""
+        """Show the name of the stage. The first one also fades in from black."""
         elapsed = self.world.elapsed
-        if not self._plays_arrival or self.world.stage != "space" or elapsed >= opening.STAGE_TITLE_END:
+        if not self._plays_arrival or elapsed >= opening.STAGE_TITLE_END:
             return
         title = self._stage_title
+        text = stage_title(self.world.stage)
+        if title.text != text:
+            title.text = text
         title.font_size = max(1, 20 * min(self.width / 1280, self.height / 720))
         title.x, title.y = self.width / 2, self.height * 0.8
         shown = opening.ease(elapsed, 0.5, 1.2) * (1 - opening.ease(elapsed, 3.2, opening.STAGE_TITLE_END))
         title.opacity = round(255 * shown)
         title.draw()
-        self._draw_blackout(1 - opening.ease(elapsed, 0.0, opening.ARRIVAL_FADE))
+        if self.world.stage == "space":
+            self._draw_blackout(1 - opening.ease(elapsed, 0.0, opening.ARRIVAL_FADE))
 
     def _draw_launch_lights(self, t: float, frame: opening.LaunchFrame) -> None:
         """Add the exhaust of the ships and the wave of light running along the rails ahead of launch."""
