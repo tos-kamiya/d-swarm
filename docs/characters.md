@@ -18,6 +18,12 @@
 
 撃墜時は自機と同じ形状の `player_wreck` を使い、コクピットを含む機首を一体のまま残す。
 
+### 味方の空母（オープニング用モデル）
+
+| 外観 | モデル | 特徴 |
+| :-: | :-- | :-- |
+| <img src="characters/hex_carrier.png" width="200" alt="六角柱型空母"> | `hex_carrier` | 六面に各1機を載せる。白い甲板番号とオレンジの識別帯が目印。 |
+
 ## 雑魚敵
 
 内部名は `Enemy.kind`。`tank` と `springer` は、専用の状態を持つ派生クラス `MoonTank` と `SpringTrap`。

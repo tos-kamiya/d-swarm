@@ -302,7 +302,7 @@ def _capture_catalog(out: Path) -> None:
     catalog = Catalog(out)
     # The ships of the squadron face -Z
     turned = Mat4.from_rotation(math.pi, Vec3(0.0, 1.0, 0.0))
-    for name in ("player", "wingman"):
+    for name in ("player", "wingman", "hex_carrier"):
         catalog.save(name, [(name, turned)])
     for name in CATALOG_MODELS:
         catalog.save(name, [(name, Mat4())])

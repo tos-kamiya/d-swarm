@@ -255,3 +255,21 @@ def test_other_files_are_rejected() -> None:
     except ValueError as error:
         message = str(error)
     assert "not a dswarm model" in message
+
+
+def test_hex_carrier_has_two_independent_clamps_on_each_deck() -> None:
+    model = load_model("hex_carrier")
+    _check_model(model)
+    assert set(model.parts) == {"hull"} | {
+        f"clamp_{deck:02}_{side}" for deck in range(1, 7) for side in ("port", "starboard")
+    }
+    for deck in range(6):
+        angle = math.tau * deck / 6
+        for side, sign in (("port", -1), ("starboard", 1)):
+            first, count = model.parts[f"clamp_{deck + 1:02}_{side}"]
+            assert count > 0
+            for i in model.indices[first : first + count]:
+                x, y, z = model.positions[3 * i : 3 * i + 3]
+                assert sign * (x * math.cos(angle) - y * math.sin(angle)) > 0
+                assert math.isclose(x * math.sin(angle) + y * math.cos(angle), 16.4, abs_tol=0.3)
+                assert math.isclose(z, 24.0, abs_tol=1.0)

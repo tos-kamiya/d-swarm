@@ -233,14 +233,15 @@ def part_name(object_name, center_x):
     return f"{match.group()}_{'right' if center_x > 0 else 'left'}" if match else "hull"
 
 
-model_kit.VIEWS.update(
-    {"chase": (0, -0.90, 0.42), "top": (0, -0.02, 1), "side": (-1, 0.02, 0.06), "under": (-0.55, 0.6, -0.7)}
-)
-run(
-    {"player": (build_player, 1.65, BLUE), "wingman": (build_wingman, 1.30, BLUE)},
-    wrecks={"player": build_player},
-    centers={"player": (0, 0.42, 0)},
-    lamps={"lamp": (BLUE, 2.2), "engine": (BLUE, 2.2)},
-    axes=toward_minus_z,
-    part_of=part_name,
-)
+if __name__ == "__main__":
+    model_kit.VIEWS.update(
+        {"chase": (0, -0.90, 0.42), "top": (0, -0.02, 1), "side": (-1, 0.02, 0.06), "under": (-0.55, 0.6, -0.7)}
+    )
+    run(
+        {"player": (build_player, 1.65, BLUE), "wingman": (build_wingman, 1.30, BLUE)},
+        wrecks={"player": build_player},
+        centers={"player": (0, 0.42, 0)},
+        lamps={"lamp": (BLUE, 2.2), "engine": (BLUE, 2.2)},
+        axes=toward_minus_z,
+        part_of=part_name,
+    )
