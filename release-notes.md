@@ -1,5 +1,20 @@
 # d-swarm Release Notes
 
+## 0.5.0
+
+- Hear the fight. Your laser, lock-ons, missiles, hits, and kills now have
+  sound effects. Each lock-on beeps, and each missile of a salvo clicks as it
+  leaves its clamp, so you can count them without looking.
+- Listen to where you are. Explosions of enemies are heard only where there
+  is air, in the atmosphere of the planet and in the stronghold. In space,
+  your instruments click instead.
+- Brace for the entry. The air roars around your ship, louder the more it
+  shakes.
+- Take cover in time. An alarm sounds when a boss of the stronghold is about
+  to sweep the room.
+- Press `M` to mute the sound, or set its volume with `--volume`, from `0` to
+  `100`.
+
 ## 0.4.3
 
 - Take a break at any time. Press `Start` or `P` to pause the game or its
