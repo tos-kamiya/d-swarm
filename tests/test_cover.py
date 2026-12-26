@@ -10,7 +10,7 @@ from pyglet.math import Vec3
 
 from dswarm.cover import (
     COLUMN_OFFSETS,
-    GUN_COLUMN_NOTCH,
+    GUN_COLUMN_NOTCHES,
     TOWER_TRACK_CLEARANCE,
     arc_ahead,
     build_cover_towers,
@@ -23,6 +23,8 @@ from dswarm.cover import (
 from dswarm.entities import Projectile
 from dswarm.input import InputState
 from dswarm.tuning import (
+    GUN_COLUMN_WAVE_GUNS,
+    GUN_COLUMN_WAVES,
     PLAYER_RADIUS,
     PLAYER_STRAFE_SPEED,
     STRONGHOLD_CORRIDOR_U_HALF,
@@ -225,9 +227,9 @@ def test_second_room_starts_with_a_few_plain_columns_already_standing() -> None:
     assert all(abs(arc_ahead(world.stronghold_angle, c, radius)) > 25.0 for c in columns)
 
 
-def _world_with_gun_columns() -> GameWorld:
+def _world_with_gun_columns(guns: int = 2) -> GameWorld:
     world = _world_with_pillars_up(1)
-    world.stronghold_stage._raise_gun_columns()  # noqa: SLF001
+    world.stronghold_stage._raise_gun_columns(guns)  # noqa: SLF001
     return world
 
 
@@ -252,18 +254,19 @@ def test_notch_opens_to_the_front_and_is_solid_from_behind() -> None:
     world = _world_with_gun_columns()
     column = next(p for p in world.cover_pillars if p.kind == "gun_column")
     column.rise = 1.0
-    middle = column.base + Vec3(0.0, sum(GUN_COLUMN_NOTCH) / 2.0, 0.0)
-    inside = middle + column.facing * 1.5
-    front, back = middle + column.facing * 12.0, middle - column.facing * 12.0
-    assert cover_between(front, inside, [column]) is None
-    assert cover_between(inside, front, [column]) is None
-    assert cover_between(back, inside, [column]) is column
-    assert cover_between(front, back, [column]) is column
-    above = Vec3(0.0, 8.0, 0.0)
-    assert cover_between(front + above, inside + above, [column]) is column
-    assert point_hits_cover(inside, 0.4, [column], through_notch=True) is None
-    assert point_hits_cover(inside, 0.4, [column]) is column
-    assert point_hits_cover(middle - column.facing * 1.5, 0.4, [column], through_notch=True) is column
+    for low, high in GUN_COLUMN_NOTCHES:
+        middle = column.base + Vec3(0.0, (low + high) / 2.0, 0.0)
+        inside = middle + column.facing * 1.5
+        front, back = middle + column.facing * 12.0, middle - column.facing * 12.0
+        assert cover_between(front, inside, [column]) is None
+        assert cover_between(inside, front, [column]) is None
+        assert cover_between(back, inside, [column]) is column
+        assert cover_between(front, back, [column]) is column
+        above = Vec3(0.0, (high - low) / 2.0 + 1.0, 0.0)  # Between the notches, or over the upper one
+        assert cover_between(front + above, inside + above, [column]) is column
+        assert point_hits_cover(inside, 0.4, [column], through_notch=True) is None
+        assert point_hits_cover(inside, 0.4, [column]) is column
+        assert point_hits_cover(middle - column.facing * 1.5, 0.4, [column], through_notch=True) is column
 
 
 def test_gun_column_sinks_once_all_its_guns_are_destroyed() -> None:
@@ -333,14 +336,14 @@ def test_wingmen_hide_behind_pillars_during_the_sweep_and_return_smoothly() -> N
 def test_shadow_of_a_sinking_column_matches_its_current_shape() -> None:
     column = build_gun_column(1, floor_y=0.0, ceiling_height=34.0, orbit_radius=64.0, angle=0.3, u=4.5)
     across = Vec3(column.facing.z, 0.0, -column.facing.x)
-    low, high = GUN_COLUMN_NOTCH
 
     def is_solid(point: Vec3) -> bool:
         rel = point - column.base
         height = point.y - column.slide_y
         if math.hypot(rel.x, rel.z) > column.radius or not (point.y >= 0.0 and height <= column.height):
             return False
-        return not (low < height < high and rel.dot(column.facing) > 0.0)
+        in_notch = any(low < height < high for low, high in GUN_COLUMN_NOTCHES)
+        return not (in_notch and rel.dot(column.facing) > 0.0)
 
     checked = {True: 0, False: 0}
     for rise in (1.0, 0.8, 0.6, 0.5, 0.4, 0.2, 0.0):
@@ -475,3 +478,28 @@ def test_both_guns_of_a_tower_or_column_earn_the_squadron_bonus() -> None:
             points = bonuses(world)
             world.update(STEP, InputState())
         assert points == [200]
+
+
+def test_later_gun_columns_carry_up_to_four_guns_in_two_notches() -> None:
+    for wave, count in enumerate(GUN_COLUMN_WAVE_GUNS):
+        world = _world_with_pillars_up(1)
+        boss = world.active_boss
+        assert boss is not None
+        world.stronghold_stage._gun_waves = wave  # noqa: SLF001
+        boss.hp = int(boss.max_hp * GUN_COLUMN_WAVES[wave][0])
+        world.update(STEP, InputState())
+        assert set(Counter(t.host_pillar_id for t in world.turrets).values()) == {count}
+        assert {t.notch_index for t in world.turrets} == {0, 1}
+
+    world = _world_with_gun_columns(4)
+    assert len({t.turret_id for t in world.turrets}) == len(world.turrets)
+    column = next(p for p in world.cover_pillars if p.kind == "gun_column")
+    column.rise = 1.0
+    world.update(STEP, InputState())
+    guns = [t for t in world.turrets if t.host_pillar_id == column.pillar_id]
+    assert min((a.position - b.position).length() for a in guns for b in guns if a is not b) > 2.0 * 1.3
+    for gun in guns:
+        low, high = GUN_COLUMN_NOTCHES[gun.notch_index]
+        assert low + 1.4 < gun.position.y - column.base.y < high - 1.4
+        front = Vec3(column.base.x, column.base.y + 15.0, column.base.z) + column.facing * 25.0
+        assert cover_between(front, gun.position, [column]) is None  # Both notches are open to the squadron

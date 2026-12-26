@@ -24,7 +24,7 @@ from mathutils import Matrix, Vector
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from model_kit import MIRROR, around_up, block, box, cage, place, polar, run, tube
 
-from dswarm.cover import COLUMN_RADIUS, GUN_COLUMN_NOTCH, GUN_COLUMN_RADIUS
+from dswarm.cover import COLUMN_RADIUS, GUN_COLUMN_NOTCHES, GUN_COLUMN_RADIUS
 from dswarm.tuning import GUN_COLUMN_GUN_SIDE, STRONGHOLD_VAULT_HEIGHT, STRONGHOLD_WALL_HEIGHT
 
 # --- Bosses ---
@@ -136,6 +136,7 @@ def build_pod():
 
 HEIGHT = STRONGHOLD_WALL_HEIGHT + STRONGHOLD_VAULT_HEIGHT
 SIDES = 12
+THIN_SEGMENT = 2.5
 
 
 def hexagon(radius, z):
@@ -182,13 +183,24 @@ def build_column():
 
 
 def build_gun_column():
-    """The column that rises out of the floor, with a niche on its front half for two guns."""
-    low, high = GUN_COLUMN_NOTCH
+    """The column that rises out of the floor, with two niches on its front half for two guns each."""
     radius = GUN_COLUMN_RADIUS
-    for bottom, top in ((0.9, low - 0.9), (high + 0.9, HEIGHT - 0.9)):
-        add_drum(radius, bottom, top)
-    for z in (0.45, low - 0.45, high + 0.45, HEIGHT - 0.45):
-        add_collar(radius, z)
+    solid = [(0.0, GUN_COLUMN_NOTCHES[0][0])]
+    solid += [(below[1], above[0]) for below, above in pairwise(GUN_COLUMN_NOTCHES)]
+    solid += [(GUN_COLUMN_NOTCHES[-1][1], HEIGHT)]
+    for bottom, top in solid:
+        for z in (bottom + 0.45, top - 0.45):
+            add_collar(radius, z)
+        if top - bottom > THIN_SEGMENT:
+            add_drum(radius, bottom + 0.9, top - 0.9)
+        else:  # Too thin for plates
+            tube("black", (0, 0, bottom + 0.9), (0, 0, top - 0.9), radius - 0.3, sides=SIDES)
+        column_guides(radius, max(0.05, bottom), min(HEIGHT - 0.05, top))
+    for low, high in GUN_COLUMN_NOTCHES:
+        add_gun_niche(radius, low, high)
+
+
+def add_gun_niche(radius, low, high):
     # Rear half behind the niche. The forward direction +Y is open
     half = [math.pi + math.pi * i / 6 for i in range(7)]
     block("armor", [(radius * math.cos(t), min(-0.12, radius * math.sin(t)), z) for t in half for z in (low, high)])
@@ -196,11 +208,9 @@ def build_gun_column():
     # Mounts of the guns, lit from both ends of the niche
     middle = (low + high) / 2
     for s in (-1, 1):
-        box("black", (s * GUN_COLUMN_GUN_SIDE, -0.05, middle), (2.3, 0.14, 5.0))
+        box("black", (s * GUN_COLUMN_GUN_SIDE, -0.05, middle), (2.3, 0.14, high - low - 2.0))
         for z in (low + 0.5, high - 0.5):
             box("lamp", (s * GUN_COLUMN_GUN_SIDE, 0.0, z), (1.7, 0.08, 0.16))
-    column_guides(radius, 0.05, low)
-    column_guides(radius, high, HEIGHT - 0.05)
 
 
 # --- Previews of what the game puts together ---

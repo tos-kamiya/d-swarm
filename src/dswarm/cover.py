@@ -35,7 +35,8 @@ TOWER_CENTER_CLEARANCE = 22.0  # Free space around the central shaft
 COLUMN_RADIUS = 3.0
 COLUMN_OFFSETS = (-4.5, 4.5, -0.5, 5.5, -5.5)  # From the flight path, evenly spread around the room
 GUN_COLUMN_RADIUS = 3.2
-GUN_COLUMN_NOTCH = (11.0, 19.0)  # Heights between which the front half is cut away to make room for guns
+# Heights between which the front half is cut away to make room for guns: one notch below the squadron, one above
+GUN_COLUMN_NOTCHES = ((8.0, 14.0), (16.0, 22.0))
 
 
 @dataclass(slots=True)
@@ -50,7 +51,7 @@ class CoverPillar:
     angle: float  # Position along the circular flight path (rad)
     u: float  # Offset from the flight path
     rise: float = 0.0
-    facing: Vec3 = field(default_factory=lambda: Vec3(0.0, 0.0, 1.0))  # Horizontal direction the notch opens to
+    facing: Vec3 = field(default_factory=lambda: Vec3(0.0, 0.0, 1.0))  # Horizontal direction the notches open to
     retracting: bool = False
 
     @property
@@ -63,9 +64,9 @@ class CoverPillar:
         return self.base.y + self.height * (self.rise - 1.0)
 
     @property
-    def notch_heights(self) -> tuple[float, float]:
-        """Current lower and upper end of the notch of a gun column."""
-        return self.slide_y + GUN_COLUMN_NOTCH[0], self.slide_y + GUN_COLUMN_NOTCH[1]
+    def notch_heights(self) -> tuple[tuple[float, float], ...]:
+        """Current lower and upper ends of the notches of a gun column, from the bottom up."""
+        return tuple((self.slide_y + low, self.slide_y + high) for low, high in GUN_COLUMN_NOTCHES)
 
     @property
     def outer_radius(self) -> float:
@@ -133,7 +134,7 @@ def build_first_columns(
 def build_gun_column(
     pillar_id: int, *, floor_y: float, ceiling_height: float, orbit_radius: float, angle: float, u: float
 ) -> CoverPillar:
-    """Create a column still below the floor, whose notch opens toward the approaching squadron."""
+    """Create a column still below the floor, whose notches open toward the approaching squadron."""
     dist = orbit_radius + u
     base = Vec3(math.cos(angle) * dist, floor_y, math.sin(angle) * dist)
     approach = angle + 25.0 / orbit_radius
@@ -151,8 +152,9 @@ def build_gun_column(
 
 
 def _is_in_notch(point: Vec3, radius: float, column: CoverPillar) -> bool:
-    low, high = column.notch_heights
-    return low < point.y - radius and point.y + radius < high and (point - column.base).dot(column.facing) > radius
+    if (point - column.base).dot(column.facing) <= radius:
+        return False
+    return any(low < point.y - radius and point.y + radius < high for low, high in column.notch_heights)
 
 
 def _raycast_top(origin: Vec3, direction: Vec3, column: CoverPillar) -> float | None:
@@ -169,7 +171,6 @@ def _raycast_top(origin: Vec3, direction: Vec3, column: CoverPillar) -> float | 
 
 def _raycast_gun_column(origin: Vec3, direction: Vec3, column: CoverPillar) -> float | None:
     """Return the distance to the first solid surface of a notched column along a unit ray."""
-    low, high = column.notch_heights
     hits: list[float] = []
     outer = ray_cylinder_intersect(origin, direction, column.base, _WORLD_UP, column.radius, column.current_height)
     if outer is not None and not _is_in_notch(outer.point, 0.0, column):
@@ -178,20 +179,21 @@ def _raycast_gun_column(origin: Vec3, direction: Vec3, column: CoverPillar) -> f
     if top is not None:
         hits.append(top)
 
-    def add_plane(offset: float, speed: float, *, is_wall: bool) -> None:
-        """Test the back wall, floor or ceiling of the notch, seen from its open side."""
+    def add_plane(offset: float, speed: float, wall: tuple[float, float] | None = None) -> None:
+        """Test the floor or ceiling of a notch, or its back wall between two heights, seen from the open side."""
         if speed >= -1e-9 or offset <= 0.0:  # noqa: PLR2004
             return
         distance = -offset / speed
         point = origin + direction * distance
         rel = point - column.base
-        inside = low <= point.y <= high if is_wall else rel.dot(column.facing) >= 0.0
+        inside = wall[0] <= point.y <= wall[1] if wall is not None else rel.dot(column.facing) >= 0.0
         if inside and math.hypot(rel.x, rel.z) <= column.radius:
             hits.append(distance)
 
-    add_plane((origin - column.base).dot(column.facing), direction.dot(column.facing), is_wall=True)
-    add_plane(origin.y - low, direction.y, is_wall=False)
-    add_plane(high - origin.y, -direction.y, is_wall=False)
+    for low, high in column.notch_heights:
+        add_plane((origin - column.base).dot(column.facing), direction.dot(column.facing), (low, high))
+        add_plane(origin.y - low, direction.y)
+        add_plane(high - origin.y, -direction.y)
     return min(hits, default=None)
 
 

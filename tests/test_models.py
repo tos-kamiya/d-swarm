@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import math
 
-from dswarm.cover import COLUMN_RADIUS, GUN_COLUMN_NOTCH, GUN_COLUMN_RADIUS
+from dswarm.cover import COLUMN_RADIUS, GUN_COLUMN_NOTCHES, GUN_COLUMN_RADIUS
 from dswarm.geometry import (
     WARSHIP_FACETS,
     WARSHIP_PLATES,
@@ -167,8 +167,8 @@ def test_columns_fill_their_obstacles_and_leave_room_for_the_guns() -> None:
         assert math.isclose(min(y for _, y, _ in points), 0.0, abs_tol=0.05)
         assert math.isclose(max(y for _, y, _ in points), height, abs_tol=0.05)
         if name == "gun_column":
-            low, high = GUN_COLUMN_NOTCH
-            assert max(z for _, y, z in points if low + 0.1 < y < high - 0.1) < 0.1
+            for low, high in GUN_COLUMN_NOTCHES:
+                assert max(z for _, y, z in points if low + 0.1 < y < high - 0.1) < 0.1
 
 
 def test_attacking_enemies_face_backward_with_engines_behind() -> None:

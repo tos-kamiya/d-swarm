@@ -430,13 +430,16 @@ STRONGHOLD_BOSS_START_TIME = 1.2  # For a waiting boss to settle at its usual di
 # Each wave of gun columns rises at this share of the boss HP, or after this many seconds in the second room
 GUN_COLUMN_WAVES = ((0.85, 10.0), (0.60, 28.0), (0.35, 46.0))
 GUN_COLUMN_WAVE_SIZE = 3
+GUN_COLUMN_WAVE_GUNS = (2, 3, 4)  # Guns on each column of a wave
 GUN_COLUMN_OFFSETS = (-6.0, 5.5, -3.0, 7.0, 3.0, -7.0, 0.5)  # Repeating offsets from the flight path
 GUN_COLUMN_FIRST_ARC = 62.0  # Well beyond the boss
 GUN_COLUMN_SPACING_ARC = 26.0
 GUN_COLUMN_MIN_GAP_ARC = 14.0  # Between neighboring columns
 GUN_COLUMN_RETRACT_TIME = 1.8
 GUN_COLUMN_GUN_HP = 3
-GUN_COLUMN_GUN_SIDE = 1.35  # Sideways distance of both guns from the middle of the notch
+GUN_COLUMN_GUN_SIDE = 1.35  # Sideways distance of both guns from the middle of a notch
+# Notch and side of the guns in the order in which they are added
+GUN_COLUMN_GUN_SPOTS = ((0, -1), (1, 1), (0, 1), (1, -1))
 # Third room: a deep shaft, whose wall carries upright rows of laser guns that never run out
 SHAFT_HEIGHT = 288.0
 SHAFT_LASER_ROWS = 6

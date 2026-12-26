@@ -34,10 +34,12 @@ from dswarm.tuning import (
     GUN_COLUMN_FIRST_ARC,
     GUN_COLUMN_GUN_HP,
     GUN_COLUMN_GUN_SIDE,
+    GUN_COLUMN_GUN_SPOTS,
     GUN_COLUMN_MIN_GAP_ARC,
     GUN_COLUMN_OFFSETS,
     GUN_COLUMN_RETRACT_TIME,
     GUN_COLUMN_SPACING_ARC,
+    GUN_COLUMN_WAVE_GUNS,
     GUN_COLUMN_WAVE_SIZE,
     GUN_COLUMN_WAVES,
     OVERMIND_BURST_INTERVAL,
@@ -436,7 +438,7 @@ class StrongholdStage:
             hp_share, age = GUN_COLUMN_WAVES[self._gun_waves]
             if boss.hp <= boss.max_hp * hp_share or self._room_age >= age:
                 self._gun_waves += 1
-                self._raise_gun_columns()
+                self._raise_gun_columns(GUN_COLUMN_WAVE_GUNS[self._gun_waves - 1])
         # Even while the boss sweeps the room: destroying the guns costs the squadron this shield
         armed = {t.host_pillar_id for t in world.turrets if t.alive}
         for column in world.cover_pillars:
@@ -446,11 +448,13 @@ class StrongholdStage:
         for turret in world.turrets:
             host = self.gun_column_by_id(turret.host_pillar_id)
             if host is not None:
-                turret.position = Vec3(turret.position.x, sum(host.notch_heights) * 0.5, turret.position.z)
-        # A destroyed gun still counts for the bonus until the other one on its column is gone too
+                turret.position = Vec3(
+                    turret.position.x, sum(host.notch_heights[turret.notch_index]) * 0.5, turret.position.z
+                )
+        # A destroyed gun still counts for the bonus until the others on its column are gone too
         world.turrets = [t for t in world.turrets if t.alive or t.host_pillar_id in armed]
 
-    def _raise_gun_columns(self) -> None:
+    def _raise_gun_columns(self, gun_count: int) -> None:
         world = self.world
         layer = world.stronghold_layers[1]
         arc = GUN_COLUMN_FIRST_ARC
@@ -472,21 +476,22 @@ class StrongholdStage:
             )
             world.cover_pillars.append(column)
             across = Vec3(column.facing.z, 0.0, -column.facing.x)
-            for idx, side in enumerate((-GUN_COLUMN_GUN_SIDE, GUN_COLUMN_GUN_SIDE)):
-                mount = column.base + across * side + column.facing * STATION_TURRET_HEIGHT
+            for idx, (notch, side) in enumerate(GUN_COLUMN_GUN_SPOTS[:gun_count]):
+                mount = column.base + across * (side * GUN_COLUMN_GUN_SIDE) + column.facing * STATION_TURRET_HEIGHT
                 world.turrets.append(
                     StationTurret(
-                        turret_id=column.pillar_id * 2 + idx,
+                        turret_id=column.pillar_id * len(GUN_COLUMN_GUN_SPOTS) + idx,
                         cylinder_id=0,
                         s=0.0,
                         base_angle=0.0,
-                        position=Vec3(mount.x, sum(column.notch_heights) * 0.5, mount.z),
+                        position=Vec3(mount.x, sum(column.notch_heights[notch]) * 0.5, mount.z),
                         normal=column.facing,
                         radius=1.4,
                         hp=GUN_COLUMN_GUN_HP,
                         max_hp=GUN_COLUMN_GUN_HP,
-                        fire_timer=0.8 + idx * 1.5,
+                        fire_timer=0.8 + idx * 3.0 / gun_count,
                         host_pillar_id=column.pillar_id,
+                        notch_index=notch,
                     )
                 )
             arc += GUN_COLUMN_SPACING_ARC

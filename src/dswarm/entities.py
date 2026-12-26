@@ -307,6 +307,7 @@ class StationTurret:
     cut_side: int = 0  # -1 (-half_arc wall) or +1 (+half_arc wall)
     cut_radial: float = 0.0  # Distance from wedge central spine along the flat cut face (m)
     host_pillar_id: int = 0  # Stronghold gun column that carries it
+    notch_index: int = 0  # The notch of that column in which it is
     tower_id: int = 0  # Stronghold tower that carries it
     respawn_timer: float = 0.0  # Until a destroyed gun on the shaft wall is replaced
     emerge: float = 1.0  # Below 1 while a new gun on the shaft wall still comes out
