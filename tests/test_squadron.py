@@ -382,3 +382,20 @@ def test_clear_during_replacement_does_not_spend_another_wingman() -> None:
     assert world.debrief is not None
     assert world.debrief.hp_at_clear == PLAYER_MAX_HP
     assert world.wingmen_left == 1
+
+
+def test_replacement_prefers_offscreen_wingmen_and_respects_window_aspect() -> None:
+    for aspect, expected in ((1.0, 1), (2.0, 0)):
+        world = GameWorld(stage="space", squadron=SquadronState(hp=1, wingmen=3))
+        world.view_aspect = aspect
+        world.camera.position = Vec3(0, 0, 0)
+        world.camera.target = Vec3(0, 0, -10)
+        world.camera.up = Vec3(0, 1, 0)
+        world.player.world_pos = Vec3(0, 0, -10)
+        # The nearer wingman's center is just outside a square view, but its wing is visible.
+        for wm, x in zip(world.wingmen, (6.5, 9, 11), strict=True):
+            wm.position = Vec3(x, 0, -10)
+        chosen = world.wingmen[expected]
+        world.damage_player("shot")
+        assert chosen not in world.wingmen
+        assert (world.replacement_offset is None) == (expected == 1)

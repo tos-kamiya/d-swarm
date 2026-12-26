@@ -68,7 +68,6 @@ from dswarm.stages.moon import compute_moon_beam_geometry
 from dswarm.tuning import (
     AIM_AHEAD_DIST,
     BALLISTIC_EXTRA_TTL,
-    BASE_SPEED,
     FLEET_GUN_BEAM_RADIUS,
     LAUNCHED_BEACON_TINT,
     LOCKON_RADIUS,
@@ -168,8 +167,6 @@ SHAFT_GLOW_LAYERS = ((0.0, 0.28, 1.8), (14.0, 0.07, 1.0), (30.0, 0.05, 1.0), (50
 PLANET_FOG_CLIMB = (6.0, 0.002)  # The view reaches further by these times the altitude and its square
 PLANET_ORBIT_ALTITUDES = (300.0, 1300.0)  # Between them, the view from orbit turns into that of the plains
 PLANET_GRASS_ALTITUDE = 120.0  # Tufts stand along the route below it
-PLANET_VIEW_FAR = 70000.0
-ENTRY_FOV_GAIN = 13.0  # Degrees by which the view widens at full entry speed
 PLANET_FOG_MAX = 1.0
 PLANET_GUIDE_FAR = 480.0  # The guide lines on the ground are gone at this distance
 OBJECT_FOG_MAX = 0.90
@@ -2387,15 +2384,8 @@ class GameWindow(pyglet.window.Window):
             gl.glClearColor(base_bg[0], base_bg[1], base_bg[2], 1.0)
         self.clear()
 
-        aspect = self.width / max(self.height, 1)
-        on_planet = self.world.stage == "planet"
-        rush = max(0.0, self.world.player.speed - BASE_SPEED) / (ENTRY_SPEED - BASE_SPEED) if on_planet else 0.0
-        projection = Mat4.perspective_projection(
-            aspect,
-            z_near=0.2,
-            z_far=PLANET_VIEW_FAR if on_planet else 2200.0,
-            fov=62.0 + ENTRY_FOV_GAIN * min(1.0, rush),
-        )
+        self.world.view_aspect = max(self.width, 1) / max(self.height, 1)
+        projection = self.world.camera_projection()
         cam = self.world.camera
         age = min(RESPAWN_TIME, self.world.ship_loss_age)
         shake = max(0.0, 1.0 - age / 0.32) * 0.12 * math.sin(age * 96.0)
@@ -2470,7 +2460,7 @@ class GameWindow(pyglet.window.Window):
         """Gather what is in this frame and where, before anything of it is drawn."""
         world = self.world
         scene = _Scene(player=self._player_model_matrix(), wingmen=[], ghost_wingmen=[])
-        if world.respawn_timer > 0.0 and world.ship_loss_age < PLAYER_BREAKUP_TIME:
+        if world.replacement_offset is not None and world.ship_loss_age < PLAYER_BREAKUP_TIME:
             # Leave the slot, then dip below the camera before returning as the player ship.
             t = max(0.0, world.ship_loss_age - WINGMAN_DEPARTURE) / (PLAYER_BREAKUP_TIME - WINGMAN_DEPARTURE)
             p = world.player

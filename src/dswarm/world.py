@@ -7,7 +7,7 @@ import math
 import random
 from typing import TYPE_CHECKING
 
-from pyglet.math import Mat4, Vec3
+from pyglet.math import Mat4, Vec3, Vec4
 
 from dswarm.cover import (
     arc_ahead,
@@ -88,6 +88,7 @@ from dswarm.placement import (
 )
 from dswarm.planet import (
     ENTRY_AIM_SHAKE,
+    ENTRY_SPEED,
     ENTRY_STEER_LAG,
     ENTRY_STEER_LOSS,
     entry_buffet_velocity,
@@ -219,6 +220,10 @@ if TYPE_CHECKING:
     from dswarm.squadron import DamageCause
 
 
+WINGMAN_RADIUS = 1.32  # Enclose the tips of the wings even when banking
+ENTRY_FOV_GAIN = 13.0
+PLANET_VIEW_FAR = 70000.0
+
 # The far view shows more of the surroundings; the close one widens the lock-on cone, whose tip is the camera
 FAR_VIEW = CameraView(CAMERA_BACK_DIST, CAMERA_ABOVE_OFFSET, 0.42, 0.36, 0.22, 0.18)
 CLOSE_VIEW = CameraView(16.0, 4.0, 0.65, 0.65, 0.36, 0.33)
@@ -271,6 +276,7 @@ class GameWorld:
         seed: int | None = None,
         close_view: bool = False,
     ) -> None:
+        self.view_aspect = 16 / 9
         self.close_view = close_view
         self._view_t = 1.0 if close_view else 0.0  # Goes to 1 for the close view and to 0 for the far one
         self.stage: StageId = stage
@@ -485,7 +491,7 @@ class GameWorld:
         self.mission_failed_age = 0.0
         self.respawn_timer = 0.0
         self.respawn_protected = False
-        self.replacement_offset = Vec3(0.0, 0.0, 0.0)
+        self.replacement_offset: Vec3 | None = None
         self.debrief: StageDebrief | None = None
         self.voxel_bursts: list[VoxelBurst] = []
         self.supplies_taken = 0
@@ -1571,6 +1577,36 @@ class GameWorld:
         self.player.pitch_angle = max(-0.45, min(0.45, self.player.pitch_angle + dv * 0.24 * strength))
         self.update_player_frame(self._frame)
 
+    def camera_projection(self) -> Mat4:
+        """Use the same field of view for drawing and choosing a replacement."""
+        planet = self.stage == "planet"
+        rush = max(0.0, self.player.speed - BASE_SPEED) / (ENTRY_SPEED - BASE_SPEED) if planet else 0.0
+        return Mat4.perspective_projection(
+            self.view_aspect,
+            z_near=0.2,
+            z_far=PLANET_VIEW_FAR if planet else 2200.0,
+            fov=62.0 + ENTRY_FOV_GAIN * min(1.0, rush),
+        )
+
+    def _choose_replacement(self) -> Wingman:
+        cam = self.camera
+        view = Mat4.look_at(cam.position, cam.target, cam.up)
+        projection = self.camera_projection()
+
+        def visible(wm: Wingman) -> bool:
+            # Test the bounding sphere against the four side planes in camera space.
+            eye = view @ Vec4(*wm.position, 1.0)
+            return all(
+                abs(coord * scale) + eye.z <= WINGMAN_RADIUS * math.hypot(scale, 1.0)
+                for coord, scale in ((eye.x, projection[0]), (eye.y, projection[5]))
+            )
+
+        outside = [wm for wm in self.wingmen if not visible(wm)]
+        replacement = min(outside or self.wingmen, key=lambda wm: (wm.position - self.player.world_pos).length())
+        # An unseen wingman should not cross the screen on its way out.
+        self.replacement_offset = None if outside else replacement.position - self.player.world_pos
+        return replacement
+
     def damage_player(self, source: str) -> None:
         """Take a heavy hit from an enemy attack."""
         if self.player.invuln_timer > 0.0 or self.stage_cleared:
@@ -1598,13 +1634,12 @@ class GameWorld:
             self.prev_fire = (False, frozenset())
             self.player.invuln_timer = RESPAWN_TIME + RESPAWN_INVULN_TIME
             if self.wingmen:
-                replacement = min(self.wingmen, key=lambda wm: (wm.position - self.player.world_pos).length())
-                self.replacement_offset = replacement.position - self.player.world_pos
-                self.wingmen.remove(replacement)
+                self.wingmen.remove(self._choose_replacement())
                 self.wingmen_left -= 1
                 self.respawn_timer = RESPAWN_TIME
                 self.respawn_protected = True
             else:
+                self.replacement_offset = None
                 self.mission_failed = True
             self.bursts.append(BurstEffect(position=self.player.world_pos, duration=1.2, color=(1.0, 0.55, 0.25, 1.0)))
 
