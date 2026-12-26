@@ -22,7 +22,7 @@ hatch run play
 Start directly at a stage with full HP and all wingmen, skipping the opening:
 
 ```console
-hatch run space-stage      # Stage 1: Deep Space (fixed wide ring formation & enemy beacons)
+hatch run space-stage      # Stage 1: Buffer Zone (fixed wide ring formation & enemy beacons)
 hatch run asteroid-stage   # Stage 2: Asteroid Belt (crossing meteors, edge warnings, plane-split translucency)
 hatch run moon-stage       # Stage 3: Moon (crater wall cover & distant laser tower impact markers)
 hatch run fleet-stage      # Stage 4: Alien Fleet (3 waves of 3 rotating cylindrical warships)

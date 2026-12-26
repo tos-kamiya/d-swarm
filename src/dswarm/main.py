@@ -810,7 +810,7 @@ class GameWindow(pyglet.window.Window):
             batch=self._hud_batch,
         )
         self._stage_title = pyglet.text.Label(
-            "01    /    D E E P   S P A C E", anchor_x="center", anchor_y="center", weight="bold"
+            "01    /    B U F F E R   Z O N E", anchor_x="center", anchor_y="center", weight="bold"
         )
         self._blackout = pyglet.shapes.Rectangle(0, 0, width, height, color=(0, 0, 0, 255))
         self._layout_hud(width, height)
@@ -977,7 +977,7 @@ class GameWindow(pyglet.window.Window):
             elif stage == "fleet":
                 self.set_caption("dswarm - Alien Fleet Stage")
             else:
-                self.set_caption("dswarm - Deep Space Stage (Beacon Run)")
+                self.set_caption("dswarm - Buffer Zone Stage (Beacon Run)")
 
     def on_resize(self, width: int, height: int) -> None:
         super().on_resize(width, height)

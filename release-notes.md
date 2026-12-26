@@ -1,5 +1,10 @@
 # dswarm Release Notes
 
+## Unreleased
+
+- Enter the first stage as the Buffer Zone, the border between your side and
+  the enemy. It was called Deep Space before.
+
 ## 0.3.2
 
 - See where your squadron launches from. The carrier now waits right next to
