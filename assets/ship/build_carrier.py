@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026-present Toshihiro Kamiya <kamiya@mbj.nifty.com>
 #
 # SPDX-License-Identifier: MIT
-# ruff: noqa: INP001, PLR2004  (Blender script full of coordinates, not a package)
+# ruff: noqa: INP001  (Blender script full of coordinates, not a package)
 """A carrier built in haste with what was at hand: three flight decks around a hull that nobody finished.
 
 Same commands and axes as build_ship.py:
