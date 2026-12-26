@@ -200,7 +200,8 @@ def test_the_sun_lights_the_visible_ships_and_moves_its_shadow_map_by_whole_texe
 
 def test_every_stage_has_a_numbered_title() -> None:
     titles = [stage_title(stage) for stage in STAGE_ORDER]
-    assert titles[0] == "01    /    B U F F E R   Z O N E"
+    assert titles[0] == "01    /    B O R D E R L I N E"
     assert titles[1] == "02    /    A S T E R O I D S"
     assert titles[3] == "04    /    F L E E T"
+    assert titles[4] == "05    /    D A W N"
     assert [title[:2] for title in titles] == ["01", "02", "03", "04", "05", "06"]

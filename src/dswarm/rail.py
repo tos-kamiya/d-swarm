@@ -355,8 +355,8 @@ def build_station_rail() -> RailPath:
 def build_space_rail() -> RailPath:
     """Create a sweeping deep-space course with quiet intervals and a straight boss arena corridor."""
     nodes = [
-        RailNode(Vec3(0.0, 20.0, 45.0), u_half=13.0, v_half=8.0, section_name="BUFFER ZONE"),
-        RailNode(Vec3(0.0, 12.0, 0.0), u_half=13.0, v_half=8.0, section_name="BUFFER ZONE"),
+        RailNode(Vec3(0.0, 20.0, 45.0), u_half=13.0, v_half=8.0, section_name="BORDERLINE"),
+        RailNode(Vec3(0.0, 12.0, 0.0), u_half=13.0, v_half=8.0, section_name="BORDERLINE"),
         RailNode(Vec3(22.0, 4.0, -85.0), u_half=13.0, v_half=8.0, section_name="BEACON SECTOR A"),
         RailNode(Vec3(38.0, -14.0, -175.0), u_half=13.0, v_half=8.0, section_name="BEACON SECTOR A"),
         RailNode(Vec3(12.0, -24.0, -275.0), u_half=13.0, v_half=8.0, section_name="QUIET DRIFT"),

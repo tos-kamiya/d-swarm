@@ -178,12 +178,12 @@ OBJECT_FOG_MAX = 0.90
 LIGHT_DIR = (0.45, 0.82, 0.35)
 SUN_COLOR = (3.6, 3.35, 3.0)
 STAGE_TITLES: dict[StageId, str] = {
-    "space": "BUFFER ZONE",
+    "space": "BORDERLINE",
     "asteroid": "ASTEROIDS",
     "moon": "MOON",
     "fleet": "FLEET",
-    "planet": "PLANET DESCENT",
-    "stronghold": "ENEMY STRONGHOLD",
+    "planet": "DAWN",
+    "stronghold": "STRONGHOLD",
 }
 SHADOW_UNIT = 5  # Texture unit that nothing else uses
 # Radius at the distance of Mars and color of the layers of light around the sun in the opening
@@ -416,8 +416,7 @@ SHAFT_BAND_HEIGHT = 18.0  # That of the model, which repeats down the shaft
 
 def stage_title(stage: StageId) -> str:
     """Return the number and the name of a stage in spaced letters."""
-    name = "   ".join(" ".join(word) for word in STAGE_TITLES[stage].split())
-    return f"{STAGE_ORDER.index(stage) + 1:02}    /    {name}"
+    return f"{STAGE_ORDER.index(stage) + 1:02}    /    {' '.join(STAGE_TITLES[stage])}"
 
 
 class _GpuMesh:
@@ -989,7 +988,7 @@ class GameWindow(pyglet.window.Window):
             elif stage == "fleet":
                 self.set_caption("dswarm - Alien Fleet Stage")
             else:
-                self.set_caption("dswarm - Buffer Zone Stage (Beacon Run)")
+                self.set_caption("dswarm - Borderline Stage (Beacon Run)")
 
     def on_resize(self, width: int, height: int) -> None:
         super().on_resize(width, height)
@@ -2449,7 +2448,7 @@ class GameWindow(pyglet.window.Window):
         self._mars_gpu = _GpuMesh(build_mars_mesh(), self._body_program, self._unlit_program)
         self._phobos_gpu = _GpuMesh(build_phobos_mesh(), self._body_program, self._unlit_program)
         self._opening_title = pyglet.text.Label(
-            "D S W A R M", weight="bold", italic=True, anchor_y="center", color=(239, 248, 255, 255)
+            "D - S W A R M", weight="bold", italic=True, anchor_y="center", color=(239, 248, 255, 255)
         )
         self._opening_skip = pyglet.text.Label(
             "FIRE   /   SKIP", anchor_x="right", anchor_y="center", color=(172, 211, 235, 220)

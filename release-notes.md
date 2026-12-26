@@ -2,10 +2,11 @@
 
 ## Unreleased
 
-- Enter the first stage as the Buffer Zone, the border between your side and
-  the enemy. It was called Deep Space before.
+- Enter the first stage as the Borderline between your side and the enemy.
+  It was called Deep Space before.
 - See the number and name of every stage as it begins, not only of the first.
   They are not shown when you start the game from a chosen stage.
+- The title in the opening now reads D-SWARM.
 
 ## 0.3.2
 
