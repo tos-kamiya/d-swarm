@@ -21,6 +21,7 @@ from dswarm.geometry import (
     compute_face_normal,
     compute_rock_surface_pose,
     meadow_share,
+    moon_terrain_height,
     rock_surface_distance,
     rotate_euler_xy,
 )
@@ -280,3 +281,32 @@ def test_planet_continues_around_its_curve_beyond_the_horizon() -> None:
     horizon = PLANET_SPHERE_RADIUS * math.sin(math.acos(PLANET_SPHERE_RADIUS / (start - PLANET_SPHERE_CENTER).length()))
     # The curve reaches past the horizon in every direction, also as seen from the start of the route
     assert max(distances) > horizon + math.hypot(start.x - PLANET_SPHERE_CENTER.x, start.z - PLANET_SPHERE_CENTER.z)
+
+
+def test_guide_lines_of_rocks_are_a_coarse_net_around_them() -> None:
+    for mesh in (build_rock_mesh(), build_boss_asteroid_mesh()):
+        facet_edges = mesh.vertex_count // 2
+        assert mesh.edge_vertex_count // 2 <= facet_edges / 3.9
+        corners = [Vec3(*mesh.positions[i : i + 3]) for i in range(0, len(mesh.positions), 3)]
+        lines = [Vec3(*mesh.edge_positions[i : i + 3]) for i in range(0, len(mesh.edge_positions), 3)]
+        for axis in range(3):
+            for sign in (-1.0, 1.0):
+                rock, net = (max(sign * p[axis] for p in points) for points in (corners, lines))
+                assert rock < net < rock * 1.4
+
+
+def test_guide_lines_of_the_moon_run_above_its_ground() -> None:
+    ridges = build_moon_crater_ridges(build_moon_rail(), random.Random(MOON_TERRAIN_SEED))
+    mesh = build_moon_floor_mesh(ridges=ridges)
+    points = mesh.edge_positions
+    assert mesh.edge_vertex_count // 2 < mesh.vertex_count // 2 / 3
+    gaps = []
+    for i in range(0, len(points), 6):
+        for t in (0.0, 0.25, 0.5, 0.75, 1.0):
+            x, y, z = (points[i + n] + (points[i + 3 + n] - points[i + n]) * t for n in range(3))
+            if abs(x) < 40.0:
+                gaps.append(y - moon_terrain_height(x, z, ridges))
+    assert min(gaps) > -1.5  # The ground is made of flat facets, which differ a little from its exact height
+    assert max(gaps) < 7.0
+    assert sum(gap > 0.0 for gap in gaps) > 0.98 * len(gaps)
+    assert sum(gaps) / len(gaps) < 1.5

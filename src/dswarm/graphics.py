@@ -3,6 +3,7 @@
 # SPDX-License-Identifier: MIT
 from __future__ import annotations
 
+import itertools
 import math
 import random
 from dataclasses import dataclass
@@ -24,6 +25,7 @@ from dswarm.geometry import (
     meadow_share,
     moon_ridges_elevation,
     moon_terrain_height,
+    rotate_euler_xy,
 )
 
 if TYPE_CHECKING:
@@ -1137,35 +1139,59 @@ def build_box_mesh() -> FlatMeshData:
     )
 
 
+def _wrap_in_net(
+    points: Sequence[Vec3], directions: Sequence[Vec3], net_faces: Sequence[tuple[int, int, int]]
+) -> list[Vec3]:
+    """Return the corners of a coarse net pulled tight around the points, of which none sticks out of it."""
+    # For each corner, the shares of the points in the direction of its faces: its own, and those of the others
+    limits: list[list[tuple[float, tuple[tuple[int, float], ...]]]] = [[] for _ in directions]
+    widest = 0.0
+    for face in net_faces:
+        a, b, c = (directions[i] for i in face)
+        volume = a.dot(b.cross(c))
+        for p in points:
+            shares = (p.dot(b.cross(c)) / volume, p.dot(c.cross(a)) / volume, p.dot(a.cross(b)) / volume)
+            if min(shares) >= -1e-6:  # noqa: PLR2004
+                widest = max(widest, sum(shares))
+                for n, corner in enumerate(face):
+                    limits[corner].append((shares[n], tuple((face[m], shares[m]) for m in range(3) if m != n)))
+    # Pull in one corner after the other, only half of the way at a time so that all of them get their part
+    stretch = [widest] * len(directions)
+    for _ in range(GUIDE_NET_PULLS):
+        for corner, corner_limits in enumerate(limits):
+            needed = max(own / (1.0 - sum(share / stretch[i] for i, share in rest)) for own, rest in corner_limits)
+            stretch[corner] = 0.5 * (stretch[corner] + needed)
+    return [d * (t * GUIDE_NET_MARGIN) for d, t in zip(directions, stretch, strict=True)]
+
+
 def _pack_rock_triangles(
     triangles: list[tuple[Vec3, Vec3, Vec3, tuple[float, float, float, float]]],
+    net_corners: Sequence[Vec3],
+    net_faces: Sequence[tuple[int, int, int]],
 ) -> FlatMeshData:
     """Pack rock facets with the guide lines of the pilot's display, in the tones of the lunar surface.
 
-    Lines over sharp ridges and hollows are bright and those over nearly flat ground dim, so that they show the shape.
+    The lines are those of a coarse net around the rock, as the display does not know its exact shape. Lines over
+    sharp ridges and hollows are bright and those over nearly flat ground dim, so that they show the shape.
     """
     packed = _pack_flat_triangles(triangles, edge_color=(0.0, 0.0, 0.0, 1.0))
-    normals: dict[frozenset[tuple[float, float, float]], list[Vec3]] = {}
+    normals: dict[tuple[int, int], list[Vec3]] = {}
+    for i, j, k in net_faces:
+        normal = compute_face_normal(net_corners[i], net_corners[j], net_corners[k])
+        for p, q in ((i, j), (j, k), (k, i)):
+            normals.setdefault((min(p, q), max(p, q)), []).append(normal)
 
-    def key(p: Sequence[float]) -> tuple[float, float, float]:
-        return (round(p[0], 4), round(p[1], 4), round(p[2], 4))
-
-    for a, b, c, _color in triangles:
-        normal = compute_face_normal(a, b, c)
-        for p, q in ((a, b), (b, c), (c, a)):
-            normals.setdefault(frozenset((key(p), key(q))), []).append(normal)
-
+    edge_positions: list[float] = []
     edge_colors: list[float] = []
-    points = packed.edge_positions
-    for i in range(0, len(points), 6):
-        sides = normals[frozenset((key(points[i : i + 3]), key(points[i + 3 : i + 6])))]
+    for (p, q), sides in normals.items():
+        edge_positions.extend((*net_corners[p], *net_corners[q]))
         t = min(1.0, (1.0 - sides[0].dot(sides[-1])) / 0.35)
         edge_colors.extend((0.34 + 0.36 * t, 0.38 + 0.38 * t, 0.45 + 0.40 * t, 1.0) * 2)
     return FlatMeshData(
         positions=packed.positions,
         normals=packed.normals,
         colors=packed.colors,
-        edge_positions=packed.edge_positions,
+        edge_positions=tuple(edge_positions),
         edge_colors=tuple(edge_colors),
     )
 
@@ -1178,7 +1204,10 @@ def build_rock_mesh() -> FlatMeshData:
         depth = min(a.length(), b.length(), c.length())
         shade = (0.62 + 0.30 * max(0.0, min(1.0, (depth - 0.62) / 0.30))) * (0.94 + 0.03 * ((idx * 7 + 3) % 5))
         triangles.append((a, b, c, (shade, shade * 0.96, shade * 0.92, 1.0)))
-    return _pack_rock_triangles(triangles)
+    corners, net_faces = build_broken_sphere(0, 0.0)
+    # Turned so that no corner stands out far from the rock
+    corners = [rotate_euler_xy(d, *ROCK_NET_TURN) for d in corners]
+    return _pack_rock_triangles(triangles, _wrap_in_net(ROCK_VERTICES, corners, net_faces), net_faces)
 
 
 def build_shot_mesh() -> FlatMeshData:
@@ -1461,6 +1490,64 @@ def build_lockon_circle_mesh() -> LineMeshData:
     return build_ring_guide_mesh(segments=128, color=(1.0, 1.0, 1.0, 0.45))
 
 
+GUIDE_NET_MARGIN = 1.01  # Of the net around a rock, beyond what its shape needs
+GUIDE_NET_PULLS = 40
+ROCK_NET_TURN = (0.2, 0.0)  # Around X and Y
+MOON_NET_STEPS = (2, 3)  # Cells of the lunar ground per cell of the guide lines above it, along and across
+MOON_NET_PULLS = 12
+MOON_NET_LIFT = 0.15  # Of the lines over the highest points of the ground
+
+
+def _spread_net_over_ground(grid: Sequence[Sequence[Vec3]]) -> list[list[Vec3]]:
+    """Return a coarse net pulled tight over the points of the ground, of which none sticks out of it."""
+    rows = [*range(0, len(grid) - 1, MOON_NET_STEPS[0]), len(grid) - 1]
+    cols = [*range(0, len(grid[0]) - 1, MOON_NET_STEPS[1]), len(grid[0]) - 1]
+    # For each corner of the net, the points under its triangles: how far they stick out, and the shares of the corners
+    limits: dict[tuple[int, int], list[tuple[float, dict[tuple[int, int], float]]]] = {}
+    for r, c in itertools.product(range(len(rows) - 1), range(len(cols) - 1)):
+        for triangle in _net_cell_triangles(r, c):
+            corners = [grid[rows[i]][cols[j]] for i, j in triangle]
+            for i, j in itertools.product(
+                range(max(0, rows[r] - 1), min(len(grid), rows[r + 1] + 2)),
+                range(max(0, cols[c] - 1), min(len(grid[0]), cols[c + 1] + 2)),
+            ):
+                shares = _shares_of_triangle(grid[i][j], corners)
+                if min(shares) < 0.0:
+                    continue
+                gap = grid[i][j].y - sum(share * corner.y for share, corner in zip(shares, corners, strict=True))
+                for corner, share in zip(triangle, shares, strict=True):
+                    if share > 1e-6:  # noqa: PLR2004
+                        limits.setdefault(corner, []).append((gap, dict(zip(triangle, shares, strict=True))))
+    highest = max(gap for corner_limits in limits.values() for gap, _ in corner_limits)
+    lift = dict.fromkeys(limits, highest)
+    for _ in range(MOON_NET_PULLS):
+        for corner, corner_limits in limits.items():
+            needed = max(
+                (gap - sum(share * lift[i] for i, share in shares.items() if i != corner)) / shares[corner]
+                for gap, shares in corner_limits
+            )
+            lift[corner] = 0.5 * (lift[corner] + max(0.0, needed))
+    return [
+        [grid[row][col] + Vec3(0.0, lift[i, j] + MOON_NET_LIFT, 0.0) for j, col in enumerate(cols)]
+        for i, row in enumerate(rows)
+    ]
+
+
+def _net_cell_triangles(row: int, col: int) -> tuple[tuple[tuple[int, int], ...], tuple[tuple[int, int], ...]]:
+    """Return the rows and columns of both triangles of a cell, whose diagonals alternate for an organic look."""
+    p00, p10, p01, p11 = (row, col), (row, col + 1), (row + 1, col), (row + 1, col + 1)
+    return ((p00, p10, p11), (p00, p11, p01)) if (row + col) % 2 == 0 else ((p10, p01, p00), (p10, p11, p01))
+
+
+def _shares_of_triangle(point: Vec3, corners: Sequence[Vec3]) -> tuple[float, float, float]:
+    """Return the weights of the corners at a point over or under a triangle. One is negative if it is beside it."""
+    a, b, c = corners
+    area = (b.x - a.x) * (c.z - a.z) - (c.x - a.x) * (b.z - a.z)
+    share_b = ((point.x - a.x) * (c.z - a.z) - (c.x - a.x) * (point.z - a.z)) / area
+    share_c = ((b.x - a.x) * (point.z - a.z) - (point.x - a.x) * (b.z - a.z)) / area
+    return 1.0 - share_b - share_c, share_b, share_c
+
+
 def _moon_facet_color(
     a: Vec3,
     b: Vec3,
@@ -1549,29 +1636,26 @@ def build_moon_floor_mesh(
             if (r + c) % 2 == 0:
                 t1 = (p00, p10, p11)
                 t2 = (p00, p11, p01)
-                diag = (p00, p11)
             else:
                 t1 = (p00, p10, p01)
                 t2 = (p10, p11, p01)
-                diag = (p10, p01)
 
             c1 = _moon_facet_color(t1[0], t1[1], t1[2], ridges, seed)
             c2 = _moon_facet_color(t2[0], t2[1], t2[2], ridges, seed + 1)
             triangles.append((t1[0], t1[1], t1[2], c1))
             triangles.append((t2[0], t2[1], t2[2], c2))
 
-            for ep, eq in ((p00, p10), (p00, p01)):
-                ec = _moon_edge_color(ep, eq, ridges)
-                edge_positions.extend((ep.x, ep.y, ep.z, eq.x, eq.y, eq.z))
-                edge_colors.extend(ec * 2)
-
-            # Accentuate diagonal facet ridges on crater slopes and elevated walls
-            dm_x = 0.5 * (diag[0].x + diag[1].x)
-            dm_z = 0.5 * (diag[0].z + diag[1].z)
-            if abs(diag[0].y - diag[1].y) > 0.65 or (ridges and moon_ridges_elevation(dm_x, dm_z, ridges) > 1.0):  # noqa: PLR2004
-                ec = _moon_edge_color(diag[0], diag[1], ridges)
-                edge_positions.extend((diag[0].x, diag[0].y, diag[0].z, diag[1].x, diag[1].y, diag[1].z))
-                edge_colors.extend(ec * 2)
+    # The guide lines of the pilot's display only follow the ground roughly
+    net = _spread_net_over_ground(grid)
+    for r, c in itertools.product(range(len(net) - 1), range(len(net[0]) - 1)):
+        p, q = (net[r][c], net[r + 1][c + 1]) if (r + c) % 2 == 0 else (net[r][c + 1], net[r + 1][c])
+        lines = [(net[r][c], net[r][c + 1]), (net[r][c], net[r + 1][c])]
+        # Accentuate the slopes and elevated walls of the craters
+        if abs(p.y - q.y) > 0.65 or moon_ridges_elevation(0.5 * (p.x + q.x), 0.5 * (p.z + q.z), ridges) > 1.0:  # noqa: PLR2004
+            lines.append((p, q))
+        for start, end in lines:
+            edge_positions.extend((*start, *end))
+            edge_colors.extend(_moon_edge_color(start, end, ridges) * 2)
 
     packed = _pack_flat_triangles(triangles, edge_color=(0.42, 0.46, 0.54, 1.0))
     return FlatMeshData(
@@ -1691,7 +1775,8 @@ def build_boss_asteroid_mesh(
     for idx, (i, j, k) in enumerate(faces):
         shade = min(shades[i], shades[j], shades[k]) * (0.46 + 0.02 * ((idx * 7 + 3) % 5))
         triangles.append((points[i], points[j], points[k], (shade, shade * 0.83, shade * 0.72, 1.0)))
-    return _pack_rock_triangles(triangles)
+    net_corners, net_faces = build_broken_sphere(2, 0.0)
+    return _pack_rock_triangles(triangles, _wrap_in_net(points, points[: len(net_corners)], net_faces), net_faces)
 
 
 def build_mars_mesh() -> FlatMeshData:
