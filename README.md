@@ -1,5 +1,7 @@
 # D-SWARM
 
+English | [日本語](https://github.com/tos-kamiya/d-swarm/blob/main/README_ja-JP.md)
+
 A 3D rail shooter for gamepad or keyboard. Launch from a carrier near Mars, and lead your five wingmen through six stages: from deep space over the moon and through an alien fleet, down to a planet and into the stronghold below its surface. Sweep the enemies with your laser, lock on to up to six of them, and let go of the button to send the missiles.
 
 ![The carrier of the opening in front of Phobos and Mars](https://raw.githubusercontent.com/tos-kamiya/d-swarm/main/docs/screenshots/opening.png)
