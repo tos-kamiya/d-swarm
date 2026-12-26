@@ -43,7 +43,7 @@ def test_both_waves_come_out_of_the_lifts_level_with_the_deck() -> None:
     for wave in range(2):
         later = wave * opening.WAVE_INTERVAL
         ships = range(3 * wave, 3 * wave + 3)
-        for t in (opening.DECK_CUT + later, 4.4 + later):
+        for t in (opening.DECK_CUT + later, 4.45 + later):
             frame = opening.launch_frame(world, t)
             assert len(frame.ships) == 6
             for i in ships:
@@ -63,7 +63,6 @@ def test_both_waves_come_out_of_the_lifts_level_with_the_deck() -> None:
                 if 30 < z < 34:
                     moved = True
                     assert abs(frame.lift) < 1e-9
-                    assert frame.door > 0.75  # The gap is wider than the wings
         assert moved
 
 
@@ -74,6 +73,21 @@ def test_the_second_wave_stays_out_of_sight_until_the_lifts_are_down_again() -> 
         for matrix in frame.ships[3:]:
             x, y, _ = _on_carrier(frame, matrix)
             assert math.hypot(x, y) < 12.5  # Below the deck, at 16
+
+
+def test_the_clamps_are_back_and_open_before_they_grip_the_second_wave() -> None:
+    world = GameWorld(stage="space")
+    for step in range(100):
+        t = opening.CRUISE_CUT + step * (opening.LAUNCHES[1] - opening.CRUISE_CUT) / 100
+        frame = opening.launch_frame(world, t)
+        if frame.carriage > 1e-9:
+            assert math.isclose(frame.clamp, 1)
+
+
+def test_the_second_wave_is_first_shown_on_its_way_along_the_rails() -> None:
+    assert opening.CRUISE_CUT < opening.LAUNCHES[1] < opening.SECOND_CHASE_CUT < opening.CLEARS[1]
+    # Still behind the first coil frame, 19 m from the shuttle
+    assert 5 < opening.travel(opening.SECOND_CHASE_CUT, 1) < 19
 
 
 def test_clamps_carry_both_waves_to_the_lip_and_stay_on_the_deck() -> None:

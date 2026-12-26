@@ -2520,7 +2520,7 @@ class GameWindow(pyglet.window.Window):
         model = load_model("hex_carrier")
         groups: dict[str, list[int]] = {}
         for name, (start, count) in model.parts.items():
-            group = name if name.startswith(("lift_", "door_", "clamp_")) else "hull"
+            group = name if name.startswith(("lift_", "clamp_")) else "hull"
             groups.setdefault(group, []).extend(model.indices[start : start + count])
         self._launch_parts = {
             name: _GpuModel(pick_triangles(model, indices), self._solid_program, self._unlit_program)

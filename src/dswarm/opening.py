@@ -18,15 +18,16 @@ if TYPE_CHECKING:
     from dswarm.world import GameWorld
 
 DECK_CUT = 3.4
-CHASE_CUT = 7.1
-WAVE_INTERVAL = 5.5  # The decks do the same for the second wave, this much later
-LAUNCHES = (7.7, 7.7 + WAVE_INTERVAL)
+CHASE_CUT = 6.7
+WAVE_INTERVAL = 4.5  # The decks do the same for the second wave, this much later
+LAUNCHES = (7.3, 7.3 + WAVE_INTERVAL)
 RAIL_TIMES = (2.4, 1.5)  # The second wave leaves harder, to catch up
 CLEARS = (LAUNCHES[0] + RAIL_TIMES[0], LAUNCHES[1] + RAIL_TIMES[1])
 CRUISE_CUT = CLEARS[0] + 0.55  # The camera stays at the lip for a moment, with the empty clamps
-SECOND_CHASE_CUT = CHASE_CUT + WAVE_INTERVAL
+SECOND_CHASE_CUT = LAUNCHES[1] + 0.6  # The second wave is already on its way along the rails
+CLAMP_RETURN = 0.9
 BOW_CUT = CLEARS[1] + 0.35
-JOIN = 17.2  # The second wave has reached its places between the ships of the first one
+JOIN = CLEARS[1] + 2.5  # The second wave has reached its places between the ships of the first one
 DASH = BOW_CUT + 3.5  # The ships leave the camera behind
 FADE_OUT = BOW_CUT + 4.5
 DURATION = BOW_CUT + 5.5
@@ -36,7 +37,6 @@ RAIL_LENGTH = 60.5  # From the shuttle at +24 to the lip at -36.5 in hex_carrier
 DECK_RADIUS = 16.55
 LIFT_DEPTH = 4.1
 LIFT_DISTANCE = 11.0  # From the middle of the lift to the shuttle
-DOOR_SLIDE = 1.55
 CLAMP_SLIDE = 0.28  # Clears the wing tips
 RELEASE_START = 49.0
 BRAKE_START = 53.0
@@ -161,14 +161,13 @@ class LaunchFrame:
     carrier: Mat4
     ships: tuple[Mat4, ...]
     lift: float
-    door: float
     clamp: float  # 0 while the clamps hold the wings, 1 when they are open
     carriage: float  # How far the clamps have come along the rails
     focus: Vec3  # Middle of what is in sight, for the shadows
     reach: float  # Radius around it that needs shadows
 
     def part(self, name: str) -> Mat4:
-        """Translate the lifts, their doors and the clamps along the axes of their own decks."""
+        """Translate the lifts and the clamps along the axes of their own decks."""
         if name == "hull":
             return self.carrier
         kind, deck, *side = name.split("_")
@@ -177,8 +176,6 @@ class LaunchFrame:
         aside = Vec3(outward.y, -outward.x, 0) * (-1 if side == ["port"] else 1)
         if kind == "lift":
             shift = outward * self.lift
-        elif kind == "door":
-            shift = outward * self.lift + aside * (DOOR_SLIDE * self.door)
         else:
             shift = aside * (CLAMP_SLIDE * self.clamp) + Vec3(0, 0, -self.carriage)
         return self.carrier @ Mat4.from_translation(shift)
@@ -192,10 +189,10 @@ def launch_frame(world: GameWorld, t: float) -> LaunchFrame:
     distances = (travel(t), travel(t, 1))
     carrier = build_basis_matrix(center + forward * 24, right, up, forward)
     cycles = (t, t - WAVE_INTERVAL)
-    raised = [ease(c, 3.3, 4.5) - ease(c, 6.75, 7.5) for c in cycles]
-    transfers = [ease(c, 4.85, 6.35) for c in cycles]
-    door = sum(ease(c, 4.4, 4.95) - ease(c, 6.2, 6.7) for c in cycles)
-    grips = [ease(c, 6.4, 6.75) for c in cycles]
+    raised = [ease(c, 3.3, 4.5) - ease(c, 6.35, 7.1) for c in cycles]
+    transfers = [ease(c, 4.5, 5.95) for c in cycles]
+    # The clamps close right before the launch, as they have to come back from the lip for the second wave
+    grips = [ease(t, launch - 0.6, launch - 0.25) for launch in LAUNCHES]
     clamp = 1 - sum(
         grip - ease(distance, RELEASE_START, BRAKE_START) for grip, distance in zip(grips, distances, strict=True)
     )
@@ -222,7 +219,7 @@ def launch_frame(world: GameWorld, t: float) -> LaunchFrame:
         fov = 43.0
     elif t < CHASE_CUT:
         u = ease(t, DECK_CUT, CHASE_CUT)
-        # Look back at the doors from ahead of the shuttle
+        # Look back at the lifts from ahead of the shuttle
         eye = center + right * (3.0 - 1.4 * u) + up * (19.8 - 1.7 * u) + forward * (7.5 - 2.1 * u)
         target = center + up * (17.2 - 0.6 * u) - forward * (7.5 * (1 - u))
         fov = 44.0
@@ -264,7 +261,7 @@ def launch_frame(world: GameWorld, t: float) -> LaunchFrame:
     else:
         focus, reach = center + forward * 60, 130.0
     # The clamps return to the shuttle for the second wave
-    carriage = brake(distances[0], BRAKE_START, CLAMP_STOP) * (1 - ease(t, CRUISE_CUT, CRUISE_CUT + 1.0))
+    carriage = brake(distances[0], BRAKE_START, CLAMP_STOP) * (1 - ease(t, CRUISE_CUT, CRUISE_CUT + CLAMP_RETURN))
     carriage += brake(distances[1], BRAKE_START, CLAMP_STOP)
     lift = -LIFT_DEPTH * (1 - sum(raised))
-    return LaunchFrame(eye, target, up, fov, carrier, tuple(ships), lift, door, clamp, carriage, focus, reach)
+    return LaunchFrame(eye, target, up, fov, carrier, tuple(ships), lift, clamp, carriage, focus, reach)

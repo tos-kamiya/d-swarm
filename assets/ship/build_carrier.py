@@ -111,7 +111,7 @@ def deck_number(number, turn):
 def elevators():
     """A box on each face that rises out of a well in the hangar drum. Its floor stops flush with the deck.
 
-    The number is on the roof. The doors face the bow, and slide behind the jambs next to them.
+    The number is on the roof. The side toward the bow is an open passage without doors.
     """
     for number, turn in enumerate(FACES, 1):
         pair = tuple(turn @ mirror for mirror in MIRROR)
@@ -148,11 +148,6 @@ def elevators():
                 )
         box("lamp", (3.67, -35, 18.74), (0.05, 3.8, 0.15), pair)
         deck_number(number, turn)
-        for side, sign in (("port", -1), ("starboard", 1)):
-            STATE.part = f"door_{number:02}_{side}"
-            box("machine", (sign * 0.9, -31.62, 16.96), (1.8, 0.2, 1.94), (turn,))
-            box("ceramic", (sign * 0.9, -31.5, 16.96), (1.56, 0.06, 1.66), (turn,))
-            box("paint", (sign * 0.9, -31.46, 16.6), (1.56, 0.04, 0.3), (turn,))
         STATE.part = None
 
 
@@ -336,7 +331,7 @@ def open_faces():
 
 def deck_supports():
     """Close the machinery drum ahead of the elevators. Leave daylight between the three cantilevers."""
-    # Leave a real recess behind each pair of doors. Keep the central 6 m clear of the knees.
+    # Leave a real recess ahead of each elevator. Keep the central 6 m clear of the knees.
     drum("machine", -21, -12.2, 10.8, 10.8)
     block(
         "armor", [(x, y, z) for y in (-21, -12.2) for x, z in ((3, 10.8), (6.23, 10.8), (9, 15.65), (3, 15.65))], SIDES
@@ -538,7 +533,7 @@ run(
     axes=toward_minus_z,
     reach={"hex_carrier": 2.8},
     lamps={"lamp": (BLUE, 3.2), "engine": (BLUE, 2.2), "paint": (PAINT, 0)},
-    part_of=lambda name, _x: name.split(".")[0] if name.startswith(("clamp_", "lift_", "door_", "hatch_")) else "hull",
-    keep=("lift_", "door_"),
+    part_of=lambda name, _x: name.split(".")[0] if name.startswith(("clamp_", "lift_", "hatch_")) else "hull",
+    keep=("lift_",),
     preview=preview,
 )

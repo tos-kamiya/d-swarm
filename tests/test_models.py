@@ -262,8 +262,7 @@ def test_hex_carrier_has_two_independent_clamps_on_each_deck() -> None:
     _check_model(model)
     lifts = {f"lift_{n:02}" for n in range(1, 4)}
     hatches = {f"hatch_{n:02}_{side}" for n in range(1, 4) for side in ("port", "starboard")}
-    doors = {f"door_{n:02}_{side}" for n in range(1, 4) for side in ("port", "starboard")}
-    assert set(model.parts) == {"hull"} | lifts | doors | hatches | {
+    assert set(model.parts) == {"hull"} | lifts | hatches | {
         f"clamp_{deck:02}_{side}" for deck in range(1, 4) for side in ("port", "starboard")
     }
     for deck in range(3):
@@ -316,6 +315,13 @@ def test_carrier_elevators_are_boxes_with_floors_level_with_the_deck() -> None:
                 assert 9.7 < radius < 16.1  # Piston rods, and the rails on the floor
             else:
                 assert 15.4 < radius < 19.1
+        # Nothing closes the passage toward the bow, which is wider than the wings
+        for corner in range(0, count, 3):
+            points = [model.positions[i * 3 : i * 3 + 3] for i in indices[corner : corner + 3]]
+            across = [x * math.cos(angle) - y * math.sin(angle) for x, y, _ in points]
+            heights = [x * math.sin(angle) + y * math.cos(angle) for x, y, _ in points]
+            if all(z < 32 for _, _, z in points) and min(across) < 1.6 and max(across) > -1.6:
+                assert max(heights) < 16.2 or min(heights) > 17.9
 
 
 def test_recovery_hatches_span_the_inner_runways() -> None:
