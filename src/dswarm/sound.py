@@ -26,9 +26,9 @@ logger = logging.getLogger(__name__)
 
 LASER_VARIANTS = 4  # The same noise over and over would rattle
 VOLUMES = {
-    "laser": 0.27,  # Heard all the time
+    "laser": 0.33,  # Heard all the time
     "lock": 0.25,
-    "missile": 0.6,
+    "missile": 0.5,
     "hit": 0.8,
     "loss": 1.0,
     "blast": 0.6,

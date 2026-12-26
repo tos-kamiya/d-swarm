@@ -127,11 +127,6 @@ def finish(samples: Samples) -> Samples:
 # The laser: a rush of noise. A shot is longer than the time to the next one, so that they flow together
 
 
-def _flow(seconds: float) -> Callable[[float], float]:
-    """Return the level of a shot that sets in fast and fades evenly."""
-    return lambda t: min(1.0, t / 0.004) * (1.0 - t / seconds) ** 1.5
-
-
 def _thin(samples: Samples, cutoff: float) -> Samples:
     """Take out what is below the cutoff, twice for a steeper slope."""
     keep = 1.0 / (1.0 + math.tau * cutoff / RATE)
@@ -146,12 +141,31 @@ def _thin(samples: Samples, cutoff: float) -> Samples:
     return samples
 
 
-def laser_l(seed: int = 40) -> Samples:
-    """Noise alone, but narrow and saturated, so that it nearly whistles."""
-    narrow = noise(0.3, glide(7600, 5600, 0.25), lambda _t: 1.0, seed=seed, band=True, damping=0.12)
-    peak = max(map(abs, narrow))
-    level = _flow(0.3)
-    return _thin([level(i / RATE) * v for i, v in enumerate(drive([v / peak for v in narrow], 3.0))], 2500)
+def _jet(seed: int, bands: Sequence[tuple[float, float, float]], depth: float) -> Samples:
+    """Return a jet of hot gas: bands of a pitch, a level, and a length, each with a turbulence of its own."""
+    rng = random.Random(seed)  # noqa: S311
+    layers: list[tuple[float, float, Samples]] = []
+    for i, (pitch, gain, length) in enumerate(bands):
+        surge = _wander(0.3, 70.0 + 45.0 * i, depth, rng)
+
+        def level(t: float, length: float = length, surge: Callable[[float], float] = surge) -> float:
+            return min(1.0, t / 0.003) * max(0.0, 1.0 - t / length) ** 1.5 * surge(t)
+
+        band = noise(length, lambda _t, f=pitch: f, level, seed=rng.randrange(9999), band=True, damping=0.5)
+        layers.append((0.0, gain, band))
+    return mix(*layers)
+
+
+def _plasma(seed: int = 40) -> Samples:
+    """Jet of plasma: steady, dense rush."""
+    jet = _jet(seed, ((2600, 0.5, 0.3), (4300, 0.9, 0.3), (6400, 1.0, 0.28), (9200, 0.7, 0.2)), 0.35)
+    return _thin(drive(finish(jet), 2.2), 1800)
+
+
+def laser_o(seed: int = 40) -> Samples:
+    """Snap of a discharge that opens the air, and the rush behind it."""
+    snap = mix((0.0, 1.0, click(3400, 0.012, seed)), (0.002, 0.7, click(6800, 0.008, seed + 50)))
+    return mix((0.0, 0.9, finish(snap)), (0.003, 0.7, finish(_plasma(seed))))
 
 
 # Lock-on: a dry blip, always at the same pitch, as a row of up to six must not become a melody
@@ -178,15 +192,50 @@ def lock_g() -> Samples:
 # frame, so that a salvo is a sound of its own
 
 
-def _latch() -> Samples:
-    """Return a latch that snaps: a light touch, and a hard edge right after it."""
-    snap = mix((0.0, 1.0, click(3600, 0.012, 60)), (0.0, 0.5, click(1900, 0.018, 61)))
-    return mix((0.0, 0.45, finish(click(4800, 0.006, 62))), (0.022, 1.0, finish(snap)))
+def _clack(weight: float, contacts: int, seed: int) -> Samples:
+    """Return two hard parts that hit each other several times within milliseconds.
+
+    All of it is noise in broad bands. Clear partials would have a pitch, and sound like a xylophone.
+    """
+    rng = random.Random(seed)  # noqa: S311
+    layers: list[tuple[float, float, Samples]] = []
+    at = 0.0
+    for i in range(contacts):
+        length, center = rng.uniform(0.004, 0.009), rng.uniform(2200, 5200)
+        edge = noise(
+            1.4 * length,
+            lambda _t, f=center: f,
+            lambda t, d=length: decay(t, d, 0.0002),
+            seed=rng.randrange(9999),
+            band=True,
+            damping=0.9,
+        )
+        layers.append((at, 1.3 * 0.72**i * rng.uniform(0.7, 1.0), edge))
+        at += rng.uniform(0.0008, 0.0035)
+    for pitch, gain, length in ((420, 1.5, 0.04), (900, 1.3, 0.032), (1700, 1.0, 0.022)):
+        body = noise(
+            1.3 * length,
+            lambda _t, f=pitch: f,
+            lambda t, d=length: decay(t, d, 0.0004),
+            seed=rng.randrange(9999),
+            band=True,
+            damping=1.1,
+        )
+        layers.append((0.0, weight * gain, body))
+    layers.append((0.0, 0.5 * weight, _soften(finish(_shock(0.003)), 1200)))
+    return finish(drive(mix(*layers), 2.0))
 
 
-def missile_k(count: int = 1) -> Samples:
-    """One snap for each missile, all alike."""
-    return mix(*[(0.05 * i, 1.0, _latch()) for i in range(count)])
+def _in_a_row(latch: Samples, count: int) -> Samples:
+    """Return one latch for each missile, all alike, so that they are easy to count."""
+    return mix(*[(0.06 * i, 1.0, latch) for i in range(count)])
+
+
+def missile_u(count: int = 1) -> Samples:
+    """Bolt that slides back and hits its stop."""
+    slide = noise(0.024, lambda _t: 3100, lambda t: 0.3 + 0.7 * t / 0.024, seed=124, band=True, damping=0.8)
+    parts = mix((0.0, 0.4, _clack(0.3, 2, 125)), (0.003, 0.22, finish(slide)), (0.027, 1.0, _clack(1.1, 5, 126)))
+    return _in_a_row(parts, count)
 
 
 def _cut_short(samples: Samples, seconds: float) -> Samples:
@@ -360,10 +409,10 @@ def entry_a() -> Samples:
 
 
 CANDIDATES: dict[str, tuple[Callable[[], Samples], ...]] = {
+    "missile": (missile_u,),
+    "laser": (laser_o,),
     "entry": (entry_a,),
-    "laser": (laser_l,),
     "lock": (lock_g,),
-    "missile": (missile_k,),
     "damage": (damage_k,),
     "loss": (loss_g,),
     "blast": (blast_d,),
@@ -374,8 +423,8 @@ CANDIDATES: dict[str, tuple[Callable[[], Samples], ...]] = {
 }
 # The sounds of the game by the names of their files
 CHOSEN: dict[str, Callable[[], Samples]] = {
-    **{f"laser_{i + 1}": partial(laser_l, 40 + i) for i in range(4)},
-    **{f"missile_{count}": partial(missile_k, count) for count in range(1, 7)},
+    **{f"laser_{i + 1}": partial(laser_o, 40 + i) for i in range(4)},
+    **{f"missile_{count}": partial(missile_u, count) for count in range(1, 7)},
     "lock": lock_g,
     "hit": damage_k,
     "loss": loss_g,
@@ -400,17 +449,17 @@ TITLES = {
     "kill": "撃破の確認音（宇宙で爆発音の代わりに鳴らす場合）",
 }
 LABELS = {
-    "laser_l": "ノイズを絞った、笛に近い音（決定）",
+    "laser_o": "放電の「パチッ」に「シャー」が続く（決定）",
     "entry_a": "低く深い「ゴー」（決定）",
     "lock_g": "素直な「ピ」（決定）",
-    "missile_k": "「カチッ」を発射数だけ続ける（決定）",
+    "missile_u": "ボルトが滑って止まる「ガシャッ」（決定）",
     "loss_g": "近くて重い爆発と破片（決定）",
-    "blast_d": "少し近く、破片がはじける（決定）",
-    "boom_b": "大きく、ゆっくり、長い（決定）",
     "damage_k": "自機の爆発の出だし（決定）",
     "kill_c": "低いクリック（決定）",
     "shield_b": "硬い面に当たる「キッ」（決定）",
     "alarm_a": "低い「ブッブッ」（決定）",
+    "blast_d": "少し近く、破片がはじける（決定）",
+    "boom_b": "大きく、ゆっくり、長い（決定）",
 }
 LASER_INTERVAL = 0.14  # PLAYER_FIRE_INTERVAL of the game
 
