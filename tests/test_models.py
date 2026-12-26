@@ -260,14 +260,14 @@ def test_other_files_are_rejected() -> None:
 def test_hex_carrier_has_two_independent_clamps_on_each_deck() -> None:
     model = load_model("hex_carrier")
     _check_model(model)
-    lifts = {f"lift_{n:02}" for n in range(1, 7)}
-    hatches = {f"hatch_{n:02}_{side}" for n in range(1, 7) for side in ("port", "starboard")}
-    doors = {f"door_{n:02}_{side}" for n in range(1, 7) for side in ("port", "starboard")}
+    lifts = {f"lift_{n:02}" for n in range(1, 4)}
+    hatches = {f"hatch_{n:02}_{side}" for n in range(1, 4) for side in ("port", "starboard")}
+    doors = {f"door_{n:02}_{side}" for n in range(1, 4) for side in ("port", "starboard")}
     assert set(model.parts) == {"hull"} | lifts | doors | hatches | {
-        f"clamp_{deck:02}_{side}" for deck in range(1, 7) for side in ("port", "starboard")
+        f"clamp_{deck:02}_{side}" for deck in range(1, 4) for side in ("port", "starboard")
     }
-    for deck in range(6):
-        angle = math.tau * deck / 6
+    for deck in range(3):
+        angle = math.tau * deck / 3
         for side, sign in (("port", -1), ("starboard", 1)):
             first, count = model.parts[f"clamp_{deck + 1:02}_{side}"]
             assert count > 0
@@ -278,7 +278,7 @@ def test_hex_carrier_has_two_independent_clamps_on_each_deck() -> None:
                 assert math.isclose(z, 24.0, abs_tol=1.0)
 
 
-def test_hex_carrier_ends_at_the_six_open_deck_edges() -> None:
+def test_hex_carrier_ends_at_the_three_open_deck_edges() -> None:
     positions = load_model("hex_carrier").positions
     points = list(zip(positions[::3], positions[1::3], positions[2::3], strict=True))
     bow = min(z for _, _, z in points)
@@ -287,8 +287,8 @@ def test_hex_carrier_ends_at_the_six_open_deck_edges() -> None:
     assert math.isclose(bow, -36.5, abs_tol=0.025)
     # Only the decks and their supports extend past the forward bulkhead.
     assert all(math.hypot(x, y) > 10 for x, y, z in points if z < 10.9)
-    for deck in range(6):
-        angle = deck * math.tau / 6
+    for deck in range(3):
+        angle = deck * math.tau / 3
         assert any(
             math.isclose(z, bow, abs_tol=0.025)
             and math.isclose(y * math.cos(angle) + x * math.sin(angle), 16, abs_tol=0.01)
@@ -298,9 +298,9 @@ def test_hex_carrier_ends_at_the_six_open_deck_edges() -> None:
 
 def test_carrier_elevators_are_boxes_with_floors_level_with_the_deck() -> None:
     model = load_model("hex_carrier")
-    for deck in range(6):
+    for deck in range(3):
         first, count = model.parts[f"lift_{deck + 1:02}"]
-        angle = deck * math.tau / 6
+        angle = deck * math.tau / 3
         indices = model.indices[first : first + count]
         assert {"paint", "ceramic", "armor"} <= {model.palette[model.slots[i]].name for i in indices}
         floor = [i for i in indices if model.palette[model.slots[i]].name == "floor"]
@@ -320,8 +320,8 @@ def test_carrier_elevators_are_boxes_with_floors_level_with_the_deck() -> None:
 
 def test_recovery_hatches_span_the_inner_runways() -> None:
     model = load_model("hex_carrier")
-    for deck in range(6):
-        angle = deck * math.tau / 6
+    for deck in range(3):
+        angle = deck * math.tau / 3
         for side, sign in (("port", -1), ("starboard", 1)):
             start, count = model.parts[f"hatch_{deck + 1:02}_{side}"]
             points = [model.positions[i * 3 : i * 3 + 3] for i in model.indices[start : start + count]]

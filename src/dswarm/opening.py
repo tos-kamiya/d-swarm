@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026-present Toshihiro Kamiya <kamiya@mbj.nifty.com>
 #
 # SPDX-License-Identifier: MIT
-"""Carrier launch in the reference frame of the squadron, and its arrival in the first stage."""
+"""Carrier launch in the reference frame of the carrier, and its arrival in the first stage."""
 
 from __future__ import annotations
 
@@ -19,13 +19,19 @@ if TYPE_CHECKING:
 
 DECK_CUT = 3.4
 CHASE_CUT = 7.1
-LAUNCH = 7.7
-RAIL_TIME = 1.8
-CLEAR = LAUNCH + RAIL_TIME
-BOW_CUT = CLEAR + 0.55  # The camera stays at the lip for a moment, with the empty clamps
-DASH = BOW_CUT + 3.3  # The ships leave the camera behind
-FADE_OUT = BOW_CUT + 4.3
-DURATION = BOW_CUT + 5.3
+WAVE_INTERVAL = 5.5  # The decks do the same for the second wave, this much later
+LAUNCHES = (7.7, 7.7 + WAVE_INTERVAL)
+RAIL_TIMES = (2.4, 1.5)  # The second wave leaves harder, to catch up
+CLEARS = (LAUNCHES[0] + RAIL_TIMES[0], LAUNCHES[1] + RAIL_TIMES[1])
+CRUISE_CUT = CLEARS[0] + 0.55  # The camera stays at the lip for a moment, with the empty clamps
+SECOND_CHASE_CUT = CHASE_CUT + WAVE_INTERVAL
+BOW_CUT = CLEARS[1] + 0.35
+JOIN = 17.2  # The second wave has reached its places between the ships of the first one
+DASH = BOW_CUT + 3.5  # The ships leave the camera behind
+FADE_OUT = BOW_CUT + 4.5
+DURATION = BOW_CUT + 5.5
+CRUISE_SPEED = 12.0  # Of the first wave while it waits, relative to the carrier
+CRUISE_SETTLE = 0.6
 RAIL_LENGTH = 60.5  # From the shuttle at +24 to the lip at -36.5 in hex_carrier.model
 DECK_RADIUS = 16.55
 LIFT_DEPTH = 4.1
@@ -37,6 +43,8 @@ BRAKE_START = 53.0
 CLAMP_STOP = 59.2  # Leaves the carriages on the deck, just short of the lip
 CHASE_STOP = 53.2
 SHIP_COUNT = 6
+DECK_COUNT = 3
+RING_SPREAD = 7.08  # From the decks out to the ring of the formation
 
 # The carrier waits very close to Phobos. Both bodies keep their directions from the camera, as it moves little compared
 # with their distances: angle to the right of -Z, angle up, and apparent radius, all in degrees. Mars looks as large as
@@ -78,10 +86,38 @@ def body_matrix(body: tuple[float, float, float], eye: Vec3, tilt: float, nod: f
     return place @ Mat4.from_rotation(nod, Vec3(1, 0, 0))
 
 
-def travel(t: float) -> float:
-    """Constant acceleration on the rails, then coast clear at the exit speed."""
-    u = max(0.0, (t - LAUNCH) / RAIL_TIME)
-    return RAIL_LENGTH * (u * u if u < 1 else 2 * u - 1)
+def travel(t: float, wave: int = 0) -> float:
+    """Return how far a wave has come from the shuttle, relative to the carrier."""
+    u = max(0.0, (t - LAUNCHES[wave]) / RAIL_TIMES[wave])
+    if u < 1.0:
+        return RAIL_LENGTH * u * u
+    exit_speed = 2 * RAIL_LENGTH / RAIL_TIMES[wave]
+    after = t - CLEARS[wave]
+    if wave == 0:
+        # The ships slow down to a cruise and wait for the others
+        lost = (exit_speed - CRUISE_SPEED) * CRUISE_SETTLE
+        return RAIL_LENGTH + CRUISE_SPEED * after + lost * (1 - math.exp(-after / CRUISE_SETTLE))
+    if t >= JOIN:
+        return travel(t)
+    # Close up along a smooth curve that ends at the place and speed of the first wave
+    time = JOIN - CLEARS[1]
+    v = after / time
+    goal = travel(JOIN)
+    curve = RAIL_LENGTH * (2 * v**3 - 3 * v**2 + 1) + goal * (3 * v**2 - 2 * v**3)
+    return curve + time * (exit_speed * (v**3 - 2 * v**2 + v) + CRUISE_SPEED * (v**3 - v**2))
+
+
+def engine_power(t: float, wave: int) -> float:
+    """Return how far the engines of a wave have come up before the launch."""
+    return ease(t, LAUNCHES[wave] - 1.3, LAUNCHES[wave])
+
+
+def exhaust_boost(t: float, wave: int) -> float:
+    """Return how hard a wave burns on top of that: the second one to catch up, and all of them at the end."""
+    boost = ease(t, DASH - 0.4, DASH + 0.3)
+    if wave == 1:
+        boost += ease(t, LAUNCHES[1], CLEARS[1]) * (1 - ease(t, JOIN - 0.8, JOIN))
+    return boost
 
 
 def brake(distance: float, start: float, stop: float) -> float:
@@ -117,7 +153,7 @@ class LaunchFrame:
         if name == "hull":
             return self.carrier
         kind, deck, *side = name.split("_")
-        angle = math.tau * (int(deck) - 1) / 6
+        angle = math.tau * (int(deck) - 1) / DECK_COUNT
         outward = Vec3(math.sin(angle), math.cos(angle), 0)
         aside = Vec3(outward.y, -outward.x, 0) * (-1 if side == ["port"] else 1)
         if kind == "lift":
@@ -134,26 +170,32 @@ def launch_frame(world: GameWorld, t: float) -> LaunchFrame:
     player = world.player
     right, up, forward = compute_outward_ship_frame(player.forward, player.outward_dir, flare_rad=0)
     center = world.ring_center_world
-    distance = travel(t)
-    carrier = build_basis_matrix(center + forward * (24 - distance), right, up, forward)
-    lift = -LIFT_DEPTH * (1 - ease(t, 3.3, 4.5) + ease(t, 6.75, 7.5))
-    door = ease(t, 4.4, 4.95) - ease(t, 6.2, 6.7)
-    transfer = ease(t, 4.85, 6.35)
-    clamp = 1 - ease(t, 6.4, 6.75) + ease(distance, RELEASE_START, BRAKE_START)
-    # The floor of the lift is level with the deck, so that the ships come out straight ahead
-    radius = DECK_RADIUS + lift * (1 - transfer)
-    spread = ease(t, BOW_CUT, BOW_CUT + 1.95)
-    radius += 7.08 * spread
+    distances = (travel(t), travel(t, 1))
+    carrier = build_basis_matrix(center + forward * 24, right, up, forward)
+    cycles = (t, t - WAVE_INTERVAL)
+    raised = [ease(c, 3.3, 4.5) - ease(c, 6.75, 7.5) for c in cycles]
+    transfers = [ease(c, 4.85, 6.35) for c in cycles]
+    door = sum(ease(c, 4.4, 4.95) - ease(c, 6.2, 6.7) for c in cycles)
+    grips = [ease(c, 6.4, 6.75) for c in cycles]
+    clamp = 1 - sum(
+        grip - ease(distance, RELEASE_START, BRAKE_START) for grip, distance in zip(grips, distances, strict=True)
+    )
     dash = 230 * max(0.0, (t - DASH) / (DURATION - DASH)) ** 2
     ships = []
     for index in range(SHIP_COUNT):
-        angle = math.tau * index / SHIP_COUNT
+        # Three ships per wave, one from each deck. Those of the second wave settle between the others
+        wave, deck = divmod(index, DECK_COUNT)
+        spread = ease(t, CLEARS[0] + 0.5, CLEARS[0] + 2.6) if wave == 0 else ease(t, CLEARS[1] + 0.3, JOIN)
+        angle = math.tau * (deck + 0.5 * wave * spread) / DECK_COUNT
         radial = up * math.cos(angle) - right * math.sin(angle)
-        origin = center + radial * radius + forward * (dash - LIFT_DISTANCE * (1 - transfer))
+        # The floor of the lift is level with the deck, so that the ships come out straight ahead
+        radius = DECK_RADIUS - LIFT_DEPTH * (1 - raised[wave]) * (1 - transfers[wave]) + RING_SPREAD * spread
+        ahead = distances[wave] + dash - LIFT_DISTANCE * (1 - transfers[wave])
         axes = compute_outward_ship_frame(forward, radial, flare_rad=0.1 * math.sin(math.pi * spread))
-        ships.append(build_basis_matrix(origin, *axes))
+        ships.append(build_basis_matrix(center + radial * radius + forward * ahead, *axes))
 
-    # Establish the carrier, watch the lead ship come out of its lift, then ride through the three coil frames.
+    # Establish the carrier, watch the lead ship come out of its lift, ride through the three coil frames,
+    # see the first wave cruise ahead, and ride along with the second one.
     if t < DECK_CUT:
         u = t / DECK_CUT
         eye = center + right * (86 + 24 * u) + up * (55 - 17 * u) - forward * (154 - 49 * u)
@@ -165,23 +207,35 @@ def launch_frame(world: GameWorld, t: float) -> LaunchFrame:
         eye = center + right * (3.0 - 1.4 * u) + up * (19.8 - 1.7 * u) + forward * (7.5 - 2.1 * u)
         target = center + up * (17.2 - 0.6 * u) - forward * (7.5 * (1 - u))
         fov = 44.0
-    elif t < BOW_CUT:
-        u = ease(t, CHASE_CUT, CLEAR)
+    elif t < CRUISE_CUT or SECOND_CHASE_CUT <= t < BOW_CUT:
+        wave = 0 if t < CRUISE_CUT else 1
+        distance = distances[wave]
+        u = ease(t, CHASE_CUT + WAVE_INTERVAL * wave, CLEARS[wave])
         behind = 5.4 + 1.8 * u
         # Pull up at the lip to see the ships leave their clamps behind
-        behind = distance - brake(distance - behind, BRAKE_START - 7.2, CHASE_STOP)
-        eye = center + up * 18.72 - forward * behind
-        target = center + up * 16.9 + forward * (2 + u * 5)
+        eye = center + up * 18.72 + forward * brake(distance - behind, BRAKE_START - 7.2, CHASE_STOP)
+        target = center + up * 16.9 + forward * (distance + 2 + u * 5)
         fov = 55 + u * 17
+    elif t < SECOND_CHASE_CUT:
+        # Follow the first wave as it drifts ahead of the decks, and back off while it spreads out
+        u = (t - CRUISE_CUT) / (SECOND_CHASE_CUT - CRUISE_CUT)
+        middle = center + forward * distances[0]
+        eye = middle + right * (30 + 11 * u) + up * (25 + 6 * u) - forward * (27 + 9 * u)
+        target = middle + right * 1 + up * 4 - forward * 3
+        fov = 58.0
     else:
-        # Orbit outside the ring, then watch the squadron fly away.
-        orbit = ease(t, BOW_CUT + 0.65, BOW_CUT + 4.05)
+        # Orbit outside the ring as the second wave joins, then watch the squadron fly away.
+        orbit = ease(t, BOW_CUT + 0.75, BOW_CUT + 4.15)
         angle = math.pi * orbit
         # Pass close above the lead ship while crossing the formation plane.
         flyby = math.sin(angle) ** 4
-        eye = center + (forward * math.cos(angle) + right * math.sin(angle)) * (51 - 34 * flyby)
+        middle = center + forward * distances[0]
+        eye = middle + (forward * math.cos(angle) + right * math.sin(angle)) * (51 - 34 * flyby)
         eye += up * (27 * flyby)
-        target = center + up * (23 * flyby)
+        target = middle + up * (23 * flyby)
         fov = 58.0
-    carriage = brake(distance, BRAKE_START, CLAMP_STOP)
+    # The clamps return to the shuttle for the second wave
+    carriage = brake(distances[0], BRAKE_START, CLAMP_STOP) * (1 - ease(t, CRUISE_CUT, CRUISE_CUT + 1.0))
+    carriage += brake(distances[1], BRAKE_START, CLAMP_STOP)
+    lift = -LIFT_DEPTH * (1 - sum(raised))
     return LaunchFrame(eye, target, up, fov, carrier, tuple(ships), lift, door, clamp, carriage)

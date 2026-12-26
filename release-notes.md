@@ -1,5 +1,20 @@
 # dswarm Release Notes
 
+## Unreleased
+
+- See where your squadron launches from. The carrier now waits right next to
+  Phobos, whose cratered surface fills much of the view, with the rim of
+  Mars showing from behind it.
+- Launch in two waves. The carrier was built in haste from what was at hand,
+  with mismatched plates, bare frames, and only three catapults. You leave
+  first with two wingmen and cruise ahead slowly, until the other three
+  launch and catch up to complete the formation.
+- Start the first stage as a scene of its own. The launch ends with the
+  ships flying away into black. The stage then fades in, and your squadron
+  flies in past the camera. You can fire once the ships are in place. The
+  stage also starts this way when you retry it or switch to it with `Tab`,
+  but not when you start the game with `--stage space`.
+
 ## 0.3.1
 
 - Watch your squadron launch from its carrier when the game starts. The six

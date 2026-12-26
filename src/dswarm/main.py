@@ -2456,7 +2456,6 @@ class GameWindow(pyglet.window.Window):
         gl.glEnable(gl.GL_DEPTH_TEST)
         gl.glEnable(gl.GL_CULL_FACE)
         self._draw_mars_and_phobos(frame.eye)
-        power = opening.ease(t, 6.4, opening.LAUNCH)
         program = self._solid_program
         with program:
             self._configure_solid_program(fog_max=0.0)
@@ -2464,12 +2463,12 @@ class GameWindow(pyglet.window.Window):
             for name, gpu in self._launch_parts.items():
                 program["model"] = frame.part(name)
                 gpu.triangles.draw(gl.GL_TRIANGLES)
-            program["lamp"] = 0.18 + power * 1.8
             for index, matrix in enumerate(frame.ships):
+                program["lamp"] = 0.18 + 1.8 * opening.engine_power(t, index // opening.DECK_COUNT)
                 program["model"] = matrix
                 gpu = self._player_gpu if index == 0 else self._wingman_gpu
                 gpu.triangles.draw(gl.GL_TRIANGLES)
-        self._draw_launch_lights(t, frame, power)
+        self._draw_launch_lights(t, frame)
         gl.glDisable(gl.GL_DEPTH_TEST)
         gl.glDisable(gl.GL_CULL_FACE)
         self.projection = Mat4.orthogonal_projection(0, self.width, 0, self.height, -1, 1)
@@ -2561,8 +2560,8 @@ class GameWindow(pyglet.window.Window):
         title.draw()
         self._draw_blackout(1 - opening.ease(elapsed, 0.0, opening.ARRIVAL_FADE))
 
-    def _draw_launch_lights(self, t: float, frame: opening.LaunchFrame, power: float) -> None:
-        """Add the exhaust and the wave of light running along the rails ahead of launch."""
+    def _draw_launch_lights(self, t: float, frame: opening.LaunchFrame) -> None:
+        """Add the exhaust of the ships and the wave of light running along the rails ahead of launch."""
         gl.glEnable(gl.GL_BLEND)
         gl.glBlendFunc(gl.GL_SRC_ALPHA, gl.GL_ONE)
         gl.glDepthMask(gl.GL_FALSE)
@@ -2570,16 +2569,19 @@ class GameWindow(pyglet.window.Window):
         with program:
             self._configure_fog_uniforms(program, fog_on=False)
 
-            self._draw_plume(frame.carrier @ Mat4.from_translation(Vec3(0, 0, 101.1)), 5.4, 19)
-            boost = opening.ease(t, opening.CLEAR, opening.BOW_CUT + 0.8)
+            for i in range(opening.DECK_COUNT):
+                deck = frame.carrier @ Mat4.from_rotation(math.tau * i / opening.DECK_COUNT, Vec3(0, 0, 1))
+                for launch in opening.LAUNCHES:
+                    progress = 1 - (launch - t) / (opening.LAUNCHES[0] - opening.CHASE_CUT)
+                    if 0.0 <= progress <= 1.0:
+                        for side in (-1, 1):
+                            spot = Vec3(side * 1.55, 16.16, 24 - opening.RAIL_LENGTH * progress)
+                            self._draw_plume(deck @ Mat4.from_translation(spot), 0.23, 9)
             for i, matrix in enumerate(frame.ships):
-                deck = frame.carrier @ Mat4.from_rotation(-math.tau * i / 6, Vec3(0, 0, 1))
-                self._draw_plume(deck @ Mat4.from_translation(Vec3(0, 11.35, 97)), 2.7, 10)
-                for side in (-1, 1):
-                    if opening.CHASE_CUT <= t <= opening.LAUNCH:
-                        z = 24 - opening.RAIL_LENGTH * (t - opening.CHASE_CUT) / (opening.LAUNCH - opening.CHASE_CUT)
-                        self._draw_plume(deck @ Mat4.from_translation(Vec3(side * 1.55, 16.16, z)), 0.23, 9)
-                length = power * (0.55 + opening.ease(t, opening.LAUNCH, opening.CLEAR) * 1.4) + 4 * boost
+                wave = i // opening.DECK_COUNT
+                boost = opening.exhaust_boost(t, wave)
+                on_rail = opening.ease(t, opening.LAUNCHES[wave], opening.CLEARS[wave])
+                length = opening.engine_power(t, wave) * (0.55 + 0.6 * on_rail) + 4 * boost
                 if length > 0:
                     self._draw_exhaust(matrix, 0.2 + 0.12 * boost, length * (2.1 + 0.09 * math.sin(86 * t + i)))
         gl.glDepthMask(gl.GL_TRUE)
