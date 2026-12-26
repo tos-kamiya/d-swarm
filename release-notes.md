@@ -1,5 +1,14 @@
 # dswarm Release Notes
 
+## 0.3.6
+
+- Earn the squadron bonus in the stronghold too. Destroy both guns on a
+  tower of the first room, or all guns on a column of the second one.
+- Face more guns in the second room of the stronghold. The columns that
+  rise from the floor now have two notches, one below you and one above.
+  The first three columns carry two guns each, the next three carry three,
+  and the last three carry four.
+
 ## 0.3.5
 
 - Earn a bonus for shooting down a whole squadron. If none of its ships
