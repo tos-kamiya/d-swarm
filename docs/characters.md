@@ -1,114 +1,116 @@
-# キャラクター一覧
+# Characters
 
-自機・僚機、敵、ボス、艦隊の船の外観と内部名、登場ステージの一覧。行動や HP は [`specification.md`](specification.md) の4章と5章、見た目の説明は2.6と2.7を参照。
+English | [日本語](characters_ja-JP.md)
 
-- **内部名**: コードで種類を見分ける値。項目ごとに、どの属性の値かを書いた。
-- **モデル**: `src/dswarm/assets/` の `.model` ファイルの名前。内部名と違うものがある。
-- **画像**: ゲームと同じ描画で、フォグなしで1体ずつ撮ったもの。敵を囲む細い線は、ゲーム中にも出るガイド線。大きさの比率は揃えていない。
-- **ステージの順番**: 宇宙 → 小惑星帯 → 月 → 艦隊 → 惑星降下 → 敵拠点（コードでは `space`、`asteroid`、`moon`、`fleet`、`planet`、`stronghold`）。
+The looks, internal names, and stages of the player ship, wingmen, enemies, bosses, and ships of the fleet. For their behavior and HP, see chapters 4 and 5 of the [specification](specification.md) (Japanese), and for their design, sections 2.6 and 2.7.
 
-## 自機と僚機
+- **Internal name**: the value that tells the kinds apart in the code. Each section says which attribute holds it.
+- **Model**: the name of the `.model` file in `src/dswarm/assets/`. Some differ from the internal name.
+- **Images**: each character by itself, drawn as in the game but without fog. The thin lines around the enemies are guide lines that also appear in the game. The images are not to scale.
+- **Order of the stages**: Space → Asteroids → Moon → Fleet → Planet → Stronghold (`space`, `asteroid`, `moon`, `fleet`, `planet`, and `stronghold` in the code). The game shows Space as Borderline and Planet as Dawn.
 
-内部名は `GameWorld` の属性。
+## Player Ship and Wingmen
 
-| 外観 | 内部名 | 名称 | 登場ステージ | モデル |
+The internal names are attributes of `GameWorld`.
+
+| Image | Internal name | Name | Stages | Model |
 | :-: | :-- | :-- | :-- | :-- |
-| <img src="characters/player.png" width="200" alt="自機"> | `player` | 自機 | 全ステージ | `player` |
-| <img src="characters/wingman.png" width="200" alt="僚機"> | `wingmen` | 僚機 | 全ステージ | `wingman` |
+| <img src="characters/player.png" width="200" alt="Player ship"> | `player` | Player ship | All | `player` |
+| <img src="characters/wingman.png" width="200" alt="Wingman"> | `wingmen` | Wingman | All | `wingman` |
 
-撃墜時は自機と同じ形状の `player_wreck` を使い、コクピットを含む機首を一体のまま残す。
+When the player ship is shot down, `player_wreck` takes its place. It has the same shape, and its nose with the cockpit stays in one piece.
 
-### 味方の空母（オープニング）
+### Friendly Carrier (Opening)
 
-| 外観 | モデル | 特徴 |
+| Image | Model | Features |
 | :-: | :-- | :-- |
-| <img src="characters/hex_carrier.png" width="200" alt="六角柱型空母"> | `hex_carrier` | 乏しい資源で急造した空母。六角形のドラムの1面おきに、前へ張り出す3枚の甲板がある。残り3面は骨組みのままで、タンクやコンテナを外付けする。甲板の表に番号入りの箱型昇降台と、翼を挟んで走る固定具を備えたカタパルト、裏に帰還用滑走路と格納庫ハッチがある。 |
+| <img src="characters/hex_carrier.png" width="200" alt="Carrier shaped like a hexagonal prism"> | `hex_carrier` | A carrier built in haste from scarce resources. Three decks extend forward from every other side of its hexagonal drum. The other three sides are bare frames with tanks and containers attached. The top of each deck has numbered box-shaped elevators and catapults whose clamps hold the ships by the wings. The underside has a landing strip and hangar hatches. |
 
-## 雑魚敵
+## Regular Enemies
 
-内部名は `Enemy.kind`。`tank` と `springer` は、専用の状態を持つ派生クラス `MoonTank` と `SpringTrap`。
+The internal name is `Enemy.kind`. `tank` and `springer` are the subclasses `MoonTank` and `SpringTrap`, which have state of their own.
 
-| 外観 | 内部名 | 名称 | 登場ステージ | モデル |
+| Image | Internal name | Name | Stages | Model |
 | :-: | :-- | :-- | :-- | :-- |
-| <img src="characters/fighter.png" width="200" alt="通常編隊機（左右から来る）"> | `flank` | 通常編隊機（左右から来る） | 全ステージ | `fighter` |
-| <img src="characters/fighter.png" width="200" alt="通常編隊機（上下から来る）"> | `swoop` | 通常編隊機（上下から来る） | 宇宙・小惑星帯・月・艦隊・惑星降下 | `fighter` |
-| <img src="characters/chain.png" width="200" alt="一列に連なる小型機"> | `chain` | 一列に連なる小型機 | 宇宙・小惑星帯・艦隊 | `chain` |
-| <img src="characters/charger.png" width="200" alt="突進する敵"> | `charger` | 突進する敵 | 宇宙・小惑星帯・艦隊 | `charger` |
-| <img src="characters/spiral.png" width="200" alt="螺旋状に回る輪"> | `spiral` | 螺旋状に回る輪 | 宇宙・小惑星帯・艦隊 | `spiral` |
-| <img src="characters/crab.png" width="200" alt="カニ"> | `crab` | カニ | 小惑星帯・艦隊 | `crab` |
-| <img src="characters/tank.png" width="200" alt="月の多脚戦車"> | `tank` | 月の多脚戦車 | 月 | `tank` |
-| <img src="characters/springer.png" width="200" alt="蛇腹ガス袋"> | `springer` | 蛇腹ガス袋（上を通ると跳ねる罠） | 月 | `springer` |
-| <img src="characters/hatch_drone.png" width="200" alt="小型機"> | `hatch_drone` | 小型機 | 艦隊 | `hatch_drone` |
-| <img src="characters/repair_bot.png" width="200" alt="補修ロボット（非武装）"> | `repair_bot` | 補修ロボット（非武装） | 艦隊 | `repair_bot` |
-| <img src="characters/bomber.png" width="200" alt="爆撃機"> | `bomber` | 爆撃機 | 惑星降下 | `bomber` |
-| <img src="characters/howitzer.png" width="200" alt="自走砲"> | `howitzer` | 自走砲 | 惑星降下 | `howitzer` |
-| <img src="characters/hatch_drone.png" width="200" alt="柱の陰から撃つ小型機"> | `sentry` | 柱の陰から撃つ小型機 | 敵拠点 | `hatch_drone` |
+| <img src="characters/fighter.png" width="200" alt="Squadron fighter (from the left or right)"> | `flank` | Squadron fighter (from the left or right) | All | `fighter` |
+| <img src="characters/fighter.png" width="200" alt="Squadron fighter (from above or below)"> | `swoop` | Squadron fighter (from above or below) | Space, Asteroids, Moon, Fleet, Planet | `fighter` |
+| <img src="characters/chain.png" width="200" alt="Small fighter flying in a line"> | `chain` | Small fighter flying in a line | Space, Asteroids, Fleet | `chain` |
+| <img src="characters/charger.png" width="200" alt="Charging enemy"> | `charger` | Charging enemy | Space, Asteroids, Fleet | `charger` |
+| <img src="characters/spiral.png" width="200" alt="Ring moving in a spiral"> | `spiral` | Ring moving in a spiral | Space, Asteroids, Fleet | `spiral` |
+| <img src="characters/crab.png" width="200" alt="Crab"> | `crab` | Crab | Asteroids, Fleet | `crab` |
+| <img src="characters/tank.png" width="200" alt="Many-legged moon tank"> | `tank` | Many-legged moon tank | Moon | `tank` |
+| <img src="characters/springer.png" width="200" alt="Bellows gas bag (a trap that leaps at ships passing above)"> | `springer` | Bellows gas bag (a trap that leaps at ships passing above) | Moon | `springer` |
+| <img src="characters/hatch_drone.png" width="200" alt="Small fighter"> | `hatch_drone` | Small fighter | Fleet | `hatch_drone` |
+| <img src="characters/repair_bot.png" width="200" alt="Repair robot (unarmed)"> | `repair_bot` | Repair robot (unarmed) | Fleet | `repair_bot` |
+| <img src="characters/bomber.png" width="200" alt="Bomber"> | `bomber` | Bomber | Planet | `bomber` |
+| <img src="characters/howitzer.png" width="200" alt="Self-propelled howitzer"> | `howitzer` | Self-propelled howitzer | Planet | `howitzer` |
+| <img src="characters/hatch_drone.png" width="200" alt="Small fighter shooting from behind pillars"> | `sentry` | Small fighter shooting from behind pillars | Stronghold | `hatch_drone` |
 
-コードには `choke` と `ambush`（どちらも `fighter` を使う）も残っているが、今はどのステージにも出ない。
+The code still has `choke` and `ambush`, which both use `fighter`, but they do not appear in any stage now.
 
-## 砲台・ビーコン
+## Turrets and Beacons
 
-`Enemy` とは別のデータクラスで、種類を表す `kind` はない。内部名の欄には、クラス名と見分ける属性を書いた。
+These are data classes separate from `Enemy`, without a `kind`. The internal name column gives the class and the attributes that tell them apart.
 
-| 外観 | 内部名 | 名称 | 登場ステージ | モデル |
+| Image | Internal name | Name | Stages | Model |
 | :-: | :-- | :-- | :-- | :-- |
-| <img src="characters/turret.png" width="200" alt="砲台（単装）"> | `StationTurret` | 砲台（単装） | 艦隊・惑星降下・敵拠点 | `turret` |
-| <img src="characters/small_turret.png" width="200" alt="小型砲台（割れた船の断面）"> | `StationTurret`<br>`is_cut_turret` | 小型砲台（割れた船の断面） | 艦隊 | `small_turret` |
-| <img src="characters/tough_turret.png" width="200" alt="高耐久の小型砲台（赤みを帯びる）"> | `StationTurret`<br>`is_cut_turret`、`max_hp` が2以上 | 高耐久の小型砲台（赤みを帯びる） | 艦隊 | `small_turret` |
-| <img src="characters/heavy_turret.png" width="200" alt="重砲台（3連装）"> | `StationTurret`<br>`is_heavy` | 重砲台（3連装） | 艦隊 | `heavy_turret` |
-| <img src="characters/beacon.png" width="200" alt="ビーコン（ボスが射出したものはオレンジ色を帯びる）"> | `Beacon` | ビーコン（ボスが射出したものはオレンジ色を帯びる） | 宇宙 | `beacon` |
+| <img src="characters/turret.png" width="200" alt="Gun turret (single barrel)"> | `StationTurret` | Gun turret (single barrel) | Fleet, Planet, Stronghold | `turret` |
+| <img src="characters/small_turret.png" width="200" alt="Small turret (on the inner walls of the split ship)"> | `StationTurret`<br>`is_cut_turret` | Small turret (on the inner walls of the split ship) | Fleet | `small_turret` |
+| <img src="characters/tough_turret.png" width="200" alt="Tough small turret (with a reddish tint)"> | `StationTurret`<br>`is_cut_turret`, `max_hp` of 2 or more | Tough small turret (with a reddish tint) | Fleet | `small_turret` |
+| <img src="characters/heavy_turret.png" width="200" alt="Heavy turret (three barrels)"> | `StationTurret`<br>`is_heavy` | Heavy turret (three barrels) | Fleet | `heavy_turret` |
+| <img src="characters/beacon.png" width="200" alt="Beacon (with an orange tint if launched by the boss)"> | `Beacon` | Beacon (with an orange tint if launched by the boss) | Space | `beacon` |
 
-## ボス
+## Bosses
 
-内部名は `DomeBoss.kind`。敵拠点の3体はどれも `dome` で、`layer_index` で見分ける。
+The internal name is `DomeBoss.kind`. All three bosses of the stronghold are `dome`, told apart by `layer_index`.
 
-| 外観 | 内部名 | 名称 | 登場ステージ | モデル |
+| Image | Internal name | Name | Stages | Model |
 | :-: | :-- | :-- | :-- | :-- |
-| <img src="characters/boss.png" width="200" alt="BEACON CARRIER"> | `beacon_carrier` | `BEACON CARRIER` | 宇宙 | `boss` |
-| <img src="characters/asteroid_mining.png" width="200" alt="MINING ASTEROID"> | `asteroid_mining` | `MINING ASTEROID` | 小惑星帯 | `mining_robot`、`mass_driver`（小惑星はコードで生成） |
-| <img src="characters/moon_tower.png" width="200" alt="LASER TOWER"> | `moon_tower` | `LASER TOWER` | 月 | `moon_tower` と下の部位 |
-| <img src="characters/leech.png" width="200" alt="HULL LEECH"> | `hull_parasite` | `HULL LEECH` | 艦隊 | `leech` |
-| <img src="characters/siege_fortress.png" width="200" alt="SIEGE MORTAR"> | `siege_mortar` | `SIEGE MORTAR` | 惑星降下 | `siege_fortress`、`siege_core`、`siege_shutters` と下の部位 |
-| <img src="characters/warden.png" width="200" alt="WARDEN SENTINEL（第1層）"> | `dome`<br>`layer_index` = 0 | `WARDEN SENTINEL`（第1層） | 敵拠点 | `warden` |
-| <img src="characters/crusher.png" width="200" alt="CRIMSON CRUSHER（第2層）"> | `dome`<br>`layer_index` = 1 | `CRIMSON CRUSHER`（第2層） | 敵拠点 | `crusher` |
-| <img src="characters/overmind.png" width="200" alt="OVERMIND CORE（第3層）"> | `dome`<br>`layer_index` = 2 | `OVERMIND CORE`（第3層） | 敵拠点 | `overmind` |
+| <img src="characters/boss.png" width="200" alt="BEACON CARRIER"> | `beacon_carrier` | `BEACON CARRIER` | Space | `boss` |
+| <img src="characters/asteroid_mining.png" width="200" alt="MINING ASTEROID"> | `asteroid_mining` | `MINING ASTEROID` | Asteroids | `mining_robot`, `mass_driver` (the asteroid is generated by the code) |
+| <img src="characters/moon_tower.png" width="200" alt="LASER TOWER"> | `moon_tower` | `LASER TOWER` | Moon | `moon_tower` and the parts below |
+| <img src="characters/leech.png" width="200" alt="HULL LEECH"> | `hull_parasite` | `HULL LEECH` | Fleet | `leech` |
+| <img src="characters/siege_fortress.png" width="200" alt="SIEGE MORTAR"> | `siege_mortar` | `SIEGE MORTAR` | Planet | `siege_fortress`, `siege_core`, `siege_shutters` and the parts below |
+| <img src="characters/warden.png" width="200" alt="WARDEN SENTINEL (layer 1)"> | `dome`<br>`layer_index` = 0 | `WARDEN SENTINEL` (layer 1) | Stronghold | `warden` |
+| <img src="characters/crusher.png" width="200" alt="CRIMSON CRUSHER (layer 2)"> | `dome`<br>`layer_index` = 1 | `CRIMSON CRUSHER` (layer 2) | Stronghold | `crusher` |
+| <img src="characters/overmind.png" width="200" alt="OVERMIND CORE (layer 3)"> | `dome`<br>`layer_index` = 2 | `OVERMIND CORE` (layer 3) | Stronghold | `overmind` |
 
-## ボスの部位
+## Boss Parts
 
-内部名は `BossPod.pod_kind`。要塞のコアだけは部位ではなく、`siege_mortar` の本体。
+The internal name is `BossPod.pod_kind`. Only the core of the fortress is not a part, but the `siege_mortar` boss itself.
 
-| 外観 | 内部名 | 名称 | 登場ステージ | モデル |
+| Image | Internal name | Name | Stages | Model |
 | :-: | :-- | :-- | :-- | :-- |
-| <img src="characters/generator.png" width="200" alt="バリア発生装置"> | `barrier_gen` | バリア発生装置 | 宇宙・小惑星帯・月 | `generator` |
-| <img src="characters/mining_robot.png" width="200" alt="採掘ロボット"> | `mining_robot` | 採掘ロボット | 小惑星帯 | `mining_robot` |
-| <img src="characters/mass_driver.png" width="200" alt="マスドライバー"> | `mass_driver` | マスドライバー | 小惑星帯 | `mass_driver` |
-| <img src="characters/tower_panel.png" width="200" alt="外装パネル"> | `tower_panel` | 外装パネル | 月 | `tower_panel` |
-| <img src="characters/tower_pillar.png" width="200" alt="支柱"> | `tower_pillar` | 支柱 | 月 | `tower_pillar` |
-| <img src="characters/laser_cannon.png" width="200" alt="レーザー砲"> | `laser_cannon` | レーザー砲 | 月 | `laser_cannon` |
-| <img src="characters/siege_mortar.png" width="200" alt="迫撃砲"> | `mortar` | 迫撃砲 | 惑星降下 | `siege_mortar` |
-| <img src="characters/siege_reserve.png" width="200" alt="予備の迫撃砲（昇降機に載る）"> | `reserve_mortar` | 予備の迫撃砲（昇降機に載る） | 惑星降下 | `siege_reserve` |
-| <img src="characters/siege_core.png" width="200" alt="要塞のコア（装甲が沈むと現れる）"> | （本体） | 要塞のコア（装甲が沈むと現れる） | 惑星降下 | `siege_core` |
-| <img src="characters/boss_pod.png" width="200" alt="ポッド"> | `pod` | ポッド | 敵拠点 | `boss_pod` |
+| <img src="characters/generator.png" width="200" alt="Barrier generator"> | `barrier_gen` | Barrier generator | Space, Asteroids, Moon | `generator` |
+| <img src="characters/mining_robot.png" width="200" alt="Mining robot"> | `mining_robot` | Mining robot | Asteroids | `mining_robot` |
+| <img src="characters/mass_driver.png" width="200" alt="Mass driver"> | `mass_driver` | Mass driver | Asteroids | `mass_driver` |
+| <img src="characters/tower_panel.png" width="200" alt="Armor panel"> | `tower_panel` | Armor panel | Moon | `tower_panel` |
+| <img src="characters/tower_pillar.png" width="200" alt="Support pillar"> | `tower_pillar` | Support pillar | Moon | `tower_pillar` |
+| <img src="characters/laser_cannon.png" width="200" alt="Laser cannon"> | `laser_cannon` | Laser cannon | Moon | `laser_cannon` |
+| <img src="characters/siege_mortar.png" width="200" alt="Mortar"> | `mortar` | Mortar | Planet | `siege_mortar` |
+| <img src="characters/siege_reserve.png" width="200" alt="Reserve mortar (on a lift)"> | `reserve_mortar` | Reserve mortar (on a lift) | Planet | `siege_reserve` |
+| <img src="characters/siege_core.png" width="200" alt="Core of the fortress (appears when the armor sinks)"> | (the boss itself) | Core of the fortress (appears when the armor sinks) | Planet | `siege_core` |
+| <img src="characters/boss_pod.png" width="200" alt="Pod"> | `pod` | Pod | Stronghold | `boss_pod` |
 
-## 艦隊の船
+## Ships of the Fleet
 
-船そのものは倒せない。内部名は `StationCylinder.ship_type`。4分割する船は `is_splittable` で見分ける。
+The ships themselves cannot be destroyed. The internal name is `StationCylinder.ship_type`. The ship that splits into four is told apart by `is_splittable`.
 
-| 外観 | 内部名 | 名称 | 登場ステージ | モデル |
+| Image | Internal name | Name | Stages | Model |
 | :-: | :-- | :-- | :-- | :-- |
-| <img src="characters/gunship.png" width="200" alt="砲艦"> | `gunship` | 砲艦 | 艦隊 | `gunship` |
-| <img src="characters/repair_ship.png" width="200" alt="補修船"> | `repair_ship` | 補修船 | 艦隊 | `repair_ship` |
-| <img src="characters/mining_ship.png" width="200" alt="採掘母船"> | `mining_ship` | 採掘母船 | 艦隊 | `mining_ship` |
-| <img src="characters/carrier.png" width="200" alt="航空母艦"> | `carrier` | 航空母艦 | 艦隊 | `carrier` |
-| <img src="characters/ironclad.png" width="200" alt="重装艦"> | `ironclad` | 重装艦 | 艦隊 | `ironclad` |
-| <img src="characters/split_ship.png" width="200" alt="4分割する船"> | `is_splittable` | 4分割する船 | 艦隊 | `split_wedge_0` 〜 `split_wedge_3` |
+| <img src="characters/gunship.png" width="200" alt="Gunship"> | `gunship` | Gunship | Fleet | `gunship` |
+| <img src="characters/repair_ship.png" width="200" alt="Repair ship"> | `repair_ship` | Repair ship | Fleet | `repair_ship` |
+| <img src="characters/mining_ship.png" width="200" alt="Mining ship"> | `mining_ship` | Mining ship | Fleet | `mining_ship` |
+| <img src="characters/carrier.png" width="200" alt="Aircraft carrier"> | `carrier` | Aircraft carrier | Fleet | `carrier` |
+| <img src="characters/ironclad.png" width="200" alt="Ironclad"> | `ironclad` | Ironclad | Fleet | `ironclad` |
+| <img src="characters/split_ship.png" width="200" alt="Ship that splits into four"> | `is_splittable` | Ship that splits into four | Fleet | `split_wedge_0` to `split_wedge_3` |
 
-## 画像の撮り直し
+## Updating the Images
 
-モデルを変えたら、次のコマンドで全部の画像を撮り直す。
+After changing a model, save all images again with this command:
 
 ```bash
 env -u WAYLAND_DISPLAY xvfb-run -a -s "-screen 0 1280x720x24" hatch run capture catalog docs/characters
 ```
 
-種類を足したら、`tools/capture.py` の `CATALOG_MODELS` と、この表にも足す。
+When adding a kind, also add it to `CATALOG_MODELS` in `tools/capture.py` and to the tables here and in the [Japanese version](characters_ja-JP.md).

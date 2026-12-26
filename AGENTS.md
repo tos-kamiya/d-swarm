@@ -46,7 +46,7 @@ Guidelines for coding agents working on `dswarm`.
 - `release-notes.md` — Release history for players. Add an entry whenever the version changes, covering everything since the last one.
 - `docs/specification.md` — Game specification (Japanese). Keep it in step with every gameplay change.
 - `docs/difficulty.md` / `docs/campaign-*.csv` — Difficulty measured with the simulated player, a chapter for each version (Japanese) / its records by stage. Add a chapter for a new measurement, and leave the old ones as they are.
-- `docs/characters.md` / `docs/characters/` — Table of the characters with their internal names and stages (Japanese) / its images, saved by `hatch run capture catalog docs/characters`. Keep both in step with the models.
+- `docs/characters.md` / `docs/characters_ja-JP.md` / `docs/characters/` — Table of the characters with their internal names and stages, in English and Japanese / its images, saved by `hatch run capture catalog docs/characters`. Keep all in step with the models.
 - `docs/screenshots/` — Images in `README.md`, which links to them by absolute URLs, as PyPI shows it too.
 - `tools/simulate_player.py` — Simulated play of all stages for difficulty tuning.
 - `tools/simulate_fleet_boss.py` — Headless player simulation of the Stage 4 boss fight for difficulty tuning (Stage 4 only).
