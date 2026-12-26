@@ -29,10 +29,10 @@ Install the game with [pipx](https://pipx.pypa.io/):
 pipx install d-swarm
 ```
 
-Then start it. The package is called `d-swarm`, but the command is `dswarm`:
+Then start it:
 
 ```console
-dswarm
+d-swarm
 ```
 
 To update or remove it:
@@ -51,7 +51,7 @@ Press fire to skip the opening or the ending. The ending ignores the button for 
 To start directly at a stage, with full HP and all wingmen:
 
 ```console
-dswarm --stage moon
+d-swarm --stage moon
 ```
 
 | Name | Stage |
@@ -63,7 +63,7 @@ dswarm --stage moon
 | `planet` | 5: Dawn (shaky atmospheric entry, air and ground forces, gravity-curved shells) |
 | `stronghold` | 6: Stronghold (three underground rooms whose pillars are obstacles and shields) |
 
-`dswarm --help` lists all options.
+`d-swarm --help` lists all options.
 
 ## Controls
 

@@ -29,10 +29,10 @@
 pipx install d-swarm
 ```
 
-次のコマンドで起動します。パッケージ名は `d-swarm` ですが、コマンド名は `dswarm` です。
+次のコマンドで起動します。
 
 ```console
-dswarm
+d-swarm
 ```
 
 更新と削除は次のとおりです。
@@ -51,7 +51,7 @@ pipx uninstall d-swarm
 ステージを指定して、HP 満タン、僚機がそろった状態で始めることもできます。
 
 ```console
-dswarm --stage moon
+d-swarm --stage moon
 ```
 
 | 名前 | ステージ |
@@ -63,7 +63,7 @@ dswarm --stage moon
 | `planet` | 5: Dawn（機体が揺れる大気圏突入、空と地上の敵、重力で曲がる砲弾） |
 | `stronghold` | 6: Stronghold（地下の3つの部屋。柱は障害物にも盾にもなる） |
 
-すべてのオプションは `dswarm --help` で確認できます。
+すべてのオプションは `d-swarm --help` で確認できます。
 
 ## 操作方法
 

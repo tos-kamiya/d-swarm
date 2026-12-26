@@ -31,7 +31,7 @@ dependencies = [
 ]
 
 [project.scripts]
-dswarm = "dswarm.main:main"
+d-swarm = "dswarm.main:main"
 
 [project.urls]
 Documentation = "https://github.com/tos-kamiya/d-swarm#readme"
