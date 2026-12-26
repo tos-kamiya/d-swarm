@@ -156,6 +156,7 @@ from dswarm.tuning import (
     MOON_CAMERA_CLEARANCE,
     MOON_FLOOR_CLEARANCE,
     MOON_GENERATOR_SPIN,
+    MOON_TERRAIN_SEED,
     MOON_TOWER_EMITTER_HEIGHT,
     OUTWARD_FLARE_RAD,
     PLANET_ENTRY_END,
@@ -283,7 +284,7 @@ class GameWorld:
         self._view_t = 1.0 if close_view else 0.0  # Goes to 1 for the close view and to 0 for the far one
         self.stage: StageId = stage
         self.squadron = squadron if squadron is not None else SquadronState()  # As it entered this stage
-        self.rng = random.Random(seed)  # Lunar terrain; a fixed seed repeats it  # noqa: S311
+        self.rng = random.Random(seed)  # noqa: S311  (For what happens during play; the places are always the same)
         self.player_wreck_variant = -1  # Cycle across losses, including retries.
         self._wreck_variants: dict[str, int] = {}  # Latest sequence of each shape
         self._wreck_rng = random.Random(0)  # noqa: S311  (Apart from the one that decides the course of the game)
@@ -315,7 +316,7 @@ class GameWorld:
     def reset(self) -> None:
         """Start the stage from its beginning, with the squadron as it entered. The view stays as it is.
 
-        The random numbers continue, so that the lunar terrain and the first supply carrier change with every try.
+        The random numbers continue, so that the first supply carrier changes with every try.
         """
         self.elapsed: float = 0.0
         self.hit_flash_timer: float = 0.0
@@ -378,8 +379,9 @@ class GameWorld:
         self.stronghold_cleared: bool = False
 
     def _place_scenery(self) -> None:
-        """Build the ships, rocks, and terrain of the stage. The lunar terrain takes the first random numbers."""
+        """Build the ships, rocks, and terrain of the stage."""
         stage = self.stage
+        self._terrain_rng = random.Random(MOON_TERRAIN_SEED)  # noqa: S311
         # Disjoint rotating cylindrical alien warships (bottom, upper-left, upper-right)
         self.station_cylinders: list[StationCylinder] = build_station_cylinders(self.rail) if stage == "fleet" else []
         self.fleet_formation: list[StationCylinder] = (
@@ -397,9 +399,11 @@ class GameWorld:
         )
 
         # Lunar crater rim walls and unarmed valley plants
-        self.crater_ridges: list[CraterRidge] = build_moon_crater_ridges(self.rail, self.rng) if stage == "moon" else []
+        self.crater_ridges: list[CraterRidge] = (
+            build_moon_crater_ridges(self.rail, self._terrain_rng) if stage == "moon" else []
+        )
         self.moon_plants: list[MoonPlant] = (
-            build_moon_plants(self.rail, self.crater_ridges, self.rng) if stage == "moon" else []
+            build_moon_plants(self.rail, self.crater_ridges, self._terrain_rng) if stage == "moon" else []
         )
 
         self.obstacles: list[Obstacle] = build_prototype_obstacles(self.rail) if stage == "planet" else []
@@ -430,7 +434,9 @@ class GameWorld:
             formations = build_moon_enemies(self.rail)
             first_id = max(e.enemy_id for e in formations) + 1
             tanks = build_moon_tanks(self.rail, self.moon_plants, self.crater_ridges, first_id)
-            traps = build_spring_traps(self.rail, self.moon_plants, self.crater_ridges, first_id + len(tanks), self.rng)
+            traps = build_spring_traps(
+                self.rail, self.moon_plants, self.crater_ridges, first_id + len(tanks), self._terrain_rng
+            )
             self.enemies = [*tanks, *traps, *formations]
             self.active_boss = build_moon_tower_boss(self.moon_tower_base, self.crater_ridges)
         elif stage == "fleet":

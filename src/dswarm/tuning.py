@@ -261,6 +261,7 @@ REPAIR_BOT_ACTIVE_AHEAD = 130.0
 
 # Moon crater-cover & distant laser tower parameters
 MOON_TOWER_EMITTER_HEIGHT = 45.6
+MOON_TERRAIN_SEED = 4  # Of the ridges, plants, and gas bags, which never change; one that rewards skill
 MOON_WAVE2_TRIGGER_S = 675.0
 MOON_BOSS_TRIGGER_S = 1505.0
 MOON_BOSS_STANDOFF_S = 1564.0

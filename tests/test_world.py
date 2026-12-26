@@ -6,6 +6,7 @@ from __future__ import annotations
 import itertools
 import math
 from collections import Counter
+from unittest.mock import patch
 
 from pyglet.math import Mat4, Vec3
 
@@ -3133,9 +3134,21 @@ def _run_over_trap(*, aside: float = 0.0, dodge: float = 0.0) -> tuple[GameWorld
     return world, trap, states
 
 
+def test_moon_is_the_same_in_every_play_and_after_a_restart() -> None:
+    def places(world: GameWorld) -> list[object]:
+        return [world.crater_ridges, world.moon_plants, [(e.kind, e.position) for e in world.enemies]]
+
+    world = GameWorld(stage="moon")
+    first = places(world)
+    assert places(GameWorld(stage="moon", seed=1)) == first
+    world.reset()
+    assert places(world) == first
+
+
 def test_spring_traps_lie_in_rows_with_gaps_on_the_valley_floors() -> None:
-    for seed in range(8):
-        world = GameWorld(stage="moon", seed=seed)
+    for seed in range(8):  # Other terrains too, in case it is changed
+        with patch("dswarm.world.MOON_TERRAIN_SEED", seed):
+            world = GameWorld(stage="moon")
         traps = [e for e in world.enemies if isinstance(e, SpringTrap)]
         assert len({e.enemy_id for e in world.enemies}) == len(world.enemies)
         for trap in traps:

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import itertools
 import math
+import random
 
 from pyglet.math import Vec3
 
@@ -31,6 +32,7 @@ from dswarm.geometry import (
     warship_hull_radius,
 )
 from dswarm.rail import build_moon_rail, build_prototype_rail
+from dswarm.tuning import MOON_TERRAIN_SEED
 
 
 def test_ray_triangle_intersect_hit_and_miss() -> None:
@@ -114,7 +116,8 @@ def test_moon_terrain_raycast_stops_at_crater_wall_and_floor() -> None:
 
     # Built moon ridges form Wave 1 (3 ridges) + quiet mare pause + Wave 2 (5 ridges)
     moon_rail = build_moon_rail()
-    ridges = build_moon_crater_ridges(moon_rail)
+    rng = random.Random(MOON_TERRAIN_SEED)
+    ridges = build_moon_crater_ridges(moon_rail, rng)
     assert len(ridges) == 8
     for r0, r1 in itertools.pairwise(ridges):
         assert r1.s - r0.s >= 150.0
@@ -130,7 +133,7 @@ def test_moon_terrain_raycast_stops_at_crater_wall_and_floor() -> None:
     assert math.isclose(moon_terrain_height(0.0, basin_z, ridges), moon_floor_height(0.0, basin_z), abs_tol=1e-4)
 
     # Small unarmed mechanical plants rest squarely on the valley floors between crater ridges (excluding quiet pause)
-    plants = build_moon_plants(moon_rail, ridges)
+    plants = build_moon_plants(moon_rail, ridges, rng)
     assert len(plants) >= 16
     assert {p.kind for p in plants} == {"refinery", "collector"}
     assert not any(ridges[2].s < p.s < ridges[3].s for p in plants)

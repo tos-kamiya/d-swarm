@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import math
+import random
 
 from pyglet.math import Mat4, Vec3, Vec4
 
@@ -47,7 +48,12 @@ from dswarm.graphics import (
 )
 from dswarm.models import load_model
 from dswarm.rail import build_moon_rail, build_prototype_rail
-from dswarm.tuning import ASTEROID_BOSS_DRIVER_OFFSET, ASTEROID_BOSS_ROBOT_OFFSET, METEOR_SOLID_CORE_RATIO
+from dswarm.tuning import (
+    ASTEROID_BOSS_DRIVER_OFFSET,
+    ASTEROID_BOSS_ROBOT_OFFSET,
+    METEOR_SOLID_CORE_RATIO,
+    MOON_TERRAIN_SEED,
+)
 
 
 def test_package_version() -> None:
@@ -106,7 +112,9 @@ def test_low_poly_meshes_have_unit_normals_and_edges() -> None:
         build_sphere_mesh(),
         build_shot_mesh(),
         build_moon_floor_mesh(cols=6, rows=8),
-        build_moon_floor_mesh(cols=12, rows=24, ridges=build_moon_crater_ridges(build_moon_rail())),
+        build_moon_floor_mesh(
+            cols=12, rows=24, ridges=build_moon_crater_ridges(build_moon_rail(), random.Random(MOON_TERRAIN_SEED))
+        ),
         build_boss_asteroid_mesh(),
     ):
         assert mesh.vertex_count > 0
@@ -214,7 +222,9 @@ def test_planet_shadow_and_starfield_meshes() -> None:
 
     # Unified moon terrain mesh embeds crater rim walls directly into the ground elevation
     flat_moon = build_moon_floor_mesh(cols=16, rows=32)
-    ridged_moon = build_moon_floor_mesh(cols=16, rows=32, ridges=build_moon_crater_ridges(build_moon_rail()))
+    ridged_moon = build_moon_floor_mesh(
+        cols=16, rows=32, ridges=build_moon_crater_ridges(build_moon_rail(), random.Random(MOON_TERRAIN_SEED))
+    )
     flat_corridor_max_y = max(
         flat_moon.positions[i + 1] for i in range(0, len(flat_moon.positions), 3) if abs(flat_moon.positions[i]) <= 30.0
     )

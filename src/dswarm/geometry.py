@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import math
-import random
 from bisect import bisect_right
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal
@@ -14,6 +13,7 @@ from pyglet.math import Vec3
 from dswarm.rail import planet_course_s
 
 if TYPE_CHECKING:
+    import random
     from collections.abc import Sequence
 
     from dswarm.rail import RailPath
@@ -976,9 +976,8 @@ class CraterRidge:
         return Vec3(self.width * 0.5, self.height * 0.5, self.depth * 0.5)
 
 
-def build_moon_crater_ridges(rail: RailPath, rng: random.Random | None = None) -> list[CraterRidge]:
+def build_moon_crater_ridges(rail: RailPath, rng: random.Random) -> list[CraterRidge]:
     """Place Wave 1 (3 ridges) + quiet mare pause + Wave 2 (5 ridges) along the lunar terrain."""
-    gen = rng if rng is not None else random.Random()  # noqa: S311
     specs: tuple[tuple[float, float, float, float], ...] = (
         # (s_pos, width, depth, height) — ~165m intra-wave spacing, 255m quiet pause before Wave 2
         # Wave 1 (tower silent)
@@ -992,14 +991,14 @@ def build_moon_crater_ridges(rail: RailPath, rng: random.Random | None = None) -
         (1235.0, 380.0, 64.0, 11.4),
         (1400.0, 380.0, 68.0, 12.0),
     )
-    sign = 1.0 if gen.random() < 0.5 else -1.0  # noqa: PLR2004
+    sign = 1.0 if rng.random() < 0.5 else -1.0  # noqa: PLR2004
     ridges: list[CraterRidge] = []
     for rid, (s_pos, width, depth, height) in enumerate(specs, start=1):
         # Alternate sides with random magnitude so consecutive crater rims naturally shift left and right
-        peak_x = sign * gen.uniform(14.0, 42.0)
+        peak_x = sign * rng.uniform(14.0, 42.0)
         sign = -sign
-        phase = gen.uniform(0.0, math.tau)
-        curve_amount = gen.uniform(16.0, 26.0)
+        phase = rng.uniform(0.0, math.tau)
+        curve_amount = rng.uniform(16.0, 26.0)
         frame = rail.sample(min(rail.total_length - 20.0, s_pos))
         ridges.append(
             CraterRidge(
@@ -1036,12 +1035,11 @@ class MoonPlant:
 def build_moon_plants(
     rail: RailPath,
     ridges: Sequence[CraterRidge],
-    rng: random.Random | None = None,
+    rng: random.Random,
 ) -> list[MoonPlant]:
     """Place small unarmed mechanical plants on the lunar valley floors between crater rim ridges."""
     if not ridges:
         return []
-    gen = rng if rng is not None else random.Random()  # noqa: S311
 
     sorted_ridges = sorted(ridges, key=lambda r: r.s)
     # Build (s_min, s_max, count) spans strictly inside each valley basin between crater walls
@@ -1071,11 +1069,11 @@ def build_moon_plants(
         s_mid = 0.5 * (s_lo + s_hi)
         for slot in range(count):
             frac = 0.5 if count == 1 else (slot + 0.5) / count
-            s_pos = s_lo + (s_hi - s_lo) * frac + gen.uniform(-5.0, 5.0)
+            s_pos = s_lo + (s_hi - s_lo) * frac + rng.uniform(-5.0, 5.0)
             s_pos = max(s_lo, min(s_hi, s_pos))
             # Distribute across left, center-offset, and right sides of the valley floor
             lane_sign = -1.0 if (valley_idx + slot) % 2 == 0 else 1.0
-            u_off = lane_sign * gen.uniform(5.5, 21.0) if slot != 1 else gen.uniform(-7.0, 7.0)
+            u_off = lane_sign * rng.uniform(5.5, 21.0) if slot != 1 else rng.uniform(-7.0, 7.0)
             frame = rail.sample(s_pos)
             world_x = frame.position.x + u_off
             world_z = frame.position.z
@@ -1095,8 +1093,8 @@ def build_moon_plants(
                     s=s_pos,
                     position=Vec3(world_x, ground_y, world_z),
                     normal=ground_n,
-                    yaw=gen.uniform(0.0, math.tau),
-                    scale=gen.uniform(0.85, 1.18),
+                    yaw=rng.uniform(0.0, math.tau),
+                    scale=rng.uniform(0.85, 1.18),
                     kind=kinds[(plant_id + valley_idx) % len(kinds)],
                 )
             )
