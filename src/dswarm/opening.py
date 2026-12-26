@@ -9,7 +9,7 @@ import math
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from pyglet.math import Mat4, Vec3
+from pyglet.math import Mat4, Vec3, Vec4
 
 from dswarm.graphics import build_basis_matrix
 from dswarm.world import compute_outward_ship_frame
@@ -51,8 +51,14 @@ RING_SPREAD = 7.08  # From the decks out to the ring of the formation
 # it does from Phobos, but only its rim shows from behind the moon
 PHOBOS = (-45.0, -40.0, 43.0)
 MARS = (-29.0, -23.0, 21.0)
-BODY_LIGHT = (0.80, 0.50, -0.45)  # More from the side than the light of the ships, to bring out the craters
+# The only light is the low sun ahead to the right. It leaves half of everything in the dark
+SUN = (0.72, 0.34, -0.74)
+SUN_COLOR = (4.4, 3.95, 3.35)
+SPACE_COLOR = (0.004, 0.006, 0.012)
+FILL = 0.10  # What the moon and the planet throw back, compared with the light in the game
 BODY_DISTANCE = 1000.0
+SHADOW_MAP_SIZE = 4096
+SHADOW_DEPTH = 220.0  # On both sides of the focus
 
 # Start of the first stage, apart from the launch. Times in seconds of the stage
 ARRIVAL_FADE = 0.7
@@ -84,6 +90,17 @@ def body_matrix(body: tuple[float, float, float], eye: Vec3, tilt: float, nod: f
     axes = (direction.cross(lean), lean, direction)
     place = build_basis_matrix(eye + direction * BODY_DISTANCE, *axes, scale=Vec3(size, size, size))
     return place @ Mat4.from_rotation(nod, Vec3(1, 0, 0))
+
+
+def shadow_view(frame: LaunchFrame) -> tuple[Mat4, Mat4]:
+    """Return projection and view of the sun, which sees what may cast a shadow around the focus."""
+    view = Mat4.look_at(Vec3(*SUN).normalize(), Vec3(0, 0, 0), Vec3(0, 1, 0))
+    x, y, z, _ = view @ Vec4(*frame.focus, 1.0)
+    # Move by whole texels only, or the edges of the shadows would crawl along with the camera
+    r = frame.reach
+    texel = 2 * r / SHADOW_MAP_SIZE
+    x, y = round(x / texel) * texel, round(y / texel) * texel
+    return Mat4.orthogonal_projection(x - r, x + r, y - r, y + r, -z - SHADOW_DEPTH, -z + SHADOW_DEPTH), view
 
 
 def travel(t: float, wave: int = 0) -> float:
@@ -147,6 +164,8 @@ class LaunchFrame:
     door: float
     clamp: float  # 0 while the clamps hold the wings, 1 when they are open
     carriage: float  # How far the clamps have come along the rails
+    focus: Vec3  # Middle of what is in sight, for the shadows
+    reach: float  # Radius around it that needs shadows
 
     def part(self, name: str) -> Mat4:
         """Translate the lifts, their doors and the clamps along the axes of their own decks."""
@@ -234,8 +253,18 @@ def launch_frame(world: GameWorld, t: float) -> LaunchFrame:
         eye += up * (27 * flyby)
         target = middle + up * (23 * flyby)
         fov = 58.0
+    if t < DECK_CUT:
+        focus, reach = center - forward * 30, 85.0
+    elif t < CHASE_CUT:
+        focus, reach = center + up * 16 - forward * 8, 32.0
+    elif t < CRUISE_CUT or SECOND_CHASE_CUT <= t < BOW_CUT:
+        focus, reach = eye + forward * 28, 42.0
+    elif t < SECOND_CHASE_CUT:
+        focus, reach = center + forward * (distances[0] - 15), 60.0
+    else:
+        focus, reach = center + forward * 60, 130.0
     # The clamps return to the shuttle for the second wave
     carriage = brake(distances[0], BRAKE_START, CLAMP_STOP) * (1 - ease(t, CRUISE_CUT, CRUISE_CUT + 1.0))
     carriage += brake(distances[1], BRAKE_START, CLAMP_STOP)
     lift = -LIFT_DEPTH * (1 - sum(raised))
-    return LaunchFrame(eye, target, up, fov, carrier, tuple(ships), lift, door, clamp, carriage)
+    return LaunchFrame(eye, target, up, fov, carrier, tuple(ships), lift, door, clamp, carriage, focus, reach)

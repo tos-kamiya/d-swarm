@@ -328,7 +328,7 @@ void main()
         base = mix(base, vec3(0.90, 0.88, 0.86), cap);
         day = smoothstep(-0.06, 1.0, sun);
     }
-    vec3 rgb = base * (0.018 + 1.05 * day);
+    vec3 rgb = base * (0.006 + 0.95 * day * sqrt(day));
     rgb += base * shine_color * max(dot(n, normalize(shine_dir)), 0.0);
     if (planet > 0.5) {
         // Dusty air shows against the rim
@@ -389,6 +389,11 @@ out vec4 frag_color;
 uniform vec3 camera_pos;
 uniform vec3 light_dir;
 uniform vec3 sun_color;
+uniform float fill;  // Strength of all light but that of the sun, 1 = normal
+uniform float shadows;  // 1 = the sun casts the shadows in shadow_map
+uniform sampler2D shadow_map;
+uniform mat4 shadow_matrix;  // From the world to the shadow map, each axis from -1 to 1
+uniform float shadow_texel;  // Size of a texel of the shadow map in the world
 uniform float flash;  // 0 = normal, 1 = white-hot (blinking after a hit)
 uniform float ghost;  // 0 = solid, 1 = see-through with brighter rims
 uniform float opacity;  // Below 1 for wrecks that fade out
@@ -427,6 +432,34 @@ vec3 shade(vec3 n, vec3 v, vec3 l, vec3 radiance, vec3 base, vec3 f0, float meta
     return (diffuse + highlight) * radiance * n_l;
 }
 
+// Share of the sunlight that reaches a place
+float sunlight(vec3 n, vec3 l)
+{
+    if (shadows < 0.5) {
+        return 1.0;
+    }
+    float steep = 1.0 - max(dot(n, l), 0.0);
+    vec3 spot = v_world_pos + n * shadow_texel * (1.0 + 2.5 * steep);
+    vec3 place = (shadow_matrix * vec4(spot, 1.0)).xyz * 0.5 + 0.5;
+    if (any(lessThan(place, vec3(0.0))) || any(greaterThan(place, vec3(1.0)))) {
+        return 1.0;
+    }
+    // Average over three texels in each direction, and weigh the outer ones so that the edge is smooth
+    vec2 size = vec2(textureSize(shadow_map, 0));
+    vec2 corner = floor(place.xy * size - 0.5);
+    vec2 part = place.xy * size - 0.5 - corner;
+    float open = 0.0;
+    for (int x = -1; x <= 2; x++) {
+        for (int y = -1; y <= 2; y++) {
+            float weight = (x == -1 ? 1.0 - part.x : x == 2 ? part.x : 1.0)
+                * (y == -1 ? 1.0 - part.y : y == 2 ? part.y : 1.0);
+            float depth = texture(shadow_map, (corner + vec2(x, y) + 0.5) / size).r;
+            open += weight * step(place.z - 0.00008, depth);
+        }
+    }
+    return open / 9.0;
+}
+
 // Stand-in for a reflected scene: dark below, a bright band at the horizon, and blue above
 vec3 surroundings(vec3 dir, float roughness)
 {
@@ -451,15 +484,17 @@ void main()
     float openness = v_surface.w;
     vec3 f0 = mix(vec3(0.04), color, metallic);
 
-    vec3 lit = shade(n, v, sun, sun_color, color, f0, metallic, roughness) * mix(0.35, 1.0, openness);
+    vec3 lit = shade(n, v, sun, sun_color, color, f0, metallic, roughness) * mix(0.35, 1.0, openness)
+        * sunlight(n, sun);
     // Cool light from the far side, and a weak one from the camera so that the ship never turns into a black shape
     lit += shade(n, v, normalize(vec3(-sun.x, -0.25, -sun.z)), vec3(0.45, 0.62, 0.95), color, f0, metallic, roughness)
-        * openness;
-    lit += shade(n, v, v, vec3(0.55), color, f0, metallic, max(roughness, 0.5)) * openness;
+        * openness * fill;
+    lit += shade(n, v, v, vec3(0.55), color, f0, metallic, max(roughness, 0.5)) * openness * fill;
 
     vec3 sky = mix(vec3(0.10, 0.11, 0.14), vec3(0.24, 0.29, 0.38), n.y * 0.5 + 0.5);
     vec3 fresnel = f0 + (max(vec3(1.0 - roughness), f0) - f0) * pow(1.0 - clamp(dot(n, v), 0.0, 1.0), 5.0);
-    lit += (color * (1.0 - metallic) * sky + fresnel * surroundings(reflect(-v, n), roughness)) * openness * openness;
+    lit += (color * (1.0 - metallic) * sky + fresnel * surroundings(reflect(-v, n), roughness)) * openness * openness
+        * fill;
     lit += color * v_surface.z * lamp;
 
     // The light from below brushes along upright walls too. It is not tinted, or red walls would swallow the blue

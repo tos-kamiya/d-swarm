@@ -9,6 +9,8 @@
   with mismatched plates, bare frames, and only three catapults. You leave
   first with two wingmen and cruise ahead slowly, until the other three
   launch and catch up to complete the formation.
+- Watch the launch in the hard light of a low sun. The scene is dark, with
+  long shadows across the decks and the glare of the sun ahead.
 - Start the first stage as a scene of its own. The launch ends with the
   ships flying away into black. The stage then fades in, and your squadron
   flies in past the camera. You can fire once the ships are in place. The

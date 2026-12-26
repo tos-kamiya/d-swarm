@@ -178,3 +178,20 @@ def test_mars_is_a_smooth_sphere_and_phobos_a_closed_lump() -> None:
         for i in range(0, len(points), 3):
             a, b, c = points[i : i + 3]
             assert (b - a).cross(c - a).dot(a + b + c) > 0
+
+
+def test_the_sun_lights_the_visible_ships_and_moves_its_shadow_map_by_whole_texels() -> None:
+    world = GameWorld(stage="space")
+    for step in range(round(opening.DURATION * 10)):
+        frame = opening.launch_frame(world, step / 10)
+        projection, view = opening.shadow_view(frame)
+        x, y, z, w = projection @ view @ Vec4(*frame.focus, 1)
+        assert w == 1
+        assert max(abs(x), abs(y), abs(z)) < 1e-3  # The focus is in the middle of the map
+        origin = projection @ view @ Vec4(0, 0, 0, 1)
+        for value in (origin.x, origin.y):
+            texels = value * opening.SHADOW_MAP_SIZE / 2
+            assert math.isclose(texels, round(texels), abs_tol=0.01)
+        if opening.CHASE_CUT <= step / 10 < opening.CLEARS[0]:
+            spot = projection @ view @ Vec4(*_position(frame.ships[0]), 1)
+            assert max(abs(spot.x), abs(spot.y), abs(spot.z)) < 1

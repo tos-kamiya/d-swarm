@@ -177,6 +177,14 @@ PLANET_GUIDE_FAR = 480.0  # The guide lines on the ground are gone at this dista
 OBJECT_FOG_MAX = 0.90
 LIGHT_DIR = (0.45, 0.82, 0.35)
 SUN_COLOR = (3.6, 3.35, 3.0)
+SHADOW_UNIT = 5  # Texture unit that nothing else uses
+# Radius at the distance of Mars and color of the layers of light around the sun in the opening
+SUN_GLARE = (
+    (420.0, (0.95, 0.62, 0.38, 0.16)),
+    (120.0, (1.0, 0.82, 0.62, 0.35)),
+    (26.0, (1.0, 0.96, 0.90, 1.0)),
+    (14.0, (1.0, 1.0, 1.0, 1.0)),
+)
 # The sun of the planet rises ahead to the left. It lights the scene from higher up and from the side, as the machines
 # would otherwise be black shapes
 # The sun is 7 degrees below the horizon of the plains, but in sight from orbit, where the horizon lies lower
@@ -1763,6 +1771,8 @@ class GameWindow(pyglet.window.Window):
             r, g, b = (low + (high - low) * day for low, high in zip(DAWN_TWILIGHT_COLOR, DAWN_SUN_COLOR, strict=True))
             sun_color = (r, g, b)
         program["sun_color"] = sun_color
+        program["fill"] = 1.0
+        program["shadows"] = 0.0
         program["flash"] = 0.0
         program["ghost"] = 0.0
         program["opacity"] = 1.0
@@ -2422,6 +2432,7 @@ class GameWindow(pyglet.window.Window):
             name: _GpuModel(pick_triangles(model, indices), self._solid_program, self._unlit_program)
             for name, indices in groups.items()
         }
+        self._create_shadow_map()
         self._body_program = create_body_program()
         self._mars_gpu = _GpuMesh(build_mars_mesh(), self._body_program, self._unlit_program)
         self._phobos_gpu = _GpuMesh(build_phobos_mesh(), self._body_program, self._unlit_program)
@@ -2439,6 +2450,8 @@ class GameWindow(pyglet.window.Window):
         for gpu in self._launch_parts.values():
             gpu.triangles.delete()
         self._launch_parts.clear()
+        gl.glDeleteFramebuffers(1, self._shadow_buffer)
+        gl.glDeleteTextures(1, self._shadow_texture)
         for body in (self._mars_gpu, self._phobos_gpu):
             body.triangles.delete()
         for label in (self._opening_title, self._opening_skip):
@@ -2450,9 +2463,11 @@ class GameWindow(pyglet.window.Window):
         # Preserve the horizontal framing on windows narrower than 4:3.
         widen = max(1.0, (4 / 3) / aspect)
         fov = math.degrees(2 * math.atan(math.tan(math.radians(frame.fov / 2)) * widen))
+        shadow_matrix = self._draw_shadow_map(t, frame)
         self.projection = Mat4.perspective_projection(aspect, 0.2, 2200.0, fov)
         self.view = Mat4.look_at(frame.eye, frame.target, frame.up)
         self._draw_stars(frame.eye)
+        self._draw_sun(frame.eye)
         gl.glEnable(gl.GL_DEPTH_TEST)
         gl.glEnable(gl.GL_CULL_FACE)
         self._draw_mars_and_phobos(frame.eye)
@@ -2460,14 +2475,14 @@ class GameWindow(pyglet.window.Window):
         with program:
             self._configure_solid_program(fog_max=0.0)
             program["camera_pos"] = tuple(frame.eye)
-            for name, gpu in self._launch_parts.items():
-                program["model"] = frame.part(name)
-                gpu.triangles.draw(gl.GL_TRIANGLES)
-            for index, matrix in enumerate(frame.ships):
-                program["lamp"] = 0.18 + 1.8 * opening.engine_power(t, index // opening.DECK_COUNT)
-                program["model"] = matrix
-                gpu = self._player_gpu if index == 0 else self._wingman_gpu
-                gpu.triangles.draw(gl.GL_TRIANGLES)
+            program["light_dir"] = opening.SUN
+            program["sun_color"] = opening.SUN_COLOR
+            program["fill"] = opening.FILL
+            program["shadows"] = 1.0
+            program["shadow_map"] = SHADOW_UNIT
+            program["shadow_matrix"] = shadow_matrix
+            program["shadow_texel"] = 2.0 * frame.reach / opening.SHADOW_MAP_SIZE
+            self._draw_carrier_and_ships(t, frame)
         self._draw_launch_lights(t, frame)
         gl.glDisable(gl.GL_DEPTH_TEST)
         gl.glDisable(gl.GL_CULL_FACE)
@@ -2486,19 +2501,94 @@ class GameWindow(pyglet.window.Window):
         skip.draw()
         self._draw_blackout(opening.ease(t, opening.FADE_OUT, opening.DURATION - 0.15))
 
+    def _draw_carrier_and_ships(self, t: float, frame: opening.LaunchFrame) -> None:
+        program = self._solid_program
+        for name, gpu in self._launch_parts.items():
+            program["model"] = frame.part(name)
+            gpu.triangles.draw(gl.GL_TRIANGLES)
+        for index, matrix in enumerate(frame.ships):
+            program["lamp"] = 0.18 + 1.8 * opening.engine_power(t, index // opening.DECK_COUNT)
+            program["model"] = matrix
+            ship = self._player_gpu if index == 0 else self._wingman_gpu
+            ship.triangles.draw(gl.GL_TRIANGLES)
+
+    def _create_shadow_map(self) -> None:
+        """Create a depth texture that is drawn into from the direction of the sun."""
+        self._shadow_texture, self._shadow_buffer = gl.GLuint(), gl.GLuint()
+        gl.glGenTextures(1, self._shadow_texture)
+        gl.glGenFramebuffers(1, self._shadow_buffer)
+        gl.glActiveTexture(gl.GL_TEXTURE0 + SHADOW_UNIT)
+        gl.glBindTexture(gl.GL_TEXTURE_2D, self._shadow_texture)
+        size = opening.SHADOW_MAP_SIZE
+        depth = gl.GL_DEPTH_COMPONENT
+        gl.glTexImage2D(gl.GL_TEXTURE_2D, 0, gl.GL_DEPTH_COMPONENT24, size, size, 0, depth, gl.GL_FLOAT, None)
+        for name, value in (
+            (gl.GL_TEXTURE_MIN_FILTER, gl.GL_NEAREST),
+            (gl.GL_TEXTURE_MAG_FILTER, gl.GL_NEAREST),
+            (gl.GL_TEXTURE_WRAP_S, gl.GL_CLAMP_TO_EDGE),
+            (gl.GL_TEXTURE_WRAP_T, gl.GL_CLAMP_TO_EDGE),
+        ):
+            gl.glTexParameteri(gl.GL_TEXTURE_2D, name, value)
+        gl.glActiveTexture(gl.GL_TEXTURE0)
+        gl.glBindFramebuffer(gl.GL_FRAMEBUFFER, self._shadow_buffer)
+        gl.glFramebufferTexture2D(gl.GL_FRAMEBUFFER, gl.GL_DEPTH_ATTACHMENT, gl.GL_TEXTURE_2D, self._shadow_texture, 0)
+        gl.glDrawBuffer(gl.GL_NONE)
+        gl.glReadBuffer(gl.GL_NONE)
+        gl.glBindFramebuffer(gl.GL_FRAMEBUFFER, 0)
+
+    def _draw_shadow_map(self, t: float, frame: opening.LaunchFrame) -> Mat4:
+        """Draw what the sun sees into the shadow map. Return the matrix that finds a place in it."""
+        # The map stays bound to its unit only while it is not drawn into
+        gl.glActiveTexture(gl.GL_TEXTURE0 + SHADOW_UNIT)
+        gl.glBindTexture(gl.GL_TEXTURE_2D, 0)
+        gl.glBindFramebuffer(gl.GL_FRAMEBUFFER, self._shadow_buffer)
+        gl.glEnable(gl.GL_DEPTH_TEST)
+        gl.glDisable(gl.GL_CULL_FACE)
+        projection, view = opening.shadow_view(frame)
+        self.projection, self.view = projection, view
+        gl.glViewport(0, 0, opening.SHADOW_MAP_SIZE, opening.SHADOW_MAP_SIZE)
+        gl.glClear(gl.GL_DEPTH_BUFFER_BIT)
+        with self._solid_program:
+            self._configure_solid_program(fog_max=0.0)
+            self._draw_carrier_and_ships(t, frame)
+        gl.glBindFramebuffer(gl.GL_FRAMEBUFFER, 0)
+        gl.glViewport(0, 0, *self.get_framebuffer_size())
+        gl.glBindTexture(gl.GL_TEXTURE_2D, self._shadow_texture)
+        gl.glActiveTexture(gl.GL_TEXTURE0)
+        return projection @ view
+
+    def _draw_sun(self, eye: Vec3) -> None:
+        """Draw the sun with its glare. Whatever is drawn later hides it."""
+        away = Vec3(*opening.SUN).normalize()
+        right = away.cross(Vec3(0.0, 1.0, 0.0)).normalize()
+        gl.glEnable(gl.GL_BLEND)
+        gl.glBlendFunc(gl.GL_SRC_ALPHA, gl.GL_ONE)
+        with self._unlit_program:
+            self._configure_fog_uniforms(self._unlit_program, fog_on=False)
+            # The disc is level, so that its upper side has to turn to the camera
+            for radius, color in SUN_GLARE:
+                size = Vec3(radius, radius, radius)
+                self._unlit_program["model"] = build_basis_matrix(
+                    eye + away * opening.BODY_DISTANCE, right, away * -1.0, right.cross(away * -1.0), scale=size
+                )
+                self._unlit_program["tint_color"] = color
+                self._glow_disc_vlist.draw(gl.GL_TRIANGLES)
+            self._unlit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
+        gl.glDisable(gl.GL_BLEND)
+
     def _draw_mars_and_phobos(self, eye: Vec3) -> None:
         """Draw the bodies behind everything else but the stars."""
         program = self._body_program
         with program:
             program["camera_pos"] = tuple(eye)
-            program["light_dir"] = opening.BODY_LIGHT
+            program["light_dir"] = opening.SUN
             program["shine_dir"] = tuple(opening.body_direction(opening.MARS))
             program["shine_color"] = (0.0, 0.0, 0.0)
             program["planet"] = 1.0
             program["model"] = opening.body_matrix(opening.MARS, eye, tilt=0.8, nod=0.4)
             self._mars_gpu.triangles.draw(gl.GL_TRIANGLES)
             gl.glClear(gl.GL_DEPTH_BUFFER_BIT)  # Phobos is in front, though drawn at the same distance
-            program["shine_color"] = (0.20, 0.10, 0.06)
+            program["shine_color"] = (0.035, 0.018, 0.011)
             program["planet"] = 0.0
             program["model"] = opening.body_matrix(opening.PHOBOS, eye, tilt=-0.25)
             self._phobos_gpu.triangles.draw(gl.GL_TRIANGLES)
@@ -2594,6 +2684,8 @@ class GameWindow(pyglet.window.Window):
             gl.glClearColor(min(1.0, base_bg[0] + flash), base_bg[1], base_bg[2], 1.0)
         else:
             gl.glClearColor(base_bg[0], base_bg[1], base_bg[2], 1.0)
+        if self.opening_time is not None:
+            gl.glClearColor(*opening.SPACE_COLOR, 1.0)
         self.clear()
         if self.opening_time is not None:
             self._draw_opening(self.opening_time)
