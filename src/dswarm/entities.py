@@ -761,6 +761,13 @@ class Enemy:
         """Return the point to aim at."""
         return self.position
 
+    @property
+    def is_entering(self) -> bool:
+        """Return True while it still sweeps into place, too fast for a shot at where it is now."""
+        if self.kind == "charger":
+            return self.charger_state == "rush"
+        return self.kind in ("flank", "swoop", "choke", "ambush") and self.entry_t < 1.0
+
 
 @dataclass(slots=True, kw_only=True)
 class MoonTank(Enemy):

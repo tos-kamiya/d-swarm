@@ -70,6 +70,7 @@ from dswarm.tuning import (
     PLAYER_RADIUS,
     SHOT_TARGET_ORDER,
     WINGMAN_ENGAGE_DIST,
+    WINGMAN_FIRE_STAGGER,
     WINGMAN_SHOT_SPEED,
 )
 
@@ -709,6 +710,7 @@ class Weapons:
             and e.active
             and e.kind not in ("spiral", "chain", "repair_bot", "tank", "springer")
             and not (e.kind == "crab" and e.crab_state == "perched")
+            and not e.is_entering
             and e.s > world.player.s + 10.0
             and e is not world.supply_carrier  # Left to the player
         ]
@@ -720,12 +722,8 @@ class Weapons:
                 for p in world.active_boss.pods
                 if p.alive and not world.active_boss.is_pod_shielded(p) and p is not world.supply_carrier
             )
-        if not targets:
-            return
-        for wm in world.wingmen:
+        for order, wm in enumerate(world.wingmen):
             wm.fire_cooldown -= dt
-            if wm.fire_cooldown > 0.0:
-                continue
             nearest: Vec3 | None = None
             nearest_dist = WINGMAN_ENGAGE_DIST
             for target_pos in targets:
@@ -733,7 +731,10 @@ class Weapons:
                 if d < nearest_dist:
                     nearest_dist = d
                     nearest = target_pos
-            if nearest is not None:
+            if nearest is None:
+                # Wait with a delay of its own, so that they do not all fire at once when a target comes into range
+                wm.fire_cooldown = max(wm.fire_cooldown, order * WINGMAN_FIRE_STAGGER)
+            elif wm.fire_cooldown <= 0.0:
                 direction = (nearest - wm.position).normalize()
                 world.projectiles.append(
                     Projectile(

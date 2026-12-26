@@ -315,6 +315,7 @@ def test_wingmen_leave_the_supply_carrier_to_the_player() -> None:
     enemy = world.enemies[0]
     enemy.active = True
     enemy.kind = "flank"
+    enemy.entry_t = 1.0  # Already in place
     enemy.s = world.player.s + 40.0
     enemy.position = world.player.world_pos + world.player.forward * 40.0
     for wingman in world.wingmen:
@@ -399,3 +400,21 @@ def test_replacement_prefers_offscreen_wingmen_and_respects_window_aspect() -> N
         world.damage_player("shot")
         assert chosen not in world.wingmen
         assert (world.replacement_offset is None) == (expected == 1)
+
+
+def test_wingmen_wait_for_a_formation_to_settle_and_open_fire_one_after_another() -> None:
+    world = GameWorld(stage="fleet")
+    squad = [e for e in world.enemies if e.formation_id == 2]
+    world.enemies = squad
+    world.player.s = squad[0].trigger_s - 30.0
+    fired_at: list[float] = []
+    for _ in range(180):
+        before = {id(p) for p in world.projectiles}
+        world.update(1.0 / 60.0, InputState())
+        new = [p for p in world.projectiles if p.from_wingman and id(p) not in before]
+        if new:
+            assert len(new) == 1
+            assert any(e.active and not e.is_entering for e in squad)
+            fired_at.append(world.elapsed)
+    assert len(fired_at) >= 3
+    assert any(e.hp < e.max_hp for e in squad)

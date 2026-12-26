@@ -132,6 +132,7 @@ PLAYER_MAX_PLANAR_OFFSET = 6.5  # Max shift from the 12 o'clock base point withi
 WINGMAN_MAX_PLANAR_OFFSET = 2.8  # Max autonomous shift from each wingman's base point in the circle plane
 METEOR_DODGE_SLIP_MAX = 5.5  # Subtle forward/back longitudinal dodge assist when steering away from giant meteors
 WINGMAN_ENGAGE_DIST = 105.0
+WINGMAN_FIRE_STAGGER = 0.22  # Between the first shots of two wingmen at a target that comes into range
 WINGMAN_GHOST_BEHIND = (0.6, 2.2)  # Distances behind the player between which a V-formation wingman turns see-through
 
 # Alien warship fleet parameters: cylindrical hulls (Wave 0 approach + 3 waves x 3 disjoint lanes with pauses between waves)
