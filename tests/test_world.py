@@ -1788,7 +1788,7 @@ def test_moon_stage_crater_cover_and_sweeping_tower_laser() -> None:
     wave2_ridges = [r for r in world.crater_ridges if r.s >= MOON_WAVE2_TRIGGER_S]
     assert len(wave1_ridges) == 3
     assert len(wave2_ridges) == 5
-    assert wave2_ridges[0].s - wave1_ridges[-1].s >= 300.0
+    assert wave2_ridges[0].s - wave1_ridges[-1].s >= 250.0
     # Consecutive crater walls vary their peak left and right instead of all centering at x=0
     assert any(r.peak_offset_x < -10.0 for r in world.crater_ridges)
     assert any(r.peak_offset_x > 10.0 for r in world.crater_ridges)

@@ -277,7 +277,8 @@ def build_asteroid_rail() -> RailPath:
 
 def build_moon_rail() -> RailPath:
     """Create a two-wave low-altitude lunar approach with an inter-wave pause toward the laser tower."""
-    step_z = -120.0
+    step = 120.0
+    quiet_step = 80.0  # The nodes of the quiet mare are closer together, which keeps it short
     sections = (
         "WAVE 1: MARE BASIN",
         "WAVE 1: CRATER 1",
@@ -295,15 +296,11 @@ def build_moon_rail() -> RailPath:
         "LASER TOWER",
         "LASER TOWER",
     )
-    nodes = [
-        RailNode(
-            Vec3(0.0, 10.6, 40.0 + i * step_z),
-            u_half=13.0,
-            v_half=7.4,
-            section_name=section,
-        )
-        for i, section in enumerate(sections)
-    ]
+    nodes: list[RailNode] = []
+    z = 40.0
+    for section in sections:
+        nodes.append(RailNode(Vec3(0.0, 10.6, z), u_half=13.0, v_half=7.4, section_name=section))
+        z -= quiet_step if section == "QUIET MARE" else step
     return RailPath(nodes, closed=False, samples_per_segment=12)
 
 

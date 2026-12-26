@@ -980,17 +980,17 @@ def build_moon_crater_ridges(rail: RailPath, rng: random.Random | None = None) -
     """Place Wave 1 (3 ridges) + quiet mare pause + Wave 2 (5 ridges) along the lunar terrain."""
     gen = rng if rng is not None else random.Random()  # noqa: S311
     specs: tuple[tuple[float, float, float, float], ...] = (
-        # (s_pos, width, depth, height) — ~165m intra-wave spacing, 335m quiet pause before Wave 2
+        # (s_pos, width, depth, height) — ~165m intra-wave spacing, 255m quiet pause before Wave 2
         # Wave 1 (tower silent)
         (155.0, 380.0, 58.0, 10.6),
         (320.0, 380.0, 60.0, 11.0),
         (485.0, 380.0, 62.0, 11.2),
         # Wave 2 (laser tower active)
-        (820.0, 380.0, 58.0, 10.8),
-        (985.0, 380.0, 62.0, 11.2),
-        (1150.0, 380.0, 64.0, 11.6),
-        (1315.0, 380.0, 64.0, 11.4),
-        (1480.0, 380.0, 68.0, 12.0),
+        (740.0, 380.0, 58.0, 10.8),
+        (905.0, 380.0, 62.0, 11.2),
+        (1070.0, 380.0, 64.0, 11.6),
+        (1235.0, 380.0, 64.0, 11.4),
+        (1400.0, 380.0, 68.0, 12.0),
     )
     sign = 1.0 if gen.random() < 0.5 else -1.0  # noqa: PLR2004
     ridges: list[CraterRidge] = []

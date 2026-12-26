@@ -119,7 +119,7 @@ def test_moon_terrain_raycast_stops_at_crater_wall_and_floor() -> None:
     for r0, r1 in itertools.pairwise(ridges):
         assert r1.s - r0.s >= 150.0
     # Wide inter-wave pause between Wave 1 (ridges[2]) and Wave 2 (ridges[3])
-    assert ridges[3].s - ridges[2].s >= 300.0
+    assert ridges[3].s - ridges[2].s >= 250.0
     first = ridges[0]
     crest_z = moon_ridge_center_z(first.position.x, first)
     far_z = moon_ridge_center_z(first.position.x + 80.0, first)
