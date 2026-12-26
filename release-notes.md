@@ -1,6 +1,6 @@
 # dswarm Release Notes
 
-## Unreleased
+## 0.3.2
 
 - See where your squadron launches from. The carrier now waits right next to
   Phobos, whose cratered surface fills much of the view, with the rim of
