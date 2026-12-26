@@ -57,15 +57,17 @@ def shoulder(rear, front, height):
 
 def deck_number(number, turn):
     """Square-cut stencil in two halves, painted on the dark apron behind the launch shoe."""
+    # The underline marks the stern side even when the carrier rolls.
+    box("ceramic", (0, -37.72, LIFT_HEIGHT), (5.94, 0.29, 0.06), (turn,))
     for x, digit in ((-1.63, 0), (1.63, number)):
         segments = ("abcdef", "bc", "abdeg", "abcdg", "bcfg", "acdfg", "acdefg")[digit]
         for name, y in (("a", 2.23), ("g", 0), ("d", -2.23)):
             if name in segments:
                 for sign in (-1, 1):
-                    box("ceramic", (x + sign * 0.54, -35 + y, LIFT_HEIGHT), (0.94, 0.50, 0.05), (turn,))
+                    box("ceramic", (x + sign * 0.54, -34.78 + y, LIFT_HEIGHT), (0.94, 0.50, 0.05), (turn,))
         for name, side, row in (("b", 1, 1), ("c", 1, -1), ("e", -1, -1), ("f", -1, 1)):
             if name in segments:
-                box("ceramic", (x + side * 1.05, -35 + row * 1.11, LIFT_HEIGHT), (0.51, 2.08, 0.055), (turn,))
+                box("ceramic", (x + side * 1.05, -34.78 + row * 1.11, LIFT_HEIGHT), (0.51, 2.08, 0.055), (turn,))
 
 
 def elevators():
