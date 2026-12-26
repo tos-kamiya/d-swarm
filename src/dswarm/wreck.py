@@ -2109,3 +2109,24 @@ def wreck_part_matrix(sequence: WreckSequence, part: WreckPart, clock: float, do
         @ Mat4.from_rotation(spin * since, release.axis.normalize())
         @ Mat4.from_translation(part.pivot * -1.0)
     )
+
+
+# The player faces -Z. Keep the whole nose, including both shells, the canopy and its visor, together.
+_PLAYER_WING = 0.48
+_PLAYER_ENGINE = 0.21
+PLAYER_WRECK = WreckSequence(
+    breaks=(
+        Break(
+            0.22,
+            lambda _, c: c.z < 0 and abs(c.x) < _PLAYER_ENGINE,
+            lambda _: Vec3(-1.65, 0.65, 0),
+            Vec3(0.25, 1, 0.35),
+            1.35,
+        ),
+        Break(0.08, lambda _, c: c.x > _PLAYER_WING, lambda _: Vec3(4, 1.3, 1), Vec3(1, 1, 2), 6),
+        Break(0.08, lambda _, c: c.x < -_PLAYER_WING, lambda _: Vec3(-4, -1, 1), Vec3(1, 1, 2), -5),
+        Break(0.13, lambda _, c: c.x > _PLAYER_ENGINE, lambda _: Vec3(2, -1, 1), Vec3(2, 1, 0), 4),
+        Break(0.13, lambda _, c: c.x < -_PLAYER_ENGINE, lambda _: Vec3(-2, 1.8, 1), Vec3(1, 1, 0), -4),
+        Break(0.06, lambda _m, _c: True, lambda c: Vec3(c.x * 9 + 1, c.y * 8 - 1, 2), Vec3(1, 2, 1), 8, together=False),
+    ),
+)

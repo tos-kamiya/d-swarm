@@ -238,6 +238,7 @@ model_kit.VIEWS.update(
 )
 run(
     {"player": (build_player, 1.65, BLUE), "wingman": (build_wingman, 1.30, BLUE)},
+    wrecks={"player": build_player},
     centers={"player": (0, 0.42, 0)},
     lamps={"lamp": (BLUE, 2.2), "engine": (BLUE, 2.2)},
     axes=toward_minus_z,

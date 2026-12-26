@@ -63,7 +63,7 @@ from dswarm.poses import (
     turret_placement,
     worn_tint,
 )
-from dswarm.squadron import DEBRIEF_TIME, SquadronState, repair_voxel_motion, wrap_around
+from dswarm.squadron import DEBRIEF_TIME, RESPAWN_TIME, SquadronState, repair_voxel_motion, wrap_around
 from dswarm.stages.moon import compute_moon_beam_geometry
 from dswarm.tuning import (
     AIM_AHEAD_DIST,
@@ -93,6 +93,7 @@ from dswarm.world import (
 )
 from dswarm.wreck import (
     FLASH_TIME,
+    PLAYER_WRECK,
     WRECK_SEQUENCES,
     WreckPart,
     WreckSequence,
@@ -144,7 +145,11 @@ MISSILE_COLOR = (120, 200, 255, 235)
 MISSILE_LOW_COLOR = (255, 196, 70, 235)  # Not enough left for a full salvo
 MISSILE_EMPTY_COLOR = (40, 46, 60, 190)
 MISSILE_RELOAD_COLOR = (84, 112, 146, 215)  # The one being reloaded
-RETRY_DELAY = 1.5  # Seconds after a failure until the fire button restarts the stage
+RETRY_DELAY = RESPAWN_TIME
+PLAYER_BREAKUP_TIME = 1.2
+WINGMAN_DEPARTURE = 0.8
+SPARK_TIME = 0.72
+FAST_BLINK_TIME = 0.8
 FOG_NEAR = 28.0
 FOG_FAR = 260.0
 PLANET_FOG_FAR = 800.0
@@ -587,6 +592,7 @@ class GameWindow(pyglet.window.Window):
     def _load_models(self) -> None:
         """Upload the models that all stages share."""
         self._player_gpu = self._load_solid("player")
+        self._player_parts = self._load_wreck("player", PLAYER_WRECK)
         self._wingman_gpu = self._load_solid("wingman")
         self._wingman_voxels = build_model_voxels(load_model("wingman"), REPAIR_VOXEL_SIZE)
         self._carrier_voxels = {kind: self._build_carrier_voxels(kind) for kind in CARRIER_MODELS}
@@ -999,7 +1005,7 @@ class GameWindow(pyglet.window.Window):
         """Return the large message in the upper part of the screen."""
         world = self.world
         if world.mission_failed:
-            return "SHIP DESTROYED - PRESS FIRE TO RETRY"
+            return "MISSION FAILED - PRESS FIRE TO RETRY" if world.mission_failed_age >= RETRY_DELAY else ""
         debrief = world.debrief
         if debrief is not None:
             if world.next_stage is None:
@@ -1884,6 +1890,39 @@ class GameWindow(pyglet.window.Window):
         self._unlit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
         gl.glDisable(gl.GL_BLEND)
 
+    def _replacement_entry_offset(self) -> Vec3:
+        cam = self.world.camera
+        back = cam.position - self.world.player.world_pos
+        return back * 0.35 - cam.up * (back.length() * 0.6)
+
+    def _draw_player_sparks(self) -> None:
+        age = self.world.ship_loss_age
+        if age >= SPARK_TIME:
+            return
+        p = self.world.player
+        with self._unlit_program:
+            self._configure_fog_uniforms(self._unlit_program, fog_on=False)
+            self._unlit_program["model"] = Mat4()
+            for i in range(36):
+                t = age / SPARK_TIME + (i % 5) * 0.07
+                if t >= 1.0:
+                    continue
+                direction = p.right * math.cos(i * 2.4) + p.up * math.sin(i * 2.4)
+                path = direction * (2.0 + i % 4) + (self.world.camera.position - p.world_pos) * 0.52
+                head = p.world_pos + path * t
+                self._draw_line(head, head - path * (0.08 * (1 - t)), (1.0, 0.8 - t * 0.5, 0.18, 1.0))
+
+    def _draw_player_breakup(self, model: Mat4, age: float) -> None:
+        """Let the formation overtake the fragments even on turns and during a stationary boss fight."""
+        back = self.world.camera.position - self.world.player.world_pos
+        self._solid_program["flash"] = max(0.0, 1.0 - age / 0.1)
+        for part, gpu in self._player_parts:
+            start = part.release.start if part.release else 0.0
+            fraction = max(0.0, age - start) / (PLAYER_BREAKUP_TIME - start)
+            place = Mat4.from_translation(back * fraction) @ model
+            self._solid_program["model"] = place @ wreck_part_matrix(PLAYER_WRECK, part, age)
+            gpu.triangles.draw(gl.GL_TRIANGLES)
+
     def _draw_squadron(self, player_model: Mat4, wingman_models: list[Mat4]) -> None:
         """Draw the player ship and the solid wingmen."""
         with self._solid_program:
@@ -1892,7 +1931,17 @@ class GameWindow(pyglet.window.Window):
                 self._solid_program["model"] = model
                 self._wingman_gpu.triangles.draw(gl.GL_TRIANGLES)
             invuln = self.world.player.invuln_timer
-            blinking = invuln > 0.0 and int(invuln * 16.0) % 2 == 1
+            age = min(RESPAWN_TIME, self.world.ship_loss_age)
+            if age < PLAYER_BREAKUP_TIME:
+                self._draw_player_breakup(player_model, age)
+                return
+            if self.world.mission_failed:
+                return
+            if self.world.respawn_timer > 0.0:
+                t = (self.world.respawn_timer / (RESPAWN_TIME - PLAYER_BREAKUP_TIME)) ** 2
+                player_model = Mat4.from_translation(self._replacement_entry_offset() * t) @ player_model
+            rate = 30.0 if self.world.respawn_protected and invuln < FAST_BLINK_TIME else 16.0
+            blinking = invuln > 0.0 and int(invuln * rate) % 2 == 1
             self._solid_program["flash"] = INVULNERABLE_FLASH if blinking else 0.0
             self._solid_program["model"] = player_model
             self._player_gpu.triangles.draw(gl.GL_TRIANGLES)
@@ -2345,7 +2394,9 @@ class GameWindow(pyglet.window.Window):
             fov=62.0 + ENTRY_FOV_GAIN * min(1.0, rush),
         )
         cam = self.world.camera
-        view = Mat4.look_at(cam.position, cam.target, cam.up)
+        age = min(RESPAWN_TIME, self.world.ship_loss_age)
+        shake = max(0.0, 1.0 - age / 0.32) * 0.12 * math.sin(age * 96.0)
+        view = Mat4.look_at(cam.position + cam.up * shake, cam.target, cam.up)
         self.projection = projection
         self.view = view
 
@@ -2369,6 +2420,7 @@ class GameWindow(pyglet.window.Window):
         self._draw_flight_guides(scene)
         self._draw_near_halves(scene)
         self._draw_blasts()
+        self._draw_player_sparks()
         for voxel_burst in self.world.voxel_bursts:
             self._draw_voxel_burst(voxel_burst)
         if self.world.supply_carrier is not None:
@@ -2415,6 +2467,12 @@ class GameWindow(pyglet.window.Window):
         """Gather what is in this frame and where, before anything of it is drawn."""
         world = self.world
         scene = _Scene(player=self._player_model_matrix(), wingmen=[], ghost_wingmen=[])
+        if world.respawn_timer > 0.0 and world.ship_loss_age < PLAYER_BREAKUP_TIME:
+            # Leave the slot, then dip below the camera before returning as the player ship.
+            t = max(0.0, world.ship_loss_age - WINGMAN_DEPARTURE) / (PLAYER_BREAKUP_TIME - WINGMAN_DEPARTURE)
+            p = world.player
+            position = p.world_pos + world.replacement_offset.lerp(self._replacement_entry_offset(), t * t)
+            scene.wingmen.append(self._wingman_model_matrix(position, p.outward_dir, t * 0.6))
         for wm in world.wingmen:
             model = self._wingman_model_matrix(wm.position, wm.outward_dir, wm.bank_angle, wm.surround_weight)
             ghosting = world.wingman_ghosting(wm)

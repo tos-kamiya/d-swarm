@@ -482,6 +482,8 @@ class GameWorld:
         self.mission_failed = False
         self.mission_failed_age = 0.0
         self.respawn_timer = 0.0
+        self.respawn_protected = False
+        self.replacement_offset = Vec3(0.0, 0.0, 0.0)
         self.debrief: StageDebrief | None = None
         self.voxel_bursts: list[VoxelBurst] = []
         self.supplies_taken = 0
@@ -612,6 +614,13 @@ class GameWorld:
         frame = self.rail.sample(self.player.s)
         return frame.to_world(self.ring_center_u, self.ring_center_v)
 
+    @property
+    def ship_loss_age(self) -> float:
+        """Time since destruction, including the last ship, or infinity during normal flight."""
+        if self.mission_failed:
+            return self.mission_failed_age
+        return RESPAWN_TIME - self.respawn_timer if self.respawn_timer > 0.0 else math.inf
+
     def update(self, dt: float, inp: InputState) -> None:
         """Advance the stage simulation by dt seconds."""
         if dt <= 0.0:
@@ -625,7 +634,7 @@ class GameWorld:
 
         self._update_timers(dt)
         if self.respawn_timer > 0.0:
-            self.respawn_timer = max(0.0, self.respawn_timer - dt)
+            self.respawn_timer = 0.0 if self.respawn_timer <= dt + 1e-9 else self.respawn_timer - dt
             if self.respawn_timer == 0.0:
                 self.player.hp = self.player.max_hp
                 self.player.invuln_timer = RESPAWN_INVULN_TIME
@@ -673,8 +682,7 @@ class GameWorld:
         self.asteroid_stage.update_boss_rocks(dt)
         self.weapons.update_player_weapons(dt, inp)
 
-        if self.respawn_timer == 0.0:
-            self._check_player_collisions(frame)
+        self._check_player_collisions(frame)
         self._update_debrief(dt)
         self.weapons.update_wingman_fire(dt)
         self.weapons.update_projectiles(dt)
@@ -705,6 +713,9 @@ class GameWorld:
         self.elapsed += dt
         self.hit_flash_timer = max(0.0, self.hit_flash_timer - dt)
         self.player.invuln_timer = max(0.0, self.player.invuln_timer - dt)
+        if self.player.invuln_timer < 1e-9:  # noqa: PLR2004
+            self.player.invuln_timer = 0.0
+            self.respawn_protected = False
         self.player.collision_timer = max(0.0, self.player.collision_timer - dt)
         self.player.fire_cooldown = max(0.0, self.player.fire_cooldown - dt)
         self.player.missile_cooldown = max(0.0, self.player.missile_cooldown - dt)
@@ -1299,7 +1310,8 @@ class GameWorld:
         self.supplies_taken += 1
         max_hp = 2 if isinstance(source, Beacon) else source.max_hp
         p = self.player
-        p.hp = min(p.max_hp, p.hp + (SUPPLY_HEAL_SMALL if max_hp <= 1 else SUPPLY_HEAL))
+        if self.respawn_timer == 0.0:
+            p.hp = min(p.max_hp, p.hp + (SUPPLY_HEAL_SMALL if max_hp <= 1 else SUPPLY_HEAL))
         self.voxel_bursts.append(VoxelBurst(kind=_supply_kind(source), facing=facing, position=source.position))
 
     def update_supply_carrier(self, dt: float) -> None:
@@ -1406,34 +1418,8 @@ class GameWorld:
             self.update_player_frame(frame)
             self.damage_player_by_collision("obstacle")
 
-        for beacon in self.beacons:
-            if not beacon.alive:
-                continue
-            if (self.player.world_pos - beacon.position).length() <= beacon.radius + PLAYER_RADIUS:
-                beacon.alive = False
-                self.bursts.append(BurstEffect(position=beacon.position, color=(1.0, 0.55, 0.20, 1.0)))
-                if beacon.is_launched:
-                    self.damage_player("beacon")
-                else:
-                    self.damage_player_by_collision("beacon")
-
-        for rock in self.boss_rocks:
-            if not rock.alive:
-                continue
-            if (self.player.world_pos - rock.position).length() <= rock.radius + PLAYER_RADIUS:
-                rock.alive = False
-                self.bursts.append(BurstEffect(position=rock.position, color=(1.0, 0.58, 0.24, 1.0)))
-                self.damage_player("thrown rock")
-
-        for enemy in self.enemies:
-            if not enemy.alive or not enemy.active:
-                continue
-            if enemy.kind in ("repair_bot", "tank"):
-                continue  # Harmless by themselves; only the pillar of the robot can hurt
-            if (self.player.world_pos - enemy.center).length() <= enemy.radius + PLAYER_RADIUS:
-                enemy.alive = False
-                self.bursts.append(BurstEffect(position=enemy.center, color=(1.0, 0.36, 0.16, 1.0)))
-                self.damage_player(f"{enemy.kind} ram")
+        if self.respawn_timer == 0.0 and not self.mission_failed:
+            self._check_ramming()
 
         if self.stage == "moon":
             px, py, pz = self.player.world_pos.x, self.player.world_pos.y, self.player.world_pos.z
@@ -1494,6 +1480,36 @@ class GameWorld:
                 self.update_player_frame(frame)
                 self.apply_ship_jolt(push_dir, strength=0.85)
                 self.damage_player_by_collision("meteor")
+
+    def _check_ramming(self) -> None:
+        for beacon in self.beacons:
+            if not beacon.alive:
+                continue
+            if (self.player.world_pos - beacon.position).length() <= beacon.radius + PLAYER_RADIUS:
+                beacon.alive = False
+                self.bursts.append(BurstEffect(position=beacon.position, color=(1.0, 0.55, 0.20, 1.0)))
+                if beacon.is_launched:
+                    self.damage_player("beacon")
+                else:
+                    self.damage_player_by_collision("beacon")
+
+        for rock in self.boss_rocks:
+            if not rock.alive:
+                continue
+            if (self.player.world_pos - rock.position).length() <= rock.radius + PLAYER_RADIUS:
+                rock.alive = False
+                self.bursts.append(BurstEffect(position=rock.position, color=(1.0, 0.58, 0.24, 1.0)))
+                self.damage_player("thrown rock")
+
+        for enemy in self.enemies:
+            if not enemy.alive or not enemy.active:
+                continue
+            if enemy.kind in ("repair_bot", "tank"):
+                continue  # Harmless by themselves; only the pillar of the robot can hurt
+            if (self.player.world_pos - enemy.center).length() <= enemy.radius + PLAYER_RADIUS:
+                enemy.alive = False
+                self.bursts.append(BurstEffect(position=enemy.center, color=(1.0, 0.36, 0.16, 1.0)))
+                self.damage_player(f"{enemy.kind} ram")
 
     def _check_cover_collisions(self, frame: RailFrame) -> None:
         """Bounce the player sideways off the towers and columns."""
@@ -1580,9 +1596,11 @@ class GameWorld:
             self.player.invuln_timer = RESPAWN_TIME + RESPAWN_INVULN_TIME
             if self.wingmen:
                 replacement = min(self.wingmen, key=lambda wm: (wm.position - self.player.world_pos).length())
+                self.replacement_offset = replacement.position - self.player.world_pos
                 self.wingmen.remove(replacement)
                 self.wingmen_left -= 1
                 self.respawn_timer = RESPAWN_TIME
+                self.respawn_protected = True
             else:
                 self.mission_failed = True
             self.bursts.append(BurstEffect(position=self.player.world_pos, duration=1.2, color=(1.0, 0.55, 0.25, 1.0)))

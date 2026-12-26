@@ -773,7 +773,10 @@ class Weapons:
             if proj.friendly:
                 if self._try_hit_target(proj):
                     continue
-            elif (proj.position - world.player.world_pos).length() <= PLAYER_RADIUS + proj.radius:
+            elif (
+                world.respawn_timer == 0.0
+                and (proj.position - world.player.world_pos).length() <= PLAYER_RADIUS + proj.radius
+            ):
                 if proj.damage > 0:
                     world.damage_player(proj.source)
                 else:

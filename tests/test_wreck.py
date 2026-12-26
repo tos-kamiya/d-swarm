@@ -18,6 +18,7 @@ from dswarm.tuning import BLAST_MAX_RADIUS, STRONGHOLD_DESCENT_DELAY
 from dswarm.world import GameWorld
 from dswarm.wreck import (
     LAMP_OUT,
+    PLAYER_WRECK,
     SEQUENCE_TIME,
     WRECK_MAX_SPEED,
     WRECK_PACE,
@@ -460,3 +461,14 @@ def test_claws_of_the_mining_robot_come_off_whole_and_one_by_one() -> None:
     claws = [part for part in parts if part.release and part.pivot.z > 1.25 and math.hypot(*part.pivot.xy) > 0.4]
     assert len({part.release.start for part in claws if part.release}) == len(claws) == 3
     assert len({len(part.model.indices) for part in claws}) == 1
+
+
+def test_player_nose_keeps_canopy_visor_and_shells_together() -> None:
+    model = load_model("player_wreck")
+    parts = build_wreck_parts(model, PLAYER_WRECK)
+    assert sum(len(part.model.indices) for part in parts) == len(model.indices)
+    (nose,) = (part for part in parts if part.release is PLAYER_WRECK.breaks[0])
+    materials = {nose.model.palette[i].name.partition(".")[0] for i in nose.model.slots}
+    assert {"black", "lamp", "ceramic", "machine"} <= materials
+    assert min(nose.model.positions[2::3]) == min(model.positions[2::3])
+    assert max(nose.model.positions[2::3]) < 0

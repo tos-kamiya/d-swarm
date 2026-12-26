@@ -395,7 +395,7 @@ def run(
             export_model(
                 out / f"{name}_wreck.model",
                 STATE.collection,
-                [M[n] for n in EXPORTED],
+                [M[n] for n in dict.fromkeys((*EXPORTED, *(lamps or {})))],
                 axes=axes,
                 part_of=lambda block_name, _x: block_name,
                 reach=(reach or {}).get(name, AO_DISTANCE),
