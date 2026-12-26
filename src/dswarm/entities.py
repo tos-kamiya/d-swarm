@@ -309,6 +309,12 @@ class StationTurret:
     host_pillar_id: int = 0  # Stronghold gun column that carries it
     respawn_timer: float = 0.0  # Until a destroyed gun on the shaft wall is replaced
     emerge: float = 1.0  # Below 1 while a new gun on the shaft wall still comes out
+    shot_down_by: Literal["", "player", "wingman"] = ""
+
+    @property
+    def squad_key(self) -> tuple[str, int, float] | None:
+        """Return what all guns on its cut face have in common, or None for a gun elsewhere."""
+        return ("turret", self.cylinder_id, self.cut_group) if self.cut_group > 0 else None
 
 
 @dataclass(slots=True)
@@ -748,6 +754,7 @@ class Enemy:
     host_cylinder_id: int = 0
     host_base_angle: float = 0.0
     host_hatch_id: int = 0
+    host_group: int = 0  # Row on the hull or hatch whose members earn a bonus together; 0 for none
     hatch_slot: int = 0
     hatch_launched: bool = False
     hatch_launch_age: float = 0.0
@@ -768,6 +775,8 @@ class Enemy:
     @property
     def squad_key(self) -> tuple[str, int, float] | None:
         """Return what all ships of its squadron have in common, or None for a kind that comes on its own."""
+        if self.host_group > 0:
+            return (self.kind, self.host_cylinder_id, self.host_group)
         return (self.kind, self.formation_id, self.trigger_s) if self.kind in SQUAD_KINDS else None
 
     @property

@@ -1766,6 +1766,7 @@ class GameWorld:
             meteor.position = frame.to_world(meteor.u, meteor.v)
         for turret in self.turrets:
             turret.alive = True
+            turret.shot_down_by = ""
             turret.hp = turret.max_hp
 
     def predict_player_position(self, flight_time: float, du: float = 0.0, dv: float = 0.0) -> Vec3:

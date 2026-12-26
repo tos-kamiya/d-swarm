@@ -1485,6 +1485,7 @@ def build_station_enemies(
                     formation_id=0,
                     host_cylinder_id=cyl3.cylinder_id,
                     host_base_angle=base_ang,
+                    host_group=row + 1,
                     crab_state="perched",
                     surface_normal=normal,
                 )
@@ -1551,6 +1552,8 @@ def build_station_enemies(
                         host_cylinder_id=perch_cyl.cylinder_id,
                         host_base_angle=base_ang,
                         host_hatch_id=0,
+                        # Those of the escort are replaced during the boss fight, so they would earn it without end
+                        host_group=0 if perch_cyl.is_boss_escort else r_idx + 1,
                         hatch_slot=slot_idx,
                         hatch_launched=False,
                         surface_normal=normal,
@@ -1597,6 +1600,7 @@ def build_station_enemies(
                     formation_id=0,
                     host_cylinder_id=h_cyl.cylinder_id,
                     host_hatch_id=hatch.hatch_id,
+                    host_group=hatch.hatch_id,
                     hatch_slot=slot_idx,
                     hatch_launched=False,
                     surface_normal=normal,

@@ -446,3 +446,22 @@ def test_every_chain_and_charger_wave_is_a_squadron_of_its_own() -> None:
         for stage in ("space", "asteroid", "fleet")
     }
     assert sizes == {"space": [2, 3, 8, 12], "asteroid": [3, 8, 8, 10, 10], "fleet": [2, 3, 12, 12, 12, 12]}
+
+
+def test_the_units_on_the_fleet_ships_earn_the_bonus_by_row_hatch_and_cut_face() -> None:
+    world = GameWorld(stage="fleet")
+    rows = Counter(e.squad_key for e in world.enemies if e.host_group > 0)
+    sizes = {kind: sorted(n for key, n in rows.items() if key and key[0] == kind) for kind in ("crab", "hatch_drone")}
+    assert sizes == {"crab": [3] * 12, "hatch_drone": [5] * 5 + [10] * 3}
+    escorts = {c.cylinder_id for c in world.station_cylinders if c.is_boss_escort}
+    replaced = [e for e in world.enemies if e.kind == "hatch_drone" and e.host_cylinder_id in escorts]
+    assert replaced
+    assert all(e.squad_key is None for e in replaced)
+
+    faces = Counter(t.squad_key for t in world.turrets if t.squad_key)
+    assert sorted(faces.values()) == [4, 4, 4, 5]
+    guns = [t for t in world.turrets if t.cut_group == 1]
+    for gun in guns:
+        assert not any(popup.is_bonus for popup in world.score_popups)
+        world.damage.apply_damage_to_turret(gun, damage=gun.hp, from_wingman=False)
+    assert [popup.points for popup in world.score_popups if popup.is_bonus] == [500]

@@ -70,17 +70,19 @@ class Damage:
         else:
             self.apply_damage_to_boss_pod(target, damage=damage, from_wingman=from_wingman)
 
-    def _reward_whole_squad(self, last: Enemy) -> None:
-        """Give a bonus if the enemy was the last of a squadron that has been shot down to the last ship."""
+    def _reward_whole_squad(self, last: Enemy | StationTurret) -> None:
+        """Give a bonus if the target was the last of a squadron or a group of guns that has been shot down whole."""
         key = last.squad_key
         if key is None:
             return
-        squad = [e for e in self.world.enemies if e.squad_key == key]
+        members = self.world.enemies if isinstance(last, Enemy) else self.world.turrets
+        squad = [e for e in members if e.squad_key == key]
         if len(squad) < 2 or any(not e.shot_down_by for e in squad):  # noqa: PLR2004
             return
         own = sum(e.shot_down_by == "player" for e in squad)
         points = SQUAD_BONUS * own + SQUAD_BONUS // 2 * (len(squad) - own)
-        self.world.add_score(points, last.center, from_wingman=own == 0, is_bonus=True)
+        place = last.center if isinstance(last, Enemy) else last.position
+        self.world.add_score(points, place, from_wingman=own == 0, is_bonus=True)
 
     def apply_damage_to_enemy(self, enemy: Enemy, *, damage: int, from_wingman: bool) -> None:
         world = self.world
@@ -143,6 +145,8 @@ class Damage:
             world.player.turrets_destroyed += 1
             pts = 340 if turret.is_heavy else 180
             world.add_score(pts if not from_wingman else pts // 2, turret.position, from_wingman=from_wingman)
+            turret.shot_down_by = "wingman" if from_wingman else "player"
+            self._reward_whole_squad(turret)
             world.bursts.append(BurstEffect(position=turret.position, color=(1.0, 0.58, 0.22, 1.0)))
             # The supply carrier falls apart into voxels, and the guns of the shaft drop down it in one piece
             falls_down = world.stage == "stronghold" and world.cover_layer_idx == 2  # noqa: PLR2004
