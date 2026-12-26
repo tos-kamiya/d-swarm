@@ -416,7 +416,7 @@ TOWER_TURRET_HEIGHTS = (12.0, 18.5)  # Above the floor, on the face toward the a
 TOWER_TURRET_RANGE = (12.0, 58.0)  # Distances ahead between which a tower turret fires
 TOWER_TURRET_INTERVAL = 3.2
 STRONGHOLD_DESCENT_DELAY = 1.3  # Seconds of level flight after a fight, in which the boss falls apart in view
-STRONGHOLD_DROP_TURNS = (5.83, 9.58)  # Angles flown from the end of a fight until the arrival in the next room
+STRONGHOLD_DROP_TURNS = (5.83, 9.74)  # Angles flown from the end of a fight until the arrival in the next room
 STRONGHOLD_BOSS_START_TIME = 1.2  # For a waiting boss to settle at its usual distance ahead of the player
 # Each wave of gun columns rises at this share of the boss HP, or after this many seconds in the second room
 GUN_COLUMN_WAVES = ((0.85, 10.0), (0.60, 28.0), (0.35, 46.0))
@@ -436,9 +436,9 @@ SHAFT_LASER_HEIGHTS = (-60.0, 50.0)  # Range covered by each row, relative to th
 SHAFT_RAIL_DEPTH = 1.2  # How far the rails that carry the guns stand out from the wall
 SHAFT_LASER_BEARING = (0.95, 2.0)  # Angle ahead on the circular track between which a row fires
 SHAFT_LASER_INTERVAL = 3.4  # Between volleys
-SHAFT_LASER_VOLLEY = 3
-SHAFT_LASER_STAGGER = 0.28
-SHAFT_LASER_SPREAD = 5.0  # Distance of the other impact points from the player
+# Points in a line and the distance between them, from volley to volley. After these, two such lines form a cross
+SHAFT_LASER_VOLLEYS = ((3, 5.0), (4, 4.0), (5, 3.0), (6, 2.6))
+SHAFT_LASER_STAGGER = 0.28  # From the middle of a volley to the next points on both sides
 SHAFT_LASER_RADIUS = 1.3
 SHAFT_LASER_BEAM_SCALE = 0.4  # Thickness of the beam, relative to that of the lunar tower
 SHAFT_LASER_RESPAWN_TIME = 5.0

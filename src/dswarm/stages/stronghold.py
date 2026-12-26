@@ -50,9 +50,8 @@ from dswarm.tuning import (
     SHAFT_LASER_INTERVAL,
     SHAFT_LASER_RADIUS,
     SHAFT_LASER_RESPAWN_TIME,
-    SHAFT_LASER_SPREAD,
     SHAFT_LASER_STAGGER,
-    SHAFT_LASER_VOLLEY,
+    SHAFT_LASER_VOLLEYS,
     STATION_TURRET_HEIGHT,
     STRONGHOLD_BOSS_ARC_RATIO,
     STRONGHOLD_BOSS_START_TIME,
@@ -136,6 +135,23 @@ def sample_stronghold_frame(
     )
 
 
+def shaft_volley_points(volley: int) -> list[tuple[float, float, int]]:
+    """Return where a volley of the wall guns hits around its middle, and how many steps from the middle each point is.
+
+    The volleys grow denser and longer, first as a line and then as a cross, and start over.
+    """
+    count, gap = SHAFT_LASER_VOLLEYS[volley % len(SHAFT_LASER_VOLLEYS)]
+    is_cross = volley // len(SHAFT_LASER_VOLLEYS) % 2 == 1
+    points = []
+    for idx in range(count):
+        place = idx - (count - 1) / 2.0
+        step = int(abs(place))
+        points.append((place * gap, 0.0, step))
+        if is_cross and place != 0.0:  # Both lines share the point in the middle
+            points.append((0.0, place * gap, step))
+    return points
+
+
 class StrongholdStage:
     """Rules of the rooms of the enemy stronghold, its bosses, and the dives between them. A new one is made for every try."""
 
@@ -146,6 +162,7 @@ class StrongholdStage:
         self._descent_start_radius: float = world.stronghold_radius
         self._sweep_timer = SWEEP_COOLDOWNS[0]
         self._shaft_laser_timer = 0.0
+        self._shaft_volley_count = 0
         self._gun_waves = 0
         self._gun_columns_built = 0
         self._room_age = 0.0  # Duration of the fight in the second room
@@ -310,6 +327,7 @@ class StrongholdStage:
         if layer.shape == "shaft":
             world.turrets = build_shaft_lasers(layer)
             self._shaft_laser_timer = SHAFT_LASER_INTERVAL
+            self._shaft_volley_count = 0
         else:
             build = build_cover_towers if layer.shape == "square" else build_first_columns
             world.cover_pillars = build(
@@ -364,7 +382,7 @@ class StrongholdStage:
             gun.position = gun.pillar_base - gun.normal * (3.2 * (1.0 - gun.emerge))
 
     def _fire_shaft_lasers(self, dt: float, frame: RailFrame) -> None:
-        """Let the row of guns ahead fire a volley of thin lasers, one at the player and the others around."""
+        """Let the row of guns ahead fire a volley of thin lasers, in a line or a cross around the player."""
         world = self.world
         self._shaft_laser_timer -= dt
         if self._shaft_laser_timer > 0.0:
@@ -381,12 +399,15 @@ class StrongholdStage:
         if not ready:
             return
         self._shaft_laser_timer = SHAFT_LASER_INTERVAL
-        guns = world.rng.sample(ready, min(SHAFT_LASER_VOLLEY, len(ready)))
+        points = shaft_volley_points(self._shaft_volley_count)
+        self._shaft_volley_count += 1
+        guns = world.rng.sample(ready, len(ready))
         turn = world.rng.uniform(0.0, math.pi)
-        for idx, gun in enumerate(guns):
-            spread = 0.0 if idx == 0 else SHAFT_LASER_SPREAD * (1.0 if idx % 2 else -1.0)
-            u = world.player.u + math.cos(turn) * spread
-            v = world.player.v + math.sin(turn) * spread
+        right, up = math.cos(turn), math.sin(turn)
+        for idx, (x, y, step) in enumerate(points):
+            gun = guns[idx % len(guns)]  # A few guns fire several lasers of a large volley
+            u = world.player.u + x * right - y * up
+            v = world.player.v + x * up + y * right
             world.tower_strikes.append(
                 TowerLaserStrike(
                     strike_id=world.next_strike_id,
@@ -396,7 +417,7 @@ class StrongholdStage:
                     u=u,
                     v=v,
                     radius=SHAFT_LASER_RADIUS,
-                    age=-SHAFT_LASER_STAGGER * idx,
+                    age=-SHAFT_LASER_STAGGER * step,
                     source_turret_id=gun.turret_id,
                     beam_scale=SHAFT_LASER_BEAM_SCALE,
                 )

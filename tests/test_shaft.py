@@ -7,6 +7,7 @@ import math
 from collections import Counter
 
 from dswarm.input import InputState
+from dswarm.stages.stronghold import shaft_volley_points
 from dswarm.tuning import (
     SHAFT_LASER_BEAM_SCALE,
     SHAFT_LASER_EMERGE_TIME,
@@ -72,6 +73,35 @@ def test_wall_lasers_are_thin_and_announce_where_they_will_hit() -> None:
                 announced.add(strike.strike_id)
     assert len(announced) >= 12
     assert any(e.source == "wall laser" for e in world.damage_log)  # Hits a player who does not move
+
+
+def test_wall_laser_volleys_grow_as_a_line_and_then_as_a_cross() -> None:
+    volleys = [shaft_volley_points(i) for i in range(9)]
+    assert [len(points) for points in volleys] == [3, 4, 5, 6, 5, 8, 9, 12, 3]
+    assert volleys[8] == volleys[0]
+    for points in volleys[:4]:
+        assert all(y == 0.0 for _, y, _ in points)
+    for line, cross in zip(volleys[:4], volleys[4:8], strict=True):
+        places = {(x, y) for x, y, _ in cross}
+        assert len(places) == len(cross)
+        assert places == {(x, 0.0) for x, _, _ in line} | {(0.0, x) for x, _, _ in line}
+    gaps = [points[1][0] - points[0][0] for points in volleys[:4]]
+    assert gaps[0] == 5.0
+    assert gaps == sorted(gaps, reverse=True)
+    assert min(gaps) > 2.0 * SHAFT_LASER_RADIUS - 1e-6  # The circles do not overlap
+
+    # The guns fire them in this order, even when there are fewer guns than lasers
+    world = _world_in_shaft()
+    fired: dict[float, set[int]] = {}
+    seen: set[int] = set()
+    while len(fired) < 9:
+        _step(world)
+        new = {s.strike_id for s in world.tower_strikes if s.source_turret_id} - seen
+        if new:
+            fired[world.elapsed] = new
+            seen |= new
+        assert world.elapsed < 60.0
+    assert [len(ids) for ids in fired.values()] == [3, 4, 5, 6, 5, 8, 9, 12, 3]
 
 
 def test_destroyed_wall_gun_falls_down_the_shaft_and_is_replaced() -> None:
