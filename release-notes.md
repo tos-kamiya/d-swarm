@@ -1,5 +1,11 @@
 # d-swarm Release Notes
 
+## 0.4.1
+
+- Start the game with `d-swarm`. The command now has the same name as the
+  package, and the old command `dswarm` is gone.
+- Read the introduction in Japanese too, in `README_ja-JP.md`.
+
 ## 0.4.0
 
 - Install the game with `pipx install d-swarm`, and start it with `dswarm`.
