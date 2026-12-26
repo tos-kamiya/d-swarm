@@ -1,5 +1,14 @@
 # d-swarm Release Notes
 
+## 0.4.3
+
+- Take a break at any time. Press `Start` or `P` to pause the game or its
+  movies, and once more to resume.
+- Answer the door without losing a ship. The game pauses by itself when its
+  window loses the focus or your controller is disconnected.
+- Look up who is who. The READMEs now link to a table of all characters with
+  their images, in English and Japanese.
+
 ## 0.4.2
 
 - Play with a gamepad without the screensaver cutting in. The game keeps it
