@@ -49,6 +49,8 @@ from dswarm.tuning import (
     ASTEROID_BOSS_ROBOT_BARRIER_Z,
     ASTEROID_BOSS_ROBOT_HP,
     ASTEROID_BOSS_ROBOT_OFFSET,
+    ASTEROID_CHARGER_TRIGGER_S,
+    ASTEROID_START_S,
     BASE_SPEED,
     BOMBER_ALTITUDE,
     BOMBER_BOMB_INTERVAL,
@@ -283,6 +285,46 @@ def _append_enemy_formation(
         )
 
 
+def _append_charger_wave(
+    enemies: list[Enemy],
+    rail: RailPath,
+    *,
+    wave_idx: int,
+    trigger_s: float,
+    members: tuple[tuple[float, float, float, float, float, float], ...],
+) -> None:
+    """Append chargers that rush in together, each as (ahead, spawn_u, spawn_v, hold_u, hold_v, hold_dist)."""
+    for m_idx, (ahead, su, sv, hu, hv, h_dist) in enumerate(members):
+        base_s = min(rail.total_length - 14.0, trigger_s + ahead)
+        frame = rail.sample(base_s)
+        enemies.append(
+            Enemy(
+                enemy_id=len(enemies) + 1,
+                kind="charger",
+                trigger_s=trigger_s,
+                base_s=base_s,
+                s=base_s,
+                u=su,
+                v=sv,
+                spawn_u=su,
+                spawn_v=sv,
+                target_u=hu,
+                target_v=hv,
+                close_speed=CHARGER_RUSH_CLOSE_SPEED,
+                position=frame.to_world(su, sv),
+                facing=frame.forward * -1.0,
+                radius=1.65,
+                hp=2,
+                max_hp=2,
+                fire_timer=0.85 + m_idx * 0.35,
+                phase=wave_idx * 1.4 + m_idx * 0.9,
+                formation_id=0,
+                hold_dist=h_dist,
+                hold_duration=CHARGER_HOLD_DURATION,
+            )
+        )
+
+
 def build_space_wingmen() -> list[Wingman]:
     """Create 5 wingmen occupying a 6-slot circle (leaving 90 deg / top-center for the player)."""
     total_slots = SPACE_WINGMAN_COUNT + 1
@@ -341,7 +383,7 @@ def build_asteroid_meteors(rail: RailPath) -> list[CrossingMeteor]:
         (82.0, 42.0, 56.0, 5.0, -11.0, -1.6, 19.5, 1.45, (0.64, 0.55, 0.47, 1.0)),
     )
     for idx, (trig_off, lead_s, su, sv, vu, vv, vs, radius, color) in enumerate(intro_specs, start=1):
-        trigger_s = START_S + trig_off
+        trigger_s = ASTEROID_START_S + trig_off
         start_s = min(total - 10.0, trigger_s + lead_s)
         rel_spd = max(1.0, BASE_SPEED - vs)
         cross_s = min(total - 10.0, trigger_s + BASE_SPEED * (lead_s / rel_spd))
@@ -413,7 +455,7 @@ def build_asteroid_meteors(rail: RailPath) -> list[CrossingMeteor]:
         idx = len(meteors) + 1
         cross_s = min(total - 18.0, cross_s_raw)
         travel_time = lead_s / rel_speed
-        trigger_s = max(START_S, cross_s - BASE_SPEED * travel_time)
+        trigger_s = max(ASTEROID_START_S, cross_s - BASE_SPEED * travel_time)
         start_s = min(total - 10.0, trigger_s + lead_s)
         actual_time = max(2.0, (cross_s - trigger_s) / BASE_SPEED)
         vel_u = (cu - su) / actual_time
@@ -457,8 +499,8 @@ def build_asteroid_enemies(rail: RailPath, meteors: list[CrossingMeteor]) -> lis
     enemies: list[Enemy] = []
 
     # Solo spiral carrier appearing once after the opening small-asteroid foreshadowing stretch (~5.8s in)
-    spiral_trig_s = START_S + 140.0
-    spiral_ahead = 86.0
+    spiral_trig_s = ASTEROID_START_S + 140.0
+    spiral_ahead = 70.0  # Close enough to be passed as the first formation arrives
     spiral_base_s = min(total - 18.0, spiral_trig_s + spiral_ahead)
     spiral_frame = rail.sample(spiral_base_s)
     spiral_phase = -0.30
@@ -624,6 +666,19 @@ def build_asteroid_enemies(rail: RailPath, meteors: list[CrossingMeteor]) -> lis
                     host_meteor_id=meteor.meteor_id,
                 )
             )
+
+    # A trio of chargers between the last chain and the boss, gone by the time the boss is in place
+    _append_charger_wave(
+        enemies,
+        rail,
+        wave_idx=1,
+        trigger_s=ASTEROID_CHARGER_TRIGGER_S,
+        members=(
+            (104.0, 0.0, ring_axis_v + 5.0, 0.0, ring_axis_v + 15.5, CHARGER_HOLD_DIST - 2.0),
+            (120.0, -6.0, ring_axis_v - 1.0, -14.5, ring_axis_v + 6.0, CHARGER_HOLD_DIST + 2.0),
+            (136.0, 6.0, ring_axis_v - 1.0, 14.5, ring_axis_v + 6.0, CHARGER_HOLD_DIST + 5.5),
+        ),
+    )
     return enemies
 
 
@@ -1247,8 +1302,10 @@ def build_station_enemies(
     # Escort squadrons placed inside intra-wave gaps and Wave 1 Cyl 3 (none in inter-wave pauses!)
     # (cyl_index, offset_from_s_end, pattern, kind, su_m, sv_m, tu_r, tv_r, close_spd)
     formation_specs: tuple[tuple[int, float, str, str, float, float, float, float, float], ...] = (
-        # Wave 1: Gap 1A, Gap 1B (nothing beside the unarmed repair ship, Cyl 2), and Cyl 3 left/lower-left escorts alongside crabs
+        # Wave 1: Gap 1A (three squadrons), Gap 1B (nothing beside the unarmed repair ship, Cyl 2), and Cyl 3 left/lower-left escorts alongside crabs
         (0, 35.0, "tri_wing", "flank", 3.1, -0.15, 0.20, -0.10, 7.5),
+        (0, 117.0, "diamond", "swoop", 0.35, -2.8, 0.18, -0.14, 8.0),
+        (0, 150.0, "v_wedge", "flank", 3.2, -0.15, 0.18, -0.10, 8.0),  # Passes just before the pillars begin
         (1, 35.0, "tri_wing", "flank", -3.1, -0.15, -0.20, -0.10, 8.0),
         (2, -167.0, "echelon_left", "flank", -3.2, -0.15, -0.24, -0.10, 8.0),
         (2, -103.0, "diamond", "swoop", -0.45, -2.8, -0.22, -0.14, 8.0),
@@ -1570,36 +1627,7 @@ def build_station_enemies(
             ),
         )
         for wave_idx, (trig_off, members) in enumerate(w3_charger_waves, start=1):
-            trigger_s = cyl7.s_start + trig_off
-            for m_idx, (ahead, su, sv, hu, hv, h_dist) in enumerate(members):
-                base_s = min(total - 14.0, trigger_s + ahead)
-                frame = rail.sample(base_s)
-                enemies.append(
-                    Enemy(
-                        enemy_id=len(enemies) + 1,
-                        kind="charger",
-                        trigger_s=trigger_s,
-                        base_s=base_s,
-                        s=base_s,
-                        u=su,
-                        v=sv,
-                        spawn_u=su,
-                        spawn_v=sv,
-                        target_u=hu,
-                        target_v=hv,
-                        close_speed=CHARGER_RUSH_CLOSE_SPEED,
-                        position=frame.to_world(su, sv),
-                        facing=frame.forward * -1.0,
-                        radius=1.65,
-                        hp=2,
-                        max_hp=2,
-                        fire_timer=0.85 + m_idx * 0.35,
-                        phase=wave_idx * 1.4 + m_idx * 0.9,
-                        formation_id=0,
-                        hold_dist=h_dist,
-                        hold_duration=CHARGER_HOLD_DURATION,
-                    )
-                )
+            _append_charger_wave(enemies, rail, wave_idx=wave_idx, trigger_s=cyl7.s_start + trig_off, members=members)
     return enemies
 
 
@@ -2350,36 +2378,7 @@ def build_space_enemies(rail: RailPath) -> list[Enemy]:
         ),
     )
     for wave_idx, (trig_frac, members) in enumerate(charger_waves, start=1):
-        trigger_s = trig_frac * total
-        for m_idx, (ahead, su, sv, hu, hv, h_dist) in enumerate(members):
-            base_s = min(total - 14.0, trigger_s + ahead)
-            frame = rail.sample(base_s)
-            enemies.append(
-                Enemy(
-                    enemy_id=len(enemies) + 1,
-                    kind="charger",
-                    trigger_s=trigger_s,
-                    base_s=base_s,
-                    s=base_s,
-                    u=su,
-                    v=sv,
-                    spawn_u=su,
-                    spawn_v=sv,
-                    target_u=hu,
-                    target_v=hv,
-                    close_speed=CHARGER_RUSH_CLOSE_SPEED,
-                    position=frame.to_world(su, sv),
-                    facing=frame.forward * -1.0,
-                    radius=1.65,
-                    hp=2,
-                    max_hp=2,
-                    fire_timer=0.85 + m_idx * 0.35,
-                    phase=wave_idx * 1.4 + m_idx * 0.9,
-                    formation_id=0,
-                    hold_dist=h_dist,
-                    hold_duration=CHARGER_HOLD_DURATION,
-                )
-            )
+        _append_charger_wave(enemies, rail, wave_idx=wave_idx, trigger_s=trig_frac * total, members=members)
 
     # Gaplus-style chain streams: many 1-HP drones following the exact same 3D path nose-to-tail
     # so pinning the auto-laser on one spot shreds the entire chain consecutively

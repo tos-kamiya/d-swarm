@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import itertools
 import math
+from collections import Counter
 
 from pyglet.math import Mat4, Vec3
 
@@ -777,6 +778,11 @@ def test_asteroid_stage_mining_boss_offscreen_entry_rocks_and_pyramid_barrier() 
     # Pre-boss quiet interval after the final Act 4 meteor
     last_meteor_cross = max(m.cross_s for m in world.meteors)
     assert ASTEROID_BOSS_TRIGGER_S - last_meteor_cross >= 120.0
+    # Three chargers are the last enemies in it, and set off before the boss appears
+    last_chain_trigger = max(e.trigger_s for e in world.enemies if e.kind == "chain")
+    chargers = [e for e in world.enemies if e.kind == "charger"]
+    assert len(chargers) == 3
+    assert all(last_chain_trigger < e.trigger_s < ASTEROID_BOSS_TRIGGER_S for e in chargers)
 
     # Trigger Stage 2 Boss -> giant asteroid spawns off-screen right and glides slowly into combat station
     world.player.s = ASTEROID_BOSS_TRIGGER_S + 1.0
@@ -1293,7 +1299,17 @@ def test_fleet_stage_repair_ship_is_unarmed_and_sweeps_pillars_across_lanes() ->
     hosted = [e for e in world.enemies if e.host_cylinder_id == ship.cylinder_id]
     assert len(hosted) >= 20
     assert {e.kind for e in hosted} == {"repair_bot"}
-    assert all(not (ship.s_start - 60.0 <= e.trigger_s <= ship.s_end) for e in world.enemies if e not in hosted)
+    assert all(not (ship.s_start <= e.trigger_s <= ship.s_end) for e in world.enemies if e not in hosted)
+
+    # Three growing squadrons fill the way there from the first ship, and have passed before the pillars begin
+    first_pillar_s = ship.s_start + min(p.s_local for p in world.repair_pillars)
+    first_ship = world.station_cylinders[0]
+    on_the_way = [e for e in world.enemies if first_ship.s_end < e.trigger_s < ship.s_start and e not in hosted]
+    sizes = Counter(e.formation_id for e in on_the_way)
+    assert [sizes[fid] for fid in sorted(sizes)] == [3, 4, 5]
+    for enemy in on_the_way:
+        flight_time = (enemy.base_s - enemy.trigger_s) / (BASE_SPEED + enemy.close_speed)
+        assert enemy.trigger_s + BASE_SPEED * flight_time < first_pillar_s
 
     # Robots cling around the middle of the long pillars, not near their tips
     workers = [p for p in world.repair_pillars if p.has_worker]

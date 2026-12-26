@@ -135,6 +135,7 @@ from dswarm.tuning import (
     AIM_STICK_DEFLECT_X,
     AIM_STICK_DEFLECT_Y,
     ASTEROID_BOSS_LOOP_S,
+    ASTEROID_START_S,
     BASE_SPEED,
     BOSS_SURROUND_DELAY,
     BOSS_SURROUND_MOVE_TIME,
@@ -302,7 +303,8 @@ class GameWorld:
         self.enemy_motion = EnemyMotion(self)
         self.weapons = Weapons(self)
         self.damage = Damage(self)
-        self._start_s = min(START_S, self.rail.total_length * 0.12)
+        start_s = ASTEROID_START_S if stage == "asteroid" else START_S
+        self._start_s = min(start_s, self.rail.total_length * 0.12)
         self.planet: PlanetSurface | None = PlanetSurface() if stage == "planet" else None
         self.stronghold_layers: tuple[StrongholdLayer, ...] = build_stronghold_layers() if stage == "stronghold" else ()
         end_frame = self.rail.sample(self.rail.total_length)

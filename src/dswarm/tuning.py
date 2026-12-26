@@ -18,6 +18,7 @@ if TYPE_CHECKING:
 STAGE_ORDER: tuple[StageId, ...] = ("space", "asteroid", "moon", "fleet", "planet", "stronghold")
 
 START_S = 50.0
+ASTEROID_START_S = 110.0  # Further along the course, which keeps the opening of the asteroid belt short
 END_MARGIN_S = 26.0
 BASE_SPEED = 24.0
 PLAYER_STRAFE_SPEED = 17.0
@@ -71,6 +72,7 @@ METEOR_CHAIN_DIAG_STEP = 2.75  # Tight 45-degree diagonal spacing behind lead ch
 
 # Stage 2 Boss (Colossal Mining Asteroid with 2 Pyramid-Shielded Units: Mining Robot & Mass Driver)
 ASTEROID_BOSS_TRIGGER_S = 2645.0
+ASTEROID_CHARGER_TRIGGER_S = 2520.0  # The last enemies before the boss
 ASTEROID_BOSS_LOOP_S = 2710.0
 ASTEROID_BOSS_CENTER_AHEAD = 92.0  # Center of giant 192m x 128m asteroid (front cliff sits at ~58m ahead)
 ASTEROID_BOSS_ENTRY_U = 220.0  # Glides slowly in from 100% off-screen right
