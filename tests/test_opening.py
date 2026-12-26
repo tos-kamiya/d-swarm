@@ -27,7 +27,11 @@ def _position(matrix: Mat4) -> Vec3:
     return Vec3(*matrix[12:15])
 
 
-def test_six_ships_ride_their_lifts_then_pass_through_the_coils() -> None:
+def _on_carrier(frame: opening.LaunchFrame, matrix: Mat4) -> Vec3:
+    return Vec3(*((~frame.carrier) @ Vec4(*_position(matrix), 1))[:3])
+
+
+def test_six_ships_come_out_of_their_lifts_level_with_the_deck() -> None:
     world = GameWorld(stage="space")
     for t in (0, opening.DECK_CUT, 4.4):
         frame = opening.launch_frame(world, t)
@@ -35,16 +39,45 @@ def test_six_ships_ride_their_lifts_then_pass_through_the_coils() -> None:
         for i, matrix in enumerate(frame.ships):
             lift = frame.part(f"lift_{(-i) % 6 + 1:02}")
             angle = -math.tau * i / 6
-            local = Vec4(19.35 * math.sin(angle), 19.35 * math.cos(angle), 35, 1)
+            local = Vec4(opening.DECK_RADIUS * math.sin(angle), opening.DECK_RADIUS * math.cos(angle), 35, 1)
             assert (_position(matrix) - Vec3(*(lift @ local)[:3])).length() < 1e-5
-    for rail_z in (5, -12, -27, -36.5):
-        t = opening.LAUNCH + opening.RAIL_TIME * math.sqrt((24 - rail_z) / opening.RAIL_LENGTH)
-        frame = opening.launch_frame(world, t)
-        assert frame.clamp == 1
+    moved = False
+    for step in range(200):
+        frame = opening.launch_frame(world, opening.DECK_CUT + step * (opening.LAUNCH - opening.DECK_CUT) / 200)
         for matrix in frame.ships:
-            x, y, z, _ = (~frame.carrier) @ Vec4(*_position(matrix), 1)
-            assert math.isclose(z, rail_z, abs_tol=1e-4)
-            assert 16.5 < math.hypot(x, y) < 19.5
+            x, y, z = _on_carrier(frame, matrix)
+            if z < 35 - 1e-3:
+                # Neither climbs nor sinks on the way to the shuttle
+                assert math.isclose(math.hypot(x, y), opening.DECK_RADIUS, abs_tol=1e-3)
+            if 30 < z < 34:
+                moved = True
+                assert frame.lift == 0
+                assert frame.door > 0.75  # The gap is wider than the wings
+    assert moved
+
+
+def test_clamps_carry_the_ships_to_the_lip_and_stay_there() -> None:
+    world = GameWorld(stage="space")
+    rest = opening.launch_frame(world, opening.LAUNCH)
+    assert rest.clamp == 0
+    for step in range(300):
+        t = opening.LAUNCH + step / 100
+        frame = opening.launch_frame(world, t)
+        distance = opening.travel(t)
+        ship = _on_carrier(frame, frame.ships[0])
+        if t <= opening.BOW_CUT:
+            assert math.isclose(ship.z, 24 - distance, abs_tol=1e-3)
+        if distance <= opening.RELEASE_START:
+            assert frame.clamp == 0
+        if distance <= opening.BRAKE_START:
+            assert math.isclose(frame.carriage, distance)
+        else:
+            assert frame.clamp == 1  # Open before the carriage falls behind the wings
+            assert frame.carriage <= opening.CLAMP_STOP
+    assert frame.carriage == opening.CLAMP_STOP
+    # The carriages come to rest on the deck
+    clamp = (~frame.carrier) @ frame.part("clamp_01_port") @ Vec4(0, 16.4, 24 - 0.96, 1)
+    assert -36.5 < clamp.z < -34
 
 
 def test_opening_joins_the_initial_camera_and_formation_without_simulating_combat() -> None:

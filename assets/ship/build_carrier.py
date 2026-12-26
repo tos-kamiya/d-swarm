@@ -71,16 +71,29 @@ def deck_number(number, turn):
 
 
 def elevators():
-    """A separate numbered platform on each face, above an open well in the hangar drum."""
+    """A box on each face that rises out of a well in the hangar drum. Its floor stops flush with the deck.
+
+    The number is on the roof. The doors face the bow, and slide behind the jambs next to them.
+    """
     for number, turn in enumerate(FACES, 1):
         pair = tuple(turn @ mirror for mirror in MIRROR)
         # Stationary guide tracks and hydraulic rams down the sides of the shaft.
         box("black", (3.97, -35, 13.35), (0.52, 8, 5.4), pair)
         for y in (-37.8, -32.2):
-            tube("machine", (2.9, y, 11), (2.9, y, 13.65), 0.43, copies=pair)
+            tube("machine", (2.9, y, 11), (2.9, y, 11.3), 0.43, copies=pair)
         STATE.part = f"lift_{number:02}"
         for y in (-37.8, -32.2):
-            tube("steel", (2.9, y, 13.6), (2.9, y, 18.12), 0.25, copies=pair)
+            tube("steel", (2.9, y, 10), (2.9, y, 15.6), 0.25, copies=pair)
+        box("machine", (0, -35, 15.72), (7.3, 7.7, 0.5), (turn,))
+        box("floor", (0, -35, 15.985), (6.7, 7.6, 0.03), (turn,))
+        box("steel", (1.55, -35, 16.02), (0.45, 7.6, 0.06), pair)
+        box("armor", (3.5, -35, 16.96), (0.3, 7.7, 1.98), pair)
+        box("armor", (0, -38.7, 16.96), (7.0, 0.3, 1.98), (turn,))
+        box("armor", (2.615, -31.32, 16.96), (1.47, 0.34, 1.98), pair)
+        box("paint", (1.79, -31.31, 16.96), (0.18, 0.36, 1.98), pair)
+        box("lamp", (0, -31.15, 18.22), (3.4, 0.04, 0.16), (turn,))
+        box("lamp", (0, -38.53, 17.45), (5.2, 0.05, 0.2), (turn,))
+        box("lamp", (3.33, -35, 17.45), (0.05, 6.2, 0.14), pair)
         box("machine", (0, -35, 18.24), (7.12, 7.5, 0.57), (turn,))
         box("armor", (0, -35, 18.75), (7.32, 7.72, 0.5), (turn,))
         box("floor", (0, -35, 18.99), (6.48, 6.18, 0.04), (turn,))
@@ -97,6 +110,11 @@ def elevators():
                 )
         box("lamp", (3.67, -35, 18.74), (0.05, 3.8, 0.15), pair)
         deck_number(number, turn)
+        for side, sign in (("port", -1), ("starboard", 1)):
+            STATE.part = f"door_{number:02}_{side}"
+            box("machine", (sign * 0.9, -31.62, 16.96), (1.8, 0.2, 1.94), (turn,))
+            box("ceramic", (sign * 0.9, -31.5, 16.96), (1.56, 0.06, 1.66), (turn,))
+            box("paint", (sign * 0.9, -31.46, 16.6), (1.56, 0.04, 0.3), (turn,))
         STATE.part = None
 
 
@@ -141,8 +159,11 @@ def flight_decks():
     for n, turn in enumerate(FACES, 1):
         for side, sign in (("port", -1), ("starboard", 1)):
             STATE.part = f"clamp_{n:02}_{side}"
-            box("machine", (sign * 1.55, -24, 16.31), (0.67, 1.92, 0.41), (turn,))
-            box("paint", (sign * 1.41, -24, 16.55), (0.26, 1.46, 0.14), (turn,))
+            # A carriage on the rail. Its two fingers close above and below the wing tip.
+            box("machine", (sign * 1.55, -24, 16.29), (0.6, 1.92, 0.37), (turn,))
+            box("armor", (sign * 1.4, -23.93, 16.64), (0.36, 1.1, 0.42), (turn,))
+            box("steel", (sign * 1.1, -23.93, 16.485), (0.34, 0.5, 0.11), (turn,))
+            box("paint", (sign * 1.17, -23.93, 16.75), (0.48, 0.6, 0.17), (turn,))
     STATE.part = None
 
 
@@ -370,6 +391,7 @@ run(
     axes=toward_minus_z,
     reach={"hex_carrier": 2.8},
     lamps={"lamp": (BLUE, 3.2), "engine": (BLUE, 2.2), "core": ((0.55, 0.92, 1), 4), "paint": (PAINT, 0)},
-    part_of=lambda name, _x: name.split(".")[0] if name.startswith(("clamp_", "lift_", "hatch_")) else "hull",
+    part_of=lambda name, _x: name.split(".")[0] if name.startswith(("clamp_", "lift_", "door_", "hatch_")) else "hull",
+    keep=("lift_", "door_"),
     preview=preview,
 )

@@ -262,7 +262,8 @@ def test_hex_carrier_has_two_independent_clamps_on_each_deck() -> None:
     _check_model(model)
     lifts = {f"lift_{n:02}" for n in range(1, 7)}
     hatches = {f"hatch_{n:02}_{side}" for n in range(1, 7) for side in ("port", "starboard")}
-    assert set(model.parts) == {"hull"} | lifts | hatches | {
+    doors = {f"door_{n:02}_{side}" for n in range(1, 7) for side in ("port", "starboard")}
+    assert set(model.parts) == {"hull"} | lifts | doors | hatches | {
         f"clamp_{deck:02}_{side}" for deck in range(1, 7) for side in ("port", "starboard")
     }
     for deck in range(6):
@@ -273,7 +274,7 @@ def test_hex_carrier_has_two_independent_clamps_on_each_deck() -> None:
             for i in model.indices[first : first + count]:
                 x, y, z = model.positions[3 * i : 3 * i + 3]
                 assert sign * (x * math.cos(angle) - y * math.sin(angle)) > 0
-                assert math.isclose(x * math.sin(angle) + y * math.cos(angle), 16.4, abs_tol=0.3)
+                assert math.isclose(x * math.sin(angle) + y * math.cos(angle), 16.48, abs_tol=0.38)
                 assert math.isclose(z, 24.0, abs_tol=1.0)
 
 
@@ -295,21 +296,26 @@ def test_hex_carrier_ends_at_the_six_open_deck_edges() -> None:
         )
 
 
-def test_carrier_elevators_stand_above_the_deck_with_their_numbers() -> None:
+def test_carrier_elevators_are_boxes_with_floors_level_with_the_deck() -> None:
     model = load_model("hex_carrier")
     for deck in range(6):
         first, count = model.parts[f"lift_{deck + 1:02}"]
         angle = deck * math.tau / 6
         indices = model.indices[first : first + count]
         assert {"paint", "ceramic", "armor"} <= {model.palette[model.slots[i]].name for i in indices}
+        floor = [i for i in indices if model.palette[model.slots[i]].name == "floor"]
+        heights = [
+            model.positions[i * 3] * math.sin(angle) + model.positions[i * 3 + 1] * math.cos(angle) for i in floor
+        ]
+        assert any(math.isclose(height, 16, abs_tol=0.01) for height in heights)
         for i in indices:
             x, y, z = model.positions[i * 3 : i * 3 + 3]
             assert math.isclose(z, 35, abs_tol=4)
             radius = x * math.sin(angle) + y * math.cos(angle)
             if model.palette[model.slots[i]].name == "steel":
-                assert math.isclose(radius, 15.86, abs_tol=2.27)  # Sliding piston rods
+                assert 9.7 < radius < 16.1  # Piston rods, and the rails on the floor
             else:
-                assert math.isclose(radius, 18.5, abs_tol=0.6)
+                assert 15.4 < radius < 19.1
 
 
 def test_recovery_hatches_span_the_inner_runways() -> None:
