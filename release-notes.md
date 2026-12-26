@@ -1,5 +1,13 @@
 # dswarm Release Notes
 
+## 0.3.7
+
+- Learn the way over the moon. Its craters, plants, and gas bags are now in
+  the same places in every play, as in all other stages.
+- See the ground of the moon and the rocks themselves. The guide lines of
+  your display no longer trace every edge, but lie around them like a
+  coarse net.
+
 ## 0.3.6
 
 - Earn the squadron bonus in the stronghold too. Destroy both guns on a
