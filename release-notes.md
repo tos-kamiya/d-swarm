@@ -3,8 +3,8 @@
 ## 0.5.0
 
 - Hear the fight. Your laser, lock-ons, missiles, hits, and kills now have
-  sound effects. Each lock-on beeps, and each missile of a salvo clicks as it
-  leaves its clamp, so you can count them without looking.
+  sound effects. Each lock-on beeps, and the clamp of each missile clanks as
+  it lets go, so you can count them without looking.
 - Listen to where you are. Explosions of enemies are heard only where there
   is air, in the atmosphere of the planet and in the stronghold. In space,
   your instruments click instead.
