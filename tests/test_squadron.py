@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import math
+from collections import Counter
 from dataclasses import replace
 
 from pyglet.math import Vec3
@@ -418,3 +419,30 @@ def test_wingmen_wait_for_a_formation_to_settle_and_open_fire_one_after_another(
             fired_at.append(world.elapsed)
     assert len(fired_at) >= 3
     assert any(e.hp < e.max_hp for e in squad)
+
+
+def test_a_squadron_shot_down_to_the_last_ship_earns_a_bonus() -> None:
+    def play(lost: str = "") -> tuple[int, list[int]]:
+        world = GameWorld(stage="space")
+        squad = [e for e in world.enemies if e.formation_id == 2]
+        assert len(squad) == 4
+        if lost:
+            squad[0].alive = False  # Got away, or rammed a ship
+            squad = squad[1:]
+        for index, enemy in enumerate(squad):
+            assert not any(popup.is_bonus for popup in world.score_popups)
+            world.damage.apply_damage_to_enemy(enemy, damage=enemy.hp, from_wingman=index == 1)
+        return world.player.score, [popup.points for popup in world.score_popups if popup.is_bonus]
+
+    assert play() == (3 * 100 + 50 + 3 * 100 + 50, [350])
+    assert play(lost="one") == (2 * 100 + 50, [])
+
+
+def test_every_chain_and_charger_wave_is_a_squadron_of_its_own() -> None:
+    sizes = {
+        stage: sorted(
+            Counter(e.squad_key for e in GameWorld(stage=stage).enemies if e.kind in ("chain", "charger")).values()
+        )
+        for stage in ("space", "asteroid", "fleet")
+    }
+    assert sizes == {"space": [2, 3, 8, 12], "asteroid": [3, 8, 8, 10, 10], "fleet": [2, 3, 12, 12, 12, 12]}

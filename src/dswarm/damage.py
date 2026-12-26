@@ -25,6 +25,7 @@ from dswarm.poses import (
 )
 from dswarm.tuning import (
     LAUNCHED_BEACON_TINT,
+    SQUAD_BONUS,
     STRONGHOLD_BOSS_SHAPES,
 )
 from dswarm.wreck import (
@@ -69,6 +70,18 @@ class Damage:
         else:
             self.apply_damage_to_boss_pod(target, damage=damage, from_wingman=from_wingman)
 
+    def _reward_whole_squad(self, last: Enemy) -> None:
+        """Give a bonus if the enemy was the last of a squadron that has been shot down to the last ship."""
+        key = last.squad_key
+        if key is None:
+            return
+        squad = [e for e in self.world.enemies if e.squad_key == key]
+        if len(squad) < 2 or any(not e.shot_down_by for e in squad):  # noqa: PLR2004
+            return
+        own = sum(e.shot_down_by == "player" for e in squad)
+        points = SQUAD_BONUS * own + SQUAD_BONUS // 2 * (len(squad) - own)
+        self.world.add_score(points, last.center, from_wingman=own == 0, is_bonus=True)
+
     def apply_damage_to_enemy(self, enemy: Enemy, *, damage: int, from_wingman: bool) -> None:
         world = self.world
         if enemy.kind == "tank":
@@ -94,6 +107,8 @@ class Damage:
                 bonus = 150 if enemy.kind in ("ambush", "choke") else 100
                 burst_col = (1.0, 0.45, 0.25, 1.0)
             world.add_score(bonus if not from_wingman else bonus // 2, enemy.center, from_wingman=from_wingman)
+            enemy.shot_down_by = "wingman" if from_wingman else "player"
+            self._reward_whole_squad(enemy)
             burst = BurstEffect(position=enemy.center, color=burst_col)
             world.bursts.append(burst)
             if enemy is not world.supply_carrier or world.stage_cleared:  # That one falls apart into voxels on the spot

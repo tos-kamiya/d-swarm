@@ -19,6 +19,7 @@ from dswarm.tuning import (
     BLAST_MAX_RADIUS,
     BLAST_MIN_DURATION,
     BLAST_PACE,
+    BONUS_POPUP_TIME,
     BOSS_SURROUND_MOVE_TIME,
     CHARGER_HOLD_DURATION,
     FLEET_GUN_BEAM_DURATION,
@@ -35,6 +36,7 @@ from dswarm.tuning import (
     SPRINGER_HP,
     SPRINGER_INFLATE_TIME,
     SPRINGER_RADIUS,
+    SQUAD_KINDS,
     START_S,
     STATION_HATCH_ARC_SPAN,
     STATION_HATCH_AXIAL_LEN,
@@ -539,11 +541,12 @@ class ScorePopup:
 
     points: int
     place: Vec3  # Relative to the camera (right, up, back), so that it does not rush past with the scenery
+    is_bonus: bool = False  # For a whole squadron
     age: float = 0.0
 
     @property
     def progress(self) -> float:
-        return self.age / SCORE_POPUP_TIME
+        return self.age / (BONUS_POPUP_TIME if self.is_bonus else SCORE_POPUP_TIME)
 
 
 @dataclass(slots=True)
@@ -726,6 +729,7 @@ class Enemy:
     fire_timer: float = 0.9
     phase: float = 0.0
     formation_id: int = 0
+    shot_down_by: Literal["", "player", "wingman"] = ""  # Empty also for one that got away or rammed a ship
     spiral_radius_u: float = 0.0
     spiral_radius_v: float = 0.0
     spiral_speed: float = 0.0
@@ -760,6 +764,11 @@ class Enemy:
     def center(self) -> Vec3:
         """Return the point to aim at."""
         return self.position
+
+    @property
+    def squad_key(self) -> tuple[str, int, float] | None:
+        """Return what all ships of its squadron have in common, or None for a kind that comes on its own."""
+        return (self.kind, self.formation_id, self.trigger_s) if self.kind in SQUAD_KINDS else None
 
     @property
     def is_entering(self) -> bool:

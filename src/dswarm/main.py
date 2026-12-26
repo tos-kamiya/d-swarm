@@ -351,6 +351,7 @@ SCORE_POPUP_FONT_SIZE = 11
 SCORE_POPUP_COLOR = (255, 240, 190, 190)
 SCORE_POPUP_OFFSET = 14.0  # Pixels above the target
 SCORE_POPUP_RISE = 22.0
+BONUS_POPUP_OFFSET = 32.0  # Clear of the points of the last ship
 INVULNERABLE_FLASH = 0.6  # Strength of the bright blinks after a hit
 REPAIR_VOXEL_SIZE = 0.24
 REPAIR_CLOUD_RADIUS = 2.7  # Distance at which the voxels of the wingman wrap the player
@@ -1465,10 +1466,10 @@ class GameWindow(pyglet.window.Window):
             if popup is None or spot is None:
                 label.visible = False
                 continue
-            text = f"+{popup.points}"
+            text = f"SQUADRON +{popup.points}" if popup.is_bonus else f"+{popup.points}"
             if label.text != text:
                 label.text = text
-            rise = SCORE_POPUP_OFFSET + SCORE_POPUP_RISE * popup.progress
+            rise = (BONUS_POPUP_OFFSET if popup.is_bonus else SCORE_POPUP_OFFSET) + SCORE_POPUP_RISE * popup.progress
             label.position = (round(spot[0]), round(spot[1] + rise), 0.0)
             label.opacity = round(SCORE_POPUP_COLOR[3] * min(1.0, 2.0 * (1.0 - popup.progress)))
             label.visible = True

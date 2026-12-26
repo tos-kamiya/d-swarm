@@ -1693,6 +1693,7 @@ class GameWorld:
                 enemy.rearm()
                 continue
             enemy.active = False
+            enemy.shot_down_by = ""
             enemy.entry_t = 0.0
             enemy.age = 0.0
             enemy.hp = enemy.max_hp
@@ -1780,7 +1781,7 @@ class GameWorld:
         near, far = WINGMAN_GHOST_BEHIND
         return max(0.0, min(1.0, (behind - near) / (far - near)))
 
-    def add_score(self, points: int, position: Vec3, *, from_wingman: bool) -> None:
+    def add_score(self, points: int, position: Vec3, *, from_wingman: bool, is_bonus: bool = False) -> None:
         """Add the points of a target destroyed at the position, and show those that the player has earned."""
         self.player.score += points
         if from_wingman:
@@ -1790,7 +1791,7 @@ class GameWorld:
         right = camera.up.cross(back).normalize()
         offset = position - camera.position
         place = Vec3(offset.dot(right), offset.dot(back.cross(right)), offset.dot(back))
-        self.score_popups = [*self.score_popups, ScorePopup(points, place)][-MAX_SCORE_POPUPS:]
+        self.score_popups = [*self.score_popups, ScorePopup(points, place, is_bonus)][-MAX_SCORE_POPUPS:]
 
     def _update_score_popups(self, dt: float) -> None:
         for popup in self.score_popups:

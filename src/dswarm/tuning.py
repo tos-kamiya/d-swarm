@@ -563,4 +563,7 @@ BOSSES_WITHOUT_CORE: tuple[BossKind, ...] = ("asteroid_mining", "moon_tower")  #
 
 # Points shown where the player destroys a target
 SCORE_POPUP_TIME = 0.8
+BONUS_POPUP_TIME = 1.5
+SQUAD_KINDS = ("flank", "swoop", "choke", "charger", "chain")  # They come in squadrons worth a bonus
+SQUAD_BONUS = 100  # For each ship of a squadron of which none got away; half for those the wingmen shot down
 MAX_SCORE_POPUPS = 12  # The oldest ones make room for new ones
