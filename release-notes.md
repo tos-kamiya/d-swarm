@@ -1,0 +1,43 @@
+# dswarm Release Notes
+
+## 0.2.0
+
+- Give the bosses of the Enemy Stronghold attack patterns of their own.
+  `WARDEN SENTINEL` fires three shots at a time, side by side and one above
+  the other in turn. `CRIMSON CRUSHER` lashes out with a curling whip of ten
+  shots from each of its four claws. In the last room, the lasers of the
+  wall hit in lines of three to six points, and then in crosses of five to
+  twelve.
+- Make the final fight longer and closer. `OVERMIND CORE` has twice the HP
+  (240) but fires its bursts less often, and the shaft around it is
+  narrower. The stronghold is harder than in 0.1.0, above all for average
+  players.
+- Add pleated gas bags to the second wave of the Moon. They lie in rows
+  across the valleys and leap at the ship as it passes over them. Fly
+  through a gap, shoot them down with four hits, or dodge.
+- Let the laser tower of the Moon fire nothing but its continuous beam. The
+  strikes with impact markers now come only from its four ground cannons.
+- Show the score in large digits at the top right, and let the points rise
+  where the player destroys a target. After a clear, the score of the stage
+  and the total are shown.
+- Carry the score over to the next stage. A retry goes back to the score at
+  the start of the stage.
+- Remove all shots and stop the points once a stage is cleared.
+- Lock on to no more targets than there are missiles left.
+- Put small tires on the feet of the moon tanks.
+- Start the game from the first stage instead of the Planet Descent when
+  `--stage` is not given. `hatch run play` plays the whole game, and the
+  `*-demo` commands are now called `*-stage`, such as `hatch run moon-stage`.
+- Fix the voxels of a destroyed supply carrier disappearing when a boss
+  corridor starts over.
+- Fix laser circles and shadows being drawn from one side only after the
+  barrier of the lunar tower.
+- Internal: split the game rules and the drawing into smaller modules, and
+  add an `ace` skill level to the simulated players used for tuning the
+  difficulty.
+
+## 0.1.0
+
+- First version with all six stages: Deep Space, Asteroid Belt, Moon, Alien
+  Fleet, Planet Descent, and Enemy Stronghold, each with a boss at its end.
+- Play with a game controller, a joystick, or the keyboard.

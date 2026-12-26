@@ -39,6 +39,7 @@ Guidelines for coding agents working on `dswarm`.
 - `assets/model_kit.py` — Materials, shapes, previews, and command line shared by all seven scripts.
 - `assets/export_model.py` — Exporter of the `.model` files, shared by all seven scripts.
 - `tests/` — Headless unit tests (`pytest`).
+- `release-notes.md` — Release history for players. Add an entry whenever the version changes, covering everything since the last one.
 - `docs/specification.md` — Game specification (Japanese). Keep it in step with every gameplay change.
 - `docs/characters.md` / `docs/characters/` — Table of the characters with their internal names and stages (Japanese) / its images, saved by `hatch run capture catalog docs/characters`. Keep both in step with the models.
 - `tools/simulate_player.py` — Simulated play of all stages for difficulty tuning.
