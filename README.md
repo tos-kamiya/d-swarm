@@ -36,7 +36,7 @@ Inspect connected controllers and joysticks:
 hatch run joystick-check
 ```
 
-Let simulated players of three skill levels play without a window, for tuning the difficulty:
+Let simulated players of four skill levels play without a window, for tuning the difficulty:
 
 ```console
 hatch run simulate-player                                  # Damage per stage, broken down by source

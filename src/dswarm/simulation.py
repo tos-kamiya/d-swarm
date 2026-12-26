@@ -50,6 +50,7 @@ SKILLS: dict[str, PilotSkill] = {
     "novice": PilotSkill("novice", 0.60, 0.30, 0.45, 0.16, 0.2),
     "average": PilotSkill("average", 0.45, 0.18, 0.20, 0.08, 0.6),
     "expert": PilotSkill("expert", 0.30, 0.10, 0.05, 0.03, 0.9),
+    "ace": PilotSkill("ace", 0.27, 0.10, 0.05, 0.03, 0.9),  # An expert with slightly quicker reflexes
 }
 
 
