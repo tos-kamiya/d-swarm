@@ -1,5 +1,11 @@
 # d-swarm Release Notes
 
+## 0.4.2
+
+- Play with a gamepad without the screensaver cutting in. The game keeps it
+  and display sleep off while it runs. Use `--allow-screensaver` to let them
+  start as usual.
+
 ## 0.4.1
 
 - Start the game with `d-swarm`. The command now has the same name as the
