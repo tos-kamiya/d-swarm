@@ -94,14 +94,11 @@ def flight_decks():
 
 
 def hull():
-    drum("machine", -47, 36.5, 15.65, 15.65)
+    drum("machine", -47, -13, 15.65, 15.65)
     for a, b, height in (
         (-45, -30, 17.35),
         (-29.7, -20, 16.85),
-        (-19.7, -4, 16.5),
-        (-3.7, 10, 16.5),
-        (10.3, 23, 16.5),
-        (23.3, 36, 16.95),
+        (-19.7, -13, 16.5),
     ):
         shoulder(a, b, height)
     # Lifeboat-orange bands and black heat vents repeat around the stern.
@@ -112,51 +109,45 @@ def hull():
         box("armor", (6.06, y + 0.15, 17.47), (2.42, 0.42, 0.23), SIDES)
     # Recessed service trusses down the six ridges, like the machinery between enemy hull plates.
     ridges = around(6, 30)
-    tube("black", (0, -46, 17.55), (0, 36, 17.55), 0.93, copies=ridges)
+    tube("black", (0, -46, 17.55), (0, -13, 17.55), 0.93, copies=ridges)
     for side in (-1, 1):
-        tube("steel", (side * 0.68, -45, 18), (side * 0.68, 36, 18), 0.17, sides=6, copies=ridges)
-    for y in range(-44, 34, 6):
+        tube("steel", (side * 0.68, -45, 18), (side * 0.68, -13, 18), 0.17, sides=6, copies=ridges)
+    for y in range(-44, -18, 6):
         box("armor", (0, y, 18.14), (2.18, 1.08, 0.8), ridges)
         box("lamp", (0, y, 18.55), (1.35, 0.29, 0.05), ridges)
         panel("machine", [(-0.8, y + 0.4), (0.8, y + 4.9), (0.8, y + 5.6), (-0.8, y + 1.1)], 18, 18.42, ridges)
 
 
-def bow():
-    drum("black", 36.5, 58, 15.65, 4.4)
-    # The central channel falls away under each departing fighter.
-    for y0, y1, h0, h1, w0, w1 in ((36.4, 48, 16.9, 10.9, 8.25, 5.7), (48.5, 58, 10.6, 5.5, 5.6, 2.8)):
+def deck_supports():
+    """Close the machinery drum halfway along the ship. Leave daylight between the six cantilevers."""
+    drum("armor", -13.1, -12.2, 15.6, 14.9)
+    drum("black", -12.2, -11.9, 10.8, 10.8)
+    drum("steel", -11.9, -11.6, 9.8, 9.6)
+    drum("machine", -11.6, -11.3, 8.9, 8.9)
+    drum("armor", -11.3, -11, 6.2, 6.2)
+    box("lamp", (0, -11.27, 7.58), (4.7, 0.12, 0.35), FACES)
+    # Deep triangular knees carry the bending load back into the bulkhead.
+    block(
+        "machine", [(x, y, z) for x in (2.4, 3.68) for y, z in ((-13, 10.5), (-13, 15.6), (12, 15.6), (8, 14.2))], SIDES
+    )
+    box("armor", (2.95, 11.75, 14.91), (1.4, 49.5, 1.0), SIDES)
+    box("steel", (2.95, 11.75, 14.36), (1.7, 49.5, 0.20), SIDES)
+    for y in range(-9, 36, 6):
+        box("machine", (0, y, 15.03), (5.2, 0.63, 0.62), FACES)
+    # Low ceramic edge guards end flush with the flat cut across the launch rails.
+    for rear, front in ((-13, -2), (-1.8, 11), (11.2, 24), (24.2, 36.5)):
         block(
             "ceramic",
             [
                 (x, y, z)
-                for y, h, w in ((y0, h0, w0), (y1, h1, w1))
-                for x, z in ((w * 0.5, h - 1.8), (w * 0.54, h), (w * 0.88, h), (w, h - 0.8), (w, h - 2))
+                for y in (rear, front)
+                for x, z in ((4.18, 16.14), (5.06, 16.14), (5.52, 15.8), (5.52, 15.14), (4.18, 15.14))
             ],
             SIDES,
         )
-        block(
-            "armor",
-            [(s * w * 0.5, y, h - d) for y, h, w in ((y0, h0, w0), (y1, h1, w1)) for s in (-1, 1) for d in (1.1, 2.4)],
-            FACES,
-        )
-    # Small forward sensor strip with a row of blue windows on each face.
-    for material, start, end, width, lift in (("black", 41, 43, 3.1, 0.12), ("lamp", 41.6, 42, 2.6, 0.19)):
-        block(
-            material,
-            [
-                (s * width, y, 15.8 - (y - 36.4) * 6 / 11.6 + dz)
-                for s in (-1, 1)
-                for y in (start, end)
-                for dz in (-0.1, lift)
-            ],
-            FACES,
-        )
-    for x in (-1.5, 0, 1.5):
-        box("machine", (x, 41.8, 13.14), (0.23, 0.9, 0.7), FACES)
-    drum("machine", 57.9, 60, 5.3, 4.5)
-    drum("lamp", 60, 60.3, 3.7, 3.7)
-    drum("armor", 60.3, 60.8, 3.2, 2.85)
-    drum("black", 60.8, 61, 1.6, 1.5)
+    box("paint", (4.61, 34.6, 16.14), (0.84, 1.1, 0.05), SIDES)
+    box("black", (0, 36.1, 14.98), (8.55, 0.8, 0.65), FACES)
+    box("lamp", (1.5, 36.46, 15.65), (2.4, 0.12, 0.21), SIDES)
 
 
 def stern():
@@ -192,16 +183,21 @@ def stern():
 def build():
     hull()
     flight_decks()
-    bow()
+    deck_supports()
     stern()
 
 
-def preview(models, centers, out):
+def preview(models, _centers, out):
     scene = STATE.stage[0]
     scene.render.resolution_x, scene.render.resolution_y = 1280, 800
     scene.cycles.samples = 16
-    model_kit.VIEWS = {"aft": (1.15, -1.1, 0.54), "bow": (-1, 1, 0.62)}
-    render_previews(models, centers, out)
+    model_kit.VIEWS = {
+        "aft": (1.15, -1.1, 0.54),
+        "bow": (-1, 1, 0.62),
+        "profile": (-1, 0.08, 0.15),
+        "front": (0.15, 1, 0.1),
+    }
+    render_previews(models, {"hex_carrier": (0, -11, 0)}, out)
     bpy.ops.wm.save_as_mainfile(filepath=str(out / "hex_carrier.blend"), compress=True)
     model_kit.VIEWS = {"engines": (0, -1, 0.01)}
     model, _, guides, lines = models["hex_carrier"]
@@ -216,7 +212,7 @@ def preview(models, centers, out):
 
 
 run(
-    {"hex_carrier": (build, 49, BLUE)},
+    {"hex_carrier": (build, 42, BLUE)},
     axes=toward_minus_z,
     reach={"hex_carrier": 2.8},
     lamps={"lamp": (BLUE, 3.2), "engine": (BLUE, 2.2), "core": ((0.55, 0.92, 1), 4), "paint": (PAINT, 0)},

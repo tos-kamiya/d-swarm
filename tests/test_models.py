@@ -273,3 +273,21 @@ def test_hex_carrier_has_two_independent_clamps_on_each_deck() -> None:
                 assert sign * (x * math.cos(angle) - y * math.sin(angle)) > 0
                 assert math.isclose(x * math.sin(angle) + y * math.cos(angle), 16.4, abs_tol=0.3)
                 assert math.isclose(z, 24.0, abs_tol=1.0)
+
+
+def test_hex_carrier_ends_at_the_six_open_deck_edges() -> None:
+    positions = load_model("hex_carrier").positions
+    points = list(zip(positions[::3], positions[1::3], positions[2::3], strict=True))
+    bow = min(z for _, _, z in points)
+    middle = (bow + max(z for _, _, z in points)) / 2
+    # The small blue edge lights project 2 cm beyond the steel.
+    assert math.isclose(bow, -36.5, abs_tol=0.025)
+    # Only the decks and their supports extend past the forward bulkhead.
+    assert all(math.hypot(x, y) > 10 for x, y, z in points if z < middle - 1)
+    for deck in range(6):
+        angle = deck * math.tau / 6
+        assert any(
+            math.isclose(z, bow, abs_tol=0.025)
+            and math.isclose(y * math.cos(angle) + x * math.sin(angle), 16, abs_tol=0.01)
+            for x, y, z in points
+        )
