@@ -18,7 +18,7 @@ from dswarm.tuning import BLAST_MAX_RADIUS, STRONGHOLD_DESCENT_DELAY
 from dswarm.world import GameWorld
 from dswarm.wreck import (
     LAMP_OUT,
-    PLAYER_WRECK,
+    PLAYER_WRECK_SEQUENCES,
     SEQUENCE_TIME,
     WRECK_MAX_SPEED,
     WRECK_PACE,
@@ -465,10 +465,26 @@ def test_claws_of_the_mining_robot_come_off_whole_and_one_by_one() -> None:
 
 def test_player_nose_keeps_canopy_visor_and_shells_together() -> None:
     model = load_model("player_wreck")
-    parts = build_wreck_parts(model, PLAYER_WRECK)
-    assert sum(len(part.model.indices) for part in parts) == len(model.indices)
-    (nose,) = (part for part in parts if part.release is PLAYER_WRECK.breaks[0])
-    materials = {nose.model.palette[i].name.partition(".")[0] for i in nose.model.slots}
-    assert {"black", "lamp", "ceramic", "machine"} <= materials
-    assert min(nose.model.positions[2::3]) == min(model.positions[2::3])
-    assert max(nose.model.positions[2::3]) < 0
+    for sequence in PLAYER_WRECK_SEQUENCES:
+        parts = build_wreck_parts(model, sequence)
+        assert sum(len(part.model.indices) for part in parts) == len(model.indices)
+        (nose,) = (part for part in parts if part.release is sequence.breaks[0])
+        materials = {nose.model.palette[i].name.partition(".")[0] for i in nose.model.slots}
+        assert {"black", "lamp", "ceramic", "machine"} <= materials
+        assert min(nose.model.positions[2::3]) == min(model.positions[2::3])
+        assert max(nose.model.positions[2::3]) < 0
+
+
+def test_player_breakups_cycle_across_replacements_and_retries() -> None:
+    world = GameWorld(stage="space")
+    for i in range(len(PLAYER_WRECK_SEQUENCES) + 1):
+        world.enemies.clear()
+        world.projectiles.clear()
+        world.player.hp = 1
+        world.damage_player("shot")
+        assert world.player_wreck_variant == i % len(PLAYER_WRECK_SEQUENCES)
+        if i == 1:
+            world.reset()
+        else:
+            for _ in range(100):
+                world.update(0.05, InputState())

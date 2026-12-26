@@ -189,6 +189,7 @@ from dswarm.tuning import (
 )
 from dswarm.weapons import Weapons, compute_lockon_frame, is_aiming
 from dswarm.wreck import (
+    PLAYER_WRECK_SEQUENCES,
     WRECK_SEQUENCES,
     WRECK_SLOWDOWN,
     Wreck,
@@ -275,6 +276,7 @@ class GameWorld:
         self.stage: StageId = stage
         self.squadron = squadron if squadron is not None else SquadronState()  # As it entered this stage
         self.rng = random.Random(seed)  # Lunar terrain; a fixed seed repeats it  # noqa: S311
+        self.player_wreck_variant = -1  # Cycle across losses, including retries.
         self._wreck_variants: dict[str, int] = {}  # Latest sequence of each shape
         self._wreck_rng = random.Random(0)  # noqa: S311  (Apart from the one that decides the course of the game)
         self.invincible = False  # Record damage without losing HP (difficulty tuning)
@@ -1590,6 +1592,7 @@ class GameWorld:
             return
         self.player.hp = max(0, self.player.hp - amount)
         if self.player.hp == 0:
+            self.player_wreck_variant = (self.player_wreck_variant + 1) % len(PLAYER_WRECK_SEQUENCES)
             self.locked_targets.clear()
             self.laser_sight_locked = False
             self.prev_fire = (False, frozenset())

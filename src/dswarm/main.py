@@ -93,7 +93,7 @@ from dswarm.world import (
 )
 from dswarm.wreck import (
     FLASH_TIME,
-    PLAYER_WRECK,
+    PLAYER_WRECK_SEQUENCES,
     WRECK_SEQUENCES,
     WreckPart,
     WreckSequence,
@@ -592,7 +592,7 @@ class GameWindow(pyglet.window.Window):
     def _load_models(self) -> None:
         """Upload the models that all stages share."""
         self._player_gpu = self._load_solid("player")
-        self._player_parts = self._load_wreck("player", PLAYER_WRECK)
+        self._player_parts = [self._load_wreck("player", sequence) for sequence in PLAYER_WRECK_SEQUENCES]
         self._wingman_gpu = self._load_solid("wingman")
         self._wingman_voxels = build_model_voxels(load_model("wingman"), REPAIR_VOXEL_SIZE)
         self._carrier_voxels = {kind: self._build_carrier_voxels(kind) for kind in CARRIER_MODELS}
@@ -901,7 +901,9 @@ class GameWindow(pyglet.window.Window):
         return draws
 
     def _load_stage(self, stage: StageId, squadron: SquadronState | None = None) -> None:
-        self.world = GameWorld(stage=stage, squadron=squadron, close_view=self.world.close_view)
+        previous = self.world
+        self.world = GameWorld(stage=stage, squadron=squadron, close_view=previous.close_view)
+        self.world.player_wreck_variant = previous.player_wreck_variant
         self._planet_gpu = None
         self._grass_gpu = None
         self._energy_tower_draws = []
@@ -1916,11 +1918,12 @@ class GameWindow(pyglet.window.Window):
         """Let the formation overtake the fragments even on turns and during a stationary boss fight."""
         back = self.world.camera.position - self.world.player.world_pos
         self._solid_program["flash"] = max(0.0, 1.0 - age / 0.1)
-        for part, gpu in self._player_parts:
+        variant = self.world.player_wreck_variant
+        for part, gpu in self._player_parts[variant]:
             start = part.release.start if part.release else 0.0
             fraction = max(0.0, age - start) / (PLAYER_BREAKUP_TIME - start)
             place = Mat4.from_translation(back * fraction) @ model
-            self._solid_program["model"] = place @ wreck_part_matrix(PLAYER_WRECK, part, age)
+            self._solid_program["model"] = place @ wreck_part_matrix(PLAYER_WRECK_SEQUENCES[variant], part, age)
             gpu.triangles.draw(gl.GL_TRIANGLES)
 
     def _draw_squadron(self, player_model: Mat4, wingman_models: list[Mat4]) -> None:

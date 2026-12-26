@@ -2114,7 +2114,7 @@ def wreck_part_matrix(sequence: WreckSequence, part: WreckPart, clock: float, do
 # The player faces -Z. Keep the whole nose, including both shells, the canopy and its visor, together.
 _PLAYER_WING = 0.48
 _PLAYER_ENGINE = 0.21
-PLAYER_WRECK = WreckSequence(
+_PLAYER_SPLIT = WreckSequence(
     breaks=(
         Break(
             0.22,
@@ -2130,3 +2130,31 @@ PLAYER_WRECK = WreckSequence(
         Break(0.06, lambda _m, _c: True, lambda c: Vec3(c.x * 9 + 1, c.y * 8 - 1, 2), Vec3(1, 2, 1), 8, together=False),
     ),
 )
+
+# Keep the same seams for every sequence. Only the timing and motion change.
+_nose, _right_wing, _left_wing, _right_engine, _left_engine, _tail = _PLAYER_SPLIT.breaks
+_PLAYER_ROLL = WreckSequence(
+    axis=Vec3(0, 0, 1),
+    spin=-2.4,
+    breaks=(
+        replace(_nose, start=0.32, drift=lambda _: Vec3(1.45, -0.8, 0), spin=-1.6),
+        replace(_right_wing, start=0.05, drift=lambda _: Vec3(3, -3, 1), spin=-8),
+        replace(_left_wing, start=0.26, drift=lambda _: Vec3(-3, 2, 0), spin=4),
+        replace(_right_engine, start=0.11, drift=lambda _: Vec3(2.5, 1, 2)),
+        replace(_left_engine, start=0.21, drift=lambda _: Vec3(-2, -2, 1)),
+        replace(_tail, start=0.16, drift=lambda c: Vec3(c.x * 12 - 1, c.y * 7 + 1, 2)),
+    ),
+)
+_PLAYER_ENGINE_BURST = WreckSequence(
+    axis=Vec3(1, 0, 0),
+    spin=1.6,
+    breaks=(
+        replace(_nose, start=0.29, drift=lambda _: Vec3(0.7, 1.9, 0), axis=Vec3(1, 0.6, 0.1), spin=1.1),
+        replace(_right_wing, start=0.19, drift=lambda _: Vec3(3.5, -2, 0), spin=3),
+        replace(_left_wing, start=0.19, drift=lambda _: Vec3(-3.5, -2, 0), spin=-3),
+        replace(_right_engine, start=0.04, drift=lambda _: Vec3(3, 2.4, 2), spin=9),
+        replace(_left_engine, start=0.04, drift=lambda _: Vec3(-3, 2.4, 2), spin=-9),
+        replace(_tail, drift=lambda c: Vec3(c.x * 14, c.y * 6 - 2.5, 1)),
+    ),
+)
+PLAYER_WRECK_SEQUENCES = (_PLAYER_SPLIT, _PLAYER_ROLL, _PLAYER_ENGINE_BURST)
