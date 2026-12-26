@@ -189,79 +189,10 @@ def missile_k(count: int = 1) -> Samples:
     return mix(*[(0.05 * i, 1.0, _latch()) for i in range(count)])
 
 
-# Metal that breaks
-
-
-def _snaps(seconds: float, count: int, seed: int) -> Samples:
-    """Return pieces of metal that snap off, ever more seldom and weaker."""
-    rng = random.Random(seed)  # noqa: S311
-    layers: list[tuple[float, float, Samples]] = []
-    for _ in range(count):
-        at = seconds * rng.random() ** 2
-        f = rng.uniform(420, 2600)
-        length = rng.uniform(0.02, 0.09)
-        partials = [(f, 1.0, length), (1.47 * f, 0.8, 0.8 * length), (2.09 * f, 0.6, 0.5 * length)]
-        piece = mix(
-            (0.0, 0.7, ring(1.2 * length, partials)), (0.0, 1.0, click(1.8 * f, 0.4 * length, rng.randrange(999)))
-        )
-        layers.append((at, rng.uniform(0.4, 1.0) * (1.0 - 0.7 * at / seconds), piece))
-    return mix(*layers)
-
-
-def _clang(pitch: float) -> Samples:
-    partials = [(183, 1.0, 0.4), (297, 0.8, 0.3), (521, 0.7, 0.25), (838, 0.5, 0.18), (1370, 0.4, 0.1)]
-    thump = tone(0.25, glide(140, 50, 0.1), lambda t: decay(t, 0.25))
-    return mix((0.0, 0.5, ring(0.45, [(pitch * f, a, d) for f, a, d in partials])), (0.0, 0.9, thump))
-
-
-# The own ship is lost: heard in space too
-
-
-def _burst(seconds: float, top: float, bottom: float, seed: int) -> Samples:
-    """Return a crack that sinks to a rumble."""
-    cutoff = glide(top, bottom, 0.4 * seconds)
-
-    def level(t: float) -> float:
-        lost = (top / cutoff(t)) ** 0.35  # Make up for a part of what the filter takes away
-        return decay(t, 2.0 * seconds, 0.002) * lost * (1.0 - t / seconds)
-
-    rumble = noise(seconds, cutoff, level, seed=seed)
-    sweep = min(0.3, 0.5 * seconds)
-    boom = tone(seconds, glide(120, 34, sweep), lambda t: decay(t, 0.8 * seconds, 0.003))
-    return mix((0.0, 1.5, rumble), (0.0, 0.8, boom))
-
-
-def _shattered() -> Samples:
-    """Return a blow, and plates that crack to pieces."""
-    crack = noise(0.14, glide(7000, 900, 0.09), lambda t: decay(t, 0.14), seed=3)
-    return drive(mix((0.0, 0.8, _clang(1.0)), (0.0, 1.0, crack), (0.02, 0.8, _snaps(0.38, 16, 31))), 2.6)
-
-
-def loss_f() -> Samples:
-    """Explosion that rumbles on while the ship breaks."""
-    return mix((0.0, 1.0, drive(_burst(1.3, 5500, 120, 6), 2.4)), (0.18, 0.85, finish(_shattered())))
-
-
-# The own ship is hit: the start of its explosion, without the pieces that rattle
-
-
 def _cut_short(samples: Samples, seconds: float) -> Samples:
     """Return the start of a sound, faded out evenly."""
     count = round(seconds * RATE)
     return [value * (1.0 - i / count) for i, value in enumerate(samples[:count])]
-
-
-def damage_j() -> Samples:
-    """Only the explosion, before the ship breaks."""
-    return _cut_short(loss_f(), 0.18)
-
-
-# An enemy explodes where there is air
-
-
-def blast_b() -> Samples:
-    """Dull, more distant."""
-    return drive(_burst(0.8, 1700, 120, 11), 1.6)
 
 
 # In vacuum, the ship may confirm a kill instead
@@ -281,20 +212,116 @@ def shield_b() -> Samples:
     return mix((0.0, 0.6, metal), (0.0, 1.0, click(2600, 0.012, 70)))
 
 
-# A boss explodes where there is air
-
-
-def boom_a() -> Samples:
-    """One deep explosion that rumbles on."""
-    return drive(_burst(2.4, 1800, 70, 71), 2.2)
-
-
 # The instruments warn
 
 
 def alarm_a() -> Samples:
     """Two low buzzes."""
     return mix(*[(at, 1.0, _blip(420, 0.11, 2.2)) for at in (0.0, 0.17)])
+
+
+# Explosions after the way real ones arise: a shock wave with its echoes, turbulent noise whose bands die away one by
+# one, crackling debris, and a diffuse tail. Neither a tone nor a moving filter, both of which sound electronic
+
+
+def _wander(seconds: float, rate: float, depth: float, rng: random.Random) -> Callable[[float], float]:
+    """Return a level that changes at random around one, as turbulence does."""
+    points = [max(0.0, 1.0 + depth * rng.gauss(0.0, 1.0)) for _ in range(int(seconds * rate) + 3)]
+
+    def level(t: float) -> float:
+        i = int(t * rate)
+        u = t * rate - i
+        u *= u * (3.0 - 2.0 * u)
+        return points[i] + (points[i + 1] - points[i]) * u
+
+    return level
+
+
+def _shock(length: float) -> Samples:
+    """Return a blast wave after Friedlander: an instant rise in pressure that swings below zero as it falls."""
+    return [
+        (1.0 - 4.0 * t) * math.exp(-4.0 * t)
+        for t in (i / (4.0 * length * RATE) for i in range(round(8 * length * RATE)))
+    ]
+
+
+def _soften(samples: Samples, cutoff: float) -> Samples:
+    """Take out what is above the cutoff, as distance does."""
+    share = 1.0 - math.exp(-math.tau * cutoff / RATE)
+    first = second = 0.0
+    out: Samples = []
+    for sample in samples:
+        first += share * (sample - first)
+        second += share * (first - second)
+        out.append(second)
+    return out
+
+
+def _diffuse(samples: Samples, seconds: float, level: float, rng: random.Random) -> Samples:
+    """Add a tail of many faint echoes, the later the duller."""
+    layers = [(0.0, 1.0, samples)]
+    for part, cutoff in enumerate((1800.0, 900.0, 450.0)):
+        dull = _soften(samples, cutoff)
+        for _ in range(36):
+            at = seconds * (part + rng.random()) / 3.0
+            layers.append((0.015 + at, level * rng.choice((-1.0, 1.0)) * math.exp(-4.0 * at / seconds), dull))
+    return mix(*layers)
+
+
+def explosion(seconds: float, *, size: float, debris: float, seed: int) -> Samples:
+    """Return an explosion. A large size makes it deeper and slower, and debris adds what rains down after it."""
+    rng = random.Random(seed)  # noqa: S311
+    layers: list[tuple[float, float, Samples]] = [(0.0, 1.6, _shock(0.004 * size))]
+    layers += [
+        (rng.uniform(0.006, 0.09) * size, rng.uniform(0.2, 0.8), _shock(rng.uniform(0.003, 0.009) * size))
+        for _ in range(7)
+    ]
+    # Pitch, level, damping, and share of the whole time of each band of the fire ball
+    bands = ((55, 5.0, 1.0), (130, 3.4, 0.8), (300, 2.2, 0.55), (750, 1.5, 0.34), (1900, 1.0, 0.18), (4800, 0.7, 0.09))
+    for i, (pitch, gain, share) in enumerate(bands):
+        length = 1.6 * seconds * share
+        surge = _wander(seconds, 14.0 + 9.0 * i, 0.45, rng)
+
+        def level(
+            t: float, length: float = length, surge: Callable[[float], float] = surge, rise: float = 0.012 / (i + 1)
+        ) -> float:
+            return min(1.0, t / rise) * math.exp(-5.0 * t / length) * surge(t)
+
+        band = noise(
+            min(seconds, length), lambda _t, f=pitch / size: f, level, seed=rng.randrange(9999), band=True, damping=1.6
+        )
+        layers.append((0.0, gain, band))
+    for _ in range(round(90 * debris)):
+        at = 0.05 + 0.75 * seconds * rng.random() ** 1.8
+        piece = click(rng.uniform(500, 4200) / size, rng.uniform(0.002, 0.012), rng.randrange(9999))
+        layers.append((at, 1.6 * rng.random() ** 2 * (1.0 - at / seconds), piece))
+    whole = mix(*layers)
+    peak = max(map(abs, whole))
+    dense = drive([v / peak for v in whole], 3.0)
+    return [v * min(1.0, 4.0 * (1.0 - i / len(dense))) for i, v in enumerate(dense)]
+
+
+def loss_g() -> Samples:
+    """Near and heavy, with debris."""
+    rng = random.Random(90)  # noqa: S311
+    return _diffuse(explosion(1.8, size=1.0, debris=1.0, seed=91), 1.2, 0.09, rng)
+
+
+def blast_d() -> Samples:
+    """A little nearer, with crackling debris."""
+    rng = random.Random(95)  # noqa: S311
+    return _soften(_diffuse(explosion(0.9, size=0.7, debris=0.8, seed=96), 0.6, 0.08, rng), 3200)
+
+
+def boom_b() -> Samples:
+    """Large, slow, and long."""
+    rng = random.Random(97)  # noqa: S311
+    return _soften(_diffuse(explosion(2.6, size=1.7, debris=0.9, seed=98), 2.0, 0.12, rng), 2600)
+
+
+def damage_k() -> Samples:
+    """Start of the new explosion of the ship."""
+    return _cut_short(loss_g(), 0.18)
 
 
 # The air roars around the ship during the entry into the atmosphere. Played over and over without a seam
@@ -337,12 +364,12 @@ CANDIDATES: dict[str, tuple[Callable[[], Samples], ...]] = {
     "laser": (laser_l,),
     "lock": (lock_g,),
     "missile": (missile_k,),
-    "damage": (damage_j,),
-    "loss": (loss_f,),
-    "blast": (blast_b,),
+    "damage": (damage_k,),
+    "loss": (loss_g,),
+    "blast": (blast_d,),
     "kill": (kill_c,),
     "shield": (shield_b,),
-    "boom": (boom_a,),
+    "boom": (boom_b,),
     "alarm": (alarm_a,),
 }
 # The sounds of the game by the names of their files
@@ -350,12 +377,12 @@ CHOSEN: dict[str, Callable[[], Samples]] = {
     **{f"laser_{i + 1}": partial(laser_l, 40 + i) for i in range(4)},
     **{f"missile_{count}": partial(missile_k, count) for count in range(1, 7)},
     "lock": lock_g,
-    "hit": damage_j,
-    "loss": loss_f,
-    "blast": blast_b,
+    "hit": damage_k,
+    "loss": loss_g,
+    "blast": blast_d,
     "kill": kill_c,
     "shield": shield_b,
-    "boom": boom_a,
+    "boom": boom_b,
     "alarm": alarm_a,
     "entry": entry_a,
 }
@@ -377,12 +404,12 @@ LABELS = {
     "entry_a": "低く深い「ゴー」（決定）",
     "lock_g": "素直な「ピ」（決定）",
     "missile_k": "「カチッ」を発射数だけ続ける（決定）",
-    "damage_j": "爆発音の出だしだけ（決定）",
-    "loss_f": "爆発の余韻に重ねて砕ける（決定）",
-    "blast_b": "鈍く遠い（決定）",
+    "loss_g": "近くて重い爆発と破片（決定）",
+    "blast_d": "少し近く、破片がはじける（決定）",
+    "boom_b": "大きく、ゆっくり、長い（決定）",
+    "damage_k": "自機の爆発の出だし（決定）",
     "kill_c": "低いクリック（決定）",
     "shield_b": "硬い面に当たる「キッ」（決定）",
-    "boom_a": "深い一発と長い余韻（決定）",
     "alarm_a": "低い「ブッブッ」（決定）",
 }
 LASER_INTERVAL = 0.14  # PLAYER_FIRE_INTERVAL of the game
@@ -401,7 +428,7 @@ def in_use(name: str, sound: Callable[..., Samples]) -> Samples | None:
         return mix(*[(0.8 * i, 0.7 + 0.05 * count, finish(sound(count))) for i, count in enumerate((1, 2, 3, 6))])
     if kind == "damage":  # Two hits, and then the loss of the ship for comparison
         once = finish(sound())
-        return mix((0.0, 1.0, once), (0.7, 1.0, once), (1.5, 1.0, finish(loss_f())))
+        return mix((0.0, 1.0, once), (0.7, 1.0, once), (1.5, 1.0, finish(loss_g())))
     if kind in ("blast", "kill", "shield"):
         once = finish(sound())
         return mix(*[(at, 1.0, once) for at in (0.0, 0.35, 0.5, 0.62, 1.3)])
