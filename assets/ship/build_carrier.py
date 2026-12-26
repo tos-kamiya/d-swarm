@@ -18,7 +18,7 @@ import sys
 from pathlib import Path
 
 import bpy
-from mathutils import Matrix, Vector
+from mathutils import Vector
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -27,6 +27,8 @@ from build_ship import build_player, build_wingman
 from export_model import toward_minus_z
 from model_kit import MIRROR, STATE, around, block, box, place, render_previews, run, tube
 
+HANGAR_LENGTH = 42
+LIFT_HEIGHT = 19.0
 FACES = around(6)
 SIDES = tuple(turn @ mirror for turn in FACES for mirror in MIRROR)
 BLUE = (0.035, 0.56, 1.0)
@@ -60,24 +62,72 @@ def deck_number(number, turn):
         for name, y in (("a", 2.23), ("g", 0), ("d", -2.23)):
             if name in segments:
                 for sign in (-1, 1):
-                    box("ceramic", (x + sign * 0.54, -35 + y, 16), (0.94, 0.50, 0.05), (turn,))
+                    box("ceramic", (x + sign * 0.54, -35 + y, LIFT_HEIGHT), (0.94, 0.50, 0.05), (turn,))
         for name, side, row in (("b", 1, 1), ("c", 1, -1), ("e", -1, -1), ("f", -1, 1)):
             if name in segments:
-                box("ceramic", (x + side * 1.05, -35 + row * 1.11, 16), (0.51, 2.08, 0.055), (turn,))
+                box("ceramic", (x + side * 1.05, -35 + row * 1.11, LIFT_HEIGHT), (0.51, 2.08, 0.055), (turn,))
+
+
+def elevators():
+    """A separate numbered platform on each face, above an open well in the hangar drum."""
+    for number, turn in enumerate(FACES, 1):
+        pair = tuple(turn @ mirror for mirror in MIRROR)
+        # Stationary guide tracks and hydraulic rams down the sides of the shaft.
+        box("black", (3.97, -35, 13.35), (0.52, 8, 5.4), pair)
+        for y in (-37.8, -32.2):
+            tube("machine", (2.9, y, 11), (2.9, y, 16.55), 0.43, copies=pair)
+            tube("steel", (2.9, y, 16.55), (2.9, y, 18.12), 0.25, copies=pair)
+        STATE.part = f"lift_{number:02}"
+        box("machine", (0, -35, 18.24), (7.12, 7.5, 0.57), (turn,))
+        box("armor", (0, -35, 18.75), (7.32, 7.72, 0.5), (turn,))
+        box("floor", (0, -35, 18.99), (6.48, 6.18, 0.04), (turn,))
+        box("paint", (3.39, -35, LIFT_HEIGHT), (0.24, 7.7, 0.04), pair)
+        for y in (-38.38, -31.62):
+            box("paint", (0, y, LIFT_HEIGHT), (6.42, 0.53, 0.04), (turn,))
+            for x in (-2.55, -1.55, -0.55, 0.45, 1.45, 2.45):
+                panel(
+                    "black",
+                    [(x + d + v, y + v) for d in (0, 0.43) for v in (-0.26, 0.26)],
+                    LIFT_HEIGHT + 0.01,
+                    LIFT_HEIGHT + 0.04,
+                    (turn,),
+                )
+        box("lamp", (3.67, -35, 18.74), (0.05, 3.8, 0.15), pair)
+        deck_number(number, turn)
+        STATE.part = None
+
+
+def accelerator():
+    """Echo the asteroid mass driver's paired rails, four ceramic jackets and three coil frames."""
+    box("machine", (2.38, 5.5, 16.38), (0.48, 62, 0.84), SIDES)
+    for start, end in ((-22, -6), (-4, 11), (13, 26), (28, 36.5)):
+        block(
+            "ceramic",
+            [(2.55, y, z) for y in (start, end) for z in (16, 17.1)]
+            + [(3.0, y, z) for y in (start + 0.35, end - 0.35) for z in (16.2, 16.85)],
+            SIDES,
+        )
+    for y in (-5, 12, 27):
+        box("machine", (3.54, y, 17.9), (0.52, 0.86, 4.1), SIDES)
+        box("machine", (0, y, 19.85), (7.6, 0.86, 0.58), FACES)
+        box("steel", (3.54, y, 16.42), (0.92, 1.28, 0.98), SIDES)
+        for side in (-1, 1):
+            box("lamp", (0, y + side * 0.43, 19.85), (3.9, 0.06, 0.23), FACES)
+        tube("armor", (3.54, y - 2.4, 16.1), (3.54, y, 19.4), 0.18, sides=4, copies=SIDES)
 
 
 def flight_decks():
-    box("floor", (0, -3, 15.62), (8.6, 79, 0.76), FACES)
-    for number, turn in enumerate(FACES, 1):
-        deck_number(number, turn)
-    box("ceramic", (3.64, -3, 16), (0.14, 77, 0.05), SIDES)
-    box("paint", (0, -38.8, 16), (6.2, 0.42, 0.06), FACES)
+    box("floor", (0, 2.75, 15.62), (8.6, 67.5, 0.76), FACES)
+    box("floor", (0, -40.75, 15.62), (8.6, 3.5, 0.76), FACES)
+    elevators()
+    accelerator()
+    box("ceramic", (3.97, 2.25, 16), (0.14, 66.5, 0.05), SIDES)
     # Two rails flank the shuttle. Keep the center free all the way to the lip.
-    box("black", (1.55, 2.5, 16), (0.8, 67, 0.09), SIDES)
-    box("steel", (1.55, 2.5, 16.055), (0.45, 67, 0.08), SIDES)
-    box("machine", (1.55, 2.5, 16.10), (0.19, 67, 0.04), SIDES)
+    box("black", (1.55, 2.75, 16), (0.8, 67.5, 0.09), SIDES)
+    box("steel", (1.55, 2.75, 16.055), (0.45, 67.5, 0.08), SIDES)
+    box("machine", (1.55, 2.75, 16.10), (0.19, 67.5, 0.04), SIDES)
     for y in range(-28, 36, 4):
-        box("lamp", (3.12, y, 16.02), (0.19, 1.45, 0.07), SIDES)
+        box("lamp", (3.15, y, 16.02), (0.19, 1.45, 0.07), SIDES)
     for y in range(-17, 31, 5):
         box("steel", (0, y, 16), (0.12, 2.5, 0.06), FACES)
     for y in (-30, -28.65, 31, 32.35, 33.7):
@@ -94,7 +144,31 @@ def flight_decks():
 
 
 def hull():
-    drum("machine", -47, -13, 15.65, 15.65)
+    drum("machine", -47 - HANGAR_LENGTH, -39, 15.65, 15.65)
+    drum("machine", -39, -31, 11, 11)
+    drum("machine", -31, -13, 15.65, 15.65)
+    block(
+        "machine",
+        [(x, y, z) for y in (-39, -31) for x, z in ((4.1, 10.8), (4.1, 15.65), (9, 15.65), (6.3, 10.8))],
+        SIDES,
+    )
+    # Three armored hangar bays abaft the elevators, with paired access panels and cooling slots.
+    for start in range(-45 - HANGAR_LENGTH, -45, 14):
+        shoulder(start, start + 13.68, 17.1)
+        block(
+            "ceramic",
+            [
+                (x, start + y, z)
+                for x, z in ((0.14, 15.4), (0.14, 17.55), (3.45, 17.55), (4.28, 16.7), (4.28, 15.4))
+                for y in (0.42, 12.7)
+            ],
+            SIDES,
+        )
+        box("armor", (1.9, start + 10.35, 17.55), (2.75, 3.25, 0.08), SIDES)
+        for y in (9.25, 10.35, 11.45):
+            box("black", (1.9, start + y, 17.6), (2.4, 0.49, 0.06), SIDES)
+        box("paint", (5.98, start + 3.1, 17.1), (1.85, 0.72, 0.05), SIDES)
+        box("lamp", (0, start + 13.33, 16.1), (4.1, 0.21, 1.05), FACES)
     for a, b, height in (
         (-45, -30, 17.35),
         (-29.7, -20, 16.85),
@@ -109,17 +183,17 @@ def hull():
         box("armor", (6.06, y + 0.15, 17.47), (2.42, 0.42, 0.23), SIDES)
     # Recessed service trusses down the six ridges, like the machinery between enemy hull plates.
     ridges = around(6, 30)
-    tube("black", (0, -46, 17.55), (0, -13, 17.55), 0.93, copies=ridges)
+    tube("black", (0, -46 - HANGAR_LENGTH, 17.55), (0, -13, 17.55), 0.93, copies=ridges)
     for side in (-1, 1):
-        tube("steel", (side * 0.68, -45, 18), (side * 0.68, -13, 18), 0.17, sides=6, copies=ridges)
-    for y in range(-44, -18, 6):
+        tube("steel", (side * 0.68, -45 - HANGAR_LENGTH, 18), (side * 0.68, -13, 18), 0.17, sides=6, copies=ridges)
+    for y in range(-44 - HANGAR_LENGTH, -18, 6):
         box("armor", (0, y, 18.14), (2.18, 1.08, 0.8), ridges)
         box("lamp", (0, y, 18.55), (1.35, 0.29, 0.05), ridges)
         panel("machine", [(-0.8, y + 0.4), (0.8, y + 4.9), (0.8, y + 5.6), (-0.8, y + 1.1)], 18, 18.42, ridges)
 
 
 def deck_supports():
-    """Close the machinery drum halfway along the ship. Leave daylight between the six cantilevers."""
+    """Close the machinery drum ahead of the elevators. Leave daylight between the six cantilevers."""
     drum("armor", -13.1, -12.2, 15.6, 14.9)
     drum("black", -12.2, -11.9, 10.8, 10.8)
     drum("steel", -11.9, -11.6, 9.8, 9.6)
@@ -151,10 +225,11 @@ def deck_supports():
 
 
 def stern():
-    drum("armor", -49, -46.8, 16.55, 16.55)
-    drum("machine", -50.5, -49, 15.5, 16.2)
-    drum("black", -51, -50.5, 14.9, 14.9)
-    for z, radius, copies in ((0, 6.9, (Matrix(),)), (11.35, 3.45, FACES)):
+    aft = -HANGAR_LENGTH
+    drum("armor", aft - 49, aft - 46.8, 16.55, 16.55)
+    drum("machine", aft - 50.5, aft - 49, 15.5, 16.2)
+    drum("black", aft - 51, aft - 50.5, 14.9, 14.9)
+    for z, radius, copies in ((0, 6.9, FACES[:1]), (11.35, 3.45, FACES)):
         # Concentric stepped bells with a bright throat and a dark central plug.
         for material, y, end, a, b in (
             ("steel", 0, 0.28, 1, 0.96),
@@ -168,16 +243,16 @@ def stern():
         ):
             tube(
                 material,
-                (0, -51 - y * radius, z),
-                (0, -51 - end * radius, z),
+                (0, aft - 51 - y * radius, z),
+                (0, aft - 51 - end * radius, z),
                 radius * a,
                 radius * b,
                 sides=12,
                 copies=copies,
             )
     for turn in around(6, 30):
-        box("ceramic", (0, -50.3, 14.35), (4.8, 4.8, 3.1), (turn,))
-        box("paint", (0, -52.73, 14.35), (1.25, 0.1, 3.1), (turn,))
+        box("ceramic", (0, aft - 50.3, 14.35), (4.8, 4.8, 3.1), (turn,))
+        box("paint", (0, aft - 52.73, 14.35), (1.25, 0.1, 3.1), (turn,))
 
 
 def build():
@@ -197,11 +272,15 @@ def preview(models, _centers, out):
         "profile": (-1, 0.08, 0.15),
         "front": (0.15, 1, 0.1),
     }
-    render_previews(models, {"hex_carrier": (0, -11, 0)}, out)
+    render_previews(models, {"hex_carrier": (0, -11 - HANGAR_LENGTH / 2, 0)}, out)
     bpy.ops.wm.save_as_mainfile(filepath=str(out / "hex_carrier.blend"), compress=True)
     model_kit.VIEWS = {"engines": (0, -1, 0.01)}
     model, _, guides, lines = models["hex_carrier"]
-    render_previews({"hex_carrier": (model, 22, guides, lines)}, {"hex_carrier": (0, -51, 0)}, out)
+    render_previews({"hex_carrier": (model, 22, guides, lines)}, {"hex_carrier": (0, -51 - HANGAR_LENGTH, 0)}, out)
+    model_kit.VIEWS = {"lift": (0.74, -0.83, 0.56)}
+    render_previews({"hex_carrier": (model, 8, guides, lines)}, {"hex_carrier": (0, -35, 17.7)}, out)
+    model_kit.VIEWS = {"coils": (-1, 1.28, 0.62)}
+    render_previews({"hex_carrier": (model, 20, guides, lines)}, {"hex_carrier": (0, 13, 17)}, out)
     # Show scale and clearance with the squadron on its six launch shoes, only in the preview.
     for i, turn in enumerate(FACES):
         place(build_player if i == 0 else build_wingman, turn @ Vector((0, -24, 16.55)), turn=turn)
@@ -212,10 +291,10 @@ def preview(models, _centers, out):
 
 
 run(
-    {"hex_carrier": (build, 42, BLUE)},
+    {"hex_carrier": (build, 58, BLUE)},
     axes=toward_minus_z,
     reach={"hex_carrier": 2.8},
     lamps={"lamp": (BLUE, 3.2), "engine": (BLUE, 2.2), "core": ((0.55, 0.92, 1), 4), "paint": (PAINT, 0)},
-    part_of=lambda name, _x: name.split(".")[0] if name.startswith("clamp_") else "hull",
+    part_of=lambda name, _x: name.split(".")[0] if name.startswith(("clamp_", "lift_")) else "hull",
     preview=preview,
 )

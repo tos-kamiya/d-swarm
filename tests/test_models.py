@@ -260,7 +260,8 @@ def test_other_files_are_rejected() -> None:
 def test_hex_carrier_has_two_independent_clamps_on_each_deck() -> None:
     model = load_model("hex_carrier")
     _check_model(model)
-    assert set(model.parts) == {"hull"} | {
+    lifts = {f"lift_{n:02}" for n in range(1, 7)}
+    assert set(model.parts) == {"hull"} | lifts | {
         f"clamp_{deck:02}_{side}" for deck in range(1, 7) for side in ("port", "starboard")
     }
     for deck in range(6):
@@ -279,11 +280,11 @@ def test_hex_carrier_ends_at_the_six_open_deck_edges() -> None:
     positions = load_model("hex_carrier").positions
     points = list(zip(positions[::3], positions[1::3], positions[2::3], strict=True))
     bow = min(z for _, _, z in points)
-    middle = (bow + max(z for _, _, z in points)) / 2
+    assert math.isclose(max(z for _, _, z in points) - bow, 138, abs_tol=0.5)
     # The small blue edge lights project 2 cm beyond the steel.
     assert math.isclose(bow, -36.5, abs_tol=0.025)
     # Only the decks and their supports extend past the forward bulkhead.
-    assert all(math.hypot(x, y) > 10 for x, y, z in points if z < middle - 1)
+    assert all(math.hypot(x, y) > 10 for x, y, z in points if z < 10.9)
     for deck in range(6):
         angle = deck * math.tau / 6
         assert any(
@@ -291,3 +292,16 @@ def test_hex_carrier_ends_at_the_six_open_deck_edges() -> None:
             and math.isclose(y * math.cos(angle) + x * math.sin(angle), 16, abs_tol=0.01)
             for x, y, z in points
         )
+
+
+def test_carrier_elevators_stand_above_the_deck_with_their_numbers() -> None:
+    model = load_model("hex_carrier")
+    for deck in range(6):
+        first, count = model.parts[f"lift_{deck + 1:02}"]
+        angle = deck * math.tau / 6
+        indices = model.indices[first : first + count]
+        assert {"paint", "ceramic", "armor"} <= {model.palette[model.slots[i]].name for i in indices}
+        for i in indices:
+            x, y, z = model.positions[i * 3 : i * 3 + 3]
+            assert math.isclose(z, 35, abs_tol=4)
+            assert math.isclose(x * math.sin(angle) + y * math.cos(angle), 18.5, abs_tol=0.6)
