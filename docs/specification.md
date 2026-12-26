@@ -6,7 +6,7 @@
 
 - **タイトル**: `dswarm`
 - **ジャンル**: 3D 降下型オンレールシューティング（Steep-Dive 3D Rail Shooter）
-- **技術基盤**: Python (`>=3.10`) / pyglet 2.1+ (OpenGL 3.3 Core) / numpy / Hatch
+- **技術基盤**: Python (`>=3.10`) / pyglet 2.1+ (OpenGL 3.3 Core) / Hatch
 - **操作デバイス**: ゲームコントローラー・ジョイスティック（`pyglet.input`）＋キーボード対応
 
 ### コアコンセプト

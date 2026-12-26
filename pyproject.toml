@@ -3,18 +3,20 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [project]
-name = "dswarm"
+name = "d-swarm"
 dynamic = ["version"]
-description = 'Pyglet-based 3D game'
+description = "3D rail shooter: lead a squadron through six stages into the enemy's stronghold"
 readme = "README.md"
 requires-python = ">=3.10"
 license = "MIT"
-keywords = ["pyglet", "3d", "game", "joystick"]
+keywords = ["pyglet", "3d", "game", "shooter", "joystick"]
 authors = [
   { name = "Toshihiro Kamiya", email = "kamiya@mbj.nifty.com" },
 ]
 classifiers = [
   "Development Status :: 4 - Beta",
+  "Operating System :: POSIX :: Linux",
+  "Topic :: Games/Entertainment :: Arcade",
   "Programming Language :: Python",
   "Programming Language :: Python :: 3.10",
   "Programming Language :: Python :: 3.11",
@@ -26,21 +28,31 @@ classifiers = [
 ]
 dependencies = [
   "pyglet>=2.1.0",
-  "numpy>=2.0.0",
-  "pillow>=10.0.0",
 ]
 
 [project.scripts]
 dswarm = "dswarm.main:main"
 
 [project.urls]
-Documentation = "https://github.com/tos-kamiya/dswarm#readme"
-Issues = "https://github.com/tos-kamiya/dswarm/issues"
-Source = "https://github.com/tos-kamiya/dswarm"
+Documentation = "https://github.com/tos-kamiya/d-swarm#readme"
+Issues = "https://github.com/tos-kamiya/d-swarm/issues"
+Source = "https://github.com/tos-kamiya/d-swarm"
+"Release Notes" = "https://github.com/tos-kamiya/d-swarm/blob/main/release-notes.md"
 
 [tool.hatch.version]
 path = "src/dswarm/__about__.py"
 
+[tool.hatch.build.targets.wheel]
+packages = ["src/dswarm"]
+
+# Leaves out the Blender files, previews and images, which are only in the repository
+[tool.hatch.build.targets.sdist]
+only-include = ["src", "tests", "release-notes.md"]
+
+[tool.hatch.envs.default]
+dependencies = [
+  "pillow>=10.0.0",  # For tools/capture.py
+]
 [tool.hatch.envs.default.scripts]
 play = "python -m dswarm {args}"
 start = "play {args}"
