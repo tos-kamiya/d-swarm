@@ -146,7 +146,7 @@ def flight_decks():
 def hull():
     drum("machine", -47 - HANGAR_LENGTH, -39, 15.65, 15.65)
     drum("machine", -39, -31, 11, 11)
-    drum("machine", -31, -13, 15.65, 15.65)
+    drum("machine", -31, -21, 15.65, 15.65)
     block(
         "machine",
         [(x, y, z) for y in (-39, -31) for x, z in ((4.1, 10.8), (4.1, 15.65), (9, 15.65), (6.3, 10.8))],
@@ -194,20 +194,23 @@ def hull():
 
 def deck_supports():
     """Close the machinery drum ahead of the elevators. Leave daylight between the six cantilevers."""
-    drum("armor", -13.1, -12.2, 15.6, 14.9)
+    # Leave a real recess behind each pair of doors. Keep the central 6 m clear of the knees.
+    drum("machine", -21, -12.2, 10.8, 10.8)
+    block(
+        "armor", [(x, y, z) for y in (-21, -12.2) for x, z in ((3, 10.8), (6.23, 10.8), (9, 15.65), (3, 15.65))], SIDES
+    )
+    box("machine", (0, -16.6, 15.04), (6.1, 8.8, 1.18), FACES)
     drum("black", -12.2, -11.9, 10.8, 10.8)
     drum("steel", -11.9, -11.6, 9.8, 9.6)
     drum("machine", -11.6, -11.3, 8.9, 8.9)
     drum("armor", -11.3, -11, 6.2, 6.2)
     box("lamp", (0, -11.27, 7.58), (4.7, 0.12, 0.35), FACES)
-    # Deep triangular knees carry the bending load back into the bulkhead.
     block(
-        "machine", [(x, y, z) for x in (2.4, 3.68) for y, z in ((-13, 10.5), (-13, 15.6), (12, 15.6), (8, 14.2))], SIDES
+        "machine",
+        [(x, y, z) for x in (4.14, 5.12) for y, z in ((-12.2, 10.95), (-12.2, 15.6), (12, 15.6), (8, 14.2))],
+        SIDES,
     )
-    box("armor", (2.95, 11.75, 14.91), (1.4, 49.5, 1.0), SIDES)
-    box("steel", (2.95, 11.75, 14.36), (1.7, 49.5, 0.20), SIDES)
-    for y in range(-9, 36, 6):
-        box("machine", (0, y, 15.03), (5.2, 0.63, 0.62), FACES)
+    box("steel", (4.52, 12, 14.91), (0.84, 49, 0.72), SIDES)
     # Low ceramic edge guards end flush with the flat cut across the launch rails.
     for rear, front in ((-13, -2), (-1.8, 11), (11.2, 24), (24.2, 36.5)):
         block(
@@ -222,6 +225,54 @@ def deck_supports():
     box("paint", (4.61, 34.6, 16.14), (0.84, 1.1, 0.05), SIDES)
     box("black", (0, 36.1, 14.98), (8.55, 0.8, 0.65), FACES)
     box("lamp", (1.5, 36.46, 15.65), (2.4, 0.12, 0.21), SIDES)
+
+
+def recovery_decks():
+    """The underside faces the axis. Returning pilots approach from +Y and fly towards the hangar."""
+    box("floor", (0, 12.15, 14.9), (8.5, 48.7, 0.9), FACES)
+    box("ceramic", (2.87, 12, 14.45), (0.12, 48, 0.05), SIDES)
+    for y in range(-10, 35, 4):
+        box("lamp", (3.13, y, 14.45), (0.16, 1.2, 0.07), SIDES)
+    # Threshold bars, touchdown blocks and a broken centerline. Chevrons point inboard.
+    for x in (0.36, 1.02, 1.68, 2.34):
+        box("ceramic", (x, 34.3, 14.45), (0.39, 2.7, 0.05), SIDES)
+    for y in (26, 21, 16):
+        box("ceramic", (2.0, y, 14.45), (0.72, 2.6, 0.05), SIDES)
+    for y in range(-6, 31, 4):
+        box("ceramic", (0, y, 14.45), (0.16, 2, 0.05), FACES)
+    for y in (29, 13, 9, 1, -3, -7):
+        panel("paint", [(0.32, y), (1.5, y + 0.75), (1.5, y + 1.22), (0.32, y + 0.47)], 14.4, 14.46)
+    box("paint", (0, -9.5, 14.45), (5.5, 0.22, 0.06), FACES)
+
+    # Three independent arresting stations, with empty channels for the net attachments.
+    for y in (11, 4, -3):
+        box("armor", (3.8, y, 14.12), (1.0, 1.85, 0.8), SIDES)
+        box("machine", (3.8, y, 12.36), (0.5, 0.68, 3.55), SIDES)
+        box("steel", (3.53, y, 12.32), (0.12, 0.43, 3.06), SIDES)
+        box("black", (3.46, y, 12.32), (0.05, 0.15, 2.87), SIDES)
+        for z in (11, 13.6):
+            box("paint", (3.8, y, z), (0.64, 0.83, 0.26), SIDES)
+        box("lamp", (3.8, y, 10.54), (0.52, 0.7, 0.14), SIDES)
+        block(
+            "armor", [(x, y + dy, z) for x in (3.69, 3.96) for dy, z in ((-2.3, 14.45), (0, 14.45), (0, 11.4))], SIDES
+        )
+
+
+def hangar_doors():
+    """Sliding leaves at the end of each recovery strip, with fixed jambs and a lit lintel."""
+    box("ceramic", (3.28, -12.05, 12.65), (0.59, 0.56, 3.64), SIDES)
+    box("lamp", (3.25, -11.76, 12.62), (0.13, 0.05, 2.72), SIDES)
+    box("armor", (0, -11.7, 10.65), (7.1, 1.12, 0.52), FACES)
+    box("lamp", (0, -11.13, 10.65), (5.8, 0.05, 0.13), FACES)
+    for n, turn in enumerate(FACES, 1):
+        for side, sign in (("port", -1), ("starboard", 1)):
+            STATE.part = f"hatch_{n:02}_{side}"
+            box("machine", (sign * 1.5, -12.56, 12.63), (3, 0.36, 3.65), (turn,))
+            box("steel", (sign * 1.54, -12.34, 12.62), (2.7, 0.12, 3.28), (turn,))
+            box("paint", (sign * 1.54, -12.26, 12.62), (2.7, 0.06, 0.49), (turn,))
+            for z in (11.66, 13.58):
+                box("armor", (sign * 1.54, -12.26, z), (2.28, 0.06, 0.16), (turn,))
+    STATE.part = None
 
 
 def stern():
@@ -259,6 +310,8 @@ def build():
     hull()
     flight_decks()
     deck_supports()
+    recovery_decks()
+    hangar_doors()
     stern()
 
 
@@ -281,6 +334,25 @@ def preview(models, _centers, out):
     render_previews({"hex_carrier": (model, 8, guides, lines)}, {"hex_carrier": (0, -35, 17.7)}, out)
     model_kit.VIEWS = {"coils": (-1, 1.28, 0.62)}
     render_previews({"hex_carrier": (model, 20, guides, lines)}, {"hex_carrier": (0, 13, 17)}, out)
+    # Look down the lower deck from inside the six arms, with the runway under the pilot.
+    _, camera, lights = STATE.stage
+    for light, *_ in lights:
+        light.hide_render = True
+    for y in (-7, 9, 26):
+        light = bpy.data.objects.new("Deck fill", bpy.data.lights.new("Deck fill", "AREA"))
+        scene.collection.objects.link(light)
+        light.location = (0, y, -7)
+        light.data.energy = 480
+        light.data.size = 8
+    for name, eye, target in (("recovery", (1.6, 40, -8), (0, 18, -12.8)), ("hatch", (0.8, 0, -11.1), (0, -12, -12.8))):
+        camera.location = eye
+        camera.data.lens = 32
+        model_kit.aim(camera, target)
+        scene.render.filepath = str(out / f"hex_carrier_{name}.png")
+        bpy.ops.render.render(write_still=True)
+    for light in scene.objects:
+        if light.type == "LIGHT":
+            light.hide_render = light.name.startswith("Deck fill")
     # Show scale and clearance with the squadron on its six launch shoes, only in the preview.
     for i, turn in enumerate(FACES):
         place(build_player if i == 0 else build_wingman, turn @ Vector((0, -24, 16.55)), turn=turn)
@@ -295,6 +367,6 @@ run(
     axes=toward_minus_z,
     reach={"hex_carrier": 2.8},
     lamps={"lamp": (BLUE, 3.2), "engine": (BLUE, 2.2), "core": ((0.55, 0.92, 1), 4), "paint": (PAINT, 0)},
-    part_of=lambda name, _x: name.split(".")[0] if name.startswith(("clamp_", "lift_")) else "hull",
+    part_of=lambda name, _x: name.split(".")[0] if name.startswith(("clamp_", "lift_", "hatch_")) else "hull",
     preview=preview,
 )

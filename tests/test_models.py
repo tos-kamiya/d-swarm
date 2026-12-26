@@ -261,7 +261,8 @@ def test_hex_carrier_has_two_independent_clamps_on_each_deck() -> None:
     model = load_model("hex_carrier")
     _check_model(model)
     lifts = {f"lift_{n:02}" for n in range(1, 7)}
-    assert set(model.parts) == {"hull"} | lifts | {
+    hatches = {f"hatch_{n:02}_{side}" for n in range(1, 7) for side in ("port", "starboard")}
+    assert set(model.parts) == {"hull"} | lifts | hatches | {
         f"clamp_{deck:02}_{side}" for deck in range(1, 7) for side in ("port", "starboard")
     }
     for deck in range(6):
@@ -305,3 +306,18 @@ def test_carrier_elevators_stand_above_the_deck_with_their_numbers() -> None:
             x, y, z = model.positions[i * 3 : i * 3 + 3]
             assert math.isclose(z, 35, abs_tol=4)
             assert math.isclose(x * math.sin(angle) + y * math.cos(angle), 18.5, abs_tol=0.6)
+
+
+def test_recovery_hatches_span_the_inner_runways() -> None:
+    model = load_model("hex_carrier")
+    for deck in range(6):
+        angle = deck * math.tau / 6
+        for side, sign in (("port", -1), ("starboard", 1)):
+            start, count = model.parts[f"hatch_{deck + 1:02}_{side}"]
+            points = [model.positions[i * 3 : i * 3 + 3] for i in model.indices[start : start + count]]
+            lateral = [sign * (x * math.cos(angle) - y * math.sin(angle)) for x, y, _ in points]
+            radial = [x * math.sin(angle) + y * math.cos(angle) for x, y, _ in points]
+            assert math.isclose(min(lateral), 0, abs_tol=0.001)
+            assert math.isclose(max(lateral), 3, abs_tol=0.001)
+            assert math.isclose(max(radial), 14.45, abs_tol=0.01)
+            assert all(math.isclose(z, 12.5, abs_tol=0.5) for _, _, z in points)
