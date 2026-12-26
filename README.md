@@ -4,6 +4,18 @@ English | [日本語](https://github.com/tos-kamiya/d-swarm/blob/main/README_ja-
 
 A 3D rail shooter for gamepad or keyboard. Launch from a carrier near Mars, and lead your five wingmen through six stages: from deep space over the moon and through an alien fleet, down to a planet and into the stronghold below its surface. Sweep the enemies with your laser, lock on to up to six of them, and let go of the button to send the missiles.
 
+<p align="center">
+  <a href="https://pypi.org/project/d-swarm/">
+    <img alt="PyPI version" src="https://img.shields.io/pypi/v/d-swarm" />
+  </a>
+  <a href="https://pepy.tech/projects/d-swarm">
+    <img alt="PyPI downloads" src="https://static.pepy.tech/personalized-badge/d-swarm?period=total&units=INTERNATIONAL_SYSTEM&left_color=BLACK&right_color=GREEN&left_text=downloads" />
+  </a>
+  <a href="https://github.com/tos-kamiya/d-swarm/blob/main/pyproject.toml">
+    <img alt="Python 3.10-3.15" src="https://img.shields.io/badge/Python-3.10--3.15-3776AB?logo=python&logoColor=white" />
+  </a>
+</p>
+
 ![The carrier of the opening in front of Phobos and Mars](https://raw.githubusercontent.com/tos-kamiya/d-swarm/main/docs/screenshots/opening.png)
 
 | Fleet | Planet | Stronghold |

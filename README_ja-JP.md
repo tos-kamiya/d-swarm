@@ -4,6 +4,18 @@
 
 ゲームパッドまたはキーボードで遊ぶ3Dレールシューティングゲームです。火星の近くにいる空母から発進し、5機の僚機を率いて全6ステージを戦います。舞台は深宇宙から月の上空、敵の艦隊を経て、惑星の地上、そして地下の拠点へと移ります。レーザーで敵をなぎ払い、最大6つの敵をロックオンし、ボタンを離してミサイルを放ちます。
 
+<p align="center">
+  <a href="https://pypi.org/project/d-swarm/">
+    <img alt="PyPI version" src="https://img.shields.io/pypi/v/d-swarm" />
+  </a>
+  <a href="https://pepy.tech/projects/d-swarm">
+    <img alt="PyPI downloads" src="https://static.pepy.tech/personalized-badge/d-swarm?period=total&units=INTERNATIONAL_SYSTEM&left_color=BLACK&right_color=GREEN&left_text=downloads" />
+  </a>
+  <a href="https://github.com/tos-kamiya/d-swarm/blob/main/pyproject.toml">
+    <img alt="Python 3.10-3.15" src="https://img.shields.io/badge/Python-3.10--3.15-3776AB?logo=python&logoColor=white" />
+  </a>
+</p>
+
 ![オープニングの空母。背後にフォボスと火星](https://raw.githubusercontent.com/tos-kamiya/d-swarm/main/docs/screenshots/opening.png)
 
 | 艦隊 | 惑星 | 敵拠点 |
