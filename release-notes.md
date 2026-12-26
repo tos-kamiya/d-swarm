@@ -1,5 +1,18 @@
 # dswarm Release Notes
 
+## 0.3.5
+
+- Earn a bonus for shooting down a whole squadron. If none of its ships
+  gets away or rams you, every one is worth 100 more points, or 50 if a
+  wingman shot it down. `SQUADRON +400` shows where the last one fell.
+- Earn the same bonus on the ships of the fleet, for each row of crabs or
+  fighters on a hull, the fighters of each hatch, and the guns on each
+  inner wall of the ship that splits into four.
+- Find fighters parked inside the ship that splits into four. Four rows of
+  five sit on its inner walls. They neither take off nor fire.
+- Meet more squadrons over the moon, 11 instead of 6, and cross its quiet
+  plain with the single tank in less time.
+
 ## 0.3.4
 
 - Meet more enemies where there was little to shoot at. In the fleet, two
