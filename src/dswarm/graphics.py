@@ -657,6 +657,22 @@ def build_holed_square(half_width: float, hole_radius: float, sides: int = 32) -
     return positions
 
 
+def build_jet() -> tuple[list[float], list[float]]:
+    """A luminous core with a fainter envelope, tapering aft from the engine plane at z=0."""
+    positions: list[float] = []
+    colors: list[float] = []
+    sides = 12
+    for width, brightness in ((1.0, 0.93), (1.8, 0.23)):
+        rings = ((0.0, 0.65, 1.0), (0.12, 1.0, 0.8), (0.55, 0.52, 0.45), (1.0, 0.0, 0.0))
+        for a, b in pairwise(rings):
+            for i in range(sides):
+                for j, (z, r, intensity) in ((i, a), (i + 1, a), (i, b), (i, b), (i + 1, a), (i + 1, b)):
+                    theta = j * math.tau / sides
+                    positions.extend((width * r * math.cos(theta), width * r * math.sin(theta), z))
+                    colors.extend((0.65 * intensity**4, 0.85 * intensity, 1.0, brightness * intensity))
+    return positions, colors
+
+
 def build_glow_disc(sides: int = 48, rings: int = 10) -> tuple[list[float], list[float]]:
     """Return the positions and colors of a level disc of radius 1 whose light fades out toward its rim."""
     positions: list[float] = []

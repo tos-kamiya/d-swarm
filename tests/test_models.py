@@ -305,7 +305,11 @@ def test_carrier_elevators_stand_above_the_deck_with_their_numbers() -> None:
         for i in indices:
             x, y, z = model.positions[i * 3 : i * 3 + 3]
             assert math.isclose(z, 35, abs_tol=4)
-            assert math.isclose(x * math.sin(angle) + y * math.cos(angle), 18.5, abs_tol=0.6)
+            radius = x * math.sin(angle) + y * math.cos(angle)
+            if model.palette[model.slots[i]].name == "steel":
+                assert math.isclose(radius, 15.86, abs_tol=2.27)  # Sliding piston rods
+            else:
+                assert math.isclose(radius, 18.5, abs_tol=0.6)
 
 
 def test_recovery_hatches_span_the_inner_runways() -> None:

@@ -17,7 +17,7 @@ import struct
 import sys
 import zlib
 from array import array
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from importlib.resources import files
 from typing import TYPE_CHECKING
 
@@ -182,3 +182,18 @@ def build_model_voxels(model: SolidModel, size: float) -> list[tuple[Vec3, tuple
         (Vec3(x * size, y * size, z * size), model.palette[max(filled, key=lambda s: filled[s])].display_color)
         for (x, y, z), filled in areas.items()
     ]
+
+
+def pick_triangles(model: SolidModel, indices: list[int]) -> SolidModel:
+    """Pack a subset of triangles from a model without copying unrelated vertices."""
+    used = sorted(set(indices))
+    place = {old: new for new, old in enumerate(used)}
+    return replace(
+        model,
+        positions=tuple(c for i in used for c in model.positions[i * 3 : i * 3 + 3]),
+        normals=tuple(c for i in used for c in model.normals[i * 3 : i * 3 + 3]),
+        slots=tuple(model.slots[i] for i in used),
+        openness=tuple(model.openness[i] for i in used),
+        indices=tuple(place[i] for i in indices),
+        parts={"hull": (0, len(indices))},
+    )

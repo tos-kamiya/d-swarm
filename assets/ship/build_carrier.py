@@ -77,9 +77,10 @@ def elevators():
         # Stationary guide tracks and hydraulic rams down the sides of the shaft.
         box("black", (3.97, -35, 13.35), (0.52, 8, 5.4), pair)
         for y in (-37.8, -32.2):
-            tube("machine", (2.9, y, 11), (2.9, y, 16.55), 0.43, copies=pair)
-            tube("steel", (2.9, y, 16.55), (2.9, y, 18.12), 0.25, copies=pair)
+            tube("machine", (2.9, y, 11), (2.9, y, 13.65), 0.43, copies=pair)
         STATE.part = f"lift_{number:02}"
+        for y in (-37.8, -32.2):
+            tube("steel", (2.9, y, 13.6), (2.9, y, 18.12), 0.25, copies=pair)
         box("machine", (0, -35, 18.24), (7.12, 7.5, 0.57), (turn,))
         box("armor", (0, -35, 18.75), (7.32, 7.72, 0.5), (turn,))
         box("floor", (0, -35, 18.99), (6.48, 6.18, 0.04), (turn,))

@@ -6,7 +6,7 @@ from __future__ import annotations
 import argparse
 import itertools
 import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING
 
 import pyglet
@@ -14,6 +14,7 @@ from pyglet import gl
 from pyglet.math import Mat4, Vec3, Vec4
 from pyglet.window import key
 
+from dswarm import opening
 from dswarm.entities import SpringTrap
 from dswarm.factory import CRANES, TRANSPORTERS, WORKSTATIONS
 from dswarm.geometry import PLANET_SPHERE_CENTER, PLANET_SPHERE_RADIUS
@@ -34,6 +35,7 @@ from dswarm.graphics import (
     build_glow_disc,
     build_grass_mesh,
     build_holed_square,
+    build_jet,
     build_lockon_circle_mesh,
     build_missile_mesh,
     build_moon_floor_mesh,
@@ -53,7 +55,7 @@ from dswarm.graphics import (
     create_unlit_fog_program,
 )
 from dswarm.input import InputManager
-from dswarm.models import SolidModel, build_model_voxels, build_pillar_rows, load_model
+from dswarm.models import SolidModel, build_model_voxels, build_pillar_rows, load_model, pick_triangles
 from dswarm.placement import compute_barrier_basis, compute_station_hatch_frame
 from dswarm.planet import ENTRY_SPEED, ballistic_position
 from dswarm.poses import (
@@ -537,6 +539,7 @@ class GameWindow(pyglet.window.Window):
         caption: str = "dswarm",
         *,
         stage: StageId = "planet",
+        play_opening: bool = False,
     ) -> None:
         config = gl.Config(double_buffer=True, depth_size=24, sample_buffers=1, samples=4)  # type: ignore[abstract]
         try:
@@ -576,7 +579,12 @@ class GameWindow(pyglet.window.Window):
         self._moon_floor_gpu: _GpuMesh | None = None
         self._dust_vlist: pyglet.graphics.vertexdomain.VertexList | None = None
         self.world = GameWorld(stage=stage)
+        self.opening_time: float | None = None
         self._load_stage(stage)
+        self._skip_held = False
+        if play_opening and stage == "space":
+            self.opening_time = 0.0
+            self._prepare_opening()
 
         self._create_hud(width, height)
         self._create_hud_marks()
@@ -898,6 +906,7 @@ class GameWindow(pyglet.window.Window):
         return draws
 
     def _load_stage(self, stage: StageId, squadron: SquadronState | None = None) -> None:
+        self._end_opening()
         previous = self.world
         self.world = GameWorld(stage=stage, squadron=squadron, close_view=previous.close_view)
         self.world.player_wreck_variant = previous.player_wreck_variant
@@ -986,6 +995,7 @@ class GameWindow(pyglet.window.Window):
             self._restart_stage()
 
     def _restart_stage(self) -> None:
+        self._end_opening()
         self.world.reset()
         self._rebuild_moon_terrain_mesh()
 
@@ -1043,6 +1053,17 @@ class GameWindow(pyglet.window.Window):
     def update(self, dt: float) -> None:
         clamped_dt = min(dt, MAX_DT)
         inp = self.input_manager.poll()
+        if self.opening_time is not None:
+            self.opening_time += min(dt, 0.1)
+            if not inp.fire and self.opening_time < opening.DURATION:
+                return
+            self._end_opening()
+            self._skip_held = inp.fire
+            self._prev_switch_view = inp.switch_view
+            clamped_dt = 0.0
+        if self._skip_held:
+            self._skip_held = inp.fire
+            inp = replace(inp, fire=False, fire_buttons=frozenset())
         if inp.switch_view and not self._prev_switch_view:
             self.world.close_view = not self.world.close_view
         self._prev_switch_view = inp.switch_view
@@ -2375,6 +2396,150 @@ class GameWindow(pyglet.window.Window):
                 line.color = near_color
                 line.x, line.y, line.x2, line.y2 = x1, y1, x2, y2
 
+    def _prepare_opening(self) -> None:
+        model = load_model("hex_carrier")
+        groups: dict[str, list[int]] = {}
+        for name, (start, count) in model.parts.items():
+            group = name if name.startswith(("lift_", "clamp_")) else "hull"
+            groups.setdefault(group, []).extend(model.indices[start : start + count])
+        self._launch_parts = {
+            name: _GpuModel(pick_triangles(model, indices), self._solid_program, self._unlit_program)
+            for name, indices in groups.items()
+        }
+        positions, colors = build_jet()
+        self._jet = self._unlit_program.vertex_list(
+            len(positions) // 3, gl.GL_TRIANGLES, position=("f", positions), color=("f", colors)
+        )
+        self._opening_title = pyglet.text.Label(
+            "D S W A R M", weight="bold", italic=True, anchor_y="center", color=(239, 248, 255, 255)
+        )
+        self._opening_stage = pyglet.text.Label(
+            "01    /    D E E P   S P A C E", anchor_x="center", anchor_y="center", weight="bold"
+        )
+        self._opening_skip = pyglet.text.Label(
+            "FIRE   /   SKIP", anchor_x="right", anchor_y="center", color=(172, 211, 235, 220)
+        )
+
+    def _end_opening(self) -> None:
+        if self.opening_time is None:
+            return
+        self.opening_time = None
+        for gpu in self._launch_parts.values():
+            gpu.triangles.delete()
+        self._launch_parts.clear()
+        self._jet.delete()
+        for label in (self._opening_title, self._opening_stage, self._opening_skip):
+            label.delete()
+
+    def _draw_opening(self, t: float) -> None:
+        frame = opening.launch_frame(self.world, t)
+        aspect = max(1, self.width) / max(1, self.height)
+        # Preserve the horizontal framing on windows narrower than 4:3.
+        widen = max(1.0, (4 / 3) / aspect)
+        fov = math.degrees(2 * math.atan(math.tan(math.radians(frame.fov / 2)) * widen))
+        fov += (frame.fov - fov) * opening.ease(t, opening.STAGE_TITLE, opening.DURATION)
+        self.projection = Mat4.perspective_projection(aspect, 0.2, 2200.0, fov)
+        self.view = Mat4.look_at(frame.eye, frame.target, frame.up)
+        self._draw_stars(frame.eye)
+        gl.glEnable(gl.GL_DEPTH_TEST)
+        gl.glEnable(gl.GL_CULL_FACE)
+        power = opening.ease(t, 5.7, opening.LAUNCH)
+        program = self._solid_program
+        with program:
+            self._configure_solid_program(fog_max=0.0)
+            program["camera_pos"] = tuple(frame.eye)
+            for name, gpu in self._launch_parts.items():
+                program["model"] = frame.part(name)
+                gpu.triangles.draw(gl.GL_TRIANGLES)
+            program["lamp"] = 0.18 + power * (1.8 - 0.98 * opening.ease(t, 12, opening.DURATION))
+            for index, matrix in enumerate(frame.ships):
+                program["model"] = matrix
+                gpu = self._player_gpu if index == 0 else self._wingman_gpu
+                gpu.triangles.draw(gl.GL_TRIANGLES)
+        self._draw_launch_lights(t, frame, power)
+        if t >= opening.STAGE_TITLE:
+            # Bring in the stage ahead before the player takes control.
+            scene = self._collect_scene()
+            gl.glEnable(gl.GL_BLEND)
+            gl.glBlendFunc(gl.GL_SRC_ALPHA, gl.GL_ONE_MINUS_SRC_ALPHA)
+            with self._solid_program:
+                self._configure_solid_program()
+                program["opacity"] = opening.ease(t, opening.STAGE_TITLE, 14.0)
+                program["camera_pos"] = tuple(frame.eye)
+                for draw in scene.solids:
+                    program["model"] = draw.model
+                    program["tint"] = draw.tint
+                    program["lamp"] = draw.lamp
+                    draw.gpu.triangles.draw(gl.GL_TRIANGLES)
+            with self._unlit_program:
+                self._draw_formation_ring(scene, opening.ease(t, 13.1, 14.3))
+                self._draw_lockon_circle(opening.ease(t, 13.85, opening.DURATION))
+            gl.glDisable(gl.GL_BLEND)
+        gl.glDisable(gl.GL_DEPTH_TEST)
+        gl.glDisable(gl.GL_CULL_FACE)
+        self.projection = Mat4.orthogonal_projection(0, self.width, 0, self.height, -1, 1)
+        self.view = Mat4()
+        scale = min(self.width / 1280, self.height / 720)
+        if t < opening.DECK_CUT:
+            title = self._opening_title
+            title.font_size = max(1, 54 * scale)
+            title.x, title.y = self.width * 0.06, self.height * 0.82
+            title.opacity = round(255 * opening.ease(t, 0.2, 1) * (1 - opening.ease(t, 2.7, opening.DECK_CUT)))
+            title.draw()
+        if t > opening.STAGE_TITLE:
+            stage = self._opening_stage
+            stage.font_size = max(1, 20 * scale)
+            stage.x, stage.y = self.width / 2, self.height * 0.9
+            stage.opacity = round(
+                255 * opening.ease(t, opening.STAGE_TITLE, 13.1) * (1 - opening.ease(t, 14, opening.DURATION))
+            )
+            stage.draw()
+            fade = opening.ease(t, 13.85, opening.DURATION)
+            if fade > 0:
+                for tick in self._missile_ticks:
+                    tick.color = MISSILE_COLOR
+                for meter in (self._hp_back, self._hp_fill, *self._missile_ticks):
+                    alpha = meter.opacity
+                    meter.opacity = round(alpha * fade)
+                    meter.draw()
+                    meter.opacity = alpha
+        else:
+            skip = self._opening_skip
+            skip.font_size = max(1, 11 * scale)
+            skip.x, skip.y = self.width * 0.96, self.height * 0.065
+            skip.draw()
+
+    def _draw_launch_lights(self, t: float, frame: opening.LaunchFrame, power: float) -> None:
+        """Add the exhaust and the wave of light running along the rails ahead of launch."""
+        gl.glEnable(gl.GL_BLEND)
+        gl.glBlendFunc(gl.GL_SRC_ALPHA, gl.GL_ONE)
+        gl.glDepthMask(gl.GL_FALSE)
+        program = self._unlit_program
+        with program:
+            self._configure_fog_uniforms(program, fog_on=False)
+
+            def plume(matrix: Mat4, radius: float, length: float) -> None:
+                program["model"] = matrix @ Mat4.from_scale(Vec3(radius, radius, length))
+                program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
+                self._jet.draw(gl.GL_TRIANGLES)
+
+            plume(frame.carrier @ Mat4.from_translation(Vec3(0, 0, 101.1)), 5.4, 19)
+            boost = opening.ease(t, opening.CLEAR, 9.6) * (1 - opening.ease(t, 11.5, 13.5))
+            for i, matrix in enumerate(frame.ships):
+                deck = frame.carrier @ Mat4.from_rotation(-math.tau * i / 6, Vec3(0, 0, 1))
+                plume(deck @ Mat4.from_translation(Vec3(0, 11.35, 97)), 2.7, 10)
+                for side in (-1, 1):
+                    if opening.CHASE_CUT <= t <= opening.LAUNCH:
+                        z = 24 - opening.RAIL_LENGTH * (t - opening.CHASE_CUT) / (opening.LAUNCH - opening.CHASE_CUT)
+                        plume(deck @ Mat4.from_translation(Vec3(side * 1.55, 16.16, z)), 0.23, 9)
+                    length = power * (0.55 + opening.ease(t, opening.LAUNCH, opening.CLEAR) * 1.4)
+                    length = (length + 4 * boost) * (1 - opening.ease(t, 11, opening.DURATION))
+                    if length > 0:
+                        nozzle = matrix @ Mat4.from_translation(Vec3(side * 0.295, 0.06, 1.06))
+                        plume(nozzle, 0.2 + 0.12 * boost, length * (2.1 + 0.09 * math.sin(86 * t + i)))
+        gl.glDepthMask(gl.GL_TRUE)
+        gl.glDisable(gl.GL_BLEND)
+
     def on_draw(self) -> None:
         base_bg = self._current_fog_color()
         if self.world.hit_flash_timer > 0.0:
@@ -2383,6 +2548,9 @@ class GameWindow(pyglet.window.Window):
         else:
             gl.glClearColor(base_bg[0], base_bg[1], base_bg[2], 1.0)
         self.clear()
+        if self.opening_time is not None:
+            self._draw_opening(self.opening_time)
+            return
 
         self.world.view_aspect = max(self.width, 1) / max(self.height, 1)
         projection = self.world.camera_projection()
@@ -2432,14 +2600,16 @@ class GameWindow(pyglet.window.Window):
         self._draw_projectiles()
         self._draw_hud(projection, view)
 
-    def _draw_stars(self) -> None:
+    def _draw_stars(self, eye: Vec3 | None = None) -> None:
         """Draw the unfogged starfield and the drifting space dust, which the stronghold hides."""
         if self.world.stage != "stronghold":
             gl.glDisable(gl.GL_DEPTH_TEST)
             gl.glPointSize(2.0)
             with self._unlit_program:
                 self._configure_fog_uniforms(self._unlit_program, fog_on=False)
-                self._unlit_program["model"] = Mat4.from_translation(self.world.camera.position)
+                self._unlit_program["model"] = Mat4.from_translation(
+                    eye if eye is not None else self.world.camera.position
+                )
                 # The stars add their light to the sky, and fade as it brightens
                 star = 1.0 - 0.45 * self._planet_air if self.world.stage == "planet" else 1.0
                 self._unlit_program["tint_color"] = (star, star, star, 1.0)
@@ -2449,7 +2619,7 @@ class GameWindow(pyglet.window.Window):
                 gl.glDisable(gl.GL_BLEND)
                 self._unlit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
 
-                if self._dust_vlist is not None:
+                if eye is None and self._dust_vlist is not None:
                     gl.glPointSize(2.5)
                     self._configure_fog_uniforms(self._unlit_program, fog_on=self.fog_enabled, fog_max=0.95)
                     for dust_offset in self._dust_offsets():
@@ -2876,21 +3046,21 @@ class GameWindow(pyglet.window.Window):
         gl.glDisable(gl.GL_BLEND)
         gl.glEnable(gl.GL_CULL_FACE)
 
-    def _draw_lockon_circle(self) -> None:
+    def _draw_lockon_circle(self, opacity: float = 1.0) -> None:
         """Draw the tilted 3D lock-on circle floating slightly ahead of the player craft."""
         self._configure_fog_uniforms(self._unlit_program, fog_on=False)
         self._unlit_program["model"] = self._lockon_circle_model_matrix()
         has_lock = len(self.world.locked_targets) > 0
-        self._unlit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0) if has_lock else (1.0, 1.0, 1.0, 0.72)
+        self._unlit_program["tint_color"] = (1.0, 1.0, 1.0, opacity if has_lock else 0.72 * opacity)
         gl.glLineWidth(2.0 * self.scale)
         self._lockon_circle_vlist.draw(gl.GL_LINES)
         gl.glLineWidth(1.2)
 
-    def _draw_formation_ring(self, scene: _Scene) -> None:
+    def _draw_formation_ring(self, scene: _Scene, opacity: float = 1.0) -> None:
         """Draw the ring that the squadron flies on, and where the meteors will cross its plane."""
         self._configure_fog_uniforms(self._unlit_program, fog_on=False)
         self._unlit_program["model"] = self._ring_guide_model_matrix()
-        self._unlit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
+        self._unlit_program["tint_color"] = (1.0, 1.0, 1.0, opacity)
         self._ring_guide_vlist.draw(gl.GL_LINES)
 
         # Piloting guide lines on the circle plane tinted to match each asteroid's rocky brown hue
@@ -3193,12 +3363,11 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser.add_argument(
         "--stage",
         choices=STAGE_ORDER,
-        default=STAGE_ORDER[0],
-        help="Stage to start from (default: %(default)s, the first one; press Tab in-game to cycle stages).",
+        default=None,
+        help="Start directly at a stage, skipping the opening.",
     )
     args = parser.parse_args(argv)
-    stage: StageId = args.stage
-    GameWindow(stage=stage)
+    GameWindow(stage=args.stage or STAGE_ORDER[0], play_opening=args.stage is None)
     pyglet.app.run()
 
 

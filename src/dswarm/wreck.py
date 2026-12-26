@@ -17,6 +17,8 @@ from typing import TYPE_CHECKING, TypeAlias
 
 from pyglet.math import Mat4, Vec3, Vec4
 
+from dswarm.models import pick_triangles
+
 if TYPE_CHECKING:
     from dswarm.models import SolidModel
 
@@ -2073,23 +2075,9 @@ def build_wreck_parts(model: SolidModel, sequence: WreckSequence) -> list[WreckP
         group[1].append(center)
         group[2].extend(indices)
     return [
-        WreckPart(_pick_triangles(model, indices), _mean(centers), release)
+        WreckPart(pick_triangles(model, indices), _mean(centers), release)
         for release, centers, indices in groups.values()
     ]
-
-
-def _pick_triangles(model: SolidModel, indices: list[int]) -> SolidModel:
-    used = sorted(set(indices))
-    place = {old: new for new, old in enumerate(used)}
-    return replace(
-        model,
-        positions=tuple(c for i in used for c in model.positions[i * 3 : i * 3 + 3]),
-        normals=tuple(c for i in used for c in model.normals[i * 3 : i * 3 + 3]),
-        slots=tuple(model.slots[i] for i in used),
-        openness=tuple(model.openness[i] for i in used),
-        indices=tuple(place[i] for i in indices),
-        parts={"hull": (0, len(indices))},
-    )
 
 
 def wreck_part_matrix(sequence: WreckSequence, part: WreckPart, clock: float, down: Vec3 | None = None) -> Mat4:

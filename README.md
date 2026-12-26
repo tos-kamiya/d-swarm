@@ -13,13 +13,13 @@ See [docs/specification.md](docs/specification.md) for the game design and archi
 
 ## Playing (Hatch)
 
-Play the whole game, from the first stage to the last:
+Play the carrier launch opening and all six stages. Press fire to skip the opening. Release the button before firing in combat.
 
 ```console
 hatch run play
 ```
 
-Start from a certain stage, with full HP and all wingmen:
+Start directly at a stage with full HP and all wingmen, skipping the opening:
 
 ```console
 hatch run space-stage      # Stage 1: Deep Space (fixed wide ring formation & enemy beacons)
