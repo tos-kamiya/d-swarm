@@ -3072,14 +3072,23 @@ def test_player_stays_on_the_screen_in_the_close_view() -> None:
         for move_x, move_y in ((1.0, 1.0), (1.0, -1.0), (-1.0, -1.0), (-1.0, 1.0)):
             for _ in range(50):
                 world.update(1 / 30, InputState(move_x=move_x, move_y=move_y))
-            cam = world.camera
-            forward = (cam.target - cam.position).normalize()
-            right = forward.cross(cam.up).normalize()
-            rel = world.player.world_pos - cam.position
-            depth = rel.dot(forward)
-            assert depth > 0.0
-            assert abs(rel.dot(right.cross(forward))) < 0.95 * half_height * depth
-            assert abs(rel.dot(right)) < 0.95 * half_height * depth * 16.0 / 9.0
+                cam = world.camera
+                forward = (cam.target - cam.position).normalize()
+                right = forward.cross(cam.up).normalize()
+                rel = world.player.world_pos - cam.position
+                depth = rel.dot(forward)
+                assert depth > 0.0
+                assert abs(rel.dot(right.cross(forward))) < 0.95 * half_height * depth
+                assert abs(rel.dot(right)) < 0.95 * half_height * depth * 16.0 / 9.0
+
+
+def test_close_view_keeps_its_distance_in_the_shafts_of_the_stronghold() -> None:
+    world = GameWorld(stage="stronghold", close_view=True, seed=1)
+    world.invincible = True
+    assert world.stronghold_phase == "descent"
+    for _ in range(60):
+        world.update(1 / 30, InputState())
+        assert (world.camera.position - world.player.world_pos).length() > 5.0
 
 
 def _run_over_trap(*, aside: float = 0.0, dodge: float = 0.0) -> tuple[GameWorld, SpringTrap, set[str]]:

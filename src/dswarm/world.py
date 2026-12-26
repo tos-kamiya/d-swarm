@@ -226,12 +226,13 @@ PLANET_VIEW_FAR = 70000.0
 
 # The far view shows more of the surroundings; the close one widens the lock-on cone, whose tip is the camera
 FAR_VIEW = CameraView(CAMERA_BACK_DIST, CAMERA_ABOVE_OFFSET, 0.42, 0.36, 0.22, 0.18)
-CLOSE_VIEW = CameraView(16.0, 4.0, 0.65, 0.65, 0.36, 0.33)
+CLOSE_VIEW = CameraView(10.0, 3.3, 0.80, 0.85, 0.45, 0.42)
 OPEN_FAR_VIEW = CameraView(SPACE_CAMERA_BACK_DIST, SPACE_CAMERA_ABOVE_OFFSET, 0.45, 0.40, 0.25, 0.22)
-OPEN_CLOSE_VIEW = CameraView(13.0, 2.0, 0.65, 0.75, 0.36, 0.45)
+OPEN_CLOSE_VIEW = CameraView(8.0, 2.2, 0.80, 0.85, 0.45, 0.50)
+STRONGHOLD_CLOSE_MIN_BACK = 6.5  # The narrowest rooms put the far view only slightly farther back
 # The camera looks at the tower. look_u and look_v shift that point; the camera also rises by a height of its own
 MOON_BOSS_FAR_VIEW = CameraView(CAMERA_BACK_DIST, CAMERA_ABOVE_OFFSET + 5.4, 0.42, 0.36, 0.16, 0.14)
-MOON_BOSS_CLOSE_VIEW = CameraView(16.0, 6.0, 0.65, 0.75, 0.25, 0.25)
+MOON_BOSS_CLOSE_VIEW = CameraView(10.0, 4.4, 0.80, 0.85, 0.25, 0.25)
 
 
 def compute_outward_ship_frame(
@@ -1858,10 +1859,11 @@ class GameWorld:
         self.wrecks.append(Wreck(shape, variant, position, orientation, tint, velocity))
 
     def _update_camera(self, dt: float) -> None:
-        cam_blend = min(1.0, dt * 5.0)
         step = dt / VIEW_SWITCH_TIME
         self._view_t = min(1.0, self._view_t + step) if self.close_view else max(0.0, self._view_t - step)
         closeness = self._view_t * self._view_t * (3.0 - 2.0 * self._view_t)
+        # So close, the ship would leave the screen if the camera lagged as much as in the far view
+        cam_blend = min(1.0, dt * (5.0 + 5.0 * closeness))
         if self.stage in ("space", "asteroid", "fleet"):
             # Center camera on the player near the 12 o'clock arc of the giant 2x fixed ring
             # so flanking wingmen appear near screen edges while the far side extends off-screen.
@@ -1881,6 +1883,10 @@ class GameWorld:
                 self.camera.smooth_u * view.look_u + evade_look_u,
                 self.camera.smooth_v * view.look_v + SPACE_CAMERA_LOOK_DOWN_OFFSET + evade_look_v,
             )
+            # On the inside of a bend of the rail, the close camera would come too near to the ship
+            sight = (self.camera.target - self.camera.position).normalize()
+            depth = (self.player.world_pos - self.camera.position).dot(sight)
+            self.camera.position -= sight * (max(0.0, view.back - depth) * closeness)
             if evade_turn > 1e-4:  # noqa: PLR2004
                 cam_roll = -self.asteroid_evade_sign * 0.16 * evade_turn
                 cr, sr = math.cos(cam_roll), math.sin(cam_roll)
@@ -1898,6 +1904,8 @@ class GameWorld:
             eff_r = max(18.0, cur_r)
             # The small rooms need a shorter camera arm, or the curve would carry the player off the screen
             back_arc = min(view.back, 0.40 * eff_r * view.back / CAMERA_BACK_DIST)
+            # Not so short in the close view that the ship itself would fill the screen
+            back_arc += max(0.0, STRONGHOLD_CLOSE_MIN_BACK - back_arc) * closeness
             look_arc = min(CAMERA_LOOK_AHEAD, 0.55 * eff_r)
             # A short arm of the close view also needs less height, and to follow the player more closely
             arm = 1.0 + (back_arc / view.back - 1.0) * closeness
