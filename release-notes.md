@@ -1,6 +1,6 @@
 # dswarm Release Notes
 
-## Unreleased
+## 0.3.3
 
 - Enter the first stage as the Borderline between your side and the enemy.
   It was called Deep Space before.
