@@ -20,7 +20,7 @@ from dswarm.world import GameWorld
 def test_explicit_stage_bypasses_the_opening() -> None:
     with patch("dswarm.main.GameWindow") as window, patch("pyglet.app.run"):
         main([])
-        plain = {"debug": False, "movie": None, "movie_wingmen": 5}
+        plain = {"debug": False, "movie": None, "movie_wingmen": 5, "volume": 1.0}
         window.assert_called_with(stage="space", play_opening=True, **plain)
         main(["--stage", "space"])
         window.assert_called_with(stage="space", play_opening=False, **plain)

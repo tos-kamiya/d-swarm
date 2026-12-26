@@ -27,6 +27,7 @@ from dswarm.entities import (
     Missile,
     Projectile,
     StationTurret,
+    WorldEvent,
 )
 from dswarm.geometry import (
     WARSHIP_CORE_RATIO,
@@ -429,6 +430,7 @@ class Weapons:
         if hit is not None:
             world.damage.damage_target(hit, damage=1, from_wingman=False)
         world.lasers.append(LaserBeam(start=origin, end=target_pos, hit_target=True))
+        world.events.append(WorldEvent("laser"))
         return True
 
     def _lock_depth(self, point: Vec3, radius: float) -> float | None:
@@ -538,6 +540,7 @@ class Weapons:
             counts[prev.key] = count + 1
 
         world.locked_targets = locks
+        kept = len(locks)
         if not acquire or len(locks) >= limit:
             return
 
@@ -554,6 +557,8 @@ class Weapons:
             ):
                 locks.append(target)
                 count += 1
+        if len(locks) > kept:
+            world.events.append(WorldEvent("lock", len(locks) - kept))
 
     def reload_missiles(self, dt: float) -> None:
         """Make missiles ready one at a time."""
@@ -575,6 +580,7 @@ class Weapons:
         targets = world.locked_targets[: p.missiles_ready]
         count = len(targets)
         p.missiles_ready -= count
+        world.events.append(WorldEvent("missile", count))
         for idx, locked in enumerate(targets):
             spread = (idx - (count - 1) * 0.5) * 0.42
             side_sign = 1.0 if idx % 2 == 0 else -1.0

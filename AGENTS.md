@@ -13,7 +13,7 @@ Guidelines for coding agents working on `dswarm`.
 - `src/dswarm/__about__.py` — Package version (`__version__`).
 - `src/dswarm/main.py` — `GameWindow`, main loop, 3D scene pass, and 2D HUD pass.
 - `src/dswarm/graphics.py` — OpenGL 3.3 Core shaders (`WindowBlock` UBO) and CPU-side mesh builders.
-- `src/dswarm/models.py` / `src/dswarm/assets/` — Loader of the solid ship models / the exported `.model` files.
+- `src/dswarm/models.py` / `src/dswarm/assets/` — Loader of the solid ship models / the exported `.model` and `.wav` files.
 - `src/dswarm/opening.py` / `src/dswarm/ending.py` — Movies before the first stage and after the last one: where the ships and the camera are at any instant. `main.py` draws them.
 - `src/dswarm/world.py` — `GameWorld`: headless game state, the course of a frame, formation, collisions, and camera.
 - `src/dswarm/enemies.py` — `EnemyMotion` (`world.enemy_motion`): how the enemies that several stages share move and fire.
@@ -29,6 +29,7 @@ Guidelines for coding agents working on `dswarm`.
 - `src/dswarm/wreck.py` — How enemies come apart when shot down: the sequences of each shape and the motion of the pieces (`*_wreck.model`).
 - `src/dswarm/factory.py` — Places of the cranes and transporters in the first room of the stronghold, and of the half-built weapons in the second one (scenery without collisions).
 - `src/dswarm/simulation.py` — Simulated player with skill levels, used by `tools/simulate_player.py`.
+- `src/dswarm/sound.py` — `SoundEffects`: chooses the sounds for `world.events`, the events of a frame / `Speaker`: plays them through pyglet.
 - `src/dswarm/input.py` — `InputManager` (`ControllerManager` with hot-plug, raw `Joystick` fallback, keyboard fallback), deadzone math, and CLI joystick checker.
 - `assets/ship/build_ship.py` — Blender script that models the player ship and wingman. Same commands as the enemy script; export again after changing it.
 - `assets/ship/build_carrier.py` — Blender script that models the carrier of the opening. Same commands as the enemy script.
@@ -39,6 +40,7 @@ Guidelines for coding agents working on `dswarm`.
 - `assets/stronghold/build_stronghold.py` — Blender script that models the bosses and the round columns of the stronghold stage. Same commands as the enemy script. The square towers are in the planet script.
 - `assets/stronghold/build_rooms.py` — Blender script that models the rooms of the stronghold stage, and the cranes and transporters in the first one. Same commands as the enemy script.
 - `assets/stronghold/build_arsenal.py` — Blender script that models the half-built weapons in the second room of the stronghold from the models of the other scripts. Export it again after changing those. Same commands as the enemy script.
+- `assets/sound/build_sounds.py` — Plain Python script that synthesizes the sound effects (`.wav`), without Blender. Its docstring has the preview and export commands; export again after changing it.
 - `assets/model_kit.py` — Materials, shapes, previews, and command line shared by all seven scripts.
 - `assets/export_model.py` — Exporter of the `.model` files, shared by all seven scripts.
 - `tests/` — Headless unit tests (`pytest`).

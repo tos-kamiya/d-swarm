@@ -29,3 +29,9 @@ def test_the_screensaver_can_be_allowed(keep_awake: MagicMock) -> None:
         main(["--allow-screensaver"])
     run.assert_called_once()
     keep_awake.assert_not_called()
+
+
+def test_volume_in_percent() -> None:
+    with patch("dswarm.main.GameWindow") as window, patch("pyglet.app.run"):
+        main(["--volume", "40"])
+    assert window.call_args.kwargs["volume"] == 0.4

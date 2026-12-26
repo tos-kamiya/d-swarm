@@ -1,0 +1,153 @@
+# SPDX-FileCopyrightText: 2026-present Toshihiro Kamiya <kamiya@mbj.nifty.com>
+#
+# SPDX-License-Identifier: MIT
+from __future__ import annotations
+
+import io
+import wave
+from importlib.resources import files
+from unittest.mock import patch
+
+import pytest
+
+from dswarm.entities import WorldEvent
+from dswarm.input import InputState
+from dswarm.sound import SOUND_NAMES, SoundEffects, open_speaker
+from dswarm.world import GameWorld
+
+FRAME = 1 / 60
+
+
+class Heard:
+    """Notes the sounds instead of playing them."""
+
+    def __init__(self) -> None:
+        self.sounds: list[tuple[str, float]] = []
+        self.effects = SoundEffects(lambda name, volume: self.sounds.append((name, volume)))
+
+    def names(self, *events: WorldEvent, has_air: bool = False, frames: int = 1) -> list[str]:
+        self.sounds.clear()
+        self.effects.update(events, FRAME, has_air=has_air)
+        for _ in range(frames - 1):
+            self.effects.update((), FRAME, has_air=has_air)
+        return [name for name, _ in self.sounds]
+
+
+@pytest.mark.parametrize("name", SOUND_NAMES)
+def test_every_sound_is_in_the_package(name: str) -> None:
+    data = (files("dswarm") / "assets" / f"{name}.wav").read_bytes()
+    with wave.open(io.BytesIO(data)) as sound:
+        assert (sound.getnchannels(), sound.getsampwidth(), sound.getframerate()) == (1, 2, 44100)
+        assert sound.getnframes() > 0
+
+
+def test_enemies_explode_audibly_only_in_air() -> None:
+    heard = Heard()
+    assert heard.names(WorldEvent("kill"), has_air=True) == ["blast"]
+    assert heard.names(frames=10) == []
+    assert heard.names(WorldEvent("kill"), has_air=False) == ["kill"]
+    assert heard.names(WorldEvent("loss"), has_air=False) == ["loss"]
+
+
+def test_barriers_and_bosses_are_heard_only_in_air() -> None:
+    heard = Heard()
+    assert heard.names(WorldEvent("blocked"), WorldEvent("blocked"), has_air=True) == ["shield"]
+    assert heard.names(WorldEvent("boss_kill"), has_air=True) == ["boom"]
+    assert heard.names(frames=10) == []
+    assert heard.names(WorldEvent("blocked")) == []
+    assert heard.names(WorldEvent("boss_kill")) == ["kill"]
+
+
+def test_the_end_of_a_boss_is_an_event_of_its_own() -> None:
+    world = GameWorld(stage="stronghold")
+    boss = world.active_boss
+    assert boss is not None
+    boss.waiting = True
+    world.damage.damage_target(boss, damage=1, from_wingman=False)
+    assert [e.kind for e in world.events] == ["blocked"]
+    world.events.clear()
+    boss.waiting = False
+    boss.hp = 1
+    for pod in boss.pods:
+        pod.alive = False
+    world.damage.damage_target(boss, damage=1, from_wingman=False)
+    assert [e.kind for e in world.events] == ["boss_kill"]
+
+
+def test_the_alarm_warns_of_each_sweep_when_it_starts_to_charge() -> None:
+    world = GameWorld(stage="stronghold", seed=1)
+    world.invincible = True
+    alarms = 0
+    while alarms < 2 and world.elapsed < 60.0:
+        before = world.room_sweep
+        world.update(FRAME, InputState())
+        alarm = "alarm" in [e.kind for e in world.events]
+        assert alarm == (world.room_sweep is not None and before is None)
+        alarms += alarm
+    assert alarms == 2
+    assert Heard().names(WorldEvent("alarm")) == ["alarm"]
+
+
+def test_kills_at_once_share_a_sound() -> None:
+    assert Heard().names(WorldEvent("kill"), WorldEvent("kill")) == ["kill"]
+
+
+def test_locks_at_once_are_heard_one_by_one() -> None:
+    heard = Heard()
+    assert heard.names(WorldEvent("lock", 3)) == ["lock"]
+    assert heard.names(frames=30) == ["lock", "lock"]
+
+
+def test_a_salvo_has_a_snap_for_each_missile() -> None:
+    heard = Heard()
+    assert heard.names(WorldEvent("lock", 4)) == ["lock"]
+    assert heard.names(WorldEvent("missile", 4), frames=30) == ["missile_4"]
+
+
+def test_lasers_take_turns() -> None:
+    names = Heard().names(*[WorldEvent("laser")] * 5)
+    assert names == ["laser_1", "laser_2", "laser_3", "laser_4", "laser_1"]
+
+
+def test_mute() -> None:
+    heard = Heard()
+    heard.effects.muted = True
+    assert heard.names(WorldEvent("hit")) == []
+    heard.effects.muted = False
+    assert heard.names(WorldEvent("hit")) == ["hit"]
+
+
+def test_the_game_goes_on_without_an_audio_device() -> None:
+    with patch("dswarm.sound.Speaker", side_effect=OSError):
+        open_speaker()("hit", 1.0)
+
+
+def test_air_is_only_near_the_planet_and_in_the_stronghold() -> None:
+    assert not any(GameWorld(stage=stage).has_air for stage in ("space", "asteroid", "moon", "fleet"))
+    assert GameWorld(stage="stronghold").has_air
+    world = GameWorld(stage="planet")
+    assert not world.has_air  # Still in orbit
+    world.player.world_pos = world.player.world_pos * 0.0
+    assert world.has_air
+
+
+def test_events_last_for_one_frame() -> None:
+    world = GameWorld(stage="space")
+    world.damage_player("test")
+    assert [e.kind for e in world.events] == ["hit"]
+    world.player.invuln_timer = 0.0
+    world.player.hp = 1
+    world.update(FRAME, InputState())
+    assert "hit" not in [e.kind for e in world.events]
+    world.damage_player("test")
+    assert world.events[-1].kind == "loss"
+
+
+def test_a_kill_is_an_event_and_a_mere_hit_is_not() -> None:
+    world = GameWorld(stage="space")
+    enemy = world.enemies[0]
+    enemy.kind, enemy.hp = "flank", 2
+    world.damage.damage_target(enemy, damage=1, from_wingman=False)
+    assert not world.events
+    world.damage.damage_target(enemy, damage=1, from_wingman=False)
+    assert [e.kind for e in world.events] == ["kill"]

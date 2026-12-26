@@ -69,6 +69,7 @@ from dswarm.poses import (
     turret_placement,
     worn_tint,
 )
+from dswarm.sound import SoundEffects, open_speaker
 from dswarm.squadron import (
     DEBRIEF_TIME,
     RESPAWN_TIME,
@@ -611,6 +612,7 @@ class GameWindow(pyglet.window.Window):
         debug: bool = False,
         movie: Movie | None = None,
         movie_wingmen: int = SQUADRON_WINGMEN,
+        volume: float = 0.0,
     ) -> None:
         """Open the window. With a movie, show nothing but that, with some number of wingmen left at the ending."""
         config = gl.Config(double_buffer=True, depth_size=24, sample_buffers=1, samples=4)  # type: ignore[abstract]
@@ -620,6 +622,7 @@ class GameWindow(pyglet.window.Window):
             super().__init__(width=width, height=height, caption=caption, resizable=True)
 
         self.debug = debug  # Show the state of the game, the settings, and the frame rate
+        self.sounds = SoundEffects(open_speaker() if volume > 0.0 else lambda _name, _volume: None, volume)
         self._pause = PauseSwitch()
         self._had_focus = False
         self.input_manager = InputManager(window=self, on_device_lost=self.pause)
@@ -828,7 +831,7 @@ class GameWindow(pyglet.window.Window):
             batch=self._debug_batch,
         )
         self._help_label = pyglet.text.Label(
-            "Move: L-Stick/WASD | Aim: R-Stick/Arrows | Fire (Hold:Laser+Lock / Release:Missile): A/RT/Space | LB/V:View | Start/P:Pause | Tab:Stage | 1:Fog 2:Shadow 3:Edges I:InvertY R:Reset Esc:Quit",
+            "Move: L-Stick/WASD | Aim: R-Stick/Arrows | Fire (Hold:Laser+Lock / Release:Missile): A/RT/Space | LB/V:View | Start/P:Pause | Tab:Stage | 1:Fog 2:Shadow 3:Edges I:InvertY M:Mute R:Reset Esc:Quit",
             x=12,
             y=14,
             font_size=10,
@@ -1093,6 +1096,8 @@ class GameWindow(pyglet.window.Window):
             self._pause.paused = False
         elif symbol == key.I:
             self.input_manager.invert_y = not self.input_manager.invert_y
+        elif symbol == key.M:
+            self.sounds.muted = not self.sounds.muted
         elif symbol == key.R:
             self._restart_stage()
             self._pause.paused = False
@@ -1205,6 +1210,7 @@ class GameWindow(pyglet.window.Window):
             self.world.close_view = not self.world.close_view
         self._prev_switch_view = inp.switch_view
         self.world.update(clamped_dt, inp)
+        self.sounds.update(self.world.events, clamped_dt, has_air=self.world.has_air)
         self._handle_stage_flow(fire_pressed=bool(inp.fire_buttons - self._prev_fire_buttons))
         self._prev_fire_buttons = inp.fire_buttons
         if self._ending_flash >= 1.0:
@@ -1329,7 +1335,8 @@ class GameWindow(pyglet.window.Window):
             f"[1] Fog: {'ON' if self.fog_enabled else 'OFF'}  "
             f"[2] Shadow: {'ON' if self.shadow_enabled else 'OFF'}  "
             f"[3] Edges: {'ON' if self.edges_enabled else 'OFF'}  "
-            f"[I] InvertY: {'ON' if self.input_manager.invert_y else 'OFF'}"
+            f"[I] InvertY: {'ON' if self.input_manager.invert_y else 'OFF'}  "
+            f"[M] Sound: {'OFF' if self.sounds.muted else 'ON'}"
         )
 
     def _dust_offsets(self) -> tuple[Vec3, ...]:
@@ -3947,6 +3954,14 @@ def main(argv: Sequence[str] | None = None) -> None:
         help="Show the state of the game, the display settings, and the frame rate.",
     )
     parser.add_argument(
+        "--volume",
+        type=int,
+        choices=range(101),
+        default=100,
+        metavar="0-100",
+        help="Volume of the sound effects in percent (default: %(default)s).",
+    )
+    parser.add_argument(
         "--allow-screensaver",
         action="store_true",
         help="Do not keep the screensaver and display sleep off while the game runs.",
@@ -3959,6 +3974,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         debug=args.debug,
         movie=movie,
         movie_wingmen=args.wingmen,
+        volume=args.volume / 100,
     )
     if args.allow_screensaver:
         pyglet.app.run()

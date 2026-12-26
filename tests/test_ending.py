@@ -30,9 +30,13 @@ def _nose(matrix: Mat4) -> Vec3:
 def test_the_movies_can_be_played_alone() -> None:
     with patch("dswarm.main.GameWindow") as window, patch("pyglet.app.run"):
         main(["--opening"])
-        window.assert_called_with(stage="space", play_opening=False, debug=False, movie="opening", movie_wingmen=5)
+        window.assert_called_with(
+            stage="space", play_opening=False, debug=False, movie="opening", movie_wingmen=5, volume=1.0
+        )
         main(["--ending", "--wingmen", "2"])
-        window.assert_called_with(stage="space", play_opening=False, debug=False, movie="ending", movie_wingmen=2)
+        window.assert_called_with(
+            stage="space", play_opening=False, debug=False, movie="ending", movie_wingmen=2, volume=1.0
+        )
 
 
 def test_every_instant_has_a_valid_view_and_all_ships_that_are_left() -> None:

@@ -22,7 +22,16 @@ from dswarm.cover import (
     raycast_cover,
     split_for_dive,
 )
-from dswarm.entities import BurstEffect, Enemy, FallingGun, Projectile, RoomSweep, StationTurret, TowerLaserStrike
+from dswarm.entities import (
+    BurstEffect,
+    Enemy,
+    FallingGun,
+    Projectile,
+    RoomSweep,
+    StationTurret,
+    TowerLaserStrike,
+    WorldEvent,
+)
 from dswarm.geometry import Obstacle, point_to_segment_distance
 from dswarm.placement import build_dome_boss, build_shaft_lasers, build_tower_turrets
 from dswarm.poses import worn_tint
@@ -658,6 +667,7 @@ class StrongholdStage:
             self._sweep_timer -= dt
             if self._sweep_timer <= 0.0 and self._find_sweep_shelter() is not None:
                 world.room_sweep = RoomSweep()
+                world.events.append(WorldEvent("alarm"))
             return
         sweep.age += dt
         if sweep.is_done:

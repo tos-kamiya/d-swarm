@@ -72,6 +72,7 @@ StrongholdPhase = Literal["orbit", "descent", "cleared"]
 ChargerState = Literal["rush", "hold", "lunge"]
 CrabState = Literal["perched", "leaping"]
 TrapState = Literal["folded", "inflating", "leaping"]
+EventKind = Literal["laser", "lock", "missile", "hit", "scrape", "loss", "kill", "boss_kill", "blocked", "alarm"]
 BossKind = Literal["dome", "beacon_carrier", "asteroid_mining", "moon_tower", "hull_parasite", "siege_mortar"]
 PodKind = Literal[
     "pod",
@@ -545,6 +546,14 @@ class DomeBoss:
         if self.kind in ("moon_tower", "siege_mortar"):
             return self.approach_ahead > 0.0
         return False
+
+
+@dataclass(frozen=True, slots=True)
+class WorldEvent:
+    """Something that has happened in the current frame and can be heard."""
+
+    kind: EventKind
+    count: int = 1  # Of new locks or missiles
 
 
 @dataclass(slots=True)

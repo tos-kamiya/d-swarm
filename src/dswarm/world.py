@@ -42,6 +42,7 @@ from dswarm.entities import (
     TowerBladeLaser,
     TowerLaserStrike,
     VoxelBurst,
+    WorldEvent,
 )
 from dswarm.geometry import (
     MOON_RIDGE_WALL_THRESHOLD,
@@ -88,6 +89,7 @@ from dswarm.placement import (
 )
 from dswarm.planet import (
     ENTRY_AIM_SHAKE,
+    ENTRY_ALTITUDES,
     ENTRY_SPEED,
     ENTRY_STEER_LAG,
     ENTRY_STEER_LOSS,
@@ -340,6 +342,7 @@ class GameWorld:
         self.bursts: list[BurstEffect] = []
         self.wrecks: list[Wreck] = []
         self.score_popups: list[ScorePopup] = []
+        self.events: list[WorldEvent] = []  # Of the last frame, for the sounds
         self.boss_rocks: list[BossRock] = []
         self.tower_strikes: list[TowerLaserStrike] = []
         self.fleet_gun_beams: list[FleetGunBeam] = []
@@ -625,6 +628,11 @@ class GameWorld:
         return max(0.0, self.player.world_pos.y)
 
     @property
+    def has_air(self) -> bool:
+        """Return True where explosions can be heard: in the stronghold, and from the entry into the atmosphere on."""
+        return self.stage == "stronghold" or (self.stage == "planet" and self.altitude < ENTRY_ALTITUDES[0])
+
+    @property
     def below_distance(self) -> float | None:
         """Distance to the surface or obstacle directly beneath/ahead of the craft."""
         if self.player.shadow_hit is not None:
@@ -648,6 +656,7 @@ class GameWorld:
 
     def update(self, dt: float, inp: InputState) -> None:
         """Advance the stage simulation by dt seconds."""
+        self.events.clear()
         if dt <= 0.0:
             return
         if self.mission_failed:
@@ -1643,6 +1652,8 @@ class GameWorld:
     def _lose_hp(self, amount: int, cause: DamageCause, source: str) -> None:
         self.damage_log.append(DamageEvent(self.elapsed, cause, source, amount))
         self.hit_flash_timer = 0.25 if cause == "attack" else 0.10
+        is_lost = not self.invincible and self.player.hp <= amount
+        self.events.append(WorldEvent("loss" if is_lost else "hit" if cause == "attack" else "scrape"))
         if self.invincible:
             return
         self.player.hp = max(0, self.player.hp - amount)

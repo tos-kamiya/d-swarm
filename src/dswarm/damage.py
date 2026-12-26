@@ -17,6 +17,7 @@ from dswarm.entities import (
     DomeBoss,
     Enemy,
     StationTurret,
+    WorldEvent,
 )
 from dswarm.poses import (
     enemy_orientation,
@@ -57,6 +58,8 @@ class Damage:
         world = self.world
         if world.stage_cleared:  # Shots that land in the same moment as the last one no longer count
             return
+        was_alive = target.alive
+        boss = world.active_boss if world.active_boss is not None and world.active_boss.alive else None
         if isinstance(target, Enemy):
             self.apply_damage_to_enemy(target, damage=damage, from_wingman=from_wingman)
         elif isinstance(target, Beacon):
@@ -69,6 +72,10 @@ class Damage:
             self.apply_damage_to_boss(target, damage=damage, from_wingman=from_wingman)
         else:
             self.apply_damage_to_boss_pod(target, damage=damage, from_wingman=from_wingman)
+        if boss is not None and not boss.alive:  # Perhaps by the loss of a part
+            world.events.append(WorldEvent("boss_kill"))
+        elif was_alive and not target.alive:
+            world.events.append(WorldEvent("kill"))
 
     def _reward_whole_squad(self, last: Enemy | StationTurret) -> None:
         """Give a bonus if the target was the last of a squadron or a group of guns that has been shot down whole."""
@@ -165,6 +172,7 @@ class Damage:
         kind = boss.kind if boss is not None and boss.alive else None
         if boss is not None and boss.alive and (boss.waiting or boss.is_pod_shielded(pod)):
             world.bursts.append(BurstEffect(position=pod.position, duration=0.22, color=(0.42, 0.92, 1.0, 1.0)))
+            world.events.append(WorldEvent("blocked"))
             return
         if boss is not None and kind == "moon_tower":
             world.moon_stage.apply_damage_to_tower_part(pod, boss, damage=damage, from_wingman=from_wingman)
@@ -193,10 +201,12 @@ class Damage:
             return
         if boss.waiting:
             world.bursts.append(BurstEffect(position=boss.position, duration=0.22, color=(0.42, 0.92, 1.0, 1.0)))
+            world.events.append(WorldEvent("blocked"))
             return
         if boss.has_active_barrier:
             # Octahedral barrier absorbs hits to the core until all 6 vertex generators are destroyed
             world.bursts.append(BurstEffect(position=boss.position, duration=0.22, color=(0.42, 0.92, 1.0, 1.0)))
+            world.events.append(WorldEvent("blocked"))
             return
         boss.hp = max(0, boss.hp - damage)
         if boss.hp <= 0:

@@ -77,6 +77,8 @@ d-swarm --stage moon
 
 The game keeps the screensaver and display sleep off while it runs, as the desktop may not notice the input of a gamepad. Add `--allow-screensaver` to let them start as usual.
 
+Set the volume of the sound effects with `--volume`, from `0` to `100`.
+
 `d-swarm --help` lists all options.
 
 ## Controls
@@ -89,6 +91,7 @@ The game keeps the screensaver and display sleep off while it runs, as the deskt
 - **Pause / Resume**: `Start` / `P` (the game also pauses by itself when its window loses the focus or the controller is disconnected)
 - **Switch Stage**: `Tab` (`space` → `asteroid` → `moon` → `fleet` → `planet` → `stronghold`)
 - **Visual Toggles**: `1` (Distance Fog) / `2` (Drop Shadow) / `3` (Edge Highlights) / `I` (Invert Y)
+- **Mute**: `M`
 - **Reset / Quit**: `R` / `Esc`
 
 ### Keyboard aiming
