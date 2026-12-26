@@ -200,6 +200,145 @@ void main()
 """
 
 
+BODY_VERTEX_SHADER = """#version 330 core
+in vec3 position;
+in vec3 normal;
+in vec4 color;
+
+out vec3 v_place;
+out vec3 v_world_pos;
+out vec3 v_normal;
+out vec3 v_color;
+
+uniform WindowBlock
+{
+    mat4 projection;
+    mat4 view;
+} window;
+
+uniform mat4 model;  // Rotation, translation, and uniform scale only
+
+void main()
+{
+    vec4 world_pos = model * vec4(position, 1.0);
+    gl_Position = window.projection * window.view * world_pos;
+    v_place = position;
+    v_world_pos = world_pos.xyz;
+    v_normal = mat3(model) * normal;
+    v_color = color.rgb;
+}
+"""
+
+# Mars and its moon in the sunlight, with dark night sides
+BODY_FRAGMENT_SHADER = """#version 330 core
+in vec3 v_place;
+in vec3 v_world_pos;
+in vec3 v_normal;
+in vec3 v_color;
+
+out vec4 frag_color;
+
+uniform mat4 model;
+uniform vec3 camera_pos;
+uniform vec3 light_dir;
+uniform vec3 shine_dir;    // Toward the planet, whose light falls on the night side of the moon
+uniform vec3 shine_color;
+uniform float planet;      // 1 = plains, polar caps, and air of Mars, 0 = bare rock
+
+float hash(vec3 p)
+{
+    p = fract(p * vec3(0.1031, 0.1030, 0.0973));
+    p += dot(p, p.yxz + 33.33);
+    return fract((p.x + p.y) * p.z);
+}
+
+float noise(vec3 p)
+{
+    vec3 i = floor(p);
+    vec3 f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    return mix(
+        mix(mix(hash(i), hash(i + vec3(1, 0, 0)), f.x), mix(hash(i + vec3(0, 1, 0)), hash(i + vec3(1, 1, 0)), f.x), f.y),
+        mix(mix(hash(i + vec3(0, 0, 1)), hash(i + vec3(1, 0, 1)), f.x),
+            mix(hash(i + vec3(0, 1, 1)), hash(i + vec3(1, 1, 1)), f.x), f.y),
+        f.z);
+}
+
+float layers(vec3 p)
+{
+    float sum = 0.0;
+    float share = 0.5;
+    for (int i = 0; i < 6; i++) {
+        sum += share * noise(p);
+        p = p * 2.03 + vec3(17.0);
+        share *= 0.5;
+    }
+    return sum;
+}
+
+// Small round pits scattered over cells of space, with raised rims
+float pits(vec3 p)
+{
+    vec3 cell = floor(p);
+    float height = 0.0;
+    for (int x = -1; x <= 1; x++)
+    for (int y = -1; y <= 1; y++)
+    for (int z = -1; z <= 1; z++) {
+        vec3 c = cell + vec3(x, y, z);
+        vec3 middle = c + 0.2 + 0.6 * vec3(hash(c), hash(c + 31.7), hash(c + 67.3));
+        float radius = 0.15 + 0.35 * hash(c + 11.9);
+        float t = length(p - middle) / radius;
+        height -= radius * (1.0 - smoothstep(0.0, 0.95, t));
+        height += 0.22 * radius * max(0.0, 1.0 - abs(t - 1.0) / 0.35);
+    }
+    return height;
+}
+
+float relief(vec3 p)
+{
+    return 0.018 * layers(p * 11.0) + 0.030 * pits(p * 9.0) + 0.013 * pits(p * 23.0 + 5.0);
+}
+
+void main()
+{
+    vec3 n = normalize(v_normal);
+    vec3 l = normalize(light_dir);
+    vec3 to_eye = normalize(camera_pos - v_world_pos);
+    vec3 base = v_color;
+    if (planet < 0.5) {
+        const float STEP = 0.0025;
+        float here = relief(v_place);
+        vec3 slope = vec3(
+            relief(v_place + vec3(STEP, 0.0, 0.0)),
+            relief(v_place + vec3(0.0, STEP, 0.0)),
+            relief(v_place + vec3(0.0, 0.0, STEP))) - here;
+        slope = mat3(model) * slope / (length(model[0].xyz) * STEP);
+        n = normalize(n - (slope - n * dot(slope, n)));
+        base *= 0.80 + 0.40 * layers(v_place * 5.0 + 9.0);
+    }
+    float sun = dot(n, l);
+    float day = max(sun, 0.0);
+    if (planet > 0.5) {
+        vec3 p = normalize(v_place);
+        float rough = layers(p * 9.0 + 40.0);
+        float dark = smoothstep(0.47, 0.60, layers(p * vec3(2.2, 3.4, 2.2) + 20.0 + 0.5 * rough));
+        base = mix(base, base * vec3(0.46, 0.42, 0.46), 0.8 * dark);
+        base *= 0.72 + 0.56 * rough;
+        float cap = smoothstep(0.925, 0.945, abs(p.y) + 0.07 * (rough - 0.5));
+        base = mix(base, vec3(0.90, 0.88, 0.86), cap);
+        day = smoothstep(-0.06, 1.0, sun);
+    }
+    vec3 rgb = base * (0.018 + 1.05 * day);
+    rgb += base * shine_color * max(dot(n, normalize(shine_dir)), 0.0);
+    if (planet > 0.5) {
+        // Dusty air shows against the rim
+        float rim = pow(1.0 - max(dot(n, to_eye), 0.0), 4.0);
+        rgb = mix(rgb, vec3(0.92, 0.66, 0.50) * smoothstep(-0.15, 0.6, sun), 0.75 * rim);
+    }
+    frag_color = vec4(rgb, 1.0);
+}
+"""
+
 SOLID_VERTEX_SHADER = """#version 330 core
 in vec3 position;
 in vec3 normal;
@@ -699,6 +838,11 @@ def create_solid_program() -> ShaderProgram:
         Shader(SOLID_VERTEX_SHADER, "vertex"),
         Shader(SOLID_FRAGMENT_SHADER, "fragment"),
     )
+
+
+def create_body_program() -> ShaderProgram:
+    """Compile and link the shader program of Mars and Phobos."""
+    return ShaderProgram(Shader(BODY_VERTEX_SHADER, "vertex"), Shader(BODY_FRAGMENT_SHADER, "fragment"))
 
 
 def create_sky_program() -> ShaderProgram:
@@ -1513,6 +1657,73 @@ def build_boss_asteroid_mesh(
         shade = min(shades[i], shades[j], shades[k]) * (0.46 + 0.02 * ((idx * 7 + 3) % 5))
         triangles.append((points[i], points[j], points[k], (shade, shade * 0.83, shade * 0.72, 1.0)))
     return _pack_rock_triangles(triangles)
+
+
+def build_mars_mesh() -> FlatMeshData:
+    """Build a smooth unit sphere. Its shader paints the surface."""
+    corners, faces = build_broken_sphere(4, 0.0)
+    points = tuple(value for face in faces for i in face for value in corners[i])
+    return FlatMeshData(points, points, (0.72, 0.42, 0.26, 1.0) * (3 * len(faces)), (), ())
+
+
+# Direction, radius as an angle, and depth of the craters of Phobos that stand out. Stickney is the first
+_PHOBOS_CRATERS: tuple[tuple[Vec3, float, float], ...] = (
+    (Vec3(-0.42, 0.12, 0.90), 0.46, 0.17),
+    (Vec3(-0.60, 0.22, 0.78), 0.12, 0.05),
+    (Vec3(0.42, 0.55, 0.72), 0.24, 0.07),
+    (Vec3(0.62, -0.22, 0.75), 0.20, 0.06),
+    (Vec3(0.10, -0.55, 0.83), 0.22, 0.06),
+    (Vec3(-0.35, 0.85, 0.40), 0.26, 0.07),
+    (Vec3(-0.75, -0.50, 0.42), 0.24, 0.07),
+)
+
+
+def build_phobos_mesh() -> FlatMeshData:
+    """Build the lumpy, cratered moon with a longest radius of 1, whose crater Stickney faces +Z."""
+    craters = list(_PHOBOS_CRATERS)
+    for i in range(70):
+        y = 1.0 - (2 * i + 1) / 70
+        turn = i * 2.3999632
+        ring = math.sqrt(1.0 - y * y)
+        radius = 0.07 + 0.07 * ((i * 37) % 11) / 10
+        craters.append((Vec3(ring * math.cos(turn), y, ring * math.sin(turn)), radius, radius * 0.22))
+    pits = [(direction.normalize(), radius, depth) for direction, radius, depth in craters]
+    corners, faces = build_broken_sphere(5, 0.006)
+    points: list[Vec3] = []
+    shades: list[float] = []
+    for d in corners:
+        size = 1.0 + 0.035 * math.sin(3.1 * d.x + 2.3 * d.y + 0.6) + 0.03 * math.cos(4.7 * d.y - 3.9 * d.z)
+        shade = 1.0
+        for direction, radius, depth in pits:
+            cos_angle = d.dot(direction)
+            if cos_angle < math.cos(1.4 * radius):
+                continue
+            t = math.acos(min(1.0, cos_angle)) / radius
+            if t < 1.0:
+                size -= depth * (1.0 - t * t)
+                shade -= 0.12 * (1.0 - t * t)
+            # A raised rim around the hollow
+            size += 0.22 * depth * max(0.0, 1.0 - abs(t - 1.0) / 0.4)
+        # Shallow grooves run away from Stickney
+        size -= 0.004 * max(0.0, math.sin(34.0 * d.y + 5.0 * d.x))
+        points.append(Vec3(d.x * size, d.y * 0.84 * size, d.z * 0.80 * size))
+        shades.append(shade)
+    # Smooth normals, as the shader adds the finer relief
+    sums = [Vec3(0.0, 0.0, 0.0)] * len(points)
+    for i, j, k in faces:
+        normal = (points[j] - points[i]).cross(points[k] - points[i])
+        for corner in (i, j, k):
+            sums[corner] += normal
+    normals = [n.normalize() for n in sums]
+    colors = [(0.50 * shade, 0.445 * shade, 0.40 * shade, 1.0) for shade in shades]
+    order = [i for face in faces for i in face]
+    return FlatMeshData(
+        positions=tuple(value for i in order for value in points[i]),
+        normals=tuple(value for i in order for value in normals[i]),
+        colors=tuple(value for i in order for value in colors[i]),
+        edge_positions=(),
+        edge_colors=(),
+    )
 
 
 def build_spacedust_mesh(rail_samples: tuple[Vec3, ...], count_per_sample: int = 4) -> LineMeshData:

@@ -37,8 +37,10 @@ from dswarm.graphics import (
     build_holed_square,
     build_jet,
     build_lockon_circle_mesh,
+    build_mars_mesh,
     build_missile_mesh,
     build_moon_floor_mesh,
+    build_phobos_mesh,
     build_planet_mesh,
     build_ring_guide_mesh,
     build_rock_mesh,
@@ -48,6 +50,7 @@ from dswarm.graphics import (
     build_sphere_mesh,
     build_starfield_mesh,
     build_surface_matrix,
+    create_body_program,
     create_ground_program,
     create_lit_fog_program,
     create_sky_program,
@@ -2419,6 +2422,9 @@ class GameWindow(pyglet.window.Window):
             name: _GpuModel(pick_triangles(model, indices), self._solid_program, self._unlit_program)
             for name, indices in groups.items()
         }
+        self._body_program = create_body_program()
+        self._mars_gpu = _GpuMesh(build_mars_mesh(), self._body_program, self._unlit_program)
+        self._phobos_gpu = _GpuMesh(build_phobos_mesh(), self._body_program, self._unlit_program)
         self._opening_title = pyglet.text.Label(
             "D S W A R M", weight="bold", italic=True, anchor_y="center", color=(239, 248, 255, 255)
         )
@@ -2433,6 +2439,8 @@ class GameWindow(pyglet.window.Window):
         for gpu in self._launch_parts.values():
             gpu.triangles.delete()
         self._launch_parts.clear()
+        for body in (self._mars_gpu, self._phobos_gpu):
+            body.triangles.delete()
         for label in (self._opening_title, self._opening_skip):
             label.delete()
 
@@ -2447,6 +2455,7 @@ class GameWindow(pyglet.window.Window):
         self._draw_stars(frame.eye)
         gl.glEnable(gl.GL_DEPTH_TEST)
         gl.glEnable(gl.GL_CULL_FACE)
+        self._draw_mars_and_phobos(frame.eye)
         power = opening.ease(t, 6.4, opening.LAUNCH)
         program = self._solid_program
         with program:
@@ -2477,6 +2486,24 @@ class GameWindow(pyglet.window.Window):
         skip.x, skip.y = self.width * 0.96, self.height * 0.065
         skip.draw()
         self._draw_blackout(opening.ease(t, opening.FADE_OUT, opening.DURATION - 0.15))
+
+    def _draw_mars_and_phobos(self, eye: Vec3) -> None:
+        """Draw the bodies behind everything else but the stars."""
+        program = self._body_program
+        with program:
+            program["camera_pos"] = tuple(eye)
+            program["light_dir"] = opening.BODY_LIGHT
+            program["shine_dir"] = tuple(opening.body_direction(opening.MARS))
+            program["shine_color"] = (0.0, 0.0, 0.0)
+            program["planet"] = 1.0
+            program["model"] = opening.body_matrix(opening.MARS, eye, tilt=0.8, nod=0.4)
+            self._mars_gpu.triangles.draw(gl.GL_TRIANGLES)
+            gl.glClear(gl.GL_DEPTH_BUFFER_BIT)  # Phobos is in front, though drawn at the same distance
+            program["shine_color"] = (0.20, 0.10, 0.06)
+            program["planet"] = 0.0
+            program["model"] = opening.body_matrix(opening.PHOBOS, eye, tilt=-0.25)
+            self._phobos_gpu.triangles.draw(gl.GL_TRIANGLES)
+        gl.glClear(gl.GL_DEPTH_BUFFER_BIT)
 
     def _draw_blackout(self, opacity: float) -> None:
         """Darken the whole window."""

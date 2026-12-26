@@ -38,6 +38,14 @@ CLAMP_STOP = 59.2  # Leaves the carriages on the deck, just short of the lip
 CHASE_STOP = 53.2
 SHIP_COUNT = 6
 
+# The carrier waits very close to Phobos. Both bodies keep their directions from the camera, as it moves little compared
+# with their distances: angle to the right of -Z, angle up, and apparent radius, all in degrees. Mars looks as large as
+# it does from Phobos, but only its rim shows from behind the moon
+PHOBOS = (-45.0, -40.0, 43.0)
+MARS = (-29.0, -23.0, 21.0)
+BODY_LIGHT = (0.80, 0.50, -0.45)  # More from the side than the light of the ships, to bring out the craters
+BODY_DISTANCE = 1000.0
+
 # Start of the first stage, apart from the launch. Times in seconds of the stage
 ARRIVAL_FADE = 0.7
 ARRIVAL_START = 0.35
@@ -51,6 +59,23 @@ STAGE_TITLE_END = 4.2
 def ease(t: float, start: float, end: float) -> float:
     u = min(1.0, max(0.0, (t - start) / (end - start)))
     return u * u * (3.0 - 2.0 * u)
+
+
+def body_direction(body: tuple[float, float, float]) -> Vec3:
+    aside, above = math.radians(body[0]), math.radians(body[1])
+    return Vec3(math.sin(aside) * math.cos(above), math.sin(above), -math.cos(aside) * math.cos(above))
+
+
+def body_matrix(body: tuple[float, float, float], eye: Vec3, tilt: float, nod: float = 0.0) -> Mat4:
+    """Place a body of radius 1, whose +Z side faces the camera. It leans aside by tilt and its top forward by nod."""
+    direction = body_direction(body)
+    right = direction.cross(Vec3(0, 1, 0)).normalize()
+    up = right.cross(direction)
+    lean = right * math.sin(tilt) + up * math.cos(tilt)
+    size = BODY_DISTANCE * math.sin(math.radians(body[2]))
+    axes = (direction.cross(lean), lean, direction)
+    place = build_basis_matrix(eye + direction * BODY_DISTANCE, *axes, scale=Vec3(size, size, size))
+    return place @ Mat4.from_rotation(nod, Vec3(1, 0, 0))
 
 
 def travel(t: float) -> float:

@@ -9,6 +9,7 @@ from unittest.mock import patch
 from pyglet.math import Mat4, Vec3, Vec4
 
 from dswarm import opening
+from dswarm.graphics import build_mars_mesh, build_phobos_mesh
 from dswarm.input import InputState
 from dswarm.main import main
 from dswarm.world import GameWorld
@@ -113,3 +114,28 @@ def test_no_fight_starts_while_the_ships_arrive() -> None:
         near = [enemy.position for enemy in world.enemies if enemy.active] + [b.position for b in world.beacons]
         assert all((position - world.player.world_pos).length() > 10 for position in near)
     assert not world.damage_log
+
+
+def test_phobos_looms_behind_the_carrier_and_hides_most_of_mars() -> None:
+    mars, phobos = opening.body_direction(opening.MARS), opening.body_direction(opening.PHOBOS)
+    frame = opening.launch_frame(GameWorld(stage="space"), 0)
+    view = (frame.target - frame.eye).normalize()
+    assert view.dot(phobos) > math.cos(math.radians(opening.PHOBOS[2]))
+    apart = math.degrees(math.acos(mars.dot(phobos)))
+    # The moon is flatter than a ball. The middle of Mars is behind it, but the rim is not
+    assert apart < 0.8 * opening.PHOBOS[2]
+    assert apart + opening.MARS[2] > 0.9 * opening.PHOBOS[2]
+    for body, direction in ((opening.MARS, mars), (opening.PHOBOS, phobos)):
+        matrix = opening.body_matrix(body, frame.eye, tilt=0.3, nod=0.2)
+        assert (_position(matrix) - frame.eye - direction * opening.BODY_DISTANCE).length() < 1e-2
+
+
+def test_mars_is_a_smooth_sphere_and_phobos_a_closed_lump() -> None:
+    mars, phobos = build_mars_mesh(), build_phobos_mesh()
+    assert mars.normals == mars.positions
+    for mesh, low, high in ((mars, 0.999, 1.001), (phobos, 0.55, 1.15)):
+        points = [Vec3(*mesh.positions[i : i + 3]) for i in range(0, len(mesh.positions), 3)]
+        assert all(low < p.length() < high for p in points)
+        for i in range(0, len(points), 3):
+            a, b, c = points[i : i + 3]
+            assert (b - a).cross(c - a).dot(a + b + c) > 0
