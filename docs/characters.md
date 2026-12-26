@@ -16,6 +16,8 @@
 | <img src="characters/player.png" width="200" alt="自機"> | `player` | 自機 | 全ステージ | `player` |
 | <img src="characters/wingman.png" width="200" alt="僚機"> | `wingmen` | 僚機 | 全ステージ | `wingman` |
 
+撃墜時は自機と同じ形状の `player_wreck` を使い、コクピットを含む機首を一体のまま残す。
+
 ## 雑魚敵
 
 内部名は `Enemy.kind`。`tank` と `springer` は、専用の状態を持つ派生クラス `MoonTank` と `SpringTrap`。
