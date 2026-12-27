@@ -643,6 +643,13 @@ class GameWorld:
             return False
         return self.stage == "stronghold" or (self.stage == "planet" and self.player.s >= self.entry_end_s)
 
+    def sound_pan(self, position: Vec3) -> float:
+        """Return the left-to-right stereo pan (-1 to 1) of a world position relative to the player."""
+        delta = position - self.player.world_pos
+        lateral = delta.dot(self.player.right)
+        ahead = abs(delta.dot(self.player.forward))
+        return max(-1.0, min(1.0, lateral / math.hypot(lateral, max(12.0, ahead))))
+
     @property
     def boss_beam_active(self) -> bool:
         """Return True while any stronghold laser beam is firing: the boss sweep, its strike, or the shaft guns."""
@@ -650,6 +657,19 @@ class GameWorld:
             (self.room_sweep is not None and bool(self.room_sweep.beams))
             or any(s.is_firing for s in self.tower_strikes)
         )
+
+    @property
+    def boss_beam_pan(self) -> float:
+        """Return the stereo pan of the active stronghold laser beam, or 0 when none is firing."""
+        if self.stage != "stronghold":
+            return 0.0
+        if self.room_sweep is not None and self.room_sweep.beams and self.active_boss is not None:
+            return self.sound_pan(self.active_boss.position)
+        origins = [s.origin for s in self.tower_strikes if s.is_firing]
+        if not origins:
+            return 0.0
+        center = sum(origins, Vec3(0.0, 0.0, 0.0)) * (1.0 / len(origins))
+        return self.sound_pan(center)
 
     @property
     def has_air(self) -> bool:

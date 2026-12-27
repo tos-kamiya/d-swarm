@@ -73,7 +73,7 @@ class PlanetStage:
                 source=source,
             )
         )
-        self.world.events.append(WorldEvent(sound))
+        self.world.events.append(WorldEvent(sound, pan=self.world.sound_pan(origin)))
 
     def update_bomber(self, enemy: Enemy, dt: float) -> None:
         """Slide in above the flight path, drop bombs that fall into the player's way, then climb off."""

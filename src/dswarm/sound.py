@@ -10,6 +10,10 @@ from __future__ import annotations
 
 import io
 import logging
+import math
+import sys
+import wave
+from array import array
 from importlib.resources import files
 from typing import TYPE_CHECKING, Any
 
@@ -97,19 +101,61 @@ JET_RELEASE = 0.13
 BEAM_RELEASE = 0.18
 HOVER_FADE_TIME = 0.3
 ROAR_FADE_TIME = 0.25  # Of the entry, from silence to full volume and back
+MAX_PAN = 0.72  # Keep stereo placement natural on headphones without isolating one ear
+SQRT_HALF = math.sqrt(0.5)
+WIDE_LOOPS = frozenset({"entry", "thruster"})
+
+
+def pan_gains(pan: float) -> tuple[float, float]:
+    """Return equal-power left and right gains for a pan in [-1, 1], capped to MAX_PAN."""
+    clamped = max(-1.0, min(1.0, pan)) * MAX_PAN
+    angle = (0.5 + 0.5 * clamped) * (0.5 * math.pi)
+    return math.cos(angle), math.sin(angle)
+
+
+def _mono_to_stereo(mono: array[int], left_gain: float, right_gain: float) -> bytes:
+    """Interleave mono 16-bit PCM samples into little-endian stereo with the given channel gains."""
+    out = array("h", [0] * (2 * len(mono)))
+    out[0::2] = array("h", (int(sample * left_gain) for sample in mono))
+    out[1::2] = array("h", (int(sample * right_gain) for sample in mono))
+    if sys.byteorder == "big":
+        out.byteswap()
+    return out.tobytes()
+
+
+def widen_stereo(mono: array[int]) -> bytes:
+    """Turn a seamless mono loop into a wide stereo loop by offsetting the right channel by half a cycle."""
+    half = len(mono) // 2
+    scaled = array("h", (int(sample * SQRT_HALF) for sample in mono))
+    out = array("h", [0] * (2 * len(mono)))
+    out[0::2] = scaled
+    out[1::2] = scaled[half:] + scaled[:half]
+    if sys.byteorder == "big":
+        out.byteswap()
+    return out.tobytes()
+
+
+def _read_mono_pcm(raw_wav: bytes) -> tuple[array[int], int]:
+    """Decode a 16-bit mono WAV payload into host-endian samples and its sample rate."""
+    with wave.open(io.BytesIO(raw_wav), "rb") as wav:
+        samples = array("h")
+        samples.frombytes(wav.readframes(wav.getnframes()))
+        if sys.byteorder == "big":
+            samples.byteswap()
+        return samples, wav.getframerate()
 
 
 class SilentSpeaker:
     """Stands in for the speaker where nothing shall be heard, and says what a speaker can do."""
 
-    def play(self, name: str, volume: float) -> None:
+    def play(self, name: str, volume: float, pan: float = 0.0) -> None:
         """Play a sound once."""
 
     def movie(self, time: float, cues: tuple[Cue, ...], volume: float) -> None:
         """Follow the movie clock, stopping any clips outside their scenes."""
 
-    def set_loop(self, name: str, volume: float) -> None:
-        """Play a sound over and over from now on, or change its volume. Zero ends it."""
+    def set_loop(self, name: str, volume: float, pan: float = 0.0) -> None:
+        """Play a sound over and over from now on, or change its volume or pan. Zero ends it."""
 
 
 def _endless_source(data: bytes, audio_format: Any) -> Any:
@@ -119,6 +165,9 @@ def _endless_source(data: bytes, audio_format: Any) -> Any:
         def __init__(self) -> None:
             self.audio_format = audio_format
             self._position = 0
+
+        def seek(self, timestamp: float) -> None:
+            self._position = audio_format.align(max(0, round(timestamp * audio_format.bytes_per_second))) % len(data)
 
         def get_audio_data(self, num_bytes: float, _compensation_time: float = 0.0) -> Any:
             count = audio_format.align(int(num_bytes))
@@ -131,19 +180,86 @@ def _endless_source(data: bytes, audio_format: Any) -> Any:
     return Endless()
 
 
+def _panned_source(mono: array[int], audio_format: Any, pan: float) -> Any:
+    """Return a one-shot stereo streaming source panned from mono 16-bit PCM."""
+    left_gain, right_gain = pan_gains(pan)
+    frame_bytes = audio_format.bytes_per_frame
+
+    class Panned(pyglet.media.StreamingSource):  # type: ignore[misc,name-defined]
+        def __init__(self) -> None:
+            self.audio_format = audio_format
+            self._position = 0
+            self._duration = len(mono) / audio_format.sample_rate
+
+        def seek(self, timestamp: float) -> None:
+            self._position = max(0, min(len(mono), round(timestamp * audio_format.sample_rate)))
+
+        def get_audio_data(self, num_bytes: float, _compensation_time: float = 0.0) -> Any:
+            if self._position >= len(mono):
+                return None
+            frames = max(1, audio_format.align(int(num_bytes)) // frame_bytes)
+            chunk = mono[self._position : self._position + frames]
+            timestamp = self._position / audio_format.sample_rate
+            self._position += len(chunk)
+            piece = _mono_to_stereo(chunk, left_gain, right_gain)
+            return pyglet.media.codecs.AudioData(
+                piece, len(piece), timestamp, len(piece) / audio_format.bytes_per_second
+            )
+
+    return Panned()
+
+
+def _endless_panned_source(mono: array[int], audio_format: Any, pan: float) -> Any:
+    """Return a gapless stereo loop whose left-right pan can be updated live."""
+    frame_bytes = audio_format.bytes_per_frame
+    total = len(mono)
+
+    class EndlessPanned(pyglet.media.StreamingSource):  # type: ignore[misc,name-defined]
+        def __init__(self) -> None:
+            self.audio_format = audio_format
+            self.pan = pan
+            self._position = 0
+
+        def seek(self, timestamp: float) -> None:
+            self._position = max(0, round(timestamp * audio_format.sample_rate)) % total
+
+        def get_audio_data(self, num_bytes: float, _compensation_time: float = 0.0) -> Any:
+            frames = max(1, audio_format.align(int(num_bytes)) // frame_bytes)
+            chunk = array("h")
+            remaining = frames
+            pos = self._position
+            while remaining > 0:
+                take = min(remaining, total - pos)
+                chunk.extend(mono[pos : pos + take])
+                pos = (pos + take) % total
+                remaining -= take
+            self._position = pos
+            left_gain, right_gain = pan_gains(self.pan)
+            piece = _mono_to_stereo(chunk, left_gain, right_gain)
+            return pyglet.media.codecs.AudioData(piece, len(piece), 0.0, len(piece) / audio_format.bytes_per_second)
+
+    return EndlessPanned()
+
+
 class Speaker(SilentSpeaker):
     """Plays the sounds of the package through pyglet."""
 
     def __init__(self) -> None:
         folder = files("dswarm") / "assets"
-        self._sources = {
-            name: pyglet.media.StaticSource(
-                pyglet.media.load(f"{name}.wav", file=io.BytesIO((folder / f"{name}.wav").read_bytes()))
-            )
-            for name in SOUND_NAMES
-        }
+        self._sources: dict[str, Any] = {}
+        self._mono: dict[str, array[int]] = {}
+        self._stereo_formats: dict[str, Any] = {}
+        self._wide_pcm: dict[str, bytes] = {}
+        for name in SOUND_NAMES:
+            raw = (folder / f"{name}.wav").read_bytes()
+            self._sources[name] = pyglet.media.StaticSource(pyglet.media.load(f"{name}.wav", file=io.BytesIO(raw)))
+            mono, rate = _read_mono_pcm(raw)
+            self._mono[name] = mono
+            self._stereo_formats[name] = pyglet.media.codecs.AudioFormat(channels=2, sample_size=16, sample_rate=rate)
+            if name in WIDE_LOOPS:
+                self._wide_pcm[name] = widen_stereo(mono)
         self._players: list[Any] = []
-        self._loops: dict[str, Any] = {}
+        self._loops: dict[str, tuple[Any, Any]] = {}
         self._clips: dict[Cue, Any] = {}
 
     def movie(self, time: float, cues: tuple[Cue, ...], volume: float) -> None:
@@ -158,10 +274,13 @@ class Speaker(SilentSpeaker):
             player.seek(time - start)
             player.play()
 
-    def play(self, name: str, volume: float) -> None:
+    def play(self, name: str, volume: float, pan: float = 0.0) -> None:
         player: Any = pyglet.media.Player()
         player.volume = volume  # Before it starts, unlike with Source.play()
-        player.queue(self._sources[name])
+        if pan == 0.0:
+            player.queue(self._sources[name])
+        else:
+            player.queue(_panned_source(self._mono[name], self._stereo_formats[name], pan))
 
         def release() -> None:
             self._players.remove(player)
@@ -172,20 +291,27 @@ class Speaker(SilentSpeaker):
         self._players.append(player)
         player.play()
 
-    def set_loop(self, name: str, volume: float) -> None:
-        player = self._loops.get(name)
+    def set_loop(self, name: str, volume: float, pan: float = 0.0) -> None:
+        entry = self._loops.get(name)
         if volume <= 0.0:
-            if player is not None:
+            if entry is not None:
                 del self._loops[name]
-                player.delete()
+                entry[0].delete()
             return
-        if player is None:
-            player = self._loops[name] = pyglet.media.Player()
-            source: Any = self._sources[name].get_queue_source()
-            data = source.get_audio_data(1 << 24)
-            player.queue(_endless_source(bytes(data.data), source.audio_format))
+        if entry is None:
+            player: Any = pyglet.media.Player()
+            if name in self._wide_pcm:
+                source: Any = _endless_source(self._wide_pcm[name], self._stereo_formats[name])
+            else:
+                source = _endless_panned_source(self._mono[name], self._stereo_formats[name], pan)
+            player.queue(source)
             player.volume = volume
             player.play()
+            self._loops[name] = (player, source)
+            return
+        player, source = entry
+        if hasattr(source, "pan"):
+            source.pan = pan
         player.volume = volume
 
 
@@ -215,6 +341,7 @@ class SoundEffects:
         self._roar = 0.0
         self._jet = 0.0
         self._beam = 0.0
+        self._beam_pan = 0.0
 
     def update(
         self,
@@ -225,6 +352,7 @@ class SoundEffects:
         roar: float = 0.0,
         jet_rate: float = 0.0,
         boss_beam: bool = False,
+        boss_beam_pan: float = 0.0,
         hovering: bool = False,
     ) -> None:
         """Play the sounds of a frame. What happens to enemies is heard only where there is air.
@@ -235,7 +363,11 @@ class SoundEffects:
         if hovering:
             thrust = min(1.0, self._jet + dt / HOVER_FADE_TIME)
         self._set_jet(max(thrust, self._jet - dt / JET_RELEASE))
-        beam = 1.0 if has_air and boss_beam and not self.muted else max(0.0, self._beam - dt / BEAM_RELEASE)
+        if has_air and boss_beam and not self.muted:
+            self._beam_pan = boss_beam_pan
+            beam = 1.0
+        else:
+            beam = max(0.0, self._beam - dt / BEAM_RELEASE)
         self._set_beam(beam)
         step = dt / ROAR_FADE_TIME
         self._set_roar(min(self._roar + step, max(self._roar - step, roar)))
@@ -255,22 +387,22 @@ class SoundEffects:
                 self._start("missile", f"missile_{min(MAX_LOCKONS, event.count)}")
             elif event.kind in ("mortar", "bomb", "siege_mortar"):
                 if has_air and self._shell_delay == 0.0:
-                    self._start(event.kind, event.kind)
+                    self._start(event.kind, event.kind, event.pan)
                     self._shell_delay = SHELL_INTERVAL
             elif event.kind == "impact":
                 if has_air and self._impact_delay == 0.0:
-                    self._start("impact", "impact")
+                    self._start("impact", "impact", event.pan)
                     self._impact_delay = IMPACT_INTERVAL
             elif event.kind == "blocked":
                 if has_air and self._shield_delay == 0.0:
-                    self._start("shield", "shield")
+                    self._start("shield", "shield", event.pan)
                     self._shield_delay = SHIELD_INTERVAL
             elif event.kind == "boss_kill":
                 if has_air:
-                    self._start("boom", "boom")
+                    self._start("boom", "boom", event.pan)
             elif event.kind == "kill":
                 if has_air and self._kill_delay == 0.0:
-                    self._start("blast", "blast")
+                    self._start("blast", "blast", event.pan)
                     self._kill_delay = KILL_INTERVAL
             else:
                 self._start(event.kind, event.kind)
@@ -306,7 +438,7 @@ class SoundEffects:
 
     def _set_beam(self, strength: float) -> None:
         self._beam = 0.0 if self.muted else strength
-        self._speaker.set_loop("boss_beam", VOLUMES["boss_beam"] * strength * strength * self._gain)
+        self._speaker.set_loop("boss_beam", VOLUMES["boss_beam"] * strength * strength * self._gain, self._beam_pan)
 
     def _set_jet(self, strength: float) -> None:
         self._jet = strength
@@ -316,6 +448,6 @@ class SoundEffects:
         self._roar = roar
         self._speaker.set_loop("entry", VOLUMES["entry"] * roar * self._gain)
 
-    def _start(self, kind: str, name: str) -> None:
+    def _start(self, kind: str, name: str, pan: float = 0.0) -> None:
         if not self.muted:
-            self._speaker.play(name, VOLUMES[kind] * self._gain)
+            self._speaker.play(name, VOLUMES[kind] * self._gain, pan)

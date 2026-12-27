@@ -73,12 +73,13 @@ class Damage:
             self.apply_damage_to_boss(target, damage=damage, from_wingman=from_wingman)
         else:
             self.apply_damage_to_boss_pod(target, damage=damage, from_wingman=from_wingman)
+        place = target.center if isinstance(target, Enemy) else target.position
         if boss is not None and not boss.alive:  # Perhaps by the loss of a part
-            world.events.append(WorldEvent("boss_kill"))
+            world.events.append(WorldEvent("boss_kill", pan=world.sound_pan(boss.position)))
         elif was_alive and not target.alive:
-            world.events.append(WorldEvent("kill"))
+            world.events.append(WorldEvent("kill", pan=world.sound_pan(place)))
         elif was_alive and target.hp < previous_hp and world.has_air:
-            world.events.append(WorldEvent("impact"))
+            world.events.append(WorldEvent("impact", pan=world.sound_pan(place)))
 
     def _reward_whole_squad(self, last: Enemy | StationTurret) -> None:
         """Give a bonus if the target was the last of a squadron or a group of guns that has been shot down whole."""
@@ -175,7 +176,7 @@ class Damage:
         kind = boss.kind if boss is not None and boss.alive else None
         if boss is not None and boss.alive and (boss.waiting or boss.is_pod_shielded(pod)):
             world.bursts.append(BurstEffect(position=pod.position, duration=0.22, color=(0.42, 0.92, 1.0, 1.0)))
-            world.events.append(WorldEvent("blocked"))
+            world.events.append(WorldEvent("blocked", pan=world.sound_pan(pod.position)))
             return
         if boss is not None and kind == "moon_tower":
             world.moon_stage.apply_damage_to_tower_part(pod, boss, damage=damage, from_wingman=from_wingman)
@@ -204,12 +205,12 @@ class Damage:
             return
         if boss.waiting:
             world.bursts.append(BurstEffect(position=boss.position, duration=0.22, color=(0.42, 0.92, 1.0, 1.0)))
-            world.events.append(WorldEvent("blocked"))
+            world.events.append(WorldEvent("blocked", pan=world.sound_pan(boss.position)))
             return
         if boss.has_active_barrier:
             # Octahedral barrier absorbs hits to the core until all 6 vertex generators are destroyed
             world.bursts.append(BurstEffect(position=boss.position, duration=0.22, color=(0.42, 0.92, 1.0, 1.0)))
-            world.events.append(WorldEvent("blocked"))
+            world.events.append(WorldEvent("blocked", pan=world.sound_pan(boss.position)))
             return
         boss.hp = max(0, boss.hp - damage)
         if boss.hp <= 0:

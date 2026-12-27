@@ -4,17 +4,29 @@
 from __future__ import annotations
 
 import io
+import math
+import sys
 import wave
+from array import array
 from importlib.resources import files
 from unittest.mock import patch
 
+import pyglet
 import pytest
 from pyglet.math import Vec3
 
 from dswarm import ending, opening
 from dswarm.entities import RoomSweep, StageId, TowerLaserStrike, WorldEvent
 from dswarm.input import InputState
-from dswarm.sound import SOUND_NAMES, SilentSpeaker, SoundEffects, open_speaker
+from dswarm.sound import (
+    SOUND_NAMES,
+    SilentSpeaker,
+    SoundEffects,
+    _panned_source,
+    open_speaker,
+    pan_gains,
+    widen_stereo,
+)
 from dswarm.world import GameWorld
 
 FRAME = 1 / 60
@@ -25,17 +37,21 @@ class Heard(SilentSpeaker):
 
     def __init__(self) -> None:
         self.sounds: list[tuple[str, float]] = []
+        self.pans: list[tuple[str, float]] = []
         self.loop = 0.0
         self.beam = 0.0
+        self.beam_pan = 0.0
         self.jet = 0.0
         self.effects = SoundEffects(self)
 
-    def play(self, name: str, volume: float) -> None:
+    def play(self, name: str, volume: float, pan: float = 0.0) -> None:
         self.sounds.append((name, volume))
+        self.pans.append((name, pan))
 
-    def set_loop(self, name: str, volume: float) -> None:
+    def set_loop(self, name: str, volume: float, pan: float = 0.0) -> None:
         if name == "boss_beam":
             self.beam = volume
+            self.beam_pan = pan
             return
         if name == "thruster":
             self.jet = volume
@@ -411,3 +427,84 @@ def test_volume_setting_uses_squared_gain_curve() -> None:
     assert heard.sounds[-1][1] == 0.0
     heard.effects.update([], 1.0, has_air=True, roar=1.0, jet_rate=2.0, boss_beam=True)
     assert (heard.loop, heard.jet, heard.beam) == (0.0, 0.0, 0.0)
+
+
+def test_equal_power_pan_and_wide_stereo_loop() -> None:
+    left_c, right_c = pan_gains(0.0)
+    assert left_c == pytest.approx(right_c)
+    assert left_c * left_c + right_c * right_c == pytest.approx(1.0)
+    left_l, right_l = pan_gains(-1.0)
+    left_r, right_r = pan_gains(1.0)
+    assert left_l > right_l > 0.0
+    assert (left_r, right_r) == pytest.approx((right_l, left_l))
+    assert left_l * left_l + right_l * right_l == pytest.approx(1.0)
+
+    mono = array("h", [1000, 2000, -1000, -2000])
+    raw = widen_stereo(mono)
+    stereo = array("h")
+    stereo.frombytes(raw)
+    if sys.byteorder == "big":
+        stereo.byteswap()
+    assert len(stereo) == 2 * len(mono)
+    # Right channel is offset by half a cycle relative to left
+    assert list(stereo[0::2]) == [int(s * math.sqrt(0.5)) for s in mono]
+    assert list(stereo[1::2]) == [int(s * math.sqrt(0.5)) for s in (mono[2:] + mono[:2])]
+
+
+def test_outside_sounds_pan_to_target_side_and_cockpit_stays_centered() -> None:
+    world = GameWorld(stage="planet")
+    p = world.player
+    right_pos = p.world_pos + p.forward * 30.0 + p.right * 18.0
+    left_pos = p.world_pos + p.forward * 30.0 - p.right * 18.0
+    assert world.sound_pan(right_pos) > 0.3
+    assert world.sound_pan(left_pos) < -0.3
+    assert world.sound_pan(p.world_pos + p.forward * 30.0) == pytest.approx(0.0)
+
+    # An enemy on the right produces a right-panned kill event, while cockpit fire stays centered
+    enemy = world.enemies[0]
+    enemy.position = right_pos
+    enemy.hp = 1
+    world.events.clear()
+    world.damage.damage_target(enemy, damage=1, from_wingman=False)
+    heard = Heard()
+    heard.effects.update(world.events, FRAME, has_air=True)
+    assert heard.pans == [("blast", pytest.approx(world.sound_pan(right_pos)))]
+    heard.pans.clear()
+    heard.effects.update([WorldEvent("laser")], FRAME, has_air=True)
+    assert heard.pans == [("laser_1", 0.0)]
+
+
+def test_boss_beam_pan_tracks_firing_source_and_holds_during_release() -> None:
+    world = GameWorld(stage="stronghold")
+    p = world.player
+    right_origin = p.world_pos + p.forward * 25.0 + p.right * 15.0
+    strike = TowerLaserStrike(1, right_origin, p.world_pos, 0, 0, 0, source_turret_id=1)
+    strike.age = strike.charge_duration
+    world.tower_strikes.append(strike)
+    expected = world.sound_pan(right_origin)
+    assert expected > 0.3
+    assert world.boss_beam_pan == pytest.approx(expected)
+
+    heard = Heard()
+    heard.effects.update([], FRAME, has_air=True, boss_beam=world.boss_beam_active, boss_beam_pan=world.boss_beam_pan)
+    assert heard.beam > 0
+    assert heard.beam_pan == pytest.approx(expected)
+    # After the beam ends, its release tail keeps the last pan instead of jumping to center
+    world.tower_strikes.clear()
+    assert world.boss_beam_pan == 0.0
+    heard.effects.update([], FRAME, has_air=True, boss_beam=world.boss_beam_active, boss_beam_pan=world.boss_beam_pan)
+    assert heard.beam > 0
+    assert heard.beam_pan == pytest.approx(expected)
+
+
+def test_panned_source_supports_seek_after_eos() -> None:
+    fmt = pyglet.media.codecs.AudioFormat(channels=2, sample_size=16, sample_rate=44100)
+    source = _panned_source(array("h", [1000, -1000, 500, -500]), fmt, pan=0.8)
+    first = source.get_audio_data(1024)
+    assert first is not None
+    assert source.get_audio_data(1024) is None
+    # pyglet's Player.next_source() calls seek(0.0) on EOS before releasing the player
+    source.seek(0.0)
+    again = source.get_audio_data(1024)
+    assert again is not None
+    assert again.data == first.data

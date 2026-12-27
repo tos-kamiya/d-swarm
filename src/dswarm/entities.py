@@ -574,6 +574,7 @@ class WorldEvent:
 
     kind: EventKind
     count: int = 1  # Of new locks or missiles
+    pan: float = 0.0  # Left (-1) to right (+1) stereo placement
 
 
 @dataclass(slots=True)
