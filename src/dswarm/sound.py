@@ -29,7 +29,7 @@ LASER_VARIANTS = 4  # The same noise over and over would rattle
 VOLUMES = {
     "laser": 0.23,  # Heard all the time
     "lock": 0.18,
-    "missile": 0.43,
+    "missile": 0.29,
     "hit": 0.55,
     "scrape": 0.55,
     "impact": 0.23,
