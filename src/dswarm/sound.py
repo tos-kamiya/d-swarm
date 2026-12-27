@@ -279,14 +279,19 @@ class SoundEffects:
             self._locks_waiting -= 1
             self._lock_delay = LOCK_INTERVAL
 
+    @property
+    def _gain(self) -> float:
+        """Return the linear amplitude for the volume setting, squared to approximate perceived loudness."""
+        return 0.0 if self.muted else self.volume * self.volume
+
     def launch(self, time: float) -> None:
         """Follow the player off the carrier in the first wave."""
-        self._speaker.movie(time, () if self.muted else LAUNCH_CUES, self.volume)
+        self._speaker.movie(time, () if self.muted else LAUNCH_CUES, self._gain)
 
     def homeward(self, time: float, leave: float) -> None:
         """Leave a quiet interval in orbit before the burn for Phobos."""
         cues = (*ESCAPE_CUES, (leave - 0.4, "boost", 0.8))
-        self._speaker.movie(time, () if self.muted else cues, self.volume)
+        self._speaker.movie(time, () if self.muted else cues, self._gain)
 
     def sample(self) -> None:
         """Let the player hear the volume that has just been set."""
@@ -301,17 +306,16 @@ class SoundEffects:
 
     def _set_beam(self, strength: float) -> None:
         self._beam = 0.0 if self.muted else strength
-        gain = 0.0 if self.muted else VOLUMES["boss_beam"] * strength * strength * self.volume
-        self._speaker.set_loop("boss_beam", gain)
+        self._speaker.set_loop("boss_beam", VOLUMES["boss_beam"] * strength * strength * self._gain)
 
     def _set_jet(self, strength: float) -> None:
         self._jet = strength
-        self._speaker.set_loop("thruster", 0.0 if self.muted else VOLUMES["thruster"] * strength * self.volume)
+        self._speaker.set_loop("thruster", VOLUMES["thruster"] * strength * self._gain)
 
     def _set_roar(self, roar: float) -> None:
         self._roar = roar
-        self._speaker.set_loop("entry", 0.0 if self.muted else VOLUMES["entry"] * roar * self.volume)
+        self._speaker.set_loop("entry", VOLUMES["entry"] * roar * self._gain)
 
     def _start(self, kind: str, name: str) -> None:
         if not self.muted:
-            self._speaker.play(name, VOLUMES[kind] * self.volume)
+            self._speaker.play(name, VOLUMES[kind] * self._gain)

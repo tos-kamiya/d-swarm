@@ -386,3 +386,28 @@ def test_planet_ballistic_launches_have_distinct_sounds_and_group_salvos() -> No
     world.events.clear()
     world.planet_stage.update_siege_mortar(FRAME)
     assert "siege_mortar" in [e.kind for e in world.events]
+
+
+def test_volume_setting_uses_squared_gain_curve() -> None:
+    heard = Heard()
+    heard.effects.sample()
+    full_play = heard.sounds[-1][1]
+    heard.effects.update([], 1.0, has_air=True, roar=1.0, jet_rate=2.0, boss_beam=True)
+    full_roar, full_jet, full_beam = heard.loop, heard.jet, heard.beam
+
+    heard.effects.volume = 0.5
+    heard.effects.sample()
+    assert heard.sounds[-1][1] == pytest.approx(0.25 * full_play)
+    heard.effects.update([], 1.0, has_air=True, roar=1.0, jet_rate=2.0, boss_beam=True)
+    assert heard.loop == pytest.approx(0.25 * full_roar)
+    assert heard.jet == pytest.approx(0.25 * full_jet)
+    assert heard.beam == pytest.approx(0.25 * full_beam)
+    with patch.object(heard, "movie") as movie:
+        heard.effects.launch(opening.DASH)
+        assert movie.call_args.args[2] == pytest.approx(0.25)
+
+    heard.effects.volume = 0.0
+    heard.effects.sample()
+    assert heard.sounds[-1][1] == 0.0
+    heard.effects.update([], 1.0, has_air=True, roar=1.0, jet_rate=2.0, boss_beam=True)
+    assert (heard.loop, heard.jet, heard.beam) == (0.0, 0.0, 0.0)
