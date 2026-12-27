@@ -8,10 +8,11 @@ from types import SimpleNamespace
 from typing import Any
 from unittest.mock import patch
 
+from pyglet.math import Vec2
 from pyglet.window import key
 
 from dswarm.entities import LockedTarget
-from dswarm.input import InputManager, InputState, PauseSwitch, apply_deadzone, clamp
+from dswarm.input import InputManager, InputState, apply_deadzone, clamp
 from dswarm.tuning import MISSILE_CAPACITY, MISSILE_RELOAD_TIME
 from dswarm.world import GameWorld
 
@@ -60,6 +61,7 @@ def test_controller_stick_down_moves_down() -> None:
             a=True,
             leftshoulder=False,
             start=False,
+            dpad=Vec2(),
             rightshoulder=False,
             righttrigger=0.0,
             close=lambda: None,
@@ -93,6 +95,7 @@ def test_only_a_and_right_trigger_fire_on_controller() -> None:
             a=False,
             leftshoulder=False,
             start=False,
+            dpad=Vec2(),
             rightshoulder=False,
             righttrigger=0.0,
             close=lambda: None,
@@ -322,7 +325,7 @@ def test_left_shoulder_and_v_switch_the_view() -> None:
         mgr._joystick = None  # noqa: SLF001
         sticks = {"leftx": 0.0, "lefty": 0.0, "rightx": 0.0, "righty": 0.0, "righttrigger": 0.0}
         pad: Any = SimpleNamespace(
-            name="FakePad", **sticks, a=False, leftshoulder=True, start=False, close=lambda: None
+            name="FakePad", **sticks, a=False, leftshoulder=True, start=False, dpad=Vec2(), close=lambda: None
         )
         mgr._controller = pad  # noqa: SLF001
         state = mgr.poll()
@@ -350,7 +353,7 @@ def test_start_and_p_pause() -> None:
         mgr._joystick = None  # noqa: SLF001
         sticks = {"leftx": 0.0, "lefty": 0.0, "rightx": 0.0, "righty": 0.0, "righttrigger": 0.0}
         pad: Any = SimpleNamespace(
-            name="FakePad", **sticks, a=False, leftshoulder=False, start=True, close=lambda: None
+            name="FakePad", **sticks, a=False, leftshoulder=False, start=True, dpad=Vec2(), close=lambda: None
         )
         mgr._controller = pad  # noqa: SLF001
         state = mgr.poll()
@@ -360,23 +363,24 @@ def test_start_and_p_pause() -> None:
         mgr.close()
 
 
-def test_only_a_new_press_switches_the_pause() -> None:
-    switch = PauseSwitch()
-    assert not switch.update(held=False)
-    assert switch.update(held=True)
-    assert switch.update(held=True)
-    assert switch.update(held=False)
-    assert not switch.update(held=True)
-    assert not switch.update(held=False)
-
-
-def test_a_pause_from_outside_waits_for_the_button() -> None:
-    switch = PauseSwitch()
-    switch.paused = True  # The window has lost the focus
-    assert switch.update(held=False)
-    switch.paused = True  # Once more, without resuming the game
-    assert switch.update(held=False)
-    assert not switch.update(held=True)
+def test_menu_directions_ignore_the_inversion() -> None:
+    mgr = InputManager(invert_y=True)
+    try:
+        mgr._close_devices()  # noqa: SLF001
+        for symbol in (key.UP, key.W):
+            mgr._keys.on_key_press(symbol, 0)  # noqa: SLF001
+            state = mgr.poll()
+            assert (state.menu_x, state.menu_y) == (0.0, 1.0)
+            mgr._keys.on_key_release(symbol, 0)  # noqa: SLF001
+        sticks = {"leftx": 0.0, "lefty": 0.0, "rightx": 0.0, "righty": 0.0, "righttrigger": 0.0}
+        buttons = {"a": False, "leftshoulder": False, "start": False}
+        pad: Any = SimpleNamespace(name="FakePad", **sticks, **buttons, dpad=Vec2(-1, 0), close=lambda: None)
+        mgr._controller = pad  # noqa: SLF001
+        state = mgr.poll()
+        assert (state.menu_x, state.menu_y) == (-1.0, 0.0)
+        assert state.move_x == 0.0
+    finally:
+        mgr.close()
 
 
 def test_losing_the_device_in_use_is_reported() -> None:

@@ -194,7 +194,7 @@ class SoundEffects:
     def __init__(self, speaker: SilentSpeaker, volume: float = 1.0) -> None:
         self.muted = False
         self._speaker = speaker
-        self._volume = volume
+        self.volume = volume
         self._laser_count = 0
         self._locks_waiting = 0
         self._lock_delay = 0.0
@@ -261,12 +261,16 @@ class SoundEffects:
 
     def launch(self, time: float) -> None:
         """Follow the player off the carrier in the first wave."""
-        self._speaker.movie(time, () if self.muted else LAUNCH_CUES, self._volume)
+        self._speaker.movie(time, () if self.muted else LAUNCH_CUES, self.volume)
 
     def homeward(self, time: float, leave: float) -> None:
         """Leave a quiet interval in orbit before the burn for Phobos."""
         cues = (*ESCAPE_CUES, (leave - 0.4, "boost", 0.8))
-        self._speaker.movie(time, () if self.muted else cues, self._volume)
+        self._speaker.movie(time, () if self.muted else cues, self.volume)
+
+    def sample(self) -> None:
+        """Let the player hear the volume that has just been set."""
+        self._start("lock", "lock")
 
     def hush(self) -> None:
         """End what would go on by itself, for a pause."""
@@ -276,12 +280,12 @@ class SoundEffects:
 
     def _set_jet(self, strength: float) -> None:
         self._jet = strength
-        self._speaker.set_loop("thruster", 0.0 if self.muted else VOLUMES["thruster"] * strength * self._volume)
+        self._speaker.set_loop("thruster", 0.0 if self.muted else VOLUMES["thruster"] * strength * self.volume)
 
     def _set_roar(self, roar: float) -> None:
         self._roar = roar
-        self._speaker.set_loop("entry", 0.0 if self.muted else VOLUMES["entry"] * roar * self._volume)
+        self._speaker.set_loop("entry", 0.0 if self.muted else VOLUMES["entry"] * roar * self.volume)
 
     def _start(self, kind: str, name: str) -> None:
         if not self.muted:
-            self._speaker.play(name, VOLUMES[kind] * self._volume)
+            self._speaker.play(name, VOLUMES[kind] * self.volume)

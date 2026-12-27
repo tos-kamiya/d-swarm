@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import math
 from itertools import combinations, pairwise
+from typing import TYPE_CHECKING
 from unittest.mock import patch
 
 from pyglet.math import Mat4, Vec3, Vec4
@@ -16,11 +17,14 @@ from dswarm.main import main, stage_title
 from dswarm.tuning import STAGE_ORDER
 from dswarm.world import GameWorld
 
+if TYPE_CHECKING:
+    from pathlib import Path
 
-def test_explicit_stage_bypasses_the_opening() -> None:
+
+def test_explicit_stage_bypasses_the_opening(settings_file: Path) -> None:
     with patch("dswarm.main.GameWindow") as window, patch("pyglet.app.run"):
         main([])
-        plain = {"debug": False, "movie": None, "movie_wingmen": 5, "volume": 1.0}
+        plain = {"debug": False, "movie": None, "movie_wingmen": 5, "volume": 100, "settings_file": settings_file}
         window.assert_called_with(stage="space", play_opening=True, **plain)
         main(["--stage", "space"])
         window.assert_called_with(stage="space", play_opening=False, **plain)

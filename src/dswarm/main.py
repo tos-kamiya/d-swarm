@@ -58,7 +58,8 @@ from dswarm.graphics import (
     create_solid_program,
     create_unlit_fog_program,
 )
-from dswarm.input import InputManager, PauseSwitch
+from dswarm.input import InputManager
+from dswarm.menu import ITEMS, MAX_VOLUME, PauseMenu, step_volume
 from dswarm.models import SolidModel, build_model_voxels, build_pillar_rows, load_model, pick_triangles
 from dswarm.placement import compute_barrier_basis, compute_station_hatch_frame
 from dswarm.planet import ENTRY_SPEED, ballistic_position
@@ -69,6 +70,7 @@ from dswarm.poses import (
     turret_placement,
     worn_tint,
 )
+from dswarm.settings import load_volume, save_volume, settings_path
 from dswarm.sound import SilentSpeaker, SoundEffects, open_speaker
 from dswarm.squadron import (
     DEBRIEF_TIME,
@@ -120,6 +122,7 @@ from dswarm.wreck import (
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
+    from pathlib import Path
 
     from dswarm.cover import CoverKind, CoverPillar
     from dswarm.entities import (
@@ -251,6 +254,9 @@ SAMPLE_RESULTS = tuple(
 )
 MAX_DT = 0.05
 PAUSE_DIMMING = 0.55  # Opacity of the black over the scene
+MENU_COLOR = (150, 172, 196, 255)
+MENU_SELECTED_COLOR = (120, 220, 255, 255)
+VOLUME_BAR_WIDTH = 240  # In a window of 1280x720
 KEY_TOGGLE_FOG = ord("1")
 KEY_TOGGLE_SHADOW = ord("2")
 KEY_TOGGLE_EDGES = ord("3")
@@ -617,9 +623,13 @@ class GameWindow(pyglet.window.Window):
         debug: bool = False,
         movie: Movie | None = None,
         movie_wingmen: int = SQUADRON_WINGMEN,
-        volume: float = 0.0,
+        volume: int | None = None,
+        settings_file: Path | None = None,
     ) -> None:
-        """Open the window. With a movie, show nothing but that, with some number of wingmen left at the ending."""
+        """Open the window. With a movie, show nothing but that, with some number of wingmen left at the ending.
+
+        The volume is in percent. Without one, the game has no sound. Changes of it are saved in the file, if given.
+        """
         config = gl.Config(double_buffer=True, depth_size=24, sample_buffers=1, samples=4)  # type: ignore[abstract]
         try:
             super().__init__(width=width, height=height, caption=caption, resizable=True, config=config)
@@ -627,8 +637,10 @@ class GameWindow(pyglet.window.Window):
             super().__init__(width=width, height=height, caption=caption, resizable=True)
 
         self.debug = debug  # Show the state of the game, the settings, and the frame rate
-        self.sounds = SoundEffects(open_speaker() if volume > 0.0 else SilentSpeaker(), volume)
-        self._pause = PauseSwitch()
+        self._volume = MAX_VOLUME if volume is None else volume
+        self._settings_file = settings_file
+        self.sounds = SoundEffects(SilentSpeaker() if volume is None else open_speaker(), self._volume / MAX_VOLUME)
+        self._menu = PauseMenu()
         self._had_focus = False
         self.input_manager = InputManager(window=self, on_device_lost=self.pause)
 
@@ -924,11 +936,12 @@ class GameWindow(pyglet.window.Window):
         self._stage_title = pyglet.text.Label("", anchor_x="center", anchor_y="center", weight="bold")
         self._blackout = pyglet.shapes.Rectangle(0, 0, width, height, color=(0, 0, 0, 255))
         self._pause_title = pyglet.text.Label(
-            "PAUSED", anchor_x="center", anchor_y="center", weight="bold", color=(239, 248, 255, 255)
+            "", anchor_x="center", anchor_y="center", weight="bold", color=(239, 248, 255, 255)
         )
-        self._pause_hint = pyglet.text.Label(
-            "START  /  P   TO RESUME", anchor_x="center", anchor_y="center", color=(172, 211, 235, 255)
-        )
+        self._menu_labels = [pyglet.text.Label("", anchor_x="center", anchor_y="center") for _ in range(2)]
+        self._volume_back = pyglet.shapes.Rectangle(0, 0, 1, 1, color=(70, 82, 104, 255))
+        self._volume_fill = pyglet.shapes.Rectangle(0, 0, 1, 1)
+        self._pause_hint = pyglet.text.Label("", anchor_x="center", anchor_y="center", color=(172, 211, 235, 255))
         self._layout_hud(width, height)
 
     def _create_hud_marks(self) -> None:
@@ -1131,14 +1144,16 @@ class GameWindow(pyglet.window.Window):
             next_stage = STAGE_ORDER[(cur_idx + 1) % len(STAGE_ORDER)]
             self._load_stage(next_stage)
             self._is_campaign = False
-            self._pause.paused = False
+            self._menu.resume()
         elif symbol == key.I:
             self.input_manager.invert_y = not self.input_manager.invert_y
         elif symbol == key.M:
             self.sounds.muted = not self.sounds.muted
+        elif symbol == key.O:
+            self._menu.open_settings()
         elif symbol == key.R:
             self._restart_stage()
-            self._pause.paused = False
+            self._menu.resume()
 
     def on_activate(self) -> None:
         self._had_focus = True
@@ -1151,7 +1166,16 @@ class GameWindow(pyglet.window.Window):
 
     def pause(self) -> None:
         """Stop the game or the movie until the player resumes it."""
-        self._pause.paused = True
+        self._menu.pause()
+
+    def _change_volume(self, direction: int) -> None:
+        """Make the sound louder or quieter by a step, let it be heard, and save it."""
+        self._volume = step_volume(self._volume, direction)
+        self.sounds.volume = self._volume / MAX_VOLUME
+        self.sounds.muted = False
+        self.sounds.sample()
+        if self._settings_file is not None:
+            save_volume(self._settings_file, self._volume)
 
     def _restart_stage(self) -> None:
         if self.ending_time is not None:
@@ -1218,12 +1242,15 @@ class GameWindow(pyglet.window.Window):
     def update(self, dt: float) -> None:
         clamped_dt = min(dt, MAX_DT)
         inp = self.input_manager.poll()
-        if self._pause.update(held=inp.pause):
+        if self._menu.update(inp, dt):
+            if self._menu.volume_change:
+                self._change_volume(self._menu.volume_change)
             # What is pressed meanwhile is not a new press after the pause
             self._prev_fire_buttons = inp.fire_buttons
             self._prev_switch_view = inp.switch_view
             self.sounds.hush()
             return
+        inp = self._menu.without_menu_buttons(inp)
         if self.ending_time is not None:
             self._update_ending(dt, fire_pressed=bool(inp.fire_buttons - self._prev_fire_buttons))
             self._prev_fire_buttons = inp.fire_buttons
@@ -3134,21 +3161,46 @@ class GameWindow(pyglet.window.Window):
 
     def on_draw(self) -> None:
         self._draw_frame()
-        if self._pause.paused:
+        if self._menu.paused:
             self._draw_pause()
 
     def _draw_pause(self) -> None:
-        """Darken the frozen scene, and tell how to go on."""
+        """Darken the frozen scene, and show the menu over it."""
         gl.glDisable(gl.GL_DEPTH_TEST)
         gl.glDisable(gl.GL_CULL_FACE)
         self.projection = Mat4.orthogonal_projection(0, self.width, 0, self.height, -1, 1)
         self.view = Mat4()
         self._draw_blackout(PAUSE_DIMMING)
         scale = min(self.width / 1280, self.height / 720)
-        for label, size, height in ((self._pause_title, 34, 0.53), (self._pause_hint, 13, 0.45)):
+        menu = self._menu
+        in_settings = menu.page == "settings"
+        self._pause_title.text = "SETTINGS" if in_settings else "PAUSED"
+        self._pause_hint.text = "START  /  P   TO RESUME"
+        rows = [(self._pause_title, 34, 0.62), (self._pause_hint, 13, 0.32)]
+        for idx, (label, item) in enumerate(zip(self._menu_labels, ITEMS[menu.page], strict=True)):
+            text = item
+            if item == "VOLUME":
+                text = f"VOLUME  {self._volume}" + ("  (MUTED)" if self.sounds.muted else "")
+            is_selected = idx == menu.selected
+            label.text = f">  {text}  <" if is_selected else text
+            label.color = MENU_SELECTED_COLOR if is_selected else MENU_COLOR
+            rows.append((label, 20, (0.50, 0.41)[idx]))
+        for label, size, height in rows:
             label.font_size = max(1, size * scale)
             label.x, label.y = round(self.width / 2), round(self.height * height)
             label.draw()
+        if in_settings:
+            self._draw_volume_bar(scale)
+
+    def _draw_volume_bar(self, scale: float) -> None:
+        width = VOLUME_BAR_WIDTH * scale
+        for bar, share in ((self._volume_back, 1.0), (self._volume_fill, self._volume / MAX_VOLUME)):
+            bar.x, bar.y = round((self.width - width) / 2), round(self.height * 0.455)
+            bar.width, bar.height = width * share, max(1, round(6 * scale))
+        self._volume_fill.color = MENU_COLOR if self.sounds.muted else MENU_SELECTED_COLOR
+        self._volume_back.draw()
+        if self._volume > 0:
+            self._volume_fill.draw()
 
     def _draw_frame(self) -> None:
         base_bg = self._current_fog_color()
@@ -4013,9 +4065,9 @@ def main(argv: Sequence[str] | None = None) -> None:
         "--volume",
         type=int,
         choices=range(101),
-        default=100,
+        default=None,
         metavar="0-100",
-        help="Volume of the sound effects in percent (default: %(default)s).",
+        help="Volume of the sound effects in percent, for this time only (default: as last set in the game, or 100).",
     )
     parser.add_argument(
         "--allow-screensaver",
@@ -4023,6 +4075,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         help="Do not keep the screensaver and display sleep off while the game runs.",
     )
     args = parser.parse_args(argv)
+    settings_file = settings_path()
     movie: Movie | None = "opening" if args.opening else "ending" if args.ending else None
     GameWindow(
         stage=args.stage or STAGE_ORDER[0],
@@ -4030,7 +4083,8 @@ def main(argv: Sequence[str] | None = None) -> None:
         debug=args.debug,
         movie=movie,
         movie_wingmen=args.wingmen,
-        volume=args.volume / 100,
+        volume=load_volume(settings_file) if args.volume is None else args.volume,
+        settings_file=settings_file,
     )
     if args.allow_screensaver:
         pyglet.app.run()

@@ -7,8 +7,10 @@ from typing import TYPE_CHECKING
 from unittest.mock import patch
 
 from dswarm.main import main
+from dswarm.settings import load_volume, save_volume
 
 if TYPE_CHECKING:
+    from pathlib import Path
     from unittest.mock import MagicMock
 
 
@@ -31,7 +33,11 @@ def test_the_screensaver_can_be_allowed(keep_awake: MagicMock) -> None:
     keep_awake.assert_not_called()
 
 
-def test_volume_in_percent() -> None:
+def test_the_option_goes_before_the_saved_volume(settings_file: Path) -> None:
     with patch("dswarm.main.GameWindow") as window, patch("pyglet.app.run"):
+        save_volume(settings_file, 70)
+        main([])
+        assert window.call_args.kwargs["volume"] == 70
         main(["--volume", "40"])
-    assert window.call_args.kwargs["volume"] == 0.4
+        assert window.call_args.kwargs["volume"] == 40
+    assert load_volume(settings_file) == 70

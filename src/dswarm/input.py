@@ -56,21 +56,8 @@ class InputState:
     stick_aim: bool = False
     switch_view: bool = False  # Held; a new press switches between the far and the close camera
     pause: bool = False  # Held; a new press pauses the game or resumes it
-
-
-@dataclass(slots=True)
-class PauseSwitch:
-    """Whether the game is paused. Only a new press of the pause button resumes it."""
-
-    paused: bool = False
-    _held: bool = False
-
-    def update(self, *, held: bool) -> bool:
-        """Take the state of the pause button in this frame, and return whether the game is paused."""
-        if held and not self._held:
-            self.paused = not self.paused
-        self._held = held
-        return self.paused
+    menu_x: float = 0.0  # Right (+1) / left (-1) in menus, by any stick, D-pad, or keys
+    menu_y: float = 0.0  # Up (+1) / down (-1) in menus, never inverted
 
 
 class InputManager:
@@ -191,6 +178,7 @@ class InputManager:
         fire_buttons.update(name for name, symbol in FIRE_KEYS.items() if self._keys[symbol])
 
         keyboard_aim = bool(aim_x or aim_y)
+        pad_x = pad_y = 0.0
 
         # Game controller (left stick = move, right stick = diagonal aim)
         # Note: pyglet Controller.lefty / righty follow raw SDL/evdev sign (down = +1, up = -1),
@@ -207,6 +195,7 @@ class InputManager:
                 fire_buttons.add("righttrigger")
             switch_view = switch_view or bool(ctrl.leftshoulder)
             pause = pause or bool(ctrl.start)
+            pad_x, pad_y = ctrl.dpad
         # Raw joystick fallback (x/y = move, rx/ry = diagonal aim)
         elif self._joystick is not None:
             joy: Any = self._joystick
@@ -222,6 +211,8 @@ class InputManager:
             if len(buttons) > JOYSTICK_PAUSE_BUTTON and buttons[JOYSTICK_PAUSE_BUTTON]:
                 pause = True
 
+        menu_x = clamp(move_x + aim_x + pad_x)
+        menu_y = clamp(move_y + aim_y + pad_y)
         if self.invert_y:
             move_y = -move_y
             aim_y = -aim_y
@@ -237,6 +228,8 @@ class InputManager:
             stick_aim=not keyboard_aim and bool(aim_x or aim_y),
             switch_view=switch_view,
             pause=pause,
+            menu_x=menu_x,
+            menu_y=menu_y,
         )
 
 

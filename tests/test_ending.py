@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import math
 from itertools import pairwise
+from typing import TYPE_CHECKING
 from unittest.mock import patch
 
 from pyglet.math import Mat4, Vec3
@@ -18,6 +19,9 @@ from dswarm.world import GameWorld
 
 ALL = (1, 2, 3, 4, 5)
 
+if TYPE_CHECKING:
+    from pathlib import Path
+
 
 def _position(matrix: Mat4) -> Vec3:
     return Vec3(*matrix[12:15])
@@ -27,15 +31,16 @@ def _nose(matrix: Mat4) -> Vec3:
     return Vec3(*matrix[8:11]) * -1.0
 
 
-def test_the_movies_can_be_played_alone() -> None:
+def test_the_movies_can_be_played_alone(settings_file: Path) -> None:
     with patch("dswarm.main.GameWindow") as window, patch("pyglet.app.run"):
+        sound = {"volume": 100, "settings_file": settings_file}
         main(["--opening"])
         window.assert_called_with(
-            stage="space", play_opening=False, debug=False, movie="opening", movie_wingmen=5, volume=1.0
+            stage="space", play_opening=False, debug=False, movie="opening", movie_wingmen=5, **sound
         )
         main(["--ending", "--wingmen", "2"])
         window.assert_called_with(
-            stage="space", play_opening=False, debug=False, movie="ending", movie_wingmen=2, volume=1.0
+            stage="space", play_opening=False, debug=False, movie="ending", movie_wingmen=2, **sound
         )
 
 

@@ -30,6 +30,8 @@ Guidelines for coding agents working on `dswarm`.
 - `src/dswarm/factory.py` — Places of the cranes and transporters in the first room of the stronghold, and of the half-built weapons in the second one (scenery without collisions).
 - `src/dswarm/simulation.py` — Simulated player with skill levels, used by `tools/simulate_player.py`.
 - `src/dswarm/sound.py` — `SoundEffects`: chooses the sounds for `world.events`, the events of a frame / `Speaker`: plays them through pyglet.
+- `src/dswarm/menu.py` — `PauseMenu`: the pause and what is chosen in its menu and in the settings. `main.py` draws them.
+- `src/dswarm/settings.py` — Loads and saves what the player has set (the volume) in the settings folder of the system.
 - `src/dswarm/input.py` — `InputManager` (`ControllerManager` with hot-plug, raw `Joystick` fallback, keyboard fallback), deadzone math, and CLI joystick checker.
 - `assets/ship/build_ship.py` — Blender script that models the player ship and wingman. Same commands as the enemy script; export again after changing it.
 - `assets/ship/build_carrier.py` — Blender script that models the carrier of the opening. Same commands as the enemy script.

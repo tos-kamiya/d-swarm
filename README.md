@@ -78,7 +78,7 @@ d-swarm --stage moon
 
 The game keeps the screensaver and display sleep off while it runs, as the desktop may not notice the input of a gamepad. Add `--allow-screensaver` to let them start as usual.
 
-Set the volume of the sound effects with `--volume`, from `0` to `100`.
+Set the volume of the sound effects in the settings of the game, which are kept for the next time. To play with another volume just once, use `--volume`, from `0` to `100`.
 
 `d-swarm --help` lists all options.
 
@@ -90,6 +90,8 @@ Set the volume of the sound effects with `--volume`, from `0` to `100`.
 - **Next Stage / Retry**: press Fire after a stage is cleared or failed
 - **Switch View**: `LB` / `V` (far: see more around you; close: a wider lock-on range)
 - **Pause / Resume**: `Start` / `P` (the game also pauses by itself when its window loses the focus or the controller is disconnected)
+- **Pause Menu**: choose with a stick, the D-pad, or the move or arrow keys, and confirm with Fire (`RESUME` returns to the game, `SETTINGS` opens the settings; there, left and right change the volume, and `BACK` returns to the pause menu)
+- **Open the Settings Directly**: `O`
 - **Switch Stage**: `Tab` (`space` → `asteroid` → `moon` → `fleet` → `planet` → `stronghold`)
 - **Visual Toggles**: `1` (Distance Fog) / `2` (Drop Shadow) / `3` (Edge Highlights) / `I` (Invert Y)
 - **Mute**: `M`
