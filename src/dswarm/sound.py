@@ -35,7 +35,6 @@ VOLUMES = {
     "impact": 0.23,
     "loss": 0.85,
     "blast": 0.49,
-    "kill": 0.24,
     "boom": 0.8,
     "shield": 0.4,
     "alarm": 0.24,
@@ -81,7 +80,7 @@ SOUND_NAMES = (
     "boost",
     *(f"laser_{i + 1}" for i in range(LASER_VARIANTS)),
     *(f"missile_{i + 1}" for i in range(MAX_LOCKONS)),
-    *("lock", "hit", "loss", "blast", "kill", "boom", "shield", "alarm", "entry"),
+    *("lock", "hit", "loss", "blast", "boom", "shield", "alarm", "entry"),
 )
 JET_DEADBAND = 0.07  # Radians per second, ignore small stick fluctuations
 JET_FULL_RATE = 1.8
@@ -248,14 +247,14 @@ class SoundEffects:
                     self._start("shield", "shield")
                     self._shield_delay = SHIELD_INTERVAL
             elif event.kind == "boss_kill":
-                name = "boom" if has_air else "kill"
-                self._start(name, name)
-            elif event.kind != "kill":
+                if has_air:
+                    self._start("boom", "boom")
+            elif event.kind == "kill":
+                if has_air and self._kill_delay == 0.0:
+                    self._start("blast", "blast")
+                    self._kill_delay = KILL_INTERVAL
+            else:
                 self._start(event.kind, event.kind)
-            elif self._kill_delay == 0.0:
-                name = "blast" if has_air else "kill"  # In space, the instruments click instead
-                self._start(name, name)
-                self._kill_delay = KILL_INTERVAL
         if self._locks_waiting and self._lock_delay == 0.0:
             self._start("lock", "lock")
             self._locks_waiting -= 1

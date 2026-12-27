@@ -228,14 +228,6 @@ def lock_a() -> Samples:
     return tone(0.054, glide(1020, 1280, 0.012), lambda t: decay(t, 0.099, 0.005))
 
 
-def kill_a() -> Samples:
-    """A hollow falling tick, well below the lock pulse."""
-    return mix(
-        (0.0, 0.75, tone(0.092, glide(590, 320, 0.039), lambda t: decay(t, 0.14, 0.003))),
-        (0.0, 0.65, click(1250, 0.018, 316)),
-    )
-
-
 def alarm_b() -> Samples:
     """Three clipped warning pulses at a single frequency."""
     pulse = tone(
@@ -600,7 +592,6 @@ CANDIDATES: dict[str, tuple[Callable[[], Samples], ...]] = {
     "impact": (impact_a,),
     "loss": (loss_a,),
     "blast": (blast_a,),
-    "kill": (kill_a,),
     "shield": (shield_a,),
     "boom": (boom_a,),
     "alarm": (alarm_b,),
@@ -624,7 +615,6 @@ CHOSEN: dict[str, Callable[[], Samples]] = {
     "eruption": boom_b,
     "loss": loss_a,
     "blast": blast_a,
-    "kill": kill_a,
     "shield": shield_a,
     "boom": boom_a,
     "alarm": alarm_b,
@@ -647,7 +637,6 @@ TITLES = {
     "impact": "敵への着弾（大気中）",
     "loss": "自機の爆発（全ステージ）",
     "blast": "敵の爆発（空気のあるステージだけ）",
-    "kill": "撃破の確認音（宇宙で爆発音の代わりに鳴らす場合）",
 }
 LABELS = {
     "lift_a": "昇降機と搬送",
@@ -668,7 +657,6 @@ LABELS = {
     "damage_a": "鈍い二度打ちと外板の摩擦",
     "scrape_a": "低く一度響く「ごん」",
     "impact_a": "遠くで装甲をたたく音",
-    "kill_a": "低く下がる確認音",
     "shield_a": "上に抜ける反射音",
     "alarm_b": "三連の警告音",
     "blast_a": "外殻の破裂と爆発",
@@ -688,7 +676,7 @@ def in_use(name: str, sound: Callable[..., Samples]) -> Samples | None:
         return mix(*[(0.07 * i, 1.0, once) for i in range(6)])
     if kind == "missile":  # Salvos of one, two, three, and six
         return mix(*[(0.8 * i, 0.7 + 0.05 * count, finish(sound(count))) for i, count in enumerate((1, 2, 3, 6))])
-    if kind in ("blast", "kill", "shield"):
+    if kind in ("blast", "shield"):
         once = finish(sound())
         return mix(*[(at, 1.0, once) for at in (0.0, 0.35, 0.5, 0.62, 1.3)])
     return None

@@ -58,7 +58,7 @@ def test_enemies_explode_audibly_only_in_air() -> None:
     heard = Heard()
     assert heard.names(WorldEvent("kill"), has_air=True) == ["blast"]
     assert heard.names(frames=10) == []
-    assert heard.names(WorldEvent("kill"), has_air=False) == ["kill"]
+    assert heard.names(WorldEvent("kill"), has_air=False) == []
     assert heard.names(WorldEvent("loss"), has_air=False) == ["loss"]
 
 
@@ -68,7 +68,7 @@ def test_barriers_and_bosses_are_heard_only_in_air() -> None:
     assert heard.names(WorldEvent("boss_kill"), has_air=True) == ["boom"]
     assert heard.names(frames=10) == []
     assert heard.names(WorldEvent("blocked")) == []
-    assert heard.names(WorldEvent("boss_kill")) == ["kill"]
+    assert heard.names(WorldEvent("boss_kill")) == []
 
 
 def test_the_end_of_a_boss_is_an_event_of_its_own() -> None:
@@ -102,7 +102,7 @@ def test_the_alarm_warns_of_each_sweep_when_it_starts_to_charge() -> None:
 
 
 def test_kills_at_once_share_a_sound() -> None:
-    assert Heard().names(WorldEvent("kill"), WorldEvent("kill")) == ["kill"]
+    assert Heard().names(WorldEvent("kill"), WorldEvent("kill"), has_air=True) == ["blast"]
 
 
 def test_locks_at_once_are_heard_one_by_one() -> None:
