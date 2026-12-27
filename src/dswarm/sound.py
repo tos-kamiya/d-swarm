@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Any
 
 import pyglet
 
+from dswarm import ending, opening
 from dswarm.tuning import MAX_LOCKONS
 
 if TYPE_CHECKING:
@@ -42,7 +43,18 @@ SCRAPE_VOLUME = 0.5  # Of a hit, for flying into scenery
 LOCK_INTERVAL = 0.07  # Several targets locked at once are still heard one by one
 KILL_INTERVAL = 0.06  # Kills closer together than this share a sound
 SHIELD_INTERVAL = 0.06  # The same for shots that a barrier stops
+# Start time on the movie clock, recording and relative gain.
+Cue = tuple[float, str, float]
+LAUNCH_CUES: tuple[Cue, ...] = (
+    (3.3, "lift", 0.52),
+    (opening.LAUNCHES[0], "rail", 0.58),
+    (opening.DASH - 0.4, "boost", 0.8),
+)
 SOUND_NAMES = (
+    "lift",
+    "rail",
+    "rocket",
+    "boost",
     *(f"laser_{i + 1}" for i in range(LASER_VARIANTS)),
     *(f"missile_{i + 1}" for i in range(MAX_LOCKONS)),
     *("lock", "hit", "loss", "blast", "kill", "boom", "shield", "alarm", "entry"),
@@ -55,6 +67,9 @@ class SilentSpeaker:
 
     def play(self, name: str, volume: float) -> None:
         """Play a sound once."""
+
+    def movie(self, time: float, cues: tuple[Cue, ...], volume: float) -> None:
+        """Follow the movie clock, stopping any clips outside their scenes."""
 
     def set_loop(self, name: str, volume: float) -> None:
         """Play a sound over and over from now on, or change its volume. Zero ends it."""
@@ -92,6 +107,19 @@ class Speaker(SilentSpeaker):
         }
         self._players: list[Any] = []
         self._loops: dict[str, Any] = {}
+        self._clips: dict[Cue, Any] = {}
+
+    def movie(self, time: float, cues: tuple[Cue, ...], volume: float) -> None:
+        active = {cue for cue in cues if 0 <= time - cue[0] < self._sources[cue[1]].duration}
+        for cue in self._clips.keys() - active:
+            self._clips.pop(cue).delete()
+        for cue in active - self._clips.keys():
+            start, name, gain = cue
+            player = self._clips[cue] = pyglet.media.Player()
+            player.volume = gain * volume
+            player.queue(self._sources[name])
+            player.seek(time - start)
+            player.play()
 
     def play(self, name: str, volume: float) -> None:
         player: Any = pyglet.media.Player()
@@ -186,9 +214,19 @@ class SoundEffects:
             self._locks_waiting -= 1
             self._lock_delay = LOCK_INTERVAL
 
+    def launch(self, time: float) -> None:
+        """Follow the player off the carrier in the first wave."""
+        self._speaker.movie(time, () if self.muted else LAUNCH_CUES, self._volume)
+
+    def homeward(self, time: float, leave: float) -> None:
+        """Leave a quiet interval in orbit before the burn for Phobos."""
+        cues = ((ending.ORBIT_CUT - 10.0, "rocket", 0.54), (leave - 0.4, "boost", 0.8))
+        self._speaker.movie(time, () if self.muted else cues, self._volume)
+
     def hush(self) -> None:
         """End what would go on by itself, for a pause."""
         self._set_roar(0.0)
+        self._speaker.movie(0.0, (), 0.0)
 
     def _set_roar(self, roar: float) -> None:
         self._roar = roar

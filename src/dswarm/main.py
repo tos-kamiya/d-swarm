@@ -1117,6 +1117,7 @@ class GameWindow(pyglet.window.Window):
 
     def _restart_stage(self) -> None:
         if self.ending_time is not None:
+            self.sounds.hush()
             self.ending_time = 0.0  # Watch it again
             return
         self._end_opening()
@@ -1192,6 +1193,7 @@ class GameWindow(pyglet.window.Window):
             return
         if self.opening_time is not None:
             self.opening_time += min(dt, 0.1)
+            self.sounds.launch(self.opening_time)
             if self._skip_held:
                 self._skip_held = inp.fire  # Still from the result of the ending
                 return
@@ -2590,6 +2592,7 @@ class GameWindow(pyglet.window.Window):
     def _end_opening(self) -> None:
         if self.opening_time is None:
             return
+        self.sounds.hush()
         self.opening_time = None
         for gpu in self._launch_parts.values():
             gpu.triangles.delete()
@@ -2784,6 +2787,7 @@ class GameWindow(pyglet.window.Window):
     def _end_ending(self) -> None:
         if self.ending_time is None:
             return
+        self.sounds.hush()
         self.ending_time = None
         self._sun_dir = Vec3(*DAWN_SUN_DIR)
         self._deep_light_top = SHAFT_LIGHT_TOP
@@ -2798,10 +2802,12 @@ class GameWindow(pyglet.window.Window):
             return
         end = ending.duration(self._ending_slots)
         self.ending_time += min(dt, 0.1)
+        self.sounds.homeward(self.ending_time, ending.orbit_time(self._ending_slots))
         if not fire_pressed:
             return
         if ending.SKIP_GUARD <= self.ending_time < end:
             self.ending_time = end
+            self.sounds.hush()
         elif self.ending_time >= end + ending.RESULT_HOLD:
             if self._movie == "ending":
                 self.close()

@@ -408,7 +408,95 @@ def entry_a() -> Samples:
     return _roar(2.4, 1.3, 0.2)
 
 
+def lift_a() -> Samples:
+    """Hydraulic lift, deck stop and transfer rollers."""
+
+    def motor(t: float) -> float:
+        return min(1.0, t / 0.23, (1.2 - t) / 0.25)
+
+    return mix(
+        (0.0, 0.24, tone(1.2, lambda t: 78 + 62 * motor(t), motor, ratio=2.04, bite=lambda t: 1.6 * motor(t))),
+        (0.0, 1.4, noise(1.2, lambda t: 380 + 900 * motor(t), motor)),
+        (1.2, 0.8, tone(0.5, glide(145, 52, 0.09), lambda t: decay(t, 0.5))),
+        (
+            1.2,
+            0.85,
+            noise(1.45, lambda _t: 430, lambda t: min(1.0, (1.45 - t) * 5) * (0.8 + 0.2 * math.cos(52 * t)), seed=43),
+        ),
+    )
+
+
+def _rail_scrape(length: float) -> Samples:
+    """Rough contact excites several resonances in the steel rail."""
+
+    def pressure(t: float) -> float:
+        # The carriage crosses successive joints faster as it accelerates.
+        joints = math.sin(math.pi * 17 * (t / length) ** 2) ** 8
+        return min(1.0, t / 0.15, (length - t) / 0.06) * (0.58 + 0.42 * joints)
+
+    return mix(
+        (0.0, 0.18, noise(length, lambda _t: 486, pressure, seed=70, band=True, damping=0.045)),
+        (0.0, 0.12, noise(length, lambda _t: 1073, pressure, seed=70, band=True, damping=0.062)),
+        (0.0, 0.28, noise(length, glide(950, 2300, length), pressure, seed=71, band=True, damping=0.65)),
+    )
+
+
+def rail_a() -> Samples:
+    """Accelerating coils and the rush past the lip."""
+    length = 2.4  # First wave, opening.RAIL_TIMES[0]
+    return drive(
+        mix(
+            (0.0, 0.9, tone(0.55, glide(180, 46, 0.14), lambda t: decay(t, 0.55))),
+            (
+                0.0,
+                0.18,
+                tone(
+                    length,
+                    glide(77, 975, length),
+                    lambda t: math.sin(math.pi * t / length) ** 0.5,
+                    ratio=2.1,
+                    bite=lambda t: 1.4 - t / length,
+                ),
+            ),
+            (0.0, 1.0, _rail_scrape(length)),
+            (0.0, 2.5, noise(length, glide(126, 715, length), lambda t: t / length, seed=59)),
+            (length, 2.6, noise(0.65, glide(1510, 84, 0.45), lambda t: decay(t, 0.85), seed=60)),
+        ),
+        1.5,
+    )
+
+
+def rocket_a() -> Samples:
+    """Turbulent exhaust during the climb, thinning out at orbit."""
+
+    def thrust(t: float) -> float:
+        return min(1.0, t / 0.45, (10 - t) / 1.2) * (0.65 + 0.35 * min(1.0, max(0.0, t - 4.5)))
+
+    return drive(
+        mix(
+            (0.0, 3.8, noise(10, lambda _t: 165, thrust, seed=61)),
+            (0.0, 1.4, noise(10, glide(310, 780, 10), thrust, seed=62, band=True)),
+            (0.0, 0.42, noise(10, lambda _t: 2700, thrust, seed=63, band=True)),
+        ),
+        2.0,
+    )
+
+
+def boost_a() -> Samples:
+    """Pressure builds, ignites and falls away into the distance."""
+    return drive(
+        mix(
+            (0.0, 0.26, tone(0.5, glide(85, 640, 0.5), lambda t: math.sin(math.tau * t))),
+            (0.4, 1.0, tone(1.2, glide(125, 39, 0.42), lambda t: decay(t, 1.2, 0.024))),
+            (0.4, 4.2, noise(1.95, glide(440, 90, 1.95), lambda t: decay(t, 2.9, 0.12), seed=64)),
+            (0.32, 1.5, noise(1.9, glide(3500, 200, 1.5), lambda t: decay(t, 2.15, 0.19), seed=65, band=True)),
+        ),
+        1.7,
+    )
+
+
 CANDIDATES: dict[str, tuple[Callable[[], Samples], ...]] = {
+    "launch": (lift_a, rail_a, rocket_a, boost_a),
     "missile": (missile_u,),
     "laser": (laser_o,),
     "entry": (entry_a,),
@@ -423,6 +511,10 @@ CANDIDATES: dict[str, tuple[Callable[[], Samples], ...]] = {
 }
 # The sounds of the game by the names of their files
 CHOSEN: dict[str, Callable[[], Samples]] = {
+    "lift": lift_a,
+    "rail": rail_a,
+    "rocket": rocket_a,
+    "boost": boost_a,
     **{f"laser_{i + 1}": partial(laser_o, 40 + i) for i in range(4)},
     **{f"missile_{count}": partial(missile_u, count) for count in range(1, 7)},
     "lock": lock_g,
@@ -436,6 +528,7 @@ CHOSEN: dict[str, Callable[[], Samples]] = {
     "entry": entry_a,
 }
 TITLES = {
+    "launch": "発艦と帰還",
     "shield": "バリアに弾かれる音（空気のあるステージだけ）",
     "boom": "ボスの爆発（空気のあるステージだけ）",
     "alarm": "警告",
@@ -449,6 +542,10 @@ TITLES = {
     "kill": "撃破の確認音（宇宙で爆発音の代わりに鳴らす場合）",
 }
 LABELS = {
+    "lift_a": "昇降機と搬送",
+    "rail_a": "カタパルト",
+    "rocket_a": "大気中の上昇",
+    "boost_a": "最大噴射",
     "laser_o": "放電の「パチッ」に「シャー」が続く（決定）",
     "entry_a": "低く深い「ゴー」（決定）",
     "lock_g": "素直な「ピ」（決定）",

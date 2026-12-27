@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 import pytest
 
+from dswarm import ending, opening
 from dswarm.entities import WorldEvent
 from dswarm.input import InputState
 from dswarm.sound import SOUND_NAMES, SilentSpeaker, SoundEffects, open_speaker
@@ -178,3 +179,30 @@ def test_a_kill_is_an_event_and_a_mere_hit_is_not() -> None:
     assert not world.events
     world.damage.damage_target(enemy, damage=1, from_wingman=False)
     assert [e.kind for e in world.events] == ["kill"]
+
+
+def test_launch_sounds_follow_only_the_player() -> None:
+    heard = Heard()
+    with patch.object(heard, "movie") as movie:
+        heard.effects.launch(opening.LAUNCHES[1])
+        cues = movie.call_args.args[1]
+        assert [(start, name) for start, name, _ in cues if name != "boost"] == [
+            (3.3, "lift"),
+            (opening.LAUNCHES[0], "rail"),
+        ]
+
+
+def test_movie_burn_and_silence() -> None:
+    heard = Heard()
+    with patch.object(heard, "movie") as movie:
+        heard.effects.launch(opening.DASH)
+        assert (opening.DASH - 0.4, "boost", 0.8) in movie.call_args.args[1]
+        for slots in ((), (1,)):
+            leave = ending.orbit_time(slots)
+            heard.effects.homeward(leave, leave)
+            assert (leave - 0.4, "boost", 0.8) in movie.call_args.args[1]
+        heard.effects.hush()
+        assert movie.call_args.args[1] == ()
+        heard.effects.muted = True
+        heard.effects.launch(opening.DASH)
+        assert movie.call_args.args[1] == ()

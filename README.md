@@ -31,7 +31,7 @@ See the [release notes](https://github.com/tos-kamiya/d-swarm/blob/main/release-
 - **Python**: 3.10 or later
 - **Controls**: a gamepad with two sticks, or a keyboard
 
-The game has no sound yet.
+The game uses sound effects without background music, including the carrier launch and the flight home.
 
 ## Installation
 
