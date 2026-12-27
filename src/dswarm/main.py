@@ -26,8 +26,10 @@ from dswarm.graphics import (
     PYRAMID_BARRIER_EDGES,
     PYRAMID_BARRIER_FACES,
     PYRAMID_BARRIER_VERTICES,
+    SPACE_ENVIRONMENT,
     FlatMeshData,
     LineMeshData,
+    SolidEnvironment,
     build_basis_matrix,
     build_beam_cylinder_mesh,
     build_boss_asteroid_mesh,
@@ -57,6 +59,7 @@ from dswarm.graphics import (
     create_sky_program,
     create_solid_program,
     create_unlit_fog_program,
+    solid_environment,
 )
 from dswarm.input import InputManager
 from dswarm.menu import ITEMS, MAX_VOLUME, PauseMenu, step_volume
@@ -1957,6 +1960,20 @@ class GameWindow(pyglet.window.Window):
                 self._lit_program["tint_color"] = (color[0] * 1.25, color[1] * 1.25, color[2] * 1.25, 1.0)
                 self._box_gpu.triangles.draw(gl.GL_TRIANGLES)
 
+    def _planet_underground(self) -> float:
+        """Return how far below the surface the player is in the planet stage, from 0 above ground to 1 in the shaft."""
+        return max(0.0, min(1.0, (PLANET_UNDERGROUND_ALTITUDE - self.world.player.world_pos.y) / 22.0))
+
+    def _current_solid_environment(self) -> SolidEnvironment:
+        if self.world.stage == "planet":
+            return solid_environment(
+                "planet",
+                air=self._planet_air,
+                sunlight=self._planet_sunlight,
+                underground=self._planet_underground(),
+            )
+        return solid_environment(self.world.stage)
+
     def _configure_solid_program(
         self,
         *,
@@ -1964,6 +1981,7 @@ class GameWindow(pyglet.window.Window):
         fog_far: float = FOG_FAR,
         clip_mode: float = 0.0,
         near_alpha: float = 1.0,
+        environment: SolidEnvironment | None = None,
     ) -> None:
         """Set the uniforms that all solid models of a frame share."""
         program = self._solid_program
@@ -1976,6 +1994,13 @@ class GameWindow(pyglet.window.Window):
             r, g, b = (low + (high - low) * day for low, high in zip(DAWN_TWILIGHT_COLOR, DAWN_SUN_COLOR, strict=True))
             sun_color = (r, g, b)
         program["sun_color"] = sun_color
+        env = self._current_solid_environment() if environment is None else environment
+        program["back_light"] = env.back_light
+        program["sky_low"] = env.sky_low
+        program["sky_high"] = env.sky_high
+        program["env_low"] = env.env_low
+        program["env_high"] = env.env_high
+        program["env_band"] = env.env_band
         program["fill"] = 1.0
         program["shadows"] = 0.0
         program["flash"] = 0.0
@@ -2695,7 +2720,7 @@ class GameWindow(pyglet.window.Window):
         self._draw_mars_and_phobos(frame.eye)
         program = self._solid_program
         with program:
-            self._configure_solid_program(fog_max=0.0)
+            self._configure_solid_program(fog_max=0.0, environment=SPACE_ENVIRONMENT)
             program["camera_pos"] = tuple(frame.eye)
             program["light_dir"] = opening.SUN
             program["sun_color"] = opening.SUN_COLOR
@@ -2768,7 +2793,7 @@ class GameWindow(pyglet.window.Window):
         gl.glViewport(0, 0, opening.SHADOW_MAP_SIZE, opening.SHADOW_MAP_SIZE)
         gl.glClear(gl.GL_DEPTH_BUFFER_BIT)
         with self._solid_program:
-            self._configure_solid_program(fog_max=0.0)
+            self._configure_solid_program(fog_max=0.0, environment=SPACE_ENVIRONMENT)
             self._draw_carrier_and_ships(t, frame)
         gl.glBindFramebuffer(gl.GL_FRAMEBUFFER, 0)
         gl.glViewport(0, 0, *self.get_framebuffer_size())

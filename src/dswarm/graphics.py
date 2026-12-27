@@ -31,7 +31,10 @@ from dswarm.geometry import (
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
+    from dswarm.entities import StageId
     from dswarm.geometry import CraterRidge, PlanetSurface
+
+RGB = tuple[float, float, float]
 
 GRASS_REACH = 75.0  # Distance from the route up to which tufts of grass stand
 GRASS_AREA_PER_TUFT = 11.0  # Square meters
@@ -391,6 +394,12 @@ out vec4 frag_color;
 uniform vec3 camera_pos;
 uniform vec3 light_dir;
 uniform vec3 sun_color;
+uniform vec3 back_light;
+uniform vec3 sky_low;
+uniform vec3 sky_high;
+uniform vec3 env_low;
+uniform vec3 env_high;
+uniform vec3 env_band;
 uniform float fill;  // Strength of all light but that of the sun, 1 = normal
 uniform float shadows;  // 1 = the sun casts the shadows in shadow_map
 uniform sampler2D shadow_map;
@@ -462,13 +471,13 @@ float sunlight(vec3 n, vec3 l)
     return open / 9.0;
 }
 
-// Stand-in for a reflected scene: dark below, a bright band at the horizon, and blue above
+// Stand-in for a reflected scene: dark below, a bright band at the horizon, and the sky or ceiling above
 vec3 surroundings(vec3 dir, float roughness)
 {
     float blur = mix(0.12, 0.7, roughness);
-    vec3 result = mix(vec3(0.03, 0.035, 0.05), vec3(0.20, 0.27, 0.40), smoothstep(-blur, blur, dir.y));
+    vec3 result = mix(env_low, env_high, smoothstep(-blur, blur, dir.y));
     float band = exp(-(dir.y - 0.12) * (dir.y - 0.12) / (blur * blur));
-    return result + vec3(0.42, 0.44, 0.48) * band * (1.0 - 0.6 * roughness);
+    return result + env_band * band * (1.0 - 0.6 * roughness);
 }
 
 void main()
@@ -488,12 +497,12 @@ void main()
 
     vec3 lit = shade(n, v, sun, sun_color, color, f0, metallic, roughness) * mix(0.35, 1.0, openness)
         * sunlight(n, sun);
-    // Cool light from the far side, and a weak one from the camera so that the ship never turns into a black shape
-    lit += shade(n, v, normalize(vec3(-sun.x, -0.25, -sun.z)), vec3(0.45, 0.62, 0.95), color, f0, metallic, roughness)
+    // Fill light from the far side, and a weak one from the camera so that the ship never turns into a black shape
+    lit += shade(n, v, normalize(vec3(-sun.x, -0.25, -sun.z)), back_light, color, f0, metallic, roughness)
         * openness * fill;
     lit += shade(n, v, v, vec3(0.55), color, f0, metallic, max(roughness, 0.5)) * openness * fill;
 
-    vec3 sky = mix(vec3(0.10, 0.11, 0.14), vec3(0.24, 0.29, 0.38), n.y * 0.5 + 0.5);
+    vec3 sky = mix(sky_low, sky_high, n.y * 0.5 + 0.5);
     vec3 fresnel = f0 + (max(vec3(1.0 - roughness), f0) - f0) * pow(1.0 - clamp(dot(n, v), 0.0, 1.0), 5.0);
     lit += (color * (1.0 - metallic) * sky + fresnel * surroundings(reflect(-v, n), roughness)) * openness * openness
         * fill;
@@ -868,6 +877,94 @@ def build_glow_disc(sides: int = 48, rings: int = 10) -> tuple[list[float], list
                 for corner in ((ring, side), (ring, side + 1), (ring + 1, side + 1)):
                     add(*corner)
     return positions, colors
+
+
+@dataclass(frozen=True, slots=True)
+class SolidEnvironment:
+    """Ambient fill and reflection colors for the solid-model PBR shader."""
+
+    back_light: RGB
+    sky_low: RGB
+    sky_high: RGB
+    env_low: RGB
+    env_high: RGB
+    env_band: RGB
+
+    def lerp(self, other: SolidEnvironment, t: float) -> SolidEnvironment:
+        """Blend smoothly toward another environment (clamped to [0, 1])."""
+        u = max(0.0, min(1.0, t))
+
+        def mix3(a: RGB, b: RGB) -> RGB:
+            return (a[0] + (b[0] - a[0]) * u, a[1] + (b[1] - a[1]) * u, a[2] + (b[2] - a[2]) * u)
+
+        return SolidEnvironment(
+            back_light=mix3(self.back_light, other.back_light),
+            sky_low=mix3(self.sky_low, other.sky_low),
+            sky_high=mix3(self.sky_high, other.sky_high),
+            env_low=mix3(self.env_low, other.env_low),
+            env_high=mix3(self.env_high, other.env_high),
+            env_band=mix3(self.env_band, other.env_band),
+        )
+
+
+SPACE_ENVIRONMENT = SolidEnvironment(
+    back_light=(0.45, 0.62, 0.95),
+    sky_low=(0.10, 0.11, 0.14),
+    sky_high=(0.24, 0.29, 0.38),
+    env_low=(0.03, 0.035, 0.05),
+    env_high=(0.20, 0.27, 0.40),
+    env_band=(0.42, 0.44, 0.48),
+)
+MOON_ENVIRONMENT = SolidEnvironment(
+    back_light=(0.50, 0.56, 0.68),
+    sky_low=(0.17, 0.17, 0.18),
+    sky_high=(0.20, 0.24, 0.32),
+    env_low=(0.10, 0.10, 0.11),
+    env_high=(0.16, 0.22, 0.34),
+    env_band=(0.40, 0.41, 0.43),
+)
+PLANET_TWILIGHT_ENVIRONMENT = SolidEnvironment(
+    back_light=(0.48, 0.42, 0.68),
+    sky_low=(0.14, 0.12, 0.11),
+    sky_high=(0.22, 0.19, 0.34),
+    env_low=(0.06, 0.05, 0.05),
+    env_high=(0.18, 0.16, 0.32),
+    env_band=(0.58, 0.36, 0.28),
+)
+PLANET_DAWN_ENVIRONMENT = SolidEnvironment(
+    back_light=(0.52, 0.48, 0.72),
+    sky_low=(0.18, 0.15, 0.12),
+    sky_high=(0.28, 0.23, 0.36),
+    env_low=(0.08, 0.07, 0.05),
+    env_high=(0.24, 0.20, 0.36),
+    env_band=(0.72, 0.46, 0.28),
+)
+STRONGHOLD_ENVIRONMENT = SolidEnvironment(
+    back_light=(0.56, 0.50, 0.48),
+    sky_low=(0.11, 0.10, 0.11),
+    sky_high=(0.24, 0.23, 0.26),
+    env_low=(0.04, 0.035, 0.04),
+    env_high=(0.16, 0.16, 0.19),
+    env_band=(0.44, 0.38, 0.34),
+)
+
+
+def solid_environment(
+    stage: StageId,
+    *,
+    air: float = 0.0,
+    sunlight: float = 1.0,
+    underground: float = 0.0,
+) -> SolidEnvironment:
+    """Return the PBR ambient and reflection palette matching the current stage."""
+    if stage == "moon":
+        return MOON_ENVIRONMENT
+    if stage == "stronghold":
+        return STRONGHOLD_ENVIRONMENT
+    if stage == "planet":
+        atmo = PLANET_TWILIGHT_ENVIRONMENT.lerp(PLANET_DAWN_ENVIRONMENT, sunlight)
+        return SPACE_ENVIRONMENT.lerp(atmo, air).lerp(STRONGHOLD_ENVIRONMENT, underground)
+    return SPACE_ENVIRONMENT
 
 
 def create_solid_program() -> ShaderProgram:

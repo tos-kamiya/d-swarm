@@ -27,6 +27,11 @@ from dswarm.geometry import (
 )
 from dswarm.graphics import (
     BOSS_ASTEROID_TERRACES,
+    MOON_ENVIRONMENT,
+    PLANET_DAWN_ENVIRONMENT,
+    PLANET_TWILIGHT_ENVIRONMENT,
+    SPACE_ENVIRONMENT,
+    STRONGHOLD_ENVIRONMENT,
     build_basis_matrix,
     build_beam_cylinder_mesh,
     build_boss_asteroid_mesh,
@@ -46,6 +51,7 @@ from dswarm.graphics import (
     build_spacedust_mesh,
     build_sphere_mesh,
     build_starfield_mesh,
+    solid_environment,
 )
 from dswarm.models import load_model
 from dswarm.rail import build_moon_rail, build_prototype_rail
@@ -310,3 +316,20 @@ def test_guide_lines_of_the_moon_run_above_its_ground() -> None:
     assert max(gaps) < 7.0
     assert sum(gap > 0.0 for gap in gaps) > 0.98 * len(gaps)
     assert sum(gaps) / len(gaps) < 1.5
+
+
+def test_solid_environment_matches_stage_and_planet_altitude() -> None:
+    for stage in ("space", "asteroid", "fleet"):
+        assert solid_environment(stage) == SPACE_ENVIRONMENT
+    assert solid_environment("moon") == MOON_ENVIRONMENT
+    assert solid_environment("stronghold") == STRONGHOLD_ENVIRONMENT
+
+    assert solid_environment("planet", air=0.0, sunlight=1.0) == SPACE_ENVIRONMENT
+    assert solid_environment("planet", air=1.0, sunlight=0.0) == PLANET_TWILIGHT_ENVIRONMENT
+    assert solid_environment("planet", air=1.0, sunlight=1.0) == PLANET_DAWN_ENVIRONMENT
+    assert solid_environment("planet", air=1.0, sunlight=0.0, underground=1.0) == STRONGHOLD_ENVIRONMENT
+
+    mid = solid_environment("planet", air=0.5, sunlight=0.5)
+    assert SPACE_ENVIRONMENT.env_band[0] < mid.env_band[0] < PLANET_DAWN_ENVIRONMENT.env_band[0]
+    assert PLANET_TWILIGHT_ENVIRONMENT.env_band[0] > PLANET_TWILIGHT_ENVIRONMENT.env_band[2]
+    assert STRONGHOLD_ENVIRONMENT.env_high[2] < SPACE_ENVIRONMENT.env_high[2]
