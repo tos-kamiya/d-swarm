@@ -156,6 +156,11 @@ SHELTER_LINES = 12  # Upright lines of the tube
 ENTRY_FOG_COLOR = (0.30, 0.11, 0.05)  # Glowing air at full atmospheric entry turbulence
 PLASMA_STREAKS = 34
 HP_BAR_WIDTH = 220
+HUD_MARGIN = 12  # Pixels between the left edge of the window and the meters
+WINGMAN_DOT_RADIUS = 5
+WINGMAN_DOT_PITCH = 14  # Pixels between the centers of the dots left of the HP bar, one dot per wingman
+WINGMAN_DOT_COLOR = (218, 212, 202, 255)  # Like the hull of the wingmen
+HP_BAR_X = HUD_MARGIN + SQUADRON_WINGMEN * WINGMAN_DOT_PITCH + 4
 MISSILE_TICK_GAP = 2  # Pixels between the ticks of the missile meter, one tick per missile
 MISSILE_COLOR = (120, 200, 255, 235)
 MISSILE_LOW_COLOR = (255, 196, 70, 235)  # Not enough left for a full salvo
@@ -838,14 +843,45 @@ class GameWindow(pyglet.window.Window):
             color=(170, 182, 200, 255),
             batch=self._hud_batch,
         )
-        self._hp_back = pyglet.shapes.Rectangle(12, 0, HP_BAR_WIDTH, 12, color=(40, 46, 60, 190), batch=self._hud_batch)
+        self._wingman_dots = [
+            pyglet.shapes.Circle(
+                HUD_MARGIN + WINGMAN_DOT_PITCH * (idx + 0.5),
+                0,
+                WINGMAN_DOT_RADIUS,
+                color=WINGMAN_DOT_COLOR,
+                batch=self._hud_batch,
+            )
+            for idx in range(SQUADRON_WINGMEN)
+        ]
+        # In place of the dots of the wingmen lost
+        self._lost_wingman_rings = [
+            pyglet.shapes.Arc(
+                dot.x,
+                0,
+                WINGMAN_DOT_RADIUS - 0.5,
+                segments=24,
+                thickness=1,
+                color=WINGMAN_DOT_COLOR,
+                batch=self._hud_batch,
+            )
+            for dot in self._wingman_dots
+        ]
+        self._hp_back = pyglet.shapes.Rectangle(
+            HP_BAR_X, 0, HP_BAR_WIDTH, 12, color=(40, 46, 60, 190), batch=self._hud_batch
+        )
         self._hp_fill = pyglet.shapes.Rectangle(
-            12, 0, HP_BAR_WIDTH, 12, color=(90, 225, 140, 235), batch=self._hud_batch, group=pyglet.graphics.Group(1)
+            HP_BAR_X,
+            0,
+            HP_BAR_WIDTH,
+            12,
+            color=(90, 225, 140, 235),
+            batch=self._hud_batch,
+            group=pyglet.graphics.Group(1),
         )
         tick_pitch = HP_BAR_WIDTH / MISSILE_CAPACITY
         self._missile_ticks = [
             pyglet.shapes.Rectangle(
-                12 + idx * tick_pitch,
+                HUD_MARGIN + idx * tick_pitch,
                 0,
                 tick_pitch - MISSILE_TICK_GAP,
                 8,
@@ -1069,6 +1105,8 @@ class GameWindow(pyglet.window.Window):
         self._visual_label.y = height - 46
         meter_y = height - (68 if self.debug else 24)  # Below the lines for debugging, if they are there
         self._hp_back.y = self._hp_fill.y = meter_y
+        for mark in (*self._wingman_dots, *self._lost_wingman_rings):
+            mark.y = meter_y + 6
         for tick in self._missile_ticks:
             tick.y = meter_y - 14
         self._message_label.x = width // 2
@@ -1325,6 +1363,9 @@ class GameWindow(pyglet.window.Window):
             f"[{self.world.stage.upper()}] HP: {player.hp}/{player.max_hp} | Wingmen: {self.world.wingmen_left} | "
             f"Lock: {lock_count}/{player.lock_limit} | Missiles: {player.missiles_ready} | {stage_info} | {player.section_name} | {inp.device_name}"
         )
+        for idx, (dot, ring) in enumerate(zip(self._wingman_dots, self._lost_wingman_rings, strict=True)):
+            dot.visible = idx < self.world.wingmen_left
+            ring.visible = not dot.visible
         hp_ratio = player.hp / player.max_hp
         self._hp_fill.width = max(1, round(HP_BAR_WIDTH * hp_ratio))
         self._hp_fill.color = (90, 225, 140, 235) if hp_ratio > 0.6 else (255, 196, 70, 235)  # noqa: PLR2004
