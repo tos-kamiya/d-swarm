@@ -251,14 +251,14 @@ def test_impacts_in_air_are_grouped_and_do_not_replace_explosions() -> None:
 @pytest.mark.parametrize(
     "control", [InputState(move_x=1), InputState(move_y=1), InputState(aim_x=1), InputState(aim_y=1)]
 )
-@pytest.mark.parametrize("stage", ["space", "moon"])
-def test_jets_follow_attitude_changes_and_fall_silent_when_steady(control: InputState, stage: StageId) -> None:
+@pytest.mark.parametrize("stage", ["space", "asteroid", "moon", "fleet"])
+def test_jets_follow_control_changes_and_fall_silent_when_steady(control: InputState, stage: StageId) -> None:
     world = GameWorld(stage=stage)
     heard = Heard()
 
     def fly(inp: InputState) -> float:
         world.update(FRAME, inp)
-        heard.effects.update(world.events, FRAME, has_air=False, attitude_rate=world.attitude_rate)
+        heard.effects.update(world.events, FRAME, has_air=False, jet_rate=world.jet_rate)
         return heard.jet
 
     assert fly(InputState()) == 0.0
@@ -273,11 +273,11 @@ def test_jets_follow_attitude_changes_and_fall_silent_when_steady(control: Input
     assert fly(control) == 0.0
 
 
-@pytest.mark.parametrize("stage", ["asteroid", "fleet", "planet", "stronghold"])
-def test_attitude_jets_are_specific_to_space_and_moon(stage: StageId) -> None:
+@pytest.mark.parametrize("stage", ["planet", "stronghold"])
+def test_control_jets_are_silent_over_the_planet(stage: StageId) -> None:
     world = GameWorld(stage=stage)
     world.update(FRAME, InputState(move_x=1))
-    assert world.attitude_rate == 0.0
+    assert world.jet_rate == 0.0
 
 
 @pytest.mark.parametrize("stage", ["space", "asteroid", "moon", "fleet", "planet", "stronghold"])
@@ -296,15 +296,15 @@ def test_engine_runs_only_after_entry_and_in_the_stronghold(stage: StageId) -> N
 
 def test_hover_is_steady_and_resumes_after_pause() -> None:
     heard = Heard()
-    heard.effects.update([], FRAME, has_air=False, attitude_rate=2.0)
+    heard.effects.update([], FRAME, has_air=False, jet_rate=2.0)
     full = heard.jet
     heard.effects.hush()
     for _ in range(60):
         heard.effects.update([], FRAME, has_air=False, hovering=True)
-    assert heard.jet == pytest.approx(full / 2)
+    assert heard.jet == pytest.approx(full)  # As loud as the jets in space at their loudest
     heard.effects.hush()
     assert heard.jet == 0.0
     heard.effects.update([], FRAME, has_air=False, hovering=True)
-    assert 0 < heard.jet < full / 2
+    assert 0 < heard.jet < full
     heard.effects.update([], 0.5, has_air=False)
     assert heard.jet == 0.0

@@ -1220,7 +1220,7 @@ class GameWindow(pyglet.window.Window):
             has_air=self.world.has_air,
             roar=roar,
             hovering=self.world.hovering,
-            attitude_rate=self.world.attitude_rate if self.world.player.hp > 0 else 0.0,
+            jet_rate=self.world.jet_rate if self.world.player.hp > 0 else 0.0,
         )
         self._handle_stage_flow(fire_pressed=bool(inp.fire_buttons - self._prev_fire_buttons))
         self._prev_fire_buttons = inp.fire_buttons

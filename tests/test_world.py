@@ -8,6 +8,7 @@ import math
 from collections import Counter
 from unittest.mock import patch
 
+import pytest
 from pyglet.math import Mat4, Vec3
 
 from dswarm.cover import arc_ahead, point_hits_cover
@@ -351,6 +352,37 @@ def test_world_offscreen_enemies_activate_and_swoop_inward() -> None:
     assert enemy.active is True
     assert abs(enemy.u) < initial_abs_u
     assert enemy.s < enemy.base_s
+
+
+@pytest.mark.parametrize("stage", ["space", "asteroid", "fleet"])
+def test_ships_stay_level_while_strafing_in_open_space(stage: StageId) -> None:
+    world = GameWorld(stage=stage)
+    world.player.invuln_timer = 60.0
+    start_u = world.player.u
+    for _ in range(20):
+        world.update(0.05, InputState(move_x=1.0, move_y=1.0))
+        assert world.player.bank_angle == 0.0
+        assert all(wm.bank_angle == 0.0 for wm in world.wingmen)
+        assert world.player.outward_dir.dot(world.player.right) == pytest.approx(0.0, abs=1e-6)
+        for wm in world.wingmen:
+            place = world.player.right * math.cos(wm.angle_rad) + world.player.up * math.sin(wm.angle_rad)
+            assert wm.outward_dir.dot(place) == pytest.approx(1.0, abs=1e-6)
+    assert world.player.u > start_u
+    # The nose still follows the guns
+    assert world.player.pitch_angle == pytest.approx(world.player.aim_v * 0.20, abs=0.01)
+    for _ in range(20):
+        world.update(0.05, InputState(aim_x=1.0, aim_y=1.0))
+    assert world.player.bank_angle == 0.0
+    assert world.player.pitch_angle > 0.05
+    assert world.player.aim_yaw < -0.1
+
+
+@pytest.mark.parametrize("stage", ["moon", "planet", "stronghold"])
+def test_the_player_leans_into_a_strafe_over_ground(stage: StageId) -> None:
+    world = GameWorld(stage=stage)
+    for _ in range(10):
+        world.update(0.05, InputState(move_x=1.0))
+    assert world.player.bank_angle < -0.2
 
 
 def test_planet_stage_uses_v_chevron_formation_with_player_in_front() -> None:

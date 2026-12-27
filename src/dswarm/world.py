@@ -225,6 +225,7 @@ if TYPE_CHECKING:
     from dswarm.squadron import DamageCause
 
 
+STRAFE_BANK = 0.35  # Radians that the craft leans into a full strafe where there is weight or air
 WINGMAN_RADIUS = 1.32  # Enclose the tips of the wings even when banking
 ENTRY_FOV_GAIN = 13.0
 PLANET_VIEW_FAR = 70000.0
@@ -519,7 +520,9 @@ class GameWorld:
         self.surround_center = Vec3(0.0, 0.0, 0.0)
         self._surround_timer = 0.0
         # Target Planet
-        self.attitude_rate = 0.0  # Radians per second for the attitude jets
+        self.jet_rate = 0.0  # Radians per second for the jets; those for strafing count as the tilt they replace
+        self._strafe_u = 0.0  # Thrust of the jets that push the level ship sideways in open space, in [-1, 1]
+        self._strafe_v = 0.0
         self.turbulence = 0.0  # Atmospheric entry intensity in [0, 1]
         self.entry_end_s = planet_course_s(self.rail, PLANET_ENTRY_END) if self.planet is not None else 0.0
         self._steer_u = 0.0  # Actual strafe velocity, which lags behind the stick during the entry
@@ -629,6 +632,11 @@ class GameWorld:
         return max(0.0, self.player.world_pos.y)
 
     @property
+    def in_open_space(self) -> bool:
+        """Return True in the stages without ground, where neither air nor weight makes the ships lean."""
+        return self.stage in ("space", "asteroid", "fleet")
+
+    @property
     def hovering(self) -> bool:
         """The player holds the ship up under power over the ground."""
         if self.mission_failed or self.respawn_timer > 0.0 or self.player.hp <= 0:
@@ -665,7 +673,7 @@ class GameWorld:
     def update(self, dt: float, inp: InputState) -> None:
         """Advance the stage simulation by dt seconds."""
         self.events.clear()
-        self.attitude_rate = 0.0
+        self.jet_rate = 0.0
         if dt <= 0.0:
             return
         if self.mission_failed:
@@ -703,8 +711,11 @@ class GameWorld:
         bank, pitch, yaw = p.bank_angle, p.pitch_angle, p.aim_yaw
         self._update_aim(dt, inp)
         self._update_attitude(dt, inp)
-        if self.stage in ("space", "moon") and not (self.respawn_timer or p.jolt_amp or self.stage_cleared):
-            self.attitude_rate = math.hypot(p.bank_angle - bank, p.pitch_angle - pitch, p.aim_yaw - yaw) / dt
+        strafe_change = self._update_strafe_jets(dt, inp) if self.in_open_space else 0.0
+        has_jets = self.in_open_space or self.stage == "moon"
+        if has_jets and not (self.respawn_timer or p.jolt_amp or self.stage_cleared):
+            turn = math.hypot(p.bank_angle - bank, p.pitch_angle - pitch, p.aim_yaw - yaw)
+            self.jet_rate = math.hypot(turn, strafe_change * STRAFE_BANK) / dt
 
         self.asteroid_stage.update_meteors(dt)
         self.asteroid_stage.update_meteor_dodge_slip(dt, inp)
@@ -943,10 +954,25 @@ class GameWorld:
             self.player.released_aim_u = self.player.aim_u
             self.player.released_aim_v = self.player.aim_v
 
+    def _update_strafe_jets(self, dt: float, inp: InputState) -> float:
+        """Let the thrust of the strafing jets follow the stick, and return how much it changed."""
+        blend = min(1.0, dt * 10.0)
+        change_u = (inp.move_x - self._strafe_u) * blend
+        change_v = (inp.move_y - self._strafe_v) * blend
+        self._strafe_u += change_u
+        self._strafe_v += change_v
+        return math.hypot(change_u, change_v)
+
     def _update_attitude(self, dt: float, inp: InputState) -> None:
-        """Bank and pitch the craft with its movement, and shake it after a blow."""
-        target_bank = -(inp.move_x * 0.35 + self.player.aim_u * 0.22)
-        target_pitch = -inp.move_y * 0.14 + self.player.aim_v * 0.20
+        """Bank and pitch the craft with its movement, and shake it after a blow.
+
+        In open space, nothing is gained by leaning into a move: the craft stays level, and only its nose follows the aim.
+        """
+        target_bank = 0.0
+        target_pitch = self.player.aim_v * 0.20
+        if not self.in_open_space:
+            target_bank = -(inp.move_x * STRAFE_BANK + self.player.aim_u * 0.22)
+            target_pitch -= inp.move_y * 0.14
         if self.stage == "asteroid" and self.asteroid_cleared and self.asteroid_evade_turn > 1e-4:  # noqa: PLR2004
             target_bank = -self.asteroid_evade_sign * 0.62 * self.asteroid_evade_turn
             target_pitch = 0.22 * self.asteroid_evade_turn
@@ -1039,30 +1065,20 @@ class GameWorld:
                 target_ou *= s_clamp
                 target_ov *= s_clamp
 
-            prev_ou = wm.offset_u
             w_blend = min(1.0, dt * 4.5) if dt > 0.0 else 1.0
             wm.offset_u += (target_ou - wm.offset_u) * w_blend
             wm.offset_v += (target_ov - wm.offset_v) * w_blend
 
-            if evade_turn > 1e-4:  # noqa: PLR2004
-                target_wm_bank = -self.asteroid_evade_sign * 0.62 * evade_turn
-                wm.bank_angle += (target_wm_bank - wm.bank_angle) * min(1.0, dt * 8.0)
-            elif dt > 1e-4:  # noqa: PLR2004
-                lateral_vel = (wm.offset_u - prev_ou) / dt
-                target_wm_bank = max(-0.45, min(0.45, -lateral_vel * 0.08))
-                wm.bank_angle += (target_wm_bank - wm.bank_angle) * min(1.0, dt * 8.0)
+            # Level like the player, except for the turn around the colossal asteroid
+            target_wm_bank = -self.asteroid_evade_sign * 0.62 * evade_turn
+            wm.bank_angle += (target_wm_bank - wm.bank_angle) * min(1.0, dt * 8.0)
 
             wm.u = wm.base_u + wm.offset_u
             wm.v = wm.base_v + wm.offset_v
             wm.position = frame.to_world(wm.u, wm.v)
 
-            du_c = wm.u - self.ring_center_u
-            dv_c = wm.v - self.ring_center_v
-            c_dist = math.hypot(du_c, dv_c)
-            if c_dist > 1e-3:  # noqa: PLR2004
-                wm.outward_dir = (frame.right * (du_c / c_dist) + frame.up * (dv_c / c_dist)).normalize()
-            else:
-                wm.outward_dir = (frame.right * cos_a + frame.up * sin_a).normalize()
+            # Outward from its place on the ring, so that drifting and dodging do not roll it
+            wm.outward_dir = (frame.right * cos_a + frame.up * sin_a).normalize()
 
     def _is_boss_surroundable(self) -> bool:
         boss = self.active_boss
@@ -1211,18 +1227,7 @@ class GameWorld:
         self.player.right = p_frame.right
         self.player.up = p_frame.up
 
-        if self.stage in ("space", "asteroid", "fleet"):
-            du = self.player.u - self.ring_center_u
-            dv = self.player.v - self.ring_center_v
-            dist = math.hypot(du, dv)
-            if dist > 0.45:  # noqa: PLR2004
-                raw_out = frame.right * (du / dist) + frame.up * (dv / dist)
-                weight = min(1.0, (dist - 0.45) / 1.4)
-                self.player.outward_dir = (frame.up * (1.0 - weight) + raw_out * weight).normalize()
-            else:
-                self.player.outward_dir = frame.up
-        else:
-            self.player.outward_dir = frame.up
+        self.player.outward_dir = frame.up  # Its place on the ring is the top, wherever it strafes
 
         jolt_aim_u = (
             math.sin(self.player.jolt_phase * 26.0) * 0.26 * self.player.jolt_amp * self.player.jolt_sign
