@@ -345,3 +345,44 @@ def test_boss_beam_follows_firing_and_stops_on_pause() -> None:
     assert volume() == pytest.approx(full)
     strike.age = strike.charge_duration + strike.fire_duration
     assert volume(0.3) == 0
+
+
+def test_planet_ballistic_launches_have_distinct_sounds_and_group_salvos() -> None:
+    heard = Heard()
+    # Silent without air
+    heard.effects.update([WorldEvent("mortar"), WorldEvent("bomb"), WorldEvent("siege_mortar")], FRAME, has_air=False)
+    assert heard.sounds == []
+
+    # Simultaneous curtain shells collapse into one sound, and a later row plays again
+    heard.effects.update([WorldEvent("siege_mortar")] * 4, FRAME, has_air=True)
+    assert [name for name, _ in heard.sounds] == ["siege_mortar"]
+    heard.effects.update([WorldEvent("mortar")], 0.1, has_air=True)
+    heard.effects.update([WorldEvent("bomb")], 0.1, has_air=True)
+    assert [name for name, _ in heard.sounds] == ["siege_mortar", "mortar", "bomb"]
+
+    # Check the actual PlanetStage emitters produce the right event kinds
+    world = GameWorld(stage="planet")
+    bomber = next(e for e in world.enemies if e.kind == "bomber")
+    world.player.s = bomber.s - 46.0
+    world.player.world_pos = world.rail.sample(world.player.s).to_world(0.0, 0.0)
+    bomber.entry_t = 1.0
+    bomber.fire_timer = 0.0
+    world.events.clear()
+    world.planet_stage.update_bomber(bomber, FRAME)
+    assert [e.kind for e in world.events] == ["bomb"]
+
+    howitzer = next(e for e in world.enemies if e.kind == "howitzer")
+    world.player.s = howitzer.s - 60.0
+    world.player.world_pos = world.rail.sample(world.player.s).to_world(0.0, 0.0)
+    howitzer.fire_timer = 0.0
+    world.events.clear()
+    world.planet_stage.update_howitzer(howitzer, FRAME)
+    assert [e.kind for e in world.events] == ["mortar"]
+
+    assert world.active_boss is not None
+    world.player.s = world.siege_hold_s
+    world.player.world_pos = world.rail.sample(world.player.s).to_world(0.0, 0.0)
+    world.active_boss.pods[0].fire_timer = 0.0
+    world.events.clear()
+    world.planet_stage.update_siege_mortar(FRAME)
+    assert "siege_mortar" in [e.kind for e in world.events]

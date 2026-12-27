@@ -73,7 +73,20 @@ ChargerState = Literal["rush", "hold", "lunge"]
 CrabState = Literal["perched", "leaping"]
 TrapState = Literal["folded", "inflating", "leaping"]
 EventKind = Literal[
-    "laser", "lock", "missile", "hit", "scrape", "impact", "loss", "kill", "boss_kill", "blocked", "alarm"
+    "laser",
+    "lock",
+    "missile",
+    "hit",
+    "scrape",
+    "impact",
+    "loss",
+    "kill",
+    "boss_kill",
+    "blocked",
+    "alarm",
+    "mortar",
+    "bomb",
+    "siege_mortar",
 ]
 BossKind = Literal["dome", "beacon_carrier", "asteroid_mining", "moon_tower", "hull_parasite", "siege_mortar"]
 PodKind = Literal[

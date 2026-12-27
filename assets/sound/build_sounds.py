@@ -89,9 +89,11 @@ def noise(
     return out
 
 
-def ring(seconds: float, partials: Sequence[tuple[float, float, float]]) -> Samples:
+def ring(seconds: float, partials: Sequence[tuple[float, float, float]], attack: float = 0.001) -> Samples:
     """Return struck metal or glass: partials of a frequency, a level, and a length."""
-    return mix(*[(0.0, a, tone(seconds, lambda _t, f=f: f, lambda t, d=d: decay(t, d))) for f, a, d in partials])
+    return mix(
+        *[(0.0, a, tone(seconds, lambda _t, f=f: f, lambda t, d=d: decay(t, d, attack))) for f, a, d in partials]
+    )
 
 
 def mix(*layers: tuple[float, float, Samples]) -> Samples:
@@ -245,6 +247,111 @@ def impact_a() -> Samples:
         (0.0, 1.2, noise(0.15, glide(1650, 290, 0.1), lambda t: decay(t, 0.2), seed=317)),
         (0.006, 0.38, ring(0.18, [(321, 0.75, 0.23), (781, 0.42, 0.19)])),
     )
+
+
+def mortar_a() -> Samples:
+    """A heavy, deep mortar thwomp from a ground howitzer."""
+    return _soften(
+        drive(
+            mix(
+                (
+                    0.0,
+                    1.15,
+                    tone(
+                        0.36,
+                        glide(168, 62, 0.11),
+                        lambda t: decay(t, 0.32, 0.006),
+                        ratio=1.5,
+                        bite=lambda t: 0.55 * math.exp(-16 * t),
+                    ),
+                ),
+                (0.0, 0.36, ring(0.28, [(215, 0.75, 0.22), (485, 0.40, 0.14), (860, 0.18, 0.08)], attack=0.003)),
+                (
+                    0.0,
+                    0.90 * math.sqrt(0.65),
+                    noise(
+                        0.24,
+                        glide(1100, 210, 0.14),
+                        lambda t: decay(t, 0.22, 0.006),
+                        seed=411,
+                        band=True,
+                        damping=0.65,
+                    ),
+                ),
+                (0.0, 1.10, noise(0.38, glide(310, 88, 0.28), lambda t: decay(t, 0.36, 0.012), seed=412)),
+            ),
+            1.5,
+        ),
+        1750,
+    )
+
+
+def bomb_a() -> Samples:
+    """A crisp pneumatic release as a bomber drops a bomb."""
+    return _soften(
+        drive(
+            mix(
+                (0.0, 0.42, ring(0.12, [(520, 0.6, 0.08), (1240, 0.45, 0.06), (2180, 0.22, 0.04)], attack=0.0008)),
+                (
+                    0.004,
+                    1.05,
+                    tone(
+                        0.22,
+                        glide(310, 118, 0.065),
+                        lambda t: decay(t, 0.18, 0.002),
+                        ratio=2.41,
+                        bite=lambda t: 0.40 * math.exp(-30 * t),
+                    ),
+                ),
+                (
+                    0.004,
+                    0.80 * math.sqrt(0.32),
+                    noise(
+                        0.16,
+                        glide(2400, 480, 0.09),
+                        lambda t: decay(t, 0.14, 0.003),
+                        seed=431,
+                        band=True,
+                        damping=0.32,
+                    ),
+                ),
+                (0.008, 0.55, noise(0.20, glide(460, 160, 0.12), lambda t: decay(t, 0.18, 0.004), seed=432)),
+            ),
+            1.2,
+        ),
+        3200,
+    )
+
+
+def siege_mortar_a() -> Samples:
+    """A distant, weighty fortress mortar launch with terrain reflections."""
+    base = mix(
+        (
+            0.0,
+            1.12,
+            tone(
+                0.35,
+                glide(174, 65, 0.11),
+                lambda t: decay(t, 0.31, 0.006),
+                ratio=1.5,
+                bite=lambda t: 0.42 * math.exp(-16 * t),
+            ),
+        ),
+        (0.0, 0.28, ring(0.26, [(218, 0.72, 0.21), (490, 0.36, 0.13), (850, 0.14, 0.07)], attack=0.003)),
+        (
+            0.0,
+            0.88 * math.sqrt(0.62),
+            noise(0.24, glide(1000, 200, 0.14), lambda t: decay(t, 0.22, 0.007), seed=441, band=True, damping=0.62),
+        ),
+        (0.0, 1.12, noise(0.36, glide(300, 84, 0.26), lambda t: decay(t, 0.34, 0.013), seed=442)),
+    )
+    rng = random.Random(443)  # noqa: S311
+    layers = [(0.0, 1.0, base)]
+    dull = _soften(base, 720)
+    for k in range(6):
+        at = 0.06 + k * 0.045 + rng.uniform(0.0, 0.02)
+        layers.append((at, 0.22 * math.exp(-3.2 * at) * rng.choice((-1.0, 1.0)), dull))
+    return _soften(drive(mix(*layers), 1.45), 1650)
 
 
 def shield_a() -> Samples:
@@ -673,6 +780,9 @@ CANDIDATES: dict[str, tuple[Callable[[], Samples], ...]] = {
     "laser": (laser_a,),
     "thruster": (thruster_a,),
     "boss_beam": (boss_beam,),
+    "mortar": (mortar_a,),
+    "bomb": (bomb_a,),
+    "siege_mortar": (siege_mortar_a,),
     "entry": (entry_b,),
     "lock": (lock_a,),
     "damage": (damage_a,),
@@ -708,6 +818,9 @@ CHOSEN: dict[str, Callable[[], Samples]] = {
     "alarm": alarm_b,
     "thruster": thruster_a,
     "boss_beam": boss_beam,
+    "mortar": mortar_a,
+    "bomb": bomb_a,
+    "siege_mortar": siege_mortar_a,
     "entry": entry_b,
 }
 TITLES = {
@@ -718,6 +831,9 @@ TITLES = {
     "alarm": "警告",
     "thruster": "姿勢制御と地上飛行のスラスター",
     "boss_beam": "敵拠点のボスと壁のレーザー砲",
+    "mortar": "地上の榴弾砲（惑星ステージ）",
+    "bomb": "爆撃機の投弾（惑星ステージ）",
+    "siege_mortar": "迫撃砲要塞の砲撃（惑星ステージ）",
     "entry": "大気圏突入",
     "laser": "自機のレーザー",
     "lock": "ロックオン成立",
@@ -741,6 +857,9 @@ LABELS = {
     "laser_a": "高く息の抜ける「ファー」",
     "thruster_a": "噴射と翼の振動（地上飛行では一定の音量で続く）",
     "boss_beam": "砕けるガラスの粒が走る硬い高音",
+    "mortar_a": "重く低い迫撃砲の「ドムッ」",
+    "bomb_a": "圧縮ガス射出のような硬い「カポンッ」",
+    "siege_mortar_a": "重い発射音と遠い残響",
     "entry_b": "外板の振動と風切り音",
     "lock_a": "高い短音",
     "missile_a": "短い噴射音と射出機の打音",

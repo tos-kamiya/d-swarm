@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING
 
 from pyglet.math import Mat4, Vec3
 
-from dswarm.entities import BurstEffect, Projectile
+from dswarm.entities import BurstEffect, EventKind, Projectile, WorldEvent
 from dswarm.geometry import DEBRIS_CLOSING_SPEED
 from dswarm.planet import entry_speed, free_fall_time, siege_curtain_rows, solve_ballistic_velocity
 from dswarm.poses import worn_tint
@@ -59,7 +59,7 @@ class PlanetStage:
         self._siege_curtain_count = 0
         self._siege_curtain_rows: list[tuple[float, list[tuple[int, Vec3]]]] = []  # (launch time, (column, target))
 
-    def _fire_ballistic(self, origin: Vec3, target: Vec3, flight_time: float, source: str) -> None:
+    def _fire_ballistic(self, origin: Vec3, target: Vec3, flight_time: float, source: str, sound: EventKind) -> None:
         """Launch a shell or bomb that gravity carries to a target in the given time."""
         self.world.projectiles.append(
             Projectile(
@@ -73,6 +73,7 @@ class PlanetStage:
                 source=source,
             )
         )
+        self.world.events.append(WorldEvent(sound))
 
     def update_bomber(self, enemy: Enemy, dt: float) -> None:
         """Slide in above the flight path, drop bombs that fall into the player's way, then climb off."""
@@ -100,7 +101,7 @@ class PlanetStage:
             origin = enemy.position - frame.up * 1.8
             fall_time = free_fall_time(origin.y - world.player.world_pos.y)
             if fall_time > 0.6:  # noqa: PLR2004
-                self._fire_ballistic(origin, world.predict_player_position(fall_time), fall_time, "bomb")
+                self._fire_ballistic(origin, world.predict_player_position(fall_time), fall_time, "bomb", "bomb")
 
     def update_howitzer(self, enemy: Enemy, dt: float) -> None:
         """Lob shells in high arcs from the ground onto the player's predicted position."""
@@ -126,6 +127,7 @@ class PlanetStage:
                 world.predict_player_position(HOWITZER_SHELL_TIME, du),
                 HOWITZER_SHELL_TIME,
                 "shell",
+                "mortar",
             )
 
     @property
@@ -207,7 +209,9 @@ class PlanetStage:
         while self._siege_curtain_rows and self._siege_curtain_rows[0][0] <= world.elapsed:
             _, targets = self._siege_curtain_rows.pop(0)
             for col, target in targets:
-                self._fire_ballistic(boss.position + Vec3(col * 1.8, 3.0, 2.0), target, SIEGE_SHELL_TIME, "shell")
+                self._fire_ballistic(
+                    boss.position + Vec3(col * 1.8, 3.0, 2.0), target, SIEGE_SHELL_TIME, "shell", "siege_mortar"
+                )
 
     def update_siege_mortar(self, dt: float) -> None:
         """Run the provisional Stage 5 boss: mortars, reserve mortars, then the core behind curtains of shells."""
@@ -234,6 +238,7 @@ class PlanetStage:
                     world.predict_player_position(SIEGE_SHELL_TIME, du),
                     SIEGE_SHELL_TIME,
                     "shell",
+                    "siege_mortar",
                 )
 
         if not boss.has_active_barrier:

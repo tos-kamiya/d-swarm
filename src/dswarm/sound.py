@@ -28,6 +28,9 @@ logger = logging.getLogger(__name__)
 LASER_VARIANTS = 4  # The same noise over and over would rattle
 VOLUMES = {
     "boss_beam": 0.13,
+    "mortar": 0.28,
+    "bomb": 0.24,
+    "siege_mortar": 0.32,
     "laser": 0.23,  # Heard all the time
     "lock": 0.18,
     "missile": 0.29,
@@ -46,6 +49,7 @@ LOCK_INTERVAL = 0.07  # Several targets locked at once are still heard one by on
 KILL_INTERVAL = 0.06  # Kills closer together than this share a sound
 SHIELD_INTERVAL = 0.06  # The same for shots that a barrier stops
 IMPACT_INTERVAL = 0.12  # Group simultaneous strikes from the squadron
+SHELL_INTERVAL = 0.08  # Group simultaneous shells from a volley or battery
 # Start time on the movie clock, recording and relative gain.
 Cue = tuple[float, str, float]
 LAUNCH_CUES: tuple[Cue, ...] = (
@@ -68,6 +72,9 @@ ESCAPE_CUES: tuple[Cue, ...] = (
 )
 SOUND_NAMES = (
     "boss_beam",
+    "mortar",
+    "bomb",
+    "siege_mortar",
     "thruster",
     "core_blast",
     "eruption",
@@ -204,6 +211,7 @@ class SoundEffects:
         self._kill_delay = 0.0
         self._shield_delay = 0.0
         self._impact_delay = 0.0
+        self._shell_delay = 0.0
         self._roar = 0.0
         self._jet = 0.0
         self._beam = 0.0
@@ -233,6 +241,7 @@ class SoundEffects:
         self._set_roar(min(self._roar + step, max(self._roar - step, roar)))
         self._shield_delay = max(0.0, self._shield_delay - dt)
         self._impact_delay = max(0.0, self._impact_delay - dt)
+        self._shell_delay = max(0.0, self._shell_delay - dt)
         self._lock_delay = max(0.0, self._lock_delay - dt)
         self._kill_delay = max(0.0, self._kill_delay - dt)
         for event in events:
@@ -244,6 +253,10 @@ class SoundEffects:
             elif event.kind == "missile":
                 self._locks_waiting = 0
                 self._start("missile", f"missile_{min(MAX_LOCKONS, event.count)}")
+            elif event.kind in ("mortar", "bomb", "siege_mortar"):
+                if has_air and self._shell_delay == 0.0:
+                    self._start(event.kind, event.kind)
+                    self._shell_delay = SHELL_INTERVAL
             elif event.kind == "impact":
                 if has_air and self._impact_delay == 0.0:
                     self._start("impact", "impact")
