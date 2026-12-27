@@ -644,6 +644,14 @@ class GameWorld:
         return self.stage == "stronghold" or (self.stage == "planet" and self.player.s >= self.entry_end_s)
 
     @property
+    def boss_beam_active(self) -> bool:
+        """Return True while any stronghold laser beam is firing: the boss sweep, its strike, or the shaft guns."""
+        return self.stage == "stronghold" and (
+            (self.room_sweep is not None and bool(self.room_sweep.beams))
+            or any(s.is_firing for s in self.tower_strikes)
+        )
+
+    @property
     def has_air(self) -> bool:
         """Return True where explosions can be heard: in the stronghold, and from the entry into the atmosphere on."""
         return self.stage == "stronghold" or (self.stage == "planet" and self.altitude < ENTRY_ALTITUDES[0])

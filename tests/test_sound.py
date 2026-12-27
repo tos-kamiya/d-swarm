@@ -9,9 +9,10 @@ from importlib.resources import files
 from unittest.mock import patch
 
 import pytest
+from pyglet.math import Vec3
 
 from dswarm import ending, opening
-from dswarm.entities import StageId, WorldEvent
+from dswarm.entities import RoomSweep, StageId, TowerLaserStrike, WorldEvent
 from dswarm.input import InputState
 from dswarm.sound import SOUND_NAMES, SilentSpeaker, SoundEffects, open_speaker
 from dswarm.world import GameWorld
@@ -25,6 +26,7 @@ class Heard(SilentSpeaker):
     def __init__(self) -> None:
         self.sounds: list[tuple[str, float]] = []
         self.loop = 0.0
+        self.beam = 0.0
         self.jet = 0.0
         self.effects = SoundEffects(self)
 
@@ -32,6 +34,9 @@ class Heard(SilentSpeaker):
         self.sounds.append((name, volume))
 
     def set_loop(self, name: str, volume: float) -> None:
+        if name == "boss_beam":
+            self.beam = volume
+            return
         if name == "thruster":
             self.jet = volume
             return
@@ -308,3 +313,35 @@ def test_hover_is_steady_and_resumes_after_pause() -> None:
     assert 0 < heard.jet < full
     heard.effects.update([], 0.5, has_air=False)
     assert heard.jet == 0.0
+
+
+def test_boss_beam_follows_firing_and_stops_on_pause() -> None:
+    heard = Heard()
+    world = GameWorld(stage="stronghold")
+
+    def volume(dt: float = FRAME) -> float:
+        heard.effects.update([], dt, has_air=world.has_air, boss_beam=world.boss_beam_active)
+        return heard.beam
+
+    world.room_sweep = RoomSweep()
+    assert volume() == 0
+    world.room_sweep.beams.append((Vec3(), Vec3(1, 0, 0)))
+    full = volume()
+    assert full > 0
+    world.room_sweep = None
+    assert 0 < volume() < full
+    assert volume(0.3) == 0
+    strike = TowerLaserStrike(1, Vec3(), Vec3(), 0, 0, 0)
+    world.tower_strikes.append(strike)
+    assert volume() == 0
+    strike.age = strike.charge_duration
+    assert volume() == pytest.approx(full)
+    heard.effects.hush()
+    assert heard.beam == 0
+    heard.effects.muted = True
+    assert volume() == 0
+    heard.effects.muted = False
+    strike.source_turret_id = 1
+    assert volume() == pytest.approx(full)
+    strike.age = strike.charge_duration + strike.fire_duration
+    assert volume(0.3) == 0

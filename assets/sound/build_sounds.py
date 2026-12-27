@@ -388,9 +388,9 @@ LOOP_LENGTH = 4.0
 LOOP_OVERLAP = 0.5
 
 
-def _endless_noise(cutoff: float, seed: int, *, band: bool) -> Samples:
+def _endless_noise(cutoff: float, seed: int, *, band: bool, damping: float = 1.2) -> Samples:
     """Return noise whose end leads over to its start."""
-    whole = noise(LOOP_LENGTH + LOOP_OVERLAP, lambda _t: cutoff, lambda _t: 1.0, seed=seed, band=band)
+    whole = noise(LOOP_LENGTH + LOOP_OVERLAP, lambda _t: cutoff, lambda _t: 1.0, seed=seed, band=band, damping=damping)
     count, overlap = round(LOOP_LENGTH * RATE), round(LOOP_OVERLAP * RATE)
     out = whole[:count]
     for i in range(overlap):
@@ -399,7 +399,94 @@ def _endless_noise(cutoff: float, seed: int, *, band: bool) -> Samples:
     return out
 
 
-LOOP_SOUNDS = {"entry", "thruster"}
+def _match_rms(samples: Samples, target: float) -> Samples:
+    """Scale samples to a target root-mean-square level."""
+    level = math.sqrt(sum(value * value for value in samples) / max(1, len(samples)))
+    if level <= 0.0:
+        return samples
+    scale = target / level
+    return [value * scale for value in samples]
+
+
+def _glass_ring(seconds: float, partials: Sequence[tuple[float, float, float]], attack: float = 0.0003) -> Samples:
+    """Return a clean, sharp-attack glass resonance without softening its onset."""
+    count = round(seconds * RATE)
+    out = [0.0] * count
+    for freq, amp, length in partials:
+        step = math.tau * freq / RATE
+        for i in range(count):
+            out[i] += amp * decay(i / RATE, length, attack) * math.sin(step * i)
+    return out
+
+
+def _glass_strike(seed: int, pitch_scale: float) -> Samples:
+    """A crisp crystalline fracture at the moment the beam ignites."""
+    rng = random.Random(seed)  # noqa: S311
+    partials = (
+        (1420.0 * pitch_scale, 0.36, 0.24),
+        (2295.0 * pitch_scale, 0.45, 0.20),
+        (3710.0 * pitch_scale, 0.38, 0.16),
+        (5190.0 * pitch_scale, 0.28, 0.12),
+        (7180.0 * pitch_scale, 0.18, 0.08),
+    )
+    snap = noise(
+        0.035,
+        lambda t: (8500.0 - 4000.0 * t / 0.035) * pitch_scale,
+        lambda t: decay(t, 0.024, 0.0002),
+        seed=seed + 1,
+        band=True,
+        damping=0.6,
+    )
+    layers: list[tuple[float, float, Samples]] = [
+        (0.0, 0.90, _glass_ring(0.28, partials)),
+        (0.0, 0.75 * math.sqrt(0.6), snap),
+    ]
+    for k in range(4):
+        at = 0.002 + k * 0.005 + rng.uniform(0.0, 0.003)
+        freq = rng.uniform(3500.0, 8200.0) * pitch_scale
+        layers.append((at, 0.28 * (1.0 - k * 0.16), _glass_ring(0.08, ((freq, 1.0, 0.05),), attack=0.0002)))
+    strike = mix(*layers)
+    peak = max(map(abs, strike)) or 1.0
+    return [value / peak for value in strike]
+
+
+LOOP_SOUNDS = {"entry", "thruster", "boss_beam"}
+
+
+def boss_beam() -> Samples:
+    """A hard, glassy beam: crystalline ignition over ringing glass partials and fracturing shards."""
+    count = round(LOOP_LENGTH * RATE)
+    # Each mode completes a whole number of cycles over the four-second loop.
+    modes = ((1760.0, 0.24), (2848.0, 0.32), (2856.0, 0.12), (4610.0, 0.22), (6480.0, 0.11))
+    core = [sum(amp * math.sin(math.tau * freq * i / RATE) for freq, amp in modes) for i in range(count)]
+
+    # Continuous stream of tiny crystalline fractures wrapped seamlessly across the loop.
+    rng = random.Random(920)  # noqa: S311
+    shards = [0.0] * count
+    at = 0.015
+    while at < LOOP_LENGTH:
+        f1 = rng.uniform(2600.0, 7800.0)
+        f2 = min(11000.0, f1 * rng.choice((1.41, 1.618, 1.87, 2.13)))
+        dur = rng.uniform(0.025, 0.065)
+        amp = rng.uniform(0.18, 0.45)
+        piece = _glass_ring(dur * 1.4, ((f1, 0.8, dur), (f2, 0.45, dur * 0.7)), attack=0.0002)
+        start = round(at * RATE)
+        for j, sample in enumerate(piece):
+            shards[(start + j) % count] += amp * sample
+        at += rng.uniform(0.012, 0.032)
+
+    sheen = _match_rms(_endless_noise(4900.0, 921, band=True, damping=0.14), 0.13)
+    tight_mid = _match_rms(_endless_noise(980.0, 922, band=True, damping=0.12), 0.10)
+    strike = _glass_strike(925, 1.15)
+    core_matched = _match_rms(core, 0.22)
+    shards_matched = _match_rms(shards, 0.18)
+    out = [
+        0.72 * c + 0.95 * s + 0.85 * h + 0.65 * m
+        for c, s, h, m in zip(core_matched, shards_matched, sheen, tight_mid, strict=True)
+    ]
+    for i, sample in enumerate(strike):
+        out[i] += 0.75 * sample
+    return out
 
 
 def thruster_a() -> Samples:
@@ -585,6 +672,7 @@ CANDIDATES: dict[str, tuple[Callable[[], Samples], ...]] = {
     "missile": (missile_a,),
     "laser": (laser_a,),
     "thruster": (thruster_a,),
+    "boss_beam": (boss_beam,),
     "entry": (entry_b,),
     "lock": (lock_a,),
     "damage": (damage_a,),
@@ -619,6 +707,7 @@ CHOSEN: dict[str, Callable[[], Samples]] = {
     "boom": boom_a,
     "alarm": alarm_b,
     "thruster": thruster_a,
+    "boss_beam": boss_beam,
     "entry": entry_b,
 }
 TITLES = {
@@ -628,6 +717,7 @@ TITLES = {
     "boom": "ボスの爆発（空気のあるステージだけ）",
     "alarm": "警告",
     "thruster": "姿勢制御と地上飛行のスラスター",
+    "boss_beam": "敵拠点のボスと壁のレーザー砲",
     "entry": "大気圏突入",
     "laser": "自機のレーザー",
     "lock": "ロックオン成立",
@@ -650,6 +740,7 @@ LABELS = {
     "boom_b": "地表への噴出",
     "laser_a": "高く息の抜ける「ファー」",
     "thruster_a": "噴射と翼の振動（地上飛行では一定の音量で続く）",
+    "boss_beam": "砕けるガラスの粒が走る硬い高音",
     "entry_b": "外板の振動と風切り音",
     "lock_a": "高い短音",
     "missile_a": "短い噴射音と射出機の打音",

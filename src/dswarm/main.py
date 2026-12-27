@@ -1287,6 +1287,7 @@ class GameWindow(pyglet.window.Window):
             clamped_dt,
             has_air=self.world.has_air,
             roar=roar,
+            boss_beam=self.world.boss_beam_active,
             hovering=self.world.hovering,
             jet_rate=self.world.jet_rate if self.world.player.hp > 0 else 0.0,
         )

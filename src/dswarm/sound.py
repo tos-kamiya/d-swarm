@@ -27,6 +27,7 @@ logger = logging.getLogger(__name__)
 
 LASER_VARIANTS = 4  # The same noise over and over would rattle
 VOLUMES = {
+    "boss_beam": 0.13,
     "laser": 0.23,  # Heard all the time
     "lock": 0.18,
     "missile": 0.29,
@@ -66,6 +67,7 @@ ESCAPE_CUES: tuple[Cue, ...] = (
     (ending.ORBIT_CUT - 10.0, "rocket", 0.54),
 )
 SOUND_NAMES = (
+    "boss_beam",
     "thruster",
     "core_blast",
     "eruption",
@@ -85,6 +87,7 @@ SOUND_NAMES = (
 JET_DEADBAND = 0.07  # Radians per second, ignore small stick fluctuations
 JET_FULL_RATE = 1.8
 JET_RELEASE = 0.13
+BEAM_RELEASE = 0.18
 HOVER_FADE_TIME = 0.3
 ROAR_FADE_TIME = 0.25  # Of the entry, from silence to full volume and back
 
@@ -203,6 +206,7 @@ class SoundEffects:
         self._impact_delay = 0.0
         self._roar = 0.0
         self._jet = 0.0
+        self._beam = 0.0
 
     def update(
         self,
@@ -212,6 +216,7 @@ class SoundEffects:
         has_air: bool,
         roar: float = 0.0,
         jet_rate: float = 0.0,
+        boss_beam: bool = False,
         hovering: bool = False,
     ) -> None:
         """Play the sounds of a frame. What happens to enemies is heard only where there is air.
@@ -222,6 +227,8 @@ class SoundEffects:
         if hovering:
             thrust = min(1.0, self._jet + dt / HOVER_FADE_TIME)
         self._set_jet(max(thrust, self._jet - dt / JET_RELEASE))
+        beam = 1.0 if has_air and boss_beam and not self.muted else max(0.0, self._beam - dt / BEAM_RELEASE)
+        self._set_beam(beam)
         step = dt / ROAR_FADE_TIME
         self._set_roar(min(self._roar + step, max(self._roar - step, roar)))
         self._shield_delay = max(0.0, self._shield_delay - dt)
@@ -276,7 +283,13 @@ class SoundEffects:
         """End what would go on by itself, for a pause."""
         self._set_jet(0.0)
         self._set_roar(0.0)
+        self._set_beam(0.0)
         self._speaker.movie(0.0, (), 0.0)
+
+    def _set_beam(self, strength: float) -> None:
+        self._beam = 0.0 if self.muted else strength
+        gain = 0.0 if self.muted else VOLUMES["boss_beam"] * strength * strength * self.volume
+        self._speaker.set_loop("boss_beam", gain)
 
     def _set_jet(self, strength: float) -> None:
         self._jet = strength
