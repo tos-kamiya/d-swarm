@@ -1337,7 +1337,7 @@ class GameWindow(pyglet.window.Window):
             else:
                 tick.color = MISSILE_RELOAD_COLOR if idx == player.missiles_ready else MISSILE_EMPTY_COLOR
         self._message_label.text = self._hud_message()
-        self._score_label.text = f"score: {player.score:,}"
+        self._score_label.text = f"SCORE: {player.score:,}"
         for result_label, line in zip(self._result_labels, self._result_lines(), strict=True):
             result_label.text = line
         self._visual_label.text = (
