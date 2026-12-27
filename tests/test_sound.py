@@ -192,6 +192,16 @@ def test_launch_sounds_follow_only_the_player() -> None:
         ]
 
 
+def test_escape_sounds_follow_the_collapse() -> None:
+    heard = Heard()
+    with patch.object(heard, "movie") as movie:
+        heard.effects.homeward(ending.HALL_CUT, ending.orbit_time(()))
+        cues = movie.call_args.args[1]
+        impacts = [start for start, name, _ in cues if name == "collapse"]
+        assert ending.DOME_CUT < impacts[0] < ending.HALL_CUT < impacts[1] < ending.PLAIN_CUT
+        assert any(start == ending.ERUPTION and name == "boom" for start, name, _ in cues)
+
+
 def test_movie_burn_and_silence() -> None:
     heard = Heard()
     with patch.object(heard, "movie") as movie:

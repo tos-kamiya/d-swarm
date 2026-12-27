@@ -466,6 +466,68 @@ def rail_a() -> Samples:
     )
 
 
+def rumble_a() -> Samples:
+    """Pressure rolling up the shaft from the surge to the cut outdoors."""
+    length = 12.6
+    rng = random.Random(205)  # noqa: S311
+    surge = _wander(length, 3.5, 0.34, rng)
+
+    def level(t: float) -> float:
+        return min(1.0, t / 1.2, (length - t) / 0.45) * surge(t)
+
+    return drive(
+        mix(
+            (0.0, 4.5, noise(length, lambda _t: 95, level, seed=90)),
+            (0.0, 1.2, noise(length, glide(160, 410, length), level, seed=91, band=True)),
+        ),
+        2.1,
+    )
+
+
+def collapse_a() -> Samples:
+    """Staggered heavy impacts followed by a shower of smaller fragments."""
+    rng = random.Random(206)  # noqa: S311
+    layers: list[tuple[float, float, Samples]] = []
+    for i, at in enumerate((0.0, 0.1, 0.35, 0.5, 0.6)):
+        layers.extend(
+            (
+                (at, 0.72, tone(0.65, glide(118 - 8 * i, 39, 0.14), lambda t: decay(t, 0.75, 0.008))),
+                (at, 3.5, noise(1.3, glide(600, 78, 0.4), lambda t: decay(t, 1.9), seed=120 + i)),
+            )
+        )
+    for i in range(110):
+        at = rng.uniform(0.04, 1.65)
+        layers.append((at, 1.1 * (1.7 - at), click(rng.uniform(280, 2900), rng.uniform(0.015, 0.09), 150 + i)))
+    return drive(mix(*layers), 1.4)
+
+
+def crane_a() -> Samples:
+    """Steel buckles under load, then the girders strike the floor."""
+    strain = _wander(1.8, 12, 0.55, random.Random(207))  # noqa: S311
+    girder = ring(1.1, [(103, 0.7, 1.0), (277, 0.55, 1.3), (634, 0.35, 0.65), (1290, 0.12, 0.45)])
+    return drive(
+        mix(
+            (
+                0.0,
+                0.48,
+                noise(
+                    1.8,
+                    glide(370, 175, 1.8),
+                    lambda t: strain(t) * min(1.0, t / 0.6),
+                    seed=93,
+                    band=True,
+                    damping=0.035,
+                ),
+            ),
+            (1.8, 0.8, girder),
+            (1.95, 0.55, girder),
+            (2.25, 0.4, girder),
+            (1.8, 2.8, noise(1.1, glide(1350, 125, 0.55), lambda t: decay(t, 1.5), seed=94)),
+        ),
+        1.3,
+    )
+
+
 def rocket_a() -> Samples:
     """Turbulent exhaust during the climb, thinning out at orbit."""
 
@@ -496,6 +558,7 @@ def boost_a() -> Samples:
 
 
 CANDIDATES: dict[str, tuple[Callable[[], Samples], ...]] = {
+    "escape": (rumble_a, collapse_a, crane_a),
     "launch": (lift_a, rail_a, rocket_a, boost_a),
     "missile": (missile_u,),
     "laser": (laser_o,),
@@ -513,6 +576,9 @@ CANDIDATES: dict[str, tuple[Callable[[], Samples], ...]] = {
 CHOSEN: dict[str, Callable[[], Samples]] = {
     "lift": lift_a,
     "rail": rail_a,
+    "rumble": rumble_a,
+    "collapse": collapse_a,
+    "crane": crane_a,
     "rocket": rocket_a,
     "boost": boost_a,
     **{f"laser_{i + 1}": partial(laser_o, 40 + i) for i in range(4)},
@@ -528,6 +594,7 @@ CHOSEN: dict[str, Callable[[], Samples]] = {
     "entry": entry_a,
 }
 TITLES = {
+    "escape": "拠点崩壊",
     "launch": "発艦と帰還",
     "shield": "バリアに弾かれる音（空気のあるステージだけ）",
     "boom": "ボスの爆発（空気のあるステージだけ）",
@@ -544,6 +611,9 @@ TITLES = {
 LABELS = {
     "lift_a": "昇降機と搬送",
     "rail_a": "カタパルト",
+    "rumble_a": "縦坑の地鳴り",
+    "collapse_a": "柱と瓦礫の落下",
+    "crane_a": "クレーンの倒壊",
     "rocket_a": "大気中の上昇",
     "boost_a": "最大噴射",
     "laser_o": "放電の「パチッ」に「シャー」が続く（決定）",

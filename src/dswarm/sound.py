@@ -50,7 +50,23 @@ LAUNCH_CUES: tuple[Cue, ...] = (
     (opening.LAUNCHES[0], "rail", 0.58),
     (opening.DASH - 0.4, "boost", 0.8),
 )
+ESCAPE_CUES: tuple[Cue, ...] = (
+    (0.0, "blast", 0.44),
+    (0.84, "blast", 0.31),
+    (1.96, "boom", 0.43),
+    (ending.SURGE_START, "rumble", 0.44),
+    (ending.SHAFT_CUT + 0.12, "blast", 0.38),
+    (ending.SHAFT_CUT + 1.42, "boom", 0.46),
+    (ending.DOME_CUT + ending.TOPPLE_TIME - 0.7, "collapse", 0.72),
+    (ending.HALL_CUT, "crane", 0.57),
+    (ending.HALL_CUT + ending.TOPPLE_TIME - 0.6, "collapse", 0.53),
+    (ending.ERUPTION, "boom", 0.72),
+    (ending.ORBIT_CUT - 10.0, "rocket", 0.54),
+)
 SOUND_NAMES = (
+    "rumble",
+    "collapse",
+    "crane",
     "lift",
     "rail",
     "rocket",
@@ -220,7 +236,7 @@ class SoundEffects:
 
     def homeward(self, time: float, leave: float) -> None:
         """Leave a quiet interval in orbit before the burn for Phobos."""
-        cues = ((ending.ORBIT_CUT - 10.0, "rocket", 0.54), (leave - 0.4, "boost", 0.8))
+        cues = (*ESCAPE_CUES, (leave - 0.4, "boost", 0.8))
         self._speaker.movie(time, () if self.muted else cues, self._volume)
 
     def hush(self) -> None:
