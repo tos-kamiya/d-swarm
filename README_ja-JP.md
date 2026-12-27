@@ -154,3 +154,7 @@ hatch run types:check
 ## ライセンス
 
 D-SWARM は [MIT](https://spdx.org/licenses/MIT.html) ライセンスで配布しています。
+
+## 謝辞
+
+このゲームの開発に力を貸してくれた Claude、Gemini、GPT に感謝します。特に3Dモデルでは Claude に、音響では GPT に大きく助けられました。
