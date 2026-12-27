@@ -20,7 +20,7 @@ A 3D rail shooter for gamepad or keyboard. Launch from a carrier near Mars, and 
 
 | Fleet | Planet | Stronghold |
 | --- | --- | --- |
-| ![Repair ship with long pillars](https://raw.githubusercontent.com/tos-kamiya/d-swarm/main/docs/screenshots/fleet.png) | ![Energy towers at dawn](https://raw.githubusercontent.com/tos-kamiya/d-swarm/main/docs/screenshots/planet.png) | ![Boss among the towers of the first room](https://raw.githubusercontent.com/tos-kamiya/d-swarm/main/docs/screenshots/stronghold.png) |
+| ![Enemy fighters and gun turrets between two large ships](https://raw.githubusercontent.com/tos-kamiya/d-swarm/main/docs/screenshots/fleet.png) | ![Energy towers at dawn](https://raw.githubusercontent.com/tos-kamiya/d-swarm/main/docs/screenshots/planet.png) | ![Boss among the towers of the first room](https://raw.githubusercontent.com/tos-kamiya/d-swarm/main/docs/screenshots/stronghold.png) |
 
 See the [release notes](https://github.com/tos-kamiya/d-swarm/blob/main/release-notes.md) for what is new.
 

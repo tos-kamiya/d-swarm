@@ -20,7 +20,7 @@
 
 | 艦隊 | 惑星 | 敵拠点 |
 | --- | --- | --- |
-| ![長い柱を持つ修理船](https://raw.githubusercontent.com/tos-kamiya/d-swarm/main/docs/screenshots/fleet.png) | ![夜明けのエネルギー塔](https://raw.githubusercontent.com/tos-kamiya/d-swarm/main/docs/screenshots/planet.png) | ![第1の部屋の塔の間にいるボス](https://raw.githubusercontent.com/tos-kamiya/d-swarm/main/docs/screenshots/stronghold.png) |
+| ![2隻の大型艦の間で迎え撃つ敵機と砲台](https://raw.githubusercontent.com/tos-kamiya/d-swarm/main/docs/screenshots/fleet.png) | ![夜明けのエネルギー塔](https://raw.githubusercontent.com/tos-kamiya/d-swarm/main/docs/screenshots/planet.png) | ![第1の部屋の塔の間にいるボス](https://raw.githubusercontent.com/tos-kamiya/d-swarm/main/docs/screenshots/stronghold.png) |
 
 新しい版での変更点は[リリースノート](https://github.com/tos-kamiya/d-swarm/blob/main/release-notes.md)（英語）をご覧ください。
 
