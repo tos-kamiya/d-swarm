@@ -157,4 +157,4 @@ D-SWARM は [MIT](https://spdx.org/licenses/MIT.html) ライセンスで配布�
 
 ## 謝辞
 
-このゲームの開発に力を貸してくれた Claude、Gemini、GPT に感謝します。特に3Dモデルでは Claude に、音響では GPT に大きく助けられました。
+このゲームの開発に力を貸してくれた Claude、Gemini、GPT に感謝します。特に3Dモデルでは Claude に、音響では GPT に、視覚効果/音響効果では Gemini に大きく助けられました。

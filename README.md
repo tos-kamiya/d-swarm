@@ -157,4 +157,4 @@ D-SWARM is distributed under the terms of the [MIT](https://spdx.org/licenses/MI
 
 ## Acknowledgments
 
-Thanks to Claude, Gemini, and GPT for their help in developing this game. Special thanks to Claude for the 3D models and to GPT for the sound.
+Thanks to Claude, Gemini, and GPT for their help in developing this game. Special thanks to Claude for the 3D models, to GPT for the sound, and to Gemini for the visual and audio effects.
