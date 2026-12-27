@@ -27,9 +27,11 @@ from dswarm.geometry import (
 )
 from dswarm.graphics import (
     BOSS_ASTEROID_TERRACES,
+    DAWN_GLSL,
     MOON_ENVIRONMENT,
     PLANET_DAWN_ENVIRONMENT,
     PLANET_TWILIGHT_ENVIRONMENT,
+    SOLID_FRAGMENT_SHADER,
     SPACE_ENVIRONMENT,
     STRONGHOLD_ENVIRONMENT,
     build_basis_matrix,
@@ -333,3 +335,10 @@ def test_solid_environment_matches_stage_and_planet_altitude() -> None:
     assert SPACE_ENVIRONMENT.env_band[0] < mid.env_band[0] < PLANET_DAWN_ENVIRONMENT.env_band[0]
     assert PLANET_TWILIGHT_ENVIRONMENT.env_band[0] > PLANET_TWILIGHT_ENVIRONMENT.env_band[2]
     assert STRONGHOLD_ENVIRONMENT.env_high[2] < SPACE_ENVIRONMENT.env_high[2]
+
+
+def test_solid_fragment_shader_includes_dawn_horizon_fog_without_name_collision() -> None:
+    assert DAWN_GLSL in SOLID_FRAGMENT_SHADER
+    assert "uniform float dawn_fog;" in SOLID_FRAGMENT_SHADER
+    assert "float sunlight(" not in SOLID_FRAGMENT_SHADER
+    assert "float sun_visibility(" in SOLID_FRAGMENT_SHADER

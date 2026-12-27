@@ -381,7 +381,32 @@ void main()
 }
 """
 
-SOLID_FRAGMENT_SHADER = """#version 330 core
+# Color of the dawn sky in a direction. The ground and solid models fade into the same color at the horizon
+DAWN_GLSL = """
+uniform vec3 sun_dir;
+uniform float sunlight;  // 1 = the sun is well above the horizon, 0 = it has not risen yet
+uniform float air;      // 0 = seen from orbit, 1 = inside the atmosphere
+uniform vec3 veil_color;
+uniform float veil;  // How far glowing or underground air hides the sky
+
+// h is the height above the horizon
+vec3 dawn(vec3 dir, float h)
+{
+    // Rounding could make it negative right across from the sun, for which pow() is undefined
+    float side = max(dot(normalize(dir.xz + vec2(1e-5)), normalize(sun_dir.xz)) * 0.5 + 0.5, 0.0);
+    float depth = mix(0.07, 0.34, air);
+    vec3 zenith = mix(vec3(0.012, 0.02, 0.05), mix(vec3(0.03, 0.055, 0.16), vec3(0.07, 0.11, 0.25), sunlight), air);
+    vec3 violet = mix(vec3(0.10, 0.10, 0.24), mix(vec3(0.15, 0.15, 0.33), vec3(0.32, 0.25, 0.42), sunlight), air);
+    vec3 color = mix(zenith, violet, exp(-h / depth));
+    vec3 glow = mix(vec3(0.56, 0.36, 0.43), vec3(0.98, 0.58, 0.28), side * side * side);
+    vec3 first_light = mix(vec3(0.21, 0.19, 0.35), vec3(0.88, 0.45, 0.27), pow(side, 6.0));
+    glow = mix(first_light, glow, sunlight);
+    return mix(color, glow, exp(-h / (depth * 0.32)) * mix(0.55, 0.95, side * side));
+}
+"""
+
+SOLID_FRAGMENT_SHADER = (
+    """#version 330 core
 in vec3 v_world_pos;
 in vec3 v_normal;
 in vec3 v_color;
@@ -417,9 +442,12 @@ uniform float fog_near;
 uniform float fog_far;
 uniform float fog_max;
 uniform float fog_enabled;
+uniform float dawn_fog;  // 1 = fade toward the dawn horizon color behind each fragment
 uniform float clip_mode;   // 0 = full, +1 = far side only (opaque), -1 = near side only (translucent)
 uniform float near_alpha;
-
+"""
+    + DAWN_GLSL
+    + """
 const float PI = 3.14159265;
 const float DEEP_HAZE = 0.09;  // Share of the light from below that the air scatters
 
@@ -444,7 +472,7 @@ vec3 shade(vec3 n, vec3 v, vec3 l, vec3 radiance, vec3 base, vec3 f0, float meta
 }
 
 // Share of the sunlight that reaches a place
-float sunlight(vec3 n, vec3 l)
+float sun_visibility(vec3 n, vec3 l)
 {
     if (shadows < 0.5) {
         return 1.0;
@@ -496,7 +524,7 @@ void main()
     vec3 f0 = mix(vec3(0.04), color, metallic);
 
     vec3 lit = shade(n, v, sun, sun_color, color, f0, metallic, roughness) * mix(0.35, 1.0, openness)
-        * sunlight(n, sun);
+        * sun_visibility(n, sun);
     // Fill light from the far side, and a weak one from the camera so that the ship never turns into a black shape
     lit += shade(n, v, normalize(vec3(-sun.x, -0.25, -sun.z)), back_light, color, f0, metallic, roughness)
         * openness * fill;
@@ -533,9 +561,14 @@ void main()
 
     float fog_factor = clamp((v_view_dist - fog_near) / max(fog_far - fog_near, 0.001), 0.0, 1.0);
     fog_factor = min(fog_factor * fog_factor, fog_max) * fog_enabled;
-    frag_color = vec4(mix(shown, fog_color + deep_light * deep * DEEP_HAZE, fog_factor), alpha * opacity);
+    vec3 haze = fog_color + deep_light * deep * DEEP_HAZE;
+    if (dawn_fog > 0.5) {
+        haze = mix(dawn(-v, 0.0), veil_color, veil);
+    }
+    frag_color = vec4(mix(shown, haze, fog_factor), alpha * opacity);
 }
 """
+)
 
 
 NOISE_GLSL = """
@@ -555,30 +588,6 @@ float noise(vec2 p)
 float layered_noise(vec2 p)
 {
     return noise(p) * 0.55 + noise(p * 2.3 + 7.0) * 0.30 + noise(p * 5.1 + 3.0) * 0.15;
-}
-"""
-
-# Color of the dawn sky in a direction. The ground fades into the same color, so that no seam shows at the horizon
-DAWN_GLSL = """
-uniform vec3 sun_dir;
-uniform float sunlight;  // 1 = the sun is well above the horizon, 0 = it has not risen yet
-uniform float air;      // 0 = seen from orbit, 1 = inside the atmosphere
-uniform vec3 veil_color;
-uniform float veil;  // How far glowing or underground air hides the sky
-
-// h is the height above the horizon
-vec3 dawn(vec3 dir, float h)
-{
-    // Rounding could make it negative right across from the sun, for which pow() is undefined
-    float side = max(dot(normalize(dir.xz + vec2(1e-5)), normalize(sun_dir.xz)) * 0.5 + 0.5, 0.0);
-    float depth = mix(0.07, 0.34, air);
-    vec3 zenith = mix(vec3(0.012, 0.02, 0.05), mix(vec3(0.03, 0.055, 0.16), vec3(0.07, 0.11, 0.25), sunlight), air);
-    vec3 violet = mix(vec3(0.10, 0.10, 0.24), mix(vec3(0.15, 0.15, 0.33), vec3(0.32, 0.25, 0.42), sunlight), air);
-    vec3 color = mix(zenith, violet, exp(-h / depth));
-    vec3 glow = mix(vec3(0.56, 0.36, 0.43), vec3(0.98, 0.58, 0.28), side * side * side);
-    vec3 first_light = mix(vec3(0.21, 0.19, 0.35), vec3(0.88, 0.45, 0.27), pow(side, 6.0));
-    glow = mix(first_light, glow, sunlight);
-    return mix(color, glow, exp(-h / (depth * 0.32)) * mix(0.55, 0.95, side * side));
 }
 """
 

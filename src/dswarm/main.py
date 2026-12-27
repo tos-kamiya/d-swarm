@@ -2013,6 +2013,10 @@ class GameWindow(pyglet.window.Window):
         program["deep_range"] = (
             (self.world.stronghold_layers[-1].floor_y, self._deep_light_top) if in_stronghold else (0, 1)
         )
+        use_dawn_fog = self.world.stage == "planet" and environment is None
+        program["dawn_fog"] = 1.0 if use_dawn_fog else 0.0
+        if use_dawn_fog:
+            self._configure_dawn(program)
         self._configure_fog_uniforms(
             program,
             fog_on=self.fog_enabled,
