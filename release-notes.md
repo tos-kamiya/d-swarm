@@ -1,5 +1,24 @@
 # d-swarm Release Notes
 
+## 0.6.0
+
+- Set the volume while you play. The pause now has a menu, which leads back to
+  the game or to the settings. `O` opens the settings directly. The volume is
+  kept for the next time, and `--volume` overrides it just once.
+- See your squadron at a glance. The dots to the left of the HP bar show the
+  wingmen left, and the empty circles those lost.
+- Watch the movies with your ears, too. The launch from the carrier, the
+  collapse of the stronghold, and the flight home now have sound effects.
+- Hear your ship at work. The thrusters hiss as you move and turn in space,
+  and keep you up over the planet and in the stronghold.
+- Tell what has hit you. Flying into scenery now sounds different from being
+  hit by an attack. The other sounds of the fight are new as well, and
+  the missiles are quieter.
+- Enjoy the silence of space. The click of your instruments for each kill
+  there is gone.
+- Fly level in open space. The ships no longer lean into their moves in the
+  `space`, `asteroid`, and `fleet` stages.
+
 ## 0.5.0
 
 - Hear the fight. Your laser, lock-ons, missiles, hits, and kills now have
