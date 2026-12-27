@@ -124,149 +124,174 @@ def finish(samples: Samples) -> Samples:
     return [PEAK * value / peak for value in out]
 
 
-# The laser: a rush of noise. A shot is longer than the time to the next one, so that they flow together
-
-
-def _thin(samples: Samples, cutoff: float) -> Samples:
-    """Take out what is below the cutoff, twice for a steeper slope."""
-    keep = 1.0 / (1.0 + math.tau * cutoff / RATE)
-    for _ in range(2):
-        out: Samples = []
-        before = value = 0.0
-        for sample in samples:
-            value = keep * (value + sample - before)
-            before = sample
-            out.append(value)
-        samples = out
-    return samples
-
-
-def _jet(seed: int, bands: Sequence[tuple[float, float, float]], depth: float) -> Samples:
-    """Return a jet of hot gas: bands of a pitch, a level, and a length, each with a turbulence of its own."""
-    rng = random.Random(seed)  # noqa: S311
-    layers: list[tuple[float, float, Samples]] = []
-    for i, (pitch, gain, length) in enumerate(bands):
-        surge = _wander(0.3, 70.0 + 45.0 * i, depth, rng)
-
-        def level(t: float, length: float = length, surge: Callable[[float], float] = surge) -> float:
-            return min(1.0, t / 0.003) * max(0.0, 1.0 - t / length) ** 1.5 * surge(t)
-
-        band = noise(length, lambda _t, f=pitch: f, level, seed=rng.randrange(9999), band=True, damping=0.5)
-        layers.append((0.0, gain, band))
-    return mix(*layers)
-
-
-def _plasma(seed: int = 40) -> Samples:
-    """Jet of plasma: steady, dense rush."""
-    jet = _jet(seed, ((2600, 0.5, 0.3), (4300, 0.9, 0.3), (6400, 1.0, 0.28), (9200, 0.7, 0.2)), 0.35)
-    return _thin(drive(finish(jet), 2.2), 1800)
-
-
-def laser_o(seed: int = 40) -> Samples:
-    """Snap of a discharge that opens the air, and the rush behind it."""
-    snap = mix((0.0, 1.0, click(3400, 0.012, seed)), (0.002, 0.7, click(6800, 0.008, seed + 50)))
-    return mix((0.0, 0.9, finish(snap)), (0.003, 0.7, finish(_plasma(seed))))
-
-
-# Lock-on: a dry blip, always at the same pitch, as a row of up to six must not become a melody
-
-
 def click(pitch: float, length: float, seed: int = 20) -> Samples:
     """Return a dry click around a pitch."""
     return noise(1.5 * length, lambda _t: pitch, lambda t: decay(t, length, 0.0003), seed=seed, band=True, damping=0.35)
 
 
-def _blip(pitch: float, seconds: float, bite: float) -> Samples:
-    """Return a tone that starts and stops at once instead of ringing out."""
-    return tone(
-        seconds, lambda _t: pitch, lambda t: min(1.0, t / 0.001, (seconds - t) / 0.004), ratio=2.0, bite=lambda _t: bite
+# Inside the cockpit, the pilot hears the housings and mounts through the airframe.
+
+
+def laser_a(seed: int = 40) -> Samples:
+    """A soft rush of air opening into a high, breathy resonance."""
+    length = 0.225
+
+    def breath(t: float) -> float:
+        return min(1.0, t / 0.014) * math.exp(-max(0.0, t - 0.057) / 0.054)
+
+    return mix(
+        (0.0, 0.52, noise(length, lambda _t: 4250, lambda t: decay(t, 0.19, 0.006), seed=seed, band=True)),
+        (0.0, 0.48, noise(length, glide(2370, 1830, 0.17), breath, seed=seed + 4, band=True, damping=0.105)),
+        (0.0, 0.32, noise(length, glide(3420, 2780, 0.16), breath, seed=seed + 8, band=True, damping=0.43)),
     )
 
 
-def lock_g() -> Samples:
-    """Plain blip."""
-    return _blip(2000, 0.045, 0.0)
-
-
-# Missiles leaving the ship: the latch that lets go of them. The game launches all missiles of a salvo in the same
-# frame, so that a salvo is a sound of its own
-
-
-def _clack(weight: float, contacts: int, seed: int) -> Samples:
-    """Return two hard parts that hit each other several times within milliseconds.
-
-    All of it is noise in broad bands. Clear partials would have a pitch, and sound like a xylophone.
-    """
-    rng = random.Random(seed)  # noqa: S311
-    layers: list[tuple[float, float, Samples]] = []
-    at = 0.0
-    for i in range(contacts):
-        length, center = rng.uniform(0.004, 0.009), rng.uniform(2200, 5200)
-        edge = noise(
-            1.4 * length,
-            lambda _t, f=center: f,
-            lambda t, d=length: decay(t, d, 0.0002),
-            seed=rng.randrange(9999),
-            band=True,
-            damping=0.9,
+def missile_a(count: int = 1) -> Samples:
+    """A brief jet leads the whole salvo, followed by each ejector and the vibrating rack."""
+    lead = 0.032
+    layers = [
+        (0.0, 0.83, noise(0.135, glide(4600, 980, 0.12), lambda t: decay(t, 0.24, 0.009), seed=298, band=True)),
+        (0.0, 1.4, noise(0.16, glide(1150, 290, 0.14), lambda t: decay(t, 0.29, 0.016), seed=299)),
+    ]
+    for i in range(count):
+        at = lead + i * 0.065
+        layers.extend(
+            (
+                (at, 0.75, ring(0.14, [(167, 0.68, 0.17), (413, 0.41, 0.09), (956, 0.21, 0.065)])),
+                (at + 0.012, 1.1, noise(0.12, glide(2200, 275, 0.07), lambda t: decay(t, 0.19), seed=300 + i)),
+            )
         )
-        layers.append((at, 1.3 * 0.72**i * rng.uniform(0.7, 1.0), edge))
-        at += rng.uniform(0.0008, 0.0035)
-    for pitch, gain, length in ((420, 1.5, 0.04), (900, 1.3, 0.032), (1700, 1.0, 0.022)):
-        body = noise(
-            1.3 * length,
-            lambda _t, f=pitch: f,
-            lambda t, d=length: decay(t, d, 0.0004),
-            seed=rng.randrange(9999),
-            band=True,
-            damping=1.1,
-        )
-        layers.append((0.0, weight * gain, body))
-    layers.append((0.0, 0.5 * weight, _soften(finish(_shock(0.003)), 1200)))
-    return finish(drive(mix(*layers), 2.0))
+    layers.append((lead + 0.03, 1.75, noise(0.43, glide(335, 90, 0.39), lambda t: decay(t, 0.68, 0.05), seed=308)))
+    return drive(mix(*layers), 1.45)
 
 
-def _in_a_row(latch: Samples, count: int) -> Samples:
-    """Return one latch for each missile, all alike, so that they are easy to count."""
-    return mix(*[(0.06 * i, 1.0, latch) for i in range(count)])
+def _armour_strike() -> Samples:
+    """The initial impact as the ship breaks up."""
+    return drive(
+        mix(
+            (0.0, 1.7, noise(0.18, glide(5200, 390, 0.12), lambda t: decay(t, 0.25), seed=310)),
+            (0.003, 0.8, ring(0.29, [(213, 0.8, 0.36), (574, 0.5, 0.22), (1445, 0.33, 0.13)])),
+            (0.037, 1.3, noise(0.23, glide(2700, 570, 0.13), lambda t: decay(t, 0.33), seed=311, band=True)),
+            (0.012, 0.8, tone(0.24, glide(177, 54, 0.055), lambda t: decay(t, 0.34))),
+        ),
+        1.65,
+    )
 
 
-def missile_u(count: int = 1) -> Samples:
-    """Bolt that slides back and hits its stop."""
-    slide = noise(0.024, lambda _t: 3100, lambda t: 0.3 + 0.7 * t / 0.024, seed=124, band=True, damping=0.8)
-    parts = mix((0.0, 0.4, _clack(0.3, 2, 125)), (0.003, 0.22, finish(slide)), (0.027, 1.0, _clack(1.1, 5, 126)))
-    return _in_a_row(parts, count)
+def damage_a() -> Samples:
+    """A blunt double knock and a dragging panel, heard through the hull."""
+    # Uneven contact changes the strength of the friction, while the panel's resonances stay fixed.
+    rng = random.Random(312)  # noqa: S311
+    pressure = _wander(0.45, 23, 0.32, rng)
+    grain = _wander(0.45, 370, 0.65, rng)
+
+    def friction(t: float) -> float:
+        return min(1.0, t / 0.065, (0.45 - t) / 0.19) * pressure(t) * grain(t) * math.exp(-2.7 * t)
+
+    return drive(
+        mix(
+            (0.0, 1.0, ring(0.39, [(83, 0.9, 0.49), (159, 0.55, 0.27), (351, 0.34, 0.19)])),
+            (0.078, 0.52, ring(0.25, [(91, 0.8, 0.33), (244, 0.4, 0.19)])),
+            (0.02, 0.62, noise(0.45, lambda _t: 540, friction, seed=313, band=True, damping=0.82)),
+            (0.02, 0.42, noise(0.45, lambda _t: 1530, friction, seed=314, band=True, damping=0.92)),
+            (0.02, 0.15, noise(0.45, lambda _t: 3350, friction, seed=315, band=True)),
+        ),
+        1.65,
+    )
 
 
-def _cut_short(samples: Samples, seconds: float) -> Samples:
-    """Return the start of a sound, faded out evenly."""
-    count = round(seconds * RATE)
-    return [value * (1.0 - i / count) for i, value in enumerate(samples[:count])]
+def scrape_a() -> Samples:
+    """One blunt knock, with a short hollow resonance through the frame."""
+    body = ring(0.32, [(96, 0.92, 0.39), (173, 0.63, 0.29), (312, 0.34, 0.17), (547, 0.16, 0.09)])
+    contact = noise(0.075, lambda _t: 1150, lambda t: decay(t, 0.105, 0.001), seed=337)
+    return drive(mix((0.0, 1.5, contact), (0.001, 0.86, body)), 1.25)
 
 
-# In vacuum, the ship may confirm a kill instead
+def loss_a() -> Samples:
+    """The hull tears open and breaks apart around the listener."""
+    return drive(
+        mix(
+            (0.0, 0.8, _armour_strike()),
+            (0.048, 1.2, explosion(1.55, size=1.18, debris=1.35, seed=314)),
+            (0.17, 0.65, ring(0.85, [(104, 0.7, 0.85), (289, 0.4, 0.65), (722, 0.32, 0.54)])),
+            (0.32, 0.65, explosion(0.91, size=0.76, debris=0.7, seed=315)),
+        ),
+        1.6,
+    )
 
 
-def kill_c() -> Samples:
-    """Low click."""
-    return click(850, 0.03, 22)
+# The instruments have short, dry envelopes to cut through sustained fire.
 
 
-# Shots that a barrier stops
+def lock_a() -> Samples:
+    """One identical pulse per acquired target, shorter than the lock interval."""
+    return tone(0.054, glide(1020, 1280, 0.012), lambda t: decay(t, 0.099, 0.005))
 
 
-def shield_b() -> Samples:
-    """Hard surface."""
-    metal = ring(0.06, [(3100, 1.0, 0.05), (4730, 0.6, 0.03)])
-    return mix((0.0, 0.6, metal), (0.0, 1.0, click(2600, 0.012, 70)))
+def kill_a() -> Samples:
+    """A hollow falling tick, well below the lock pulse."""
+    return mix(
+        (0.0, 0.75, tone(0.092, glide(590, 320, 0.039), lambda t: decay(t, 0.14, 0.003))),
+        (0.0, 0.65, click(1250, 0.018, 316)),
+    )
 
 
-# The instruments warn
+def alarm_b() -> Samples:
+    """Three clipped warning pulses at a single frequency."""
+    pulse = tone(
+        0.135, lambda _t: 265, lambda t: min(1.0, t / 0.009, (0.135 - t) / 0.025), ratio=2.0, bite=lambda _t: 1.12
+    )
+    return mix(*[(i * 0.205, 1.0, pulse) for i in range(3)])
 
 
-def alarm_a() -> Samples:
-    """Two low buzzes."""
-    return mix(*[(at, 1.0, _blip(420, 0.11, 2.2)) for at in (0.0, 0.17)])
+# Outside sounds lose their sharp edges on the way through the atmosphere.
+
+
+def impact_a() -> Samples:
+    """Distant armour hit without a detonation."""
+    return mix(
+        (0.0, 1.2, noise(0.15, glide(1650, 290, 0.1), lambda t: decay(t, 0.2), seed=317)),
+        (0.006, 0.38, ring(0.18, [(321, 0.75, 0.23), (781, 0.42, 0.19)])),
+    )
+
+
+def shield_a() -> Samples:
+    """A glancing strike that rings upwards and disperses."""
+    return mix(
+        (
+            0.0,
+            0.7,
+            noise(0.19, glide(630, 2300, 0.15), lambda t: decay(t, 0.31, 0.008), seed=318, band=True, damping=0.14),
+        ),
+        (0.0, 0.24, tone(0.2, glide(410, 915, 0.16), lambda t: decay(t, 0.31, 0.008), ratio=1.42, bite=lambda _t: 1.3)),
+    )
+
+
+def blast_a() -> Samples:
+    """A low, compact burst behind a breaking shell."""
+    return _soften(
+        mix(
+            (0.0, 0.55, impact_a()),
+            (0.025, 1.0, explosion(0.76, size=1.08, debris=0.36, seed=319)),
+        ),
+        1900,
+    )
+
+
+def boom_a() -> Samples:
+    """A succession of failures and a rolling pressure wave."""
+    return _soften(
+        drive(
+            mix(
+                (0.0, 0.9, explosion(1.43, size=1.2, debris=0.58, seed=320)),
+                (0.18, 1.15, explosion(2.45, size=1.8, debris=1.15, seed=321)),
+                (0.56, 0.52, explosion(1.3, size=0.95, debris=0.47, seed=322)),
+                (0.12, 3.1, noise(2.6, glide(165, 62, 2.4), lambda t: decay(t, 3.9, 0.34), seed=323)),
+            ),
+            1.5,
+        ),
+        2150,
+    )
 
 
 # Explosions after the way real ones arise: a shock wave with its echoes, turbulent noise whose bands die away one by
@@ -350,10 +375,7 @@ def explosion(seconds: float, *, size: float, debris: float, seed: int) -> Sampl
     return [v * min(1.0, 4.0 * (1.0 - i / len(dense))) for i, v in enumerate(dense)]
 
 
-def loss_g() -> Samples:
-    """Near and heavy, with debris."""
-    rng = random.Random(90)  # noqa: S311
-    return _diffuse(explosion(1.8, size=1.0, debris=1.0, seed=91), 1.2, 0.09, rng)
+# Preserve the two original explosions used by the ending.
 
 
 def blast_d() -> Samples:
@@ -366,11 +388,6 @@ def boom_b() -> Samples:
     """Large, slow, and long."""
     rng = random.Random(97)  # noqa: S311
     return _soften(_diffuse(explosion(2.6, size=1.7, debris=0.9, seed=98), 2.0, 0.12, rng), 2600)
-
-
-def damage_k() -> Samples:
-    """Start of the new explosion of the ship."""
-    return _cut_short(loss_g(), 0.18)
 
 
 # The air roars around the ship during the entry into the atmosphere. Played over and over without a seam
@@ -390,22 +407,20 @@ def _endless_noise(cutoff: float, seed: int, *, band: bool) -> Samples:
     return out
 
 
-def _roar(rumble: float, body: float, hiss: float) -> Samples:
-    """Return a jet: a deep rumble, a body in the middle, and hiss, all of which surge a little."""
-    layers = mix(
-        (0.0, rumble, _endless_noise(230, 80, band=False)),
-        (0.0, body, _endless_noise(620, 81, band=True)),
-        (0.0, hiss, _endless_noise(2400, 82, band=True)),
-    )
-    turn = math.tau / len(layers)  # Whole numbers of surges, so that they fit the loop as well
+def entry_b() -> Samples:
+    """A buffeting hull and turbulent flow past the canopy."""
+    hull = _endless_noise(132, 324, band=False)
+    panel = _endless_noise(287, 325, band=True)
+    wind = _endless_noise(1420, 326, band=True)
+    turn = math.tau / len(hull)
     return drive(
-        [v * (1.0 + 0.12 * math.sin(3 * turn * i) + 0.08 * math.sin(7 * turn * i)) for i, v in enumerate(layers)], 1.5
+        [
+            (3.2 * low + 1.25 * mid) * (1 + 0.21 * math.sin(5 * turn * i) + 0.13 * math.sin(13 * turn * i))
+            + 0.49 * high * (1 + 0.28 * math.sin(3 * turn * i))
+            for i, (low, mid, high) in enumerate(zip(hull, panel, wind, strict=True))
+        ],
+        1.9,
     )
-
-
-def entry_a() -> Samples:
-    """Deep roar."""
-    return _roar(2.4, 1.3, 0.2)
 
 
 def lift_a() -> Samples:
@@ -558,19 +573,21 @@ def boost_a() -> Samples:
 
 
 CANDIDATES: dict[str, tuple[Callable[[], Samples], ...]] = {
-    "escape": (rumble_a, collapse_a, crane_a),
+    "escape": (rumble_a, collapse_a, crane_a, blast_d, boom_b),
     "launch": (lift_a, rail_a, rocket_a, boost_a),
-    "missile": (missile_u,),
-    "laser": (laser_o,),
-    "entry": (entry_a,),
-    "lock": (lock_g,),
-    "damage": (damage_k,),
-    "loss": (loss_g,),
-    "blast": (blast_d,),
-    "kill": (kill_c,),
-    "shield": (shield_b,),
-    "boom": (boom_b,),
-    "alarm": (alarm_a,),
+    "missile": (missile_a,),
+    "laser": (laser_a,),
+    "entry": (entry_b,),
+    "lock": (lock_a,),
+    "damage": (damage_a,),
+    "scrape": (scrape_a,),
+    "impact": (impact_a,),
+    "loss": (loss_a,),
+    "blast": (blast_a,),
+    "kill": (kill_a,),
+    "shield": (shield_a,),
+    "boom": (boom_a,),
+    "alarm": (alarm_b,),
 }
 # The sounds of the game by the names of their files
 CHOSEN: dict[str, Callable[[], Samples]] = {
@@ -581,17 +598,21 @@ CHOSEN: dict[str, Callable[[], Samples]] = {
     "crane": crane_a,
     "rocket": rocket_a,
     "boost": boost_a,
-    **{f"laser_{i + 1}": partial(laser_o, 40 + i) for i in range(4)},
-    **{f"missile_{count}": partial(missile_u, count) for count in range(1, 7)},
-    "lock": lock_g,
-    "hit": damage_k,
-    "loss": loss_g,
-    "blast": blast_d,
-    "kill": kill_c,
-    "shield": shield_b,
-    "boom": boom_b,
-    "alarm": alarm_a,
-    "entry": entry_a,
+    **{f"laser_{i + 1}": partial(laser_a, 40 + i) for i in range(4)},
+    **{f"missile_{count}": partial(missile_a, count) for count in range(1, 7)},
+    "lock": lock_a,
+    "hit": damage_a,
+    "scrape": scrape_a,
+    "impact": impact_a,
+    "core_blast": blast_d,
+    "eruption": boom_b,
+    "loss": loss_a,
+    "blast": blast_a,
+    "kill": kill_a,
+    "shield": shield_a,
+    "boom": boom_a,
+    "alarm": alarm_b,
+    "entry": entry_b,
 }
 TITLES = {
     "escape": "拠点崩壊",
@@ -604,6 +625,8 @@ TITLES = {
     "lock": "ロックオン成立",
     "missile": "ミサイル発射",
     "damage": "自機の被弾",
+    "scrape": "自機の衝突",
+    "impact": "敵への着弾（大気中）",
     "loss": "自機の爆発（全ステージ）",
     "blast": "敵の爆発（空気のあるステージだけ）",
     "kill": "撃破の確認音（宇宙で爆発音の代わりに鳴らす場合）",
@@ -616,17 +639,21 @@ LABELS = {
     "crane_a": "クレーンの倒壊",
     "rocket_a": "大気中の上昇",
     "boost_a": "最大噴射",
-    "laser_o": "放電の「パチッ」に「シャー」が続く（決定）",
-    "entry_a": "低く深い「ゴー」（決定）",
-    "lock_g": "素直な「ピ」（決定）",
-    "missile_u": "ボルトが滑って止まる「ガシャッ」（決定）",
-    "loss_g": "近くて重い爆発と破片（決定）",
-    "damage_k": "自機の爆発の出だし（決定）",
-    "kill_c": "低いクリック（決定）",
-    "shield_b": "硬い面に当たる「キッ」（決定）",
-    "alarm_a": "低い「ブッブッ」（決定）",
-    "blast_d": "少し近く、破片がはじける（決定）",
-    "boom_b": "大きく、ゆっくり、長い（決定）",
+    "blast_d": "コアの爆発",
+    "boom_b": "地表への噴出",
+    "laser_a": "高く息の抜ける「ファー」",
+    "entry_b": "外板の振動と風切り音",
+    "lock_a": "高い短音",
+    "missile_a": "短い噴射音と射出機の打音",
+    "loss_a": "機体の破断と誘爆",
+    "damage_a": "鈍い二度打ちと外板の摩擦",
+    "scrape_a": "低く一度響く「ごん」",
+    "impact_a": "遠くで装甲をたたく音",
+    "kill_a": "低く下がる確認音",
+    "shield_a": "上に抜ける反射音",
+    "alarm_b": "三連の警告音",
+    "blast_a": "外殻の破裂と爆発",
+    "boom_a": "連鎖する爆発と地響き",
 }
 LASER_INTERVAL = 0.14  # PLAYER_FIRE_INTERVAL of the game
 
@@ -639,12 +666,9 @@ def in_use(name: str, sound: Callable[..., Samples]) -> Samples | None:
         return mix(*[(LASER_INTERVAL * i, 1.0, shots[i % len(shots)]) for i in range(16)])
     if kind == "lock":
         once = finish(sound())
-        return mix(*[(0.16 * i, 1.0, once) for i in range(6)])
+        return mix(*[(0.07 * i, 1.0, once) for i in range(6)])
     if kind == "missile":  # Salvos of one, two, three, and six
         return mix(*[(0.8 * i, 0.7 + 0.05 * count, finish(sound(count))) for i, count in enumerate((1, 2, 3, 6))])
-    if kind == "damage":  # Two hits, and then the loss of the ship for comparison
-        once = finish(sound())
-        return mix((0.0, 1.0, once), (0.7, 1.0, once), (1.5, 1.0, finish(loss_g())))
     if kind in ("blast", "kill", "shield"):
         once = finish(sound())
         return mix(*[(at, 1.0, once) for at in (0.0, 0.35, 0.5, 0.62, 1.3)])
@@ -679,12 +703,18 @@ def preview(out: Path) -> None:
         for sound in sounds:
             name = sound.__name__
             is_loop = kind == "entry"
-            save(out / f"{name}.wav", (finish_loop if is_loop else finish)(sound()))
+            samples = (finish_loop if is_loop else finish)(sound())
+            save(out / f"{name}.wav", samples)
             title, loop = ("くり返し", " loop") if is_loop else ("単発", "")
             players = f'<span>{title} <audio controls{loop} src="{name}.wav"></audio></span>'
-            repeated = in_use(name, sound)
+            if kind == "damage":
+                # Repeat the finished clip unchanged, just beyond the 1.1 s invulnerability window.
+                repeated = mix(*[(1.2 * i, 1.0, samples) for i in range(3)])
+            else:
+                sequence = in_use(name, sound)
+                repeated = finish(sequence) if sequence is not None else None
             if repeated is not None:
-                save(out / f"{name}_in_use.wav", finish(repeated))
+                save(out / f"{name}_in_use.wav", repeated)
                 players += f'<span>連続 <audio controls src="{name}_in_use.wav"></audio></span>'
             label = f"{name[-1].upper()}: {html.escape(LABELS[name])}"
             rows.append(f"<div><b>{label}</b>{players}</div>")

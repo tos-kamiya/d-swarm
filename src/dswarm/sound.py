@@ -27,22 +27,24 @@ logger = logging.getLogger(__name__)
 
 LASER_VARIANTS = 4  # The same noise over and over would rattle
 VOLUMES = {
-    "laser": 0.33,  # Heard all the time
-    "lock": 0.25,
-    "missile": 0.5,
-    "hit": 0.8,
-    "loss": 1.0,
-    "blast": 0.6,
-    "kill": 0.6,
-    "boom": 1.0,
+    "laser": 0.23,  # Heard all the time
+    "lock": 0.18,
+    "missile": 0.43,
+    "hit": 0.55,
+    "scrape": 0.55,
+    "impact": 0.23,
+    "loss": 0.85,
+    "blast": 0.49,
+    "kill": 0.24,
+    "boom": 0.8,
     "shield": 0.4,
-    "alarm": 0.4,
-    "entry": 0.8,
+    "alarm": 0.24,
+    "entry": 0.36,
 }
-SCRAPE_VOLUME = 0.5  # Of a hit, for flying into scenery
 LOCK_INTERVAL = 0.07  # Several targets locked at once are still heard one by one
 KILL_INTERVAL = 0.06  # Kills closer together than this share a sound
 SHIELD_INTERVAL = 0.06  # The same for shots that a barrier stops
+IMPACT_INTERVAL = 0.12  # Group simultaneous strikes from the squadron
 # Start time on the movie clock, recording and relative gain.
 Cue = tuple[float, str, float]
 LAUNCH_CUES: tuple[Cue, ...] = (
@@ -51,19 +53,23 @@ LAUNCH_CUES: tuple[Cue, ...] = (
     (opening.DASH - 0.4, "boost", 0.8),
 )
 ESCAPE_CUES: tuple[Cue, ...] = (
-    (0.0, "blast", 0.44),
-    (0.84, "blast", 0.31),
-    (1.96, "boom", 0.43),
+    (0.0, "core_blast", 0.44),
+    (0.84, "core_blast", 0.31),
+    (1.96, "eruption", 0.43),
     (ending.SURGE_START, "rumble", 0.44),
-    (ending.SHAFT_CUT + 0.12, "blast", 0.38),
-    (ending.SHAFT_CUT + 1.42, "boom", 0.46),
+    (ending.SHAFT_CUT + 0.12, "core_blast", 0.38),
+    (ending.SHAFT_CUT + 1.42, "eruption", 0.46),
     (ending.DOME_CUT + ending.TOPPLE_TIME - 0.7, "collapse", 0.72),
     (ending.HALL_CUT, "crane", 0.57),
     (ending.HALL_CUT + ending.TOPPLE_TIME - 0.6, "collapse", 0.53),
-    (ending.ERUPTION, "boom", 0.72),
+    (ending.ERUPTION, "eruption", 0.72),
     (ending.ORBIT_CUT - 10.0, "rocket", 0.54),
 )
 SOUND_NAMES = (
+    "core_blast",
+    "eruption",
+    "scrape",
+    "impact",
     "rumble",
     "collapse",
     "crane",
@@ -189,6 +195,7 @@ class SoundEffects:
         self._lock_delay = 0.0
         self._kill_delay = 0.0
         self._shield_delay = 0.0
+        self._impact_delay = 0.0
         self._roar = 0.0
 
     def update(self, events: Iterable[WorldEvent], dt: float, *, has_air: bool, roar: float = 0.0) -> None:
@@ -199,6 +206,7 @@ class SoundEffects:
         step = dt / ROAR_FADE_TIME
         self._set_roar(min(self._roar + step, max(self._roar - step, roar)))
         self._shield_delay = max(0.0, self._shield_delay - dt)
+        self._impact_delay = max(0.0, self._impact_delay - dt)
         self._lock_delay = max(0.0, self._lock_delay - dt)
         self._kill_delay = max(0.0, self._kill_delay - dt)
         for event in events:
@@ -210,8 +218,10 @@ class SoundEffects:
             elif event.kind == "missile":
                 self._locks_waiting = 0
                 self._start("missile", f"missile_{min(MAX_LOCKONS, event.count)}")
-            elif event.kind == "scrape":
-                self._start("hit", "hit", SCRAPE_VOLUME)
+            elif event.kind == "impact":
+                if has_air and self._impact_delay == 0.0:
+                    self._start("impact", "impact")
+                    self._impact_delay = IMPACT_INTERVAL
             elif event.kind == "blocked":
                 if has_air and self._shield_delay == 0.0:
                     self._start("shield", "shield")
@@ -248,6 +258,6 @@ class SoundEffects:
         self._roar = roar
         self._speaker.set_loop("entry", 0.0 if self.muted else VOLUMES["entry"] * roar * self._volume)
 
-    def _start(self, kind: str, name: str, share: float = 1.0) -> None:
+    def _start(self, kind: str, name: str) -> None:
         if not self.muted:
-            self._speaker.play(name, VOLUMES[kind] * share * self._volume)
+            self._speaker.play(name, VOLUMES[kind] * self._volume)

@@ -171,7 +171,7 @@ def test_events_last_for_one_frame() -> None:
     assert world.events[-1].kind == "loss"
 
 
-def test_a_kill_is_an_event_and_a_mere_hit_is_not() -> None:
+def test_only_kills_are_reported_in_space() -> None:
     world = GameWorld(stage="space")
     enemy = world.enemies[0]
     enemy.kind, enemy.hp = "flank", 2
@@ -199,7 +199,7 @@ def test_escape_sounds_follow_the_collapse() -> None:
         cues = movie.call_args.args[1]
         impacts = [start for start, name, _ in cues if name == "collapse"]
         assert ending.DOME_CUT < impacts[0] < ending.HALL_CUT < impacts[1] < ending.PLAIN_CUT
-        assert any(start == ending.ERUPTION and name == "boom" for start, name, _ in cues)
+        assert any(start == ending.ERUPTION and name == "eruption" for start, name, _ in cues)
 
 
 def test_movie_burn_and_silence() -> None:
@@ -216,3 +216,29 @@ def test_movie_burn_and_silence() -> None:
         heard.effects.muted = True
         heard.effects.launch(opening.DASH)
         assert movie.call_args.args[1] == ()
+
+
+@pytest.mark.parametrize("has_air", [False, True])
+def test_collision_and_attack_have_distinct_hull_sounds(*, has_air: bool) -> None:
+    world = GameWorld(stage="space")
+    world.damage_player_by_collision("wall")
+    world.damage_player("laser")
+    assert Heard().names(*world.events, has_air=has_air) == ["scrape", "hit"]
+
+
+def test_impacts_in_air_are_grouped_and_do_not_replace_explosions() -> None:
+    world = GameWorld(stage="stronghold")
+    boss = world.active_boss
+    assert boss is not None
+    boss.waiting = False
+    for pod in boss.pods:
+        pod.alive = False
+    boss.hp = 3
+    for _ in range(3):
+        world.damage.damage_target(boss, damage=1, from_wingman=False)
+    assert [event.kind for event in world.events] == ["impact", "impact", "boss_kill"]
+    heard = Heard()
+    assert heard.names(*world.events, has_air=True) == ["impact", "boom"]
+    heard.names(frames=10)
+    assert heard.names(WorldEvent("impact")) == []
+    assert heard.names(WorldEvent("impact"), has_air=True) == ["impact"]

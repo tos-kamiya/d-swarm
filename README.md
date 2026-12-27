@@ -32,6 +32,7 @@ See the [release notes](https://github.com/tos-kamiya/d-swarm/blob/main/release-
 - **Controls**: a gamepad with two sticks, or a keyboard
 
 The game uses sound effects without background music, including the carrier launch and the flight home.
+In space you hear your own ship and cockpit alerts. In the atmosphere and inside the stronghold you can also hear shots striking enemies and explosions.
 
 ## Installation
 

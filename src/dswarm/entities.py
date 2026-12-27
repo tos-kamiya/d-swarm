@@ -72,7 +72,9 @@ StrongholdPhase = Literal["orbit", "descent", "cleared"]
 ChargerState = Literal["rush", "hold", "lunge"]
 CrabState = Literal["perched", "leaping"]
 TrapState = Literal["folded", "inflating", "leaping"]
-EventKind = Literal["laser", "lock", "missile", "hit", "scrape", "loss", "kill", "boss_kill", "blocked", "alarm"]
+EventKind = Literal[
+    "laser", "lock", "missile", "hit", "scrape", "impact", "loss", "kill", "boss_kill", "blocked", "alarm"
+]
 BossKind = Literal["dome", "beacon_carrier", "asteroid_mining", "moon_tower", "hull_parasite", "siege_mortar"]
 PodKind = Literal[
     "pod",

@@ -59,6 +59,7 @@ class Damage:
         if world.stage_cleared:  # Shots that land in the same moment as the last one no longer count
             return
         was_alive = target.alive
+        previous_hp = target.hp
         boss = world.active_boss if world.active_boss is not None and world.active_boss.alive else None
         if isinstance(target, Enemy):
             self.apply_damage_to_enemy(target, damage=damage, from_wingman=from_wingman)
@@ -76,6 +77,8 @@ class Damage:
             world.events.append(WorldEvent("boss_kill"))
         elif was_alive and not target.alive:
             world.events.append(WorldEvent("kill"))
+        elif was_alive and target.hp < previous_hp and world.has_air:
+            world.events.append(WorldEvent("impact"))
 
     def _reward_whole_squad(self, last: Enemy | StationTurret) -> None:
         """Give a bonus if the target was the last of a squadron or a group of guns that has been shot down whole."""
