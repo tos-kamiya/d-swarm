@@ -1,5 +1,22 @@
 # d-swarm Release Notes
 
+## 0.7.0
+
+- Hear which side a threat comes from. Outside sounds now pan left and right
+  to match where they happen relative to your ship, and the atmospheric entry
+  roar and thrusters open into wide stereo.
+- Hear the lasers of the stronghold. A sharp, glassy beam sound now plays
+  while a boss sweeps the room or fires its strike, and when the laser guns
+  on the shaft wall open fire.
+- Hear the artillery over the planet. Ground howitzers, bombers, and the
+  mortar fortress each have launch sounds of their own as they lob shells and
+  drop bombs.
+- Adjust the volume more smoothly. The volume setting now follows a squared
+  curve so lowering it feels even across the whole range.
+- Fly in the light of each stage. The ships and enemies now take their
+  lighting from the environment of each stage, and distant models over the
+  planet fade into the dawn horizon.
+
 ## 0.6.0
 
 - Set the volume while you play. The pause now has a menu, which leads back to
