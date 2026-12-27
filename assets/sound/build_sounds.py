@@ -390,21 +390,36 @@ def boom_b() -> Samples:
     return _soften(_diffuse(explosion(2.6, size=1.7, debris=0.9, seed=98), 2.0, 0.12, rng), 2600)
 
 
-# The air roars around the ship during the entry into the atmosphere. Played over and over without a seam
+# Seamless noise beds for atmospheric entry and attitude jets
 
-ENTRY_LENGTH = 4.0
-ENTRY_OVERLAP = 0.5
+LOOP_LENGTH = 4.0
+LOOP_OVERLAP = 0.5
 
 
 def _endless_noise(cutoff: float, seed: int, *, band: bool) -> Samples:
     """Return noise whose end leads over to its start."""
-    whole = noise(ENTRY_LENGTH + ENTRY_OVERLAP, lambda _t: cutoff, lambda _t: 1.0, seed=seed, band=band)
-    count, overlap = round(ENTRY_LENGTH * RATE), round(ENTRY_OVERLAP * RATE)
+    whole = noise(LOOP_LENGTH + LOOP_OVERLAP, lambda _t: cutoff, lambda _t: 1.0, seed=seed, band=band)
+    count, overlap = round(LOOP_LENGTH * RATE), round(LOOP_OVERLAP * RATE)
     out = whole[:count]
     for i in range(overlap):
         turn = 0.5 * math.pi * i / overlap
         out[i] = math.sin(turn) * whole[i] + math.cos(turn) * whole[count + i]
     return out
+
+
+LOOP_SOUNDS = {"entry", "thruster"}
+
+
+def thruster_a() -> Samples:
+    """Gas rushing through a valve, with a low vibration through the wing."""
+    return drive(
+        mix(
+            (0.0, 1.8, _endless_noise(315, 351, band=False)),
+            (0.0, 1.2, _endless_noise(820, 352, band=False)),
+            (0.0, 0.17, _endless_noise(2900, 353, band=True)),
+        ),
+        1.0,
+    )
 
 
 def entry_b() -> Samples:
@@ -577,6 +592,7 @@ CANDIDATES: dict[str, tuple[Callable[[], Samples], ...]] = {
     "launch": (lift_a, rail_a, rocket_a, boost_a),
     "missile": (missile_a,),
     "laser": (laser_a,),
+    "thruster": (thruster_a,),
     "entry": (entry_b,),
     "lock": (lock_a,),
     "damage": (damage_a,),
@@ -612,6 +628,7 @@ CHOSEN: dict[str, Callable[[], Samples]] = {
     "shield": shield_a,
     "boom": boom_a,
     "alarm": alarm_b,
+    "thruster": thruster_a,
     "entry": entry_b,
 }
 TITLES = {
@@ -620,6 +637,7 @@ TITLES = {
     "shield": "バリアに弾かれる音（空気のあるステージだけ）",
     "boom": "ボスの爆発（空気のあるステージだけ）",
     "alarm": "警告",
+    "thruster": "姿勢制御と地上飛行のスラスター",
     "entry": "大気圏突入",
     "laser": "自機のレーザー",
     "lock": "ロックオン成立",
@@ -642,6 +660,7 @@ LABELS = {
     "blast_d": "コアの爆発",
     "boom_b": "地表への噴出",
     "laser_a": "高く息の抜ける「ファー」",
+    "thruster_a": "噴射と翼の振動（地上飛行では一定の音量で続く）",
     "entry_b": "外板の振動と風切り音",
     "lock_a": "高い短音",
     "missile_a": "短い噴射音と射出機の打音",
@@ -702,7 +721,7 @@ def preview(out: Path) -> None:
         rows.append(f"<h2>{html.escape(TITLES[kind])}</h2>")
         for sound in sounds:
             name = sound.__name__
-            is_loop = kind == "entry"
+            is_loop = kind in LOOP_SOUNDS
             samples = (finish_loop if is_loop else finish)(sound())
             save(out / f"{name}.wav", samples)
             title, loop = ("くり返し", " loop") if is_loop else ("単発", "")
@@ -738,7 +757,7 @@ audio {{ height: 2.2rem; width: 15rem; }}
 def export(out: Path) -> None:
     """Save the sounds that the game plays."""
     for name, sound in CHOSEN.items():
-        save(out / f"{name}.wav", (finish_loop if name == "entry" else finish)(sound()))
+        save(out / f"{name}.wav", (finish_loop if name in LOOP_SOUNDS else finish)(sound()))
 
 
 def main() -> None:

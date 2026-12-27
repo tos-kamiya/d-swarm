@@ -1214,7 +1214,14 @@ class GameWindow(pyglet.window.Window):
         self._prev_switch_view = inp.switch_view
         self.world.update(clamped_dt, inp)
         roar = 0.0 if self.world.mission_failed else self.world.turbulence
-        self.sounds.update(self.world.events, clamped_dt, has_air=self.world.has_air, roar=roar)
+        self.sounds.update(
+            self.world.events,
+            clamped_dt,
+            has_air=self.world.has_air,
+            roar=roar,
+            hovering=self.world.hovering,
+            attitude_rate=self.world.attitude_rate if self.world.player.hp > 0 else 0.0,
+        )
         self._handle_stage_flow(fire_pressed=bool(inp.fire_buttons - self._prev_fire_buttons))
         self._prev_fire_buttons = inp.fire_buttons
         if self._ending_flash >= 1.0:
@@ -1365,7 +1372,7 @@ class GameWindow(pyglet.window.Window):
             if self.world.stage == "asteroid" and self.world.asteroid_cleared
             else 0.0
         )
-        attitude = Mat4.from_rotation(-p.aim_u * 0.28 + evade_yaw, Vec3(0.0, 1.0, 0.0)) @ Mat4.from_rotation(
+        attitude = Mat4.from_rotation(p.aim_yaw + evade_yaw, Vec3(0.0, 1.0, 0.0)) @ Mat4.from_rotation(
             p.bank_angle, Vec3(0.0, 0.0, 1.0)
         )
         return basis @ attitude

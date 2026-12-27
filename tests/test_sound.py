@@ -11,7 +11,7 @@ from unittest.mock import patch
 import pytest
 
 from dswarm import ending, opening
-from dswarm.entities import WorldEvent
+from dswarm.entities import StageId, WorldEvent
 from dswarm.input import InputState
 from dswarm.sound import SOUND_NAMES, SilentSpeaker, SoundEffects, open_speaker
 from dswarm.world import GameWorld
@@ -25,12 +25,16 @@ class Heard(SilentSpeaker):
     def __init__(self) -> None:
         self.sounds: list[tuple[str, float]] = []
         self.loop = 0.0
+        self.jet = 0.0
         self.effects = SoundEffects(self)
 
     def play(self, name: str, volume: float) -> None:
         self.sounds.append((name, volume))
 
     def set_loop(self, name: str, volume: float) -> None:
+        if name == "thruster":
+            self.jet = volume
+            return
         assert name == "entry"
         self.loop = volume
 
@@ -242,3 +246,65 @@ def test_impacts_in_air_are_grouped_and_do_not_replace_explosions() -> None:
     heard.names(frames=10)
     assert heard.names(WorldEvent("impact")) == []
     assert heard.names(WorldEvent("impact"), has_air=True) == ["impact"]
+
+
+@pytest.mark.parametrize(
+    "control", [InputState(move_x=1), InputState(move_y=1), InputState(aim_x=1), InputState(aim_y=1)]
+)
+@pytest.mark.parametrize("stage", ["space", "moon"])
+def test_jets_follow_attitude_changes_and_fall_silent_when_steady(control: InputState, stage: StageId) -> None:
+    world = GameWorld(stage=stage)
+    heard = Heard()
+
+    def fly(inp: InputState) -> float:
+        world.update(FRAME, inp)
+        heard.effects.update(world.events, FRAME, has_air=False, attitude_rate=world.attitude_rate)
+        return heard.jet
+
+    assert fly(InputState()) == 0.0
+    assert max(fly(control) for _ in range(10)) > 0.0
+    for _ in range(60):
+        fly(control)
+    assert heard.jet == 0.0
+    assert max(fly(InputState()) for _ in range(10)) > 0.0
+    heard.effects.hush()
+    assert heard.jet == 0.0
+    heard.effects.muted = True
+    assert fly(control) == 0.0
+
+
+@pytest.mark.parametrize("stage", ["asteroid", "fleet", "planet", "stronghold"])
+def test_attitude_jets_are_specific_to_space_and_moon(stage: StageId) -> None:
+    world = GameWorld(stage=stage)
+    world.update(FRAME, InputState(move_x=1))
+    assert world.attitude_rate == 0.0
+
+
+@pytest.mark.parametrize("stage", ["space", "asteroid", "moon", "fleet", "planet", "stronghold"])
+def test_engine_runs_only_after_entry_and_in_the_stronghold(stage: StageId) -> None:
+    world = GameWorld(stage=stage)
+    assert world.hovering == (stage == "stronghold")
+    if stage == "planet":
+        world.player.s = world.entry_end_s
+        assert world.hovering
+    world.respawn_timer = 1.0
+    assert not world.hovering
+    world.respawn_timer = 0.0
+    world.mission_failed = True
+    assert not world.hovering
+
+
+def test_hover_is_steady_and_resumes_after_pause() -> None:
+    heard = Heard()
+    heard.effects.update([], FRAME, has_air=False, attitude_rate=2.0)
+    full = heard.jet
+    heard.effects.hush()
+    for _ in range(60):
+        heard.effects.update([], FRAME, has_air=False, hovering=True)
+    assert heard.jet == pytest.approx(full / 2)
+    heard.effects.hush()
+    assert heard.jet == 0.0
+    heard.effects.update([], FRAME, has_air=False, hovering=True)
+    assert 0 < heard.jet < full / 2
+    heard.effects.update([], 0.5, has_air=False)
+    assert heard.jet == 0.0

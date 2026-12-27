@@ -40,6 +40,7 @@ VOLUMES = {
     "shield": 0.4,
     "alarm": 0.24,
     "entry": 0.36,
+    "thruster": 0.21,
 }
 LOCK_INTERVAL = 0.07  # Several targets locked at once are still heard one by one
 KILL_INTERVAL = 0.06  # Kills closer together than this share a sound
@@ -66,6 +67,7 @@ ESCAPE_CUES: tuple[Cue, ...] = (
     (ending.ORBIT_CUT - 10.0, "rocket", 0.54),
 )
 SOUND_NAMES = (
+    "thruster",
     "core_blast",
     "eruption",
     "scrape",
@@ -81,6 +83,11 @@ SOUND_NAMES = (
     *(f"missile_{i + 1}" for i in range(MAX_LOCKONS)),
     *("lock", "hit", "loss", "blast", "kill", "boom", "shield", "alarm", "entry"),
 )
+JET_DEADBAND = 0.07  # Radians per second, ignore small stick fluctuations
+JET_FULL_RATE = 1.8
+JET_RELEASE = 0.13
+HOVER_THRUST = 0.5  # Share of full attitude jet volume
+HOVER_FADE_TIME = 0.3
 ROAR_FADE_TIME = 0.25  # Of the entry, from silence to full volume and back
 
 
@@ -197,12 +204,26 @@ class SoundEffects:
         self._shield_delay = 0.0
         self._impact_delay = 0.0
         self._roar = 0.0
+        self._jet = 0.0
 
-    def update(self, events: Iterable[WorldEvent], dt: float, *, has_air: bool, roar: float = 0.0) -> None:
+    def update(
+        self,
+        events: Iterable[WorldEvent],
+        dt: float,
+        *,
+        has_air: bool,
+        roar: float = 0.0,
+        attitude_rate: float = 0.0,
+        hovering: bool = False,
+    ) -> None:
         """Play the sounds of a frame. What happens to enemies is heard only where there is air.
 
         The roar is the strength of the entry into the atmosphere, from 0 to 1.
         """
+        thrust = min(1.0, max(0.0, (attitude_rate - JET_DEADBAND) / (JET_FULL_RATE - JET_DEADBAND)))
+        if hovering:
+            thrust = min(HOVER_THRUST, self._jet + HOVER_THRUST * dt / HOVER_FADE_TIME)
+        self._set_jet(max(thrust, self._jet - dt / JET_RELEASE))
         step = dt / ROAR_FADE_TIME
         self._set_roar(min(self._roar + step, max(self._roar - step, roar)))
         self._shield_delay = max(0.0, self._shield_delay - dt)
@@ -251,8 +272,13 @@ class SoundEffects:
 
     def hush(self) -> None:
         """End what would go on by itself, for a pause."""
+        self._set_jet(0.0)
         self._set_roar(0.0)
         self._speaker.movie(0.0, (), 0.0)
+
+    def _set_jet(self, strength: float) -> None:
+        self._jet = strength
+        self._speaker.set_loop("thruster", 0.0 if self.muted else VOLUMES["thruster"] * strength * self._volume)
 
     def _set_roar(self, roar: float) -> None:
         self._roar = roar

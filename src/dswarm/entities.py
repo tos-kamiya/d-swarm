@@ -142,6 +142,11 @@ class PlayerState:
     obstacle_ahead_hit: RayHit | None = None
 
     @property
+    def aim_yaw(self) -> float:
+        """Yaw of the hull as it follows the guns, in radians."""
+        return -self.aim_u * 0.28
+
+    @property
     def lock_limit(self) -> int:
         """Return how many locks can be held: one for each missile that a salvo could launch now."""
         return min(MAX_LOCKONS, self.missiles_ready)

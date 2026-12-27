@@ -519,6 +519,7 @@ class GameWorld:
         self.surround_center = Vec3(0.0, 0.0, 0.0)
         self._surround_timer = 0.0
         # Target Planet
+        self.attitude_rate = 0.0  # Radians per second for the attitude jets
         self.turbulence = 0.0  # Atmospheric entry intensity in [0, 1]
         self.entry_end_s = planet_course_s(self.rail, PLANET_ENTRY_END) if self.planet is not None else 0.0
         self._steer_u = 0.0  # Actual strafe velocity, which lags behind the stick during the entry
@@ -628,6 +629,13 @@ class GameWorld:
         return max(0.0, self.player.world_pos.y)
 
     @property
+    def hovering(self) -> bool:
+        """The player holds the ship up under power over the ground."""
+        if self.mission_failed or self.respawn_timer > 0.0 or self.player.hp <= 0:
+            return False
+        return self.stage == "stronghold" or (self.stage == "planet" and self.player.s >= self.entry_end_s)
+
+    @property
     def has_air(self) -> bool:
         """Return True where explosions can be heard: in the stronghold, and from the entry into the atmosphere on."""
         return self.stage == "stronghold" or (self.stage == "planet" and self.altitude < ENTRY_ALTITUDES[0])
@@ -657,6 +665,7 @@ class GameWorld:
     def update(self, dt: float, inp: InputState) -> None:
         """Advance the stage simulation by dt seconds."""
         self.events.clear()
+        self.attitude_rate = 0.0
         if dt <= 0.0:
             return
         if self.mission_failed:
@@ -690,8 +699,12 @@ class GameWorld:
         if self.stage == "planet" and self.player.s < self.entry_end_s:
             self.planet_stage.update_entry_debris()
         self._steer_player(dt, inp, frame)
+        p = self.player
+        bank, pitch, yaw = p.bank_angle, p.pitch_angle, p.aim_yaw
         self._update_aim(dt, inp)
         self._update_attitude(dt, inp)
+        if self.stage in ("space", "moon") and not (self.respawn_timer or p.jolt_amp or self.stage_cleared):
+            self.attitude_rate = math.hypot(p.bank_angle - bank, p.pitch_angle - pitch, p.aim_yaw - yaw) / dt
 
         self.asteroid_stage.update_meteors(dt)
         self.asteroid_stage.update_meteor_dodge_slip(dt, inp)
