@@ -1632,7 +1632,7 @@ def build_rock_mesh() -> FlatMeshData:
     for p in points:
         shade = 0.62 + 0.30 * max(0.0, min(1.0, (p.length() - 0.62) / 0.30))
         colors.append((shade, shade * 0.96, shade * 0.92, 1.0))
-    corners, net_faces = build_broken_sphere(0, 0.0)
+    corners, net_faces = build_broken_sphere(1, 0.0)
     # Turned so that no corner stands out far from the rock
     corners = [rotate_euler_xy(d, *ROCK_NET_TURN) for d in corners]
     return _pack_smooth_rock_mesh(points, faces, colors, _wrap_in_net(points, corners, net_faces), net_faces)
@@ -1921,7 +1921,7 @@ def build_lockon_circle_mesh() -> LineMeshData:
 GUIDE_NET_MARGIN = 1.01  # Of the net around a rock, beyond what its shape needs
 GUIDE_NET_PULLS = 40
 ROCK_NET_TURN = (0.2, 0.0)  # Around X and Y
-MOON_NET_STEPS = (2, 3)  # Cells of the lunar ground per cell of the guide lines above it, along and across
+MOON_NET_STEPS = (2, 2)  # Cells of the lunar ground per cell of the guide lines above it, along and across
 MOON_NET_PULLS = 12
 MOON_NET_LIFT = 0.15  # Of the lines over the highest points of the ground
 
