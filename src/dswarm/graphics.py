@@ -1136,18 +1136,25 @@ def build_holed_square(half_width: float, hole_radius: float, sides: int = 32) -
 
 
 def build_jet() -> tuple[list[float], list[float]]:
-    """A luminous core with a fainter envelope, tapering aft from the engine plane at z=0."""
+    """Build an irregular, layered plasma plume tapering aft from the engine plane."""
     positions: list[float] = []
     colors: list[float] = []
-    sides = 12
-    for width, brightness in ((1.0, 0.93), (1.8, 0.23)):
-        rings = ((0.0, 0.65, 1.0), (0.12, 1.0, 0.8), (0.55, 0.52, 0.45), (1.0, 0.0, 0.0))
+    sides = 16
+    layers = (
+        (1.85, (0.10, 0.38, 1.0), 0.20),
+        (1.18, (0.10, 0.72, 1.0), 0.48),
+        (0.56, (0.72, 0.96, 1.0), 0.95),
+    )
+    rings = ((0.0, 0.48, 0.82), (0.09, 0.78, 1.0), (0.30, 0.62, 0.76), (0.67, 0.34, 0.42), (1.0, 0.0, 0.0))
+    for width, color, brightness in layers:
         for a, b in pairwise(rings):
             for i in range(sides):
                 for j, (z, r, intensity) in ((i, a), (i + 1, a), (i, b), (i, b), (i + 1, a), (i + 1, b)):
                     theta = j * math.tau / sides
-                    positions.extend((width * r * math.cos(theta), width * r * math.sin(theta), z))
-                    colors.extend((0.65 * intensity**4, 0.85 * intensity, 1.0, brightness * intensity))
+                    ripple = 1.0 + 0.075 * math.sin(3.0 * theta + 8.0 * z) + 0.035 * math.sin(5.0 * theta - 5.0 * z)
+                    radius = width * r * ripple
+                    positions.extend((radius * math.cos(theta), radius * math.sin(theta), z))
+                    colors.extend((*color, brightness * intensity))
     return positions, colors
 
 

@@ -3374,8 +3374,13 @@ class GameWindow(pyglet.window.Window):
                 self._glow_disc_vlist.draw(gl.GL_TRIANGLES)
             length = ENDING_BURN[2] * frame.burn
             for slot, model in frame.ships:
-                flicker = 1.0 + 0.05 * math.sin(86 * t + slot)
-                self._draw_exhaust(model, ENDING_BURN[0] + ENDING_BURN[1] * min(frame.burn, 2.0), length * flicker)
+                self._draw_exhaust(
+                    model,
+                    ENDING_BURN[0] + ENDING_BURN[1] * min(frame.burn, 2.0),
+                    length,
+                    t,
+                    float(slot),
+                )
             gl.glBlendFunc(gl.GL_SRC_ALPHA, gl.GL_ONE_MINUS_SRC_ALPHA)
             gl.glEnable(gl.GL_CULL_FACE)
             for blast in frame.blasts:
@@ -3477,15 +3482,46 @@ class GameWindow(pyglet.window.Window):
             return Mat4()
         return Mat4.from_translation(self.world.player.forward * -opening.arrival_offset(self.world.elapsed, index))
 
-    def _draw_plume(self, matrix: Mat4, radius: float, length: float) -> None:
+    def _draw_plume(
+        self,
+        matrix: Mat4,
+        radius: float,
+        length: float,
+        t: float = 0.0,
+        phase: float = 0.0,
+        tint: tuple[float, float, float, float] = (1.0, 1.0, 1.0, 1.0),
+    ) -> None:
+        pulse = math.sin(24.0 * t + phase)
+        radius *= 1.0 + 0.045 * pulse
+        length *= 1.0 + 0.075 * math.sin(18.0 * t + phase * 1.7)
         program = self._unlit_program
         program["model"] = matrix @ Mat4.from_scale(Vec3(radius, radius, length))
-        program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
+        program["tint_color"] = tint
         self._jet.draw(gl.GL_TRIANGLES)
 
-    def _draw_exhaust(self, ship: Mat4, radius: float, length: float) -> None:
+    def _draw_exhaust(self, ship: Mat4, radius: float, length: float, t: float = 0.0, phase: float = 0.0) -> None:
         for side in (-1, 1):
-            self._draw_plume(ship @ Mat4.from_translation(Vec3(side * 0.295, 0.06, 1.06)), radius, length)
+            offset = phase + (side + 1) * 0.9
+            wobble = 0.012 * math.sin(15.0 * t + offset)
+            engine = ship @ Mat4.from_translation(Vec3(side * 0.295 + wobble, 0.06, 1.06))
+            self._draw_plume(engine, radius * 1.7, length * 0.94, t, offset, (0.16, 0.48, 1.0, 0.30))
+            self._draw_plume(engine, radius, length, t, offset)
+            glow_radius = radius * (2.2 + 0.14 * math.sin(20.0 * t + offset))
+            glow = engine @ Mat4.from_rotation(math.pi / 2, Vec3(1.0, 0.0, 0.0))
+            self._unlit_program["model"] = glow @ Mat4.from_scale(Vec3(glow_radius, glow_radius, 1.0))
+            self._unlit_program["tint_color"] = (0.10, 0.44, 1.0, 0.48)
+            self._glow_disc_vlist.draw(gl.GL_TRIANGLES)
+            if length > 0.2:
+                front = 0.34 + 0.035 * math.sin(12.0 * t + offset)
+                shock = (
+                    engine
+                    @ Mat4.from_translation(Vec3(0.0, 0.0, length * front))
+                    @ Mat4.from_rotation(math.pi / 2, Vec3(1.0, 0.0, 0.0))
+                    @ Mat4.from_scale(Vec3(radius * 0.62, radius * 0.62, 1.0))
+                )
+                self._unlit_program["model"] = shock
+                self._unlit_program["tint_color"] = (0.48, 0.86, 1.0, 0.52)
+                self._unit_circle_vlist.draw(gl.GL_LINES)
 
     def _draw_arrival_exhaust(self, scene: _Scene) -> None:
         """Let the engines burn until the ships have reached their places."""
@@ -3498,7 +3534,7 @@ class GameWindow(pyglet.window.Window):
             for i, matrix in enumerate((scene.player, *scene.wingmen)):
                 power = min(1.0, opening.arrival_offset(elapsed, i) / 12.0)
                 if power > 0.0:
-                    self._draw_exhaust(matrix, 0.24, power * (4.0 + 0.2 * math.sin(86 * elapsed + i)))
+                    self._draw_exhaust(matrix, 0.24, power * 4.0, elapsed, float(i))
         gl.glDepthMask(gl.GL_TRUE)
         gl.glDisable(gl.GL_BLEND)
 
@@ -3535,14 +3571,14 @@ class GameWindow(pyglet.window.Window):
                     if 0.0 <= progress <= 1.0:
                         for side in (-1, 1):
                             spot = Vec3(side * 1.55, 16.16, 24 - opening.RAIL_LENGTH * progress)
-                            self._draw_plume(deck @ Mat4.from_translation(spot), 0.23, 9)
+                            self._draw_plume(deck @ Mat4.from_translation(spot), 0.23, 9, t, float(i))
             for i, matrix in enumerate(frame.ships):
                 wave = i // opening.DECK_COUNT
                 boost = opening.exhaust_boost(t, wave)
                 on_rail = opening.ease(t, opening.LAUNCHES[wave], opening.CLEARS[wave])
                 length = opening.engine_power(t, wave) * (0.55 + 0.6 * on_rail) + 4 * boost
                 if length > 0:
-                    self._draw_exhaust(matrix, 0.2 + 0.12 * boost, length * (2.1 + 0.09 * math.sin(86 * t + i)))
+                    self._draw_exhaust(matrix, 0.2 + 0.12 * boost, length * 2.1, t, float(i))
         gl.glDepthMask(gl.GL_TRUE)
         gl.glDisable(gl.GL_BLEND)
 
