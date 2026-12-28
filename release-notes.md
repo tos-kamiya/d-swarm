@@ -1,5 +1,11 @@
 # d-swarm Release Notes
 
+## 0.7.3
+
+- Improve performance of the opening and ending on slower GPUs. The game now
+  measures frame times and can render their 3D scenes at half resolution. It
+  also skips carrier sections outside each camera cut and its shadow view.
+
 ## 0.7.2
 
 - Move the vertical aim inversion toggle from `I` to `Y` so it no longer
