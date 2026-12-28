@@ -851,7 +851,7 @@ class GameWindow(pyglet.window.Window):
             batch=self._debug_batch,
         )
         self._help_label = pyglet.text.Label(
-            "Move: L-Stick/WASD | Aim: R-Stick/Arrows | Fire (Hold:Laser+Lock / Release:Missile): A/RT/Space | LB/V:View | Start/P:Pause | Tab:Stage | 1:Fog 2:Shadow 3:Edges I:InvertY M:Mute R:Reset Esc:Quit",
+            "Move: L-Stick/WASD | Aim: R-Stick/Arrows/IJKL | Fire (Hold:Laser+Lock / Release:Missile): A/RT/Space | LB/V:View | Start/P:Pause | Tab:Stage | 1:Fog 2:Shadow 3:Edges Y:InvertY M:Mute R:Reset Esc:Quit",
             x=12,
             y=14,
             font_size=10,
@@ -1148,7 +1148,7 @@ class GameWindow(pyglet.window.Window):
             self._load_stage(next_stage)
             self._is_campaign = False
             self._menu.resume()
-        elif symbol == key.I:
+        elif symbol == key.Y:
             self.input_manager.invert_y = not self.input_manager.invert_y
         elif symbol == key.M:
             self.sounds.muted = not self.sounds.muted
@@ -1419,7 +1419,7 @@ class GameWindow(pyglet.window.Window):
             f"[1] Fog: {'ON' if self.fog_enabled else 'OFF'}  "
             f"[2] Shadow: {'ON' if self.shadow_enabled else 'OFF'}  "
             f"[3] Edges: {'ON' if self.edges_enabled else 'OFF'}  "
-            f"[I] InvertY: {'ON' if self.input_manager.invert_y else 'OFF'}  "
+            f"[Y] InvertY: {'ON' if self.input_manager.invert_y else 'OFF'}  "
             f"[M] Sound: {'OFF' if self.sounds.muted else 'ON'}"
         )
 

@@ -1,5 +1,10 @@
 # d-swarm Release Notes
 
+## 0.7.2
+
+- Move the vertical aim inversion toggle from `I` to `Y` so it no longer
+  conflicts with the `IJKL` lock-on sight controls.
+
 ## 0.7.1
 
 - Aim the lock-on sight with `IJKL` as well as the arrow keys, making it easier
