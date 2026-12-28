@@ -192,12 +192,17 @@ def build_spiral():
 
 def build_beacon():
     """A small asteroid as it is, with a mast, a dish, and a thruster bolted on."""
-    rock((0, 0, 0), 1.45)
+    rock((0, 0, 0), 1.45, subdivisions=3)
     add_beacon_gear()
 
 
 def build_broken_beacon():
-    broken_rock((0, 0, 0), 1.45, (((1, 0.25, 0.2), 0.05), ((-0.2, 1, 0.35), -0.08), ((0.15, -0.3, 1), 0.04)))
+    broken_rock(
+        (0, 0, 0),
+        1.45,
+        (((1, 0.25, 0.2), 0.05), ((-0.2, 1, 0.35), -0.08), ((0.15, -0.3, 1), 0.04)),
+        subdivisions=3,
+    )
     add_beacon_gear()
 
 
@@ -388,7 +393,7 @@ def build_robot():
     # Claws around the next rock
     tube("machine", (0, 0.4, 0), (0, 1.15, 0), 0.80, 0.66)
     tube("black", (0, 1.1, 0), (0, 1.22, 0), 0.50)
-    rock((0, 1.95, 0), 0.80, 0.9)
+    rock((0, 1.95, 0), 0.80, 0.9, subdivisions=3)
     for turn in around(3, 90):
         arm = [(0.45, 0.95), (0.70, 0.85), (1.30, 1.75), (1.05, 1.85)]
         block("machine", [turn @ Vector((x, y, z)) for x, y in arm for z in (-0.15, 0.15)])

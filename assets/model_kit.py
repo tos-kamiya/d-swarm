@@ -27,7 +27,7 @@ sys.path[:0] = [
 ]
 from export_model import AO_DISTANCE, export_model, toward_plus_z  # noqa: E402
 
-from dswarm.geometry import ROCK_FACES, ROCK_VERTICES  # noqa: E402
+from dswarm.geometry import build_detailed_rock_shape  # noqa: E402
 
 
 class State:
@@ -98,6 +98,8 @@ def link(name, bm, material):
     mesh = bpy.data.meshes.new(name)
     bm.to_mesh(mesh)
     bm.free()
+    if material == "rock":
+        mesh.polygons.foreach_set("use_smooth", [True] * len(mesh.polygons))
     mesh.materials.append(M[material])
     obj = bpy.data.objects.new(STATE.part or name, mesh)
     STATE.collection.objects.link(obj)
@@ -171,24 +173,30 @@ def polar(radius, degrees, y):
     return (radius * math.cos(t), y, radius * math.sin(t))
 
 
-def rock_mesh(center, radius, turn):
+_ROCK_SHAPES = {}
+
+
+def rock_mesh(center, radius, turn, subdivisions=2):
+    if subdivisions not in _ROCK_SHAPES:
+        _ROCK_SHAPES[subdivisions] = build_detailed_rock_shape(subdivisions)
+    rock_vertices, rock_faces = _ROCK_SHAPES[subdivisions]
     bm = bmesh.new()
     spin = Matrix.Rotation(turn, 3, Vector((0.4, 0.3, 1)).normalized())
-    verts = [bm.verts.new(Vector(center) + spin @ Vector((v.x, -v.z, v.y)) * radius) for v in ROCK_VERTICES]
-    for face in ROCK_FACES:
+    verts = [bm.verts.new(Vector(center) + spin @ Vector((v.x, -v.z, v.y)) * radius) for v in rock_vertices]
+    for face in rock_faces:
         bm.faces.new([verts[i] for i in face])
     bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
     return bm
 
 
-def rock(center, radius, turn=0.0):
+def rock(center, radius, turn=0.0, subdivisions=2):
     """Add an asteroid of the game."""
-    link("rock", rock_mesh(center, radius, turn), "rock")
+    link("rock", rock_mesh(center, radius, turn, subdivisions=subdivisions), "rock")
 
 
-def broken_rock(center, radius, cuts, turn=0.0):
+def broken_rock(center, radius, cuts, turn=0.0, subdivisions=2):
     """Add an asteroid cut into chunks by planes, each given by its normal and its distance from the center."""
-    link_chunks("rock", lambda: rock_mesh(center, radius, turn), Vector(center), cuts)
+    link_chunks("rock", lambda: rock_mesh(center, radius, turn, subdivisions=subdivisions), Vector(center), cuts)
 
 
 def link_chunks(material, make_mesh, center, cuts):

@@ -17,6 +17,7 @@ from dswarm.geometry import (
     ROCK_PERCHES,
     ROCK_VERTICES,
     PlanetSurface,
+    build_detailed_rock_shape,
     build_moon_crater_ridges,
     compute_face_normal,
     compute_rock_surface_pose,
@@ -362,3 +363,39 @@ def test_rock_shaders_use_baked_2d_tile_without_heavy_3d_loops() -> None:
     assert "flat out vec3 v_axis_x;" in ROCK_VERTEX_SHADER
     assert "flat out vec3 v_axis_x;" in SOLID_VERTEX_SHADER
     assert "for (int" not in ROCK_FRAGMENT_SHADER
+
+
+def test_detailed_rock_and_boss_asteroid_are_finely_subdivided_and_smooth() -> None:
+    points, faces = build_detailed_rock_shape(3)
+    assert len(faces) == 1280
+    assert all(0.50 < p.length() < 1.12 for p in points)
+    sides: dict[tuple[int, int], int] = {}
+    for i, j, k in faces:
+        assert compute_face_normal(points[i], points[j], points[k]).dot(points[i] + points[j] + points[k]) > 0.0
+        for edge in ((i, j), (j, k), (k, i)):
+            sides[edge] = sides.get(edge, 0) + 1
+    assert all(count == 1 and sides.get((q, p)) == 1 for (p, q), count in sides.items())
+
+    rock = build_rock_mesh()
+    assert rock.vertex_count == 1280 * 3
+    boss = build_boss_asteroid_mesh()
+    assert boss.vertex_count == 5120 * 3
+    # Smooth shading: a triangle's three vertices have distinct normals rather than one flat face normal
+    for mesh in (rock, boss):
+        differing = 0
+        for t in range(0, min(mesh.vertex_count, 300), 3):
+            n0 = mesh.normals[t * 3 : t * 3 + 3]
+            n1 = mesh.normals[(t + 1) * 3 : (t + 1) * 3 + 3]
+            if any(abs(a - b) > 1e-4 for a, b in zip(n0, n1, strict=True)):
+                differing += 1
+        assert differing > 50
+
+
+def test_moon_floor_refines_crater_ridges_without_bloating_flat_basins() -> None:
+    flat = build_moon_floor_mesh(cols=12, rows=24, ridges=())
+    ridges = build_moon_crater_ridges(build_moon_rail(), random.Random(MOON_TERRAIN_SEED))
+    ridged = build_moon_floor_mesh(cols=12, rows=24, ridges=ridges)
+    assert ridged.vertex_count > flat.vertex_count
+    # Full stage mesh stays compact because only crater ridges and steep walls are subdivided
+    full = build_moon_floor_mesh(ridges=ridges)
+    assert 25760 * 3 < full.vertex_count < 65000 * 3

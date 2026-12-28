@@ -18,9 +18,8 @@ from dswarm.geometry import (
     PLANET_SECTORS,
     PLANET_SPHERE_CENTER,
     PLANET_SPHERE_RADIUS,
-    ROCK_FACES,
-    ROCK_VERTICES,
     build_broken_sphere,
+    build_detailed_rock_shape,
     compute_face_normal,
     meadow_share,
     moon_ridges_elevation,
@@ -1555,13 +1554,22 @@ def _wrap_in_net(
     widest = 0.0
     for face in net_faces:
         a, b, c = (directions[i] for i in face)
-        volume = a.dot(b.cross(c))
+        bc, ca, ab = b.cross(c), c.cross(a), a.cross(b)
+        inv_vol = 1.0 / a.dot(bc)
         for p in points:
-            shares = (p.dot(b.cross(c)) / volume, p.dot(c.cross(a)) / volume, p.dot(a.cross(b)) / volume)
-            if min(shares) >= -1e-6:  # noqa: PLR2004
-                widest = max(widest, sum(shares))
-                for n, corner in enumerate(face):
-                    limits[corner].append((shares[n], tuple((face[m], shares[m]) for m in range(3) if m != n)))
+            s0 = p.dot(bc) * inv_vol
+            if s0 < -1e-6:  # noqa: PLR2004
+                continue
+            s1 = p.dot(ca) * inv_vol
+            if s1 < -1e-6:  # noqa: PLR2004
+                continue
+            s2 = p.dot(ab) * inv_vol
+            if s2 < -1e-6:  # noqa: PLR2004
+                continue
+            shares = (s0, s1, s2)
+            widest = max(widest, s0 + s1 + s2)
+            for n, corner in enumerate(face):
+                limits[corner].append((shares[n], tuple((face[m], shares[m]) for m in range(3) if m != n)))
     # Pull in one corner after the other, only half of the way at a time so that all of them get their part
     stretch = [widest] * len(directions)
     for _ in range(GUIDE_NET_PULLS):
@@ -1571,50 +1579,63 @@ def _wrap_in_net(
     return [d * (t * GUIDE_NET_MARGIN) for d, t in zip(directions, stretch, strict=True)]
 
 
-def _pack_rock_triangles(
-    triangles: list[tuple[Vec3, Vec3, Vec3, tuple[float, float, float, float]]],
+def _smooth_vertex_normals(points: Sequence[Vec3], faces: Sequence[tuple[int, int, int]]) -> list[Vec3]:
+    """Return unit area-weighted smooth vertex normals for a triangle mesh."""
+    sums = [Vec3(0.0, 0.0, 0.0)] * len(points)
+    for i, j, k in faces:
+        normal = (points[j] - points[i]).cross(points[k] - points[i])
+        sums[i] += normal
+        sums[j] += normal
+        sums[k] += normal
+    return [n.normalize() if n.length() > 1e-6 else Vec3(0.0, 1.0, 0.0) for n in sums]  # noqa: PLR2004
+
+
+def _pack_smooth_rock_mesh(
+    points: Sequence[Vec3],
+    faces: Sequence[tuple[int, int, int]],
+    colors: Sequence[tuple[float, float, float, float]],
     net_corners: Sequence[Vec3],
     net_faces: Sequence[tuple[int, int, int]],
 ) -> FlatMeshData:
-    """Pack rock facets with the guide lines of the pilot's display, in the tones of the lunar surface.
+    """Pack a smooth-shaded rock mesh with the coarse guide net of the pilot's display.
 
     The lines are those of a coarse net around the rock, as the display does not know its exact shape. Lines over
     sharp ridges and hollows are bright and those over nearly flat ground dim, so that they show the shape.
     """
-    packed = _pack_flat_triangles(triangles, edge_color=(0.0, 0.0, 0.0, 1.0))
-    normals: dict[tuple[int, int], list[Vec3]] = {}
+    v_normals = _smooth_vertex_normals(points, faces)
+    order = [i for face in faces for i in face]
+    net_normals: dict[tuple[int, int], list[Vec3]] = {}
     for i, j, k in net_faces:
         normal = compute_face_normal(net_corners[i], net_corners[j], net_corners[k])
         for p, q in ((i, j), (j, k), (k, i)):
-            normals.setdefault((min(p, q), max(p, q)), []).append(normal)
+            net_normals.setdefault((min(p, q), max(p, q)), []).append(normal)
 
     edge_positions: list[float] = []
     edge_colors: list[float] = []
-    for (p, q), sides in normals.items():
+    for (p, q), sides in net_normals.items():
         edge_positions.extend((*net_corners[p], *net_corners[q]))
         t = min(1.0, (1.0 - sides[0].dot(sides[-1])) / 0.35)
         edge_colors.extend((0.34 + 0.36 * t, 0.38 + 0.38 * t, 0.45 + 0.40 * t, 1.0) * 2)
     return FlatMeshData(
-        positions=packed.positions,
-        normals=packed.normals,
-        colors=packed.colors,
+        positions=tuple(value for i in order for value in points[i]),
+        normals=tuple(value for i in order for value in v_normals[i]),
+        colors=tuple(value for i in order for value in colors[i]),
         edge_positions=tuple(edge_positions),
         edge_colors=tuple(edge_colors),
     )
 
 
 def build_rock_mesh() -> FlatMeshData:
-    """Build a lumpy asteroid of flat facets, darker in its hollows."""
-    triangles = []
-    for idx, (i0, i1, i2) in enumerate(ROCK_FACES):
-        a, b, c = ROCK_VERTICES[i0], ROCK_VERTICES[i1], ROCK_VERTICES[i2]
-        depth = min(a.length(), b.length(), c.length())
-        shade = (0.62 + 0.30 * max(0.0, min(1.0, (depth - 0.62) / 0.30))) * (0.94 + 0.03 * ((idx * 7 + 3) % 5))
-        triangles.append((a, b, c, (shade, shade * 0.96, shade * 0.92, 1.0)))
+    """Build a finely subdivided smooth-shaded asteroid, darker in its hollows."""
+    points, faces = build_detailed_rock_shape(3)
+    colors: list[tuple[float, float, float, float]] = []
+    for p in points:
+        shade = 0.62 + 0.30 * max(0.0, min(1.0, (p.length() - 0.62) / 0.30))
+        colors.append((shade, shade * 0.96, shade * 0.92, 1.0))
     corners, net_faces = build_broken_sphere(0, 0.0)
     # Turned so that no corner stands out far from the rock
     corners = [rotate_euler_xy(d, *ROCK_NET_TURN) for d in corners]
-    return _pack_rock_triangles(triangles, _wrap_in_net(ROCK_VERTICES, corners, net_faces), net_faces)
+    return _pack_smooth_rock_mesh(points, faces, colors, _wrap_in_net(points, corners, net_faces), net_faces)
 
 
 def build_shot_mesh() -> FlatMeshData:
@@ -1955,27 +1976,20 @@ def _shares_of_triangle(point: Vec3, corners: Sequence[Vec3]) -> tuple[float, fl
     return 1.0 - share_b - share_c, share_b, share_c
 
 
-def _moon_facet_color(
-    a: Vec3,
-    b: Vec3,
-    c: Vec3,
+def _moon_vertex_color(
+    point: Vec3,
+    normal: Vec3,
     ridges: Sequence[CraterRidge],
-    facet_seed: int,
 ) -> tuple[float, float, float, float]:
-    """Compute natural lunar regolith facet shading from elevation, slope, and ridge lift."""
-    mx = (a.x + b.x + c.x) / 3.0
-    my = (a.y + b.y + c.y) / 3.0
-    mz = (a.z + b.z + c.z) / 3.0
-    normal = compute_face_normal(a, b, c)
+    """Compute smooth lunar regolith vertex shading from elevation, slope, and ridge lift."""
     steepness = max(0.0, 1.0 - max(0.0, normal.y))
-    ridge_lift = moon_ridges_elevation(mx, mz, ridges) if ridges else 0.0
-    height_t = max(0.0, min(1.0, (my - 0.6) / 11.5))
+    ridge_lift = moon_ridges_elevation(point.x, point.z, ridges) if ridges else 0.0
+    height_t = max(0.0, min(1.0, (point.y - 0.6) / 11.5))
     ridge_t = max(0.0, min(1.0, ridge_lift / 10.5))
 
     # Mare basin stays darker slate; crater slopes and crests catch silver-grey moonlight
     base_shade = 0.22 + 0.16 * height_t + 0.14 * ridge_t + 0.08 * steepness
-    jitter = 0.94 + 0.12 * (((facet_seed * 7 + 3) % 5) / 4.0)
-    shade = max(0.18, min(0.68, base_shade * jitter))
+    shade = max(0.18, min(0.68, base_shade))
     cool_b = 1.08 - 0.04 * ridge_t
     return (shade, shade * 1.02, shade * cool_b, 1.0)
 
@@ -1993,6 +2007,96 @@ def _moon_edge_color(p: Vec3, q: Vec3, ridges: Sequence[CraterRidge]) -> tuple[f
     return (r, g, b, 1.0)
 
 
+def _triangulate_moon_grid(
+    grid: Sequence[Sequence[Vec3]],
+    ridges: Sequence[CraterRidge],
+) -> tuple[list[Vec3], list[tuple[int, int, int]]]:
+    """Triangulate the lunar grid, adaptively subdividing crater walls and steep slopes without T-junctions."""
+    rows = len(grid) - 1
+    cols = len(grid[0]) - 1
+    stride = cols + 1
+    points = [p for row in grid for p in row]
+
+    # Mark cells that sit on crater ridges or steep slopes for 2x2 refinement; flat basins stay coarse
+    ridge_at = [[moon_ridges_elevation(p.x, p.z, ridges) if ridges else 0.0 for p in row] for row in grid]
+    refined = [[False] * cols for _ in range(rows)]
+    for r in range(rows):
+        for c in range(cols):
+            p00, p10 = grid[r][c], grid[r][c + 1]
+            p01, p11 = grid[r + 1][c], grid[r + 1][c + 1]
+            ys = (p00.y, p10.y, p01.y, p11.y)
+            lifts = (ridge_at[r][c], ridge_at[r][c + 1], ridge_at[r + 1][c], ridge_at[r + 1][c + 1])
+            span = max(abs(p10.x - p00.x), abs(p01.z - p00.z), 1.0)
+            mid_x = abs(0.5 * (p00.x + p10.x))
+            if (max(lifts) > 1.0 and mid_x < 110.0) or ((max(ys) - min(ys)) / span > 0.32 and mid_x < 90.0):  # noqa: PLR2004
+                refined[r][c] = True
+
+    def add_midpoint(a: Vec3, b: Vec3) -> int:
+        mx, mz = 0.5 * (a.x + b.x), 0.5 * (a.z + b.z)
+        points.append(Vec3(mx, moon_terrain_height(mx, mz, ridges), mz))
+        return len(points) - 1
+
+    # Shared edge midpoints so refined walls meet coarse basins seamlessly with zero cracks
+    h_mid: dict[tuple[int, int], int] = {}
+    for r in range(rows + 1):
+        for c in range(cols):
+            if (r < rows and refined[r][c]) or (r > 0 and refined[r - 1][c]):
+                h_mid[(r, c)] = add_midpoint(grid[r][c], grid[r][c + 1])
+
+    v_mid: dict[tuple[int, int], int] = {}
+    for r in range(rows):
+        for c in range(cols + 1):
+            if (c < cols and refined[r][c]) or (c > 0 and refined[r][c - 1]):
+                v_mid[(r, c)] = add_midpoint(grid[r][c], grid[r + 1][c])
+
+    faces: list[tuple[int, int, int]] = []
+    for r in range(rows):
+        for c in range(cols):
+            i00 = r * stride + c
+            i10 = i00 + 1
+            i01 = i00 + stride
+            i11 = i01 + 1
+            top = h_mid.get((r, c))
+            bot = h_mid.get((r + 1, c))
+            left = v_mid.get((r, c))
+            right = v_mid.get((r, c + 1))
+
+            if refined[r][c]:
+                top_i, bot_i = h_mid[r, c], h_mid[r + 1, c]
+                left_i, right_i = v_mid[r, c], v_mid[r, c + 1]
+                cx = 0.25 * (grid[r][c].x + grid[r][c + 1].x + grid[r + 1][c].x + grid[r + 1][c + 1].x)
+                cz = 0.25 * (grid[r][c].z + grid[r][c + 1].z + grid[r + 1][c].z + grid[r + 1][c + 1].z)
+                mid = len(points)
+                points.append(Vec3(cx, moon_terrain_height(cx, cz, ridges), cz))
+                faces += [
+                    (i00, top_i, mid),
+                    (i00, mid, left_i),
+                    (top_i, i10, right_i),
+                    (top_i, right_i, mid),
+                    (mid, right_i, i11),
+                    (mid, i11, bot_i),
+                    (left_i, mid, bot_i),
+                    (left_i, bot_i, i01),
+                ]
+            elif top is None and bot is None and left is None and right is None:
+                if (r + c) % 2 == 0:
+                    faces += [(i00, i10, i11), (i00, i11, i01)]
+                else:
+                    faces += [(i00, i10, i01), (i10, i11, i01)]
+            else:
+                # Transition cell bordering a refined ridge: fan from cell center to every perimeter vertex
+                cx = 0.25 * (grid[r][c].x + grid[r][c + 1].x + grid[r + 1][c].x + grid[r + 1][c + 1].x)
+                cz = 0.25 * (grid[r][c].z + grid[r][c + 1].z + grid[r + 1][c].z + grid[r + 1][c + 1].z)
+                mid = len(points)
+                points.append(Vec3(cx, moon_terrain_height(cx, cz, ridges), cz))
+                ring = [idx for idx in (i00, top, i10, right, i11, bot, i01, left) if idx is not None]
+                count = len(ring)
+                for k in range(count):
+                    faces.append((mid, ring[k], ring[(k + 1) % count]))
+
+    return points, faces
+
+
 def build_moon_floor_mesh(
     z_start: float = 90.0,
     z_end: float = -1800.0,
@@ -2001,7 +2105,7 @@ def build_moon_floor_mesh(
     rows: int = 280,
     ridges: Sequence[CraterRidge] = (),
 ) -> FlatMeshData:
-    """Build a continuous low-poly lunar terrain where crater rims naturally rise as cover walls."""
+    """Build a continuous lunar terrain with smooth-shaded, adaptively refined crater walls."""
     # Concentrate lateral vertex resolution near the flight corridor while spanning wide horizons
     xs: list[float] = []
     for c in range(cols + 1):
@@ -2028,31 +2132,14 @@ def build_moon_floor_mesh(
             row_pts.append(Vec3(vx, vy, vz))
         grid.append(row_pts)
 
-    triangles: list[tuple[Vec3, Vec3, Vec3, tuple[float, float, float, float]]] = []
-    edge_positions: list[float] = []
-    edge_colors: list[float] = []
-
-    for r in range(rows):
-        for c in range(cols):
-            p00 = grid[r][c]
-            p10 = grid[r][c + 1]
-            p01 = grid[r + 1][c]
-            p11 = grid[r + 1][c + 1]
-            seed = r * 17 + c * 31
-            # Alternate quad diagonals for natural organic low-poly rock facets
-            if (r + c) % 2 == 0:
-                t1 = (p00, p10, p11)
-                t2 = (p00, p11, p01)
-            else:
-                t1 = (p00, p10, p01)
-                t2 = (p10, p11, p01)
-
-            c1 = _moon_facet_color(t1[0], t1[1], t1[2], ridges, seed)
-            c2 = _moon_facet_color(t2[0], t2[1], t2[2], ridges, seed + 1)
-            triangles.append((t1[0], t1[1], t1[2], c1))
-            triangles.append((t2[0], t2[1], t2[2], c2))
+    points, faces = _triangulate_moon_grid(grid, ridges)
+    v_normals = _smooth_vertex_normals(points, faces)
+    v_colors = [_moon_vertex_color(p, n, ridges) for p, n in zip(points, v_normals, strict=True)]
+    order = [i for face in faces for i in face]
 
     # The guide lines of the pilot's display only follow the ground roughly
+    edge_positions: list[float] = []
+    edge_colors: list[float] = []
     net = _spread_net_over_ground(grid)
     for r, c in itertools.product(range(len(net) - 1), range(len(net[0]) - 1)):
         p, q = (net[r][c], net[r + 1][c + 1]) if (r + c) % 2 == 0 else (net[r][c + 1], net[r + 1][c])
@@ -2064,11 +2151,10 @@ def build_moon_floor_mesh(
             edge_positions.extend((*start, *end))
             edge_colors.extend(_moon_edge_color(start, end, ridges) * 2)
 
-    packed = _pack_flat_triangles(triangles, edge_color=(0.42, 0.46, 0.54, 1.0))
     return FlatMeshData(
-        positions=packed.positions,
-        normals=packed.normals,
-        colors=packed.colors,
+        positions=tuple(value for i in order for value in points[i]),
+        normals=tuple(value for i in order for value in v_normals[i]),
+        colors=tuple(value for i in order for value in v_colors[i]),
         edge_positions=tuple(edge_positions),
         edge_colors=tuple(edge_colors),
     )
@@ -2154,10 +2240,10 @@ def build_boss_asteroid_mesh(
     half_height: float = 64.0,
     half_depth: float = 36.0,
 ) -> FlatMeshData:
-    """Build a screen-spanning asteroid like the smaller rocks, whose broad front faces +Z toward the player."""
-    corners, faces = build_broken_sphere(3, 0.055)
+    """Build a finely subdivided smooth-shaded screen-spanning asteroid whose broad front faces +Z."""
+    corners, faces = build_broken_sphere(4, 0.032)
     points: list[Vec3] = []
-    shades: list[float] = []
+    colors: list[tuple[float, float, float, float]] = []
     for d in corners:
         # A boxy ellipsoid keeps the front broad, and waves of two sizes make it lumpy
         size = (abs(d.x) ** 2.5 + abs(d.y) ** 2.5 + abs(d.z) ** 2.5) ** (-1.0 / 2.5)
@@ -2176,14 +2262,13 @@ def build_boss_asteroid_mesh(
                 level = max(0.0, min(1.0, (30.0 - away) / 13.0))
                 point = Vec3(point.x, point.y, point.z + (terrace.z - point.z) * level)
         points.append(point)
-        shades.append(shade)
+        tone = shade * 0.50
+        colors.append((tone, tone * 0.83, tone * 0.72, 1.0))
 
-    triangles = []
-    for idx, (i, j, k) in enumerate(faces):
-        shade = min(shades[i], shades[j], shades[k]) * (0.46 + 0.02 * ((idx * 7 + 3) % 5))
-        triangles.append((points[i], points[j], points[k], (shade, shade * 0.83, shade * 0.72, 1.0)))
     net_corners, net_faces = build_broken_sphere(2, 0.0)
-    return _pack_rock_triangles(triangles, _wrap_in_net(points, points[: len(net_corners)], net_faces), net_faces)
+    return _pack_smooth_rock_mesh(
+        points, faces, colors, _wrap_in_net(points, points[: len(net_corners)], net_faces), net_faces
+    )
 
 
 def build_mars_mesh() -> FlatMeshData:

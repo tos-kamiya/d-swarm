@@ -1181,6 +1181,36 @@ def _build_rock_shape() -> tuple[tuple[Vec3, ...], tuple[tuple[int, int, int], .
 
 ROCK_VERTICES, ROCK_FACES = _build_rock_shape()
 
+
+def _smooth_min(a: float, b: float, k: float) -> float:
+    """Return a smooth minimum so broad flat cuts meet with worn natural ridges."""
+    h = max(k - abs(a - b), 0.0) / k
+    return min(a, b) - h * h * k * 0.25
+
+
+def build_detailed_rock_shape(subdivisions: int = 3) -> tuple[tuple[Vec3, ...], tuple[tuple[int, int, int], ...]]:
+    """Return a finely subdivided lumpy rock matching ROCK_VERTICES's overall silhouette."""
+    shift = 0.045 if subdivisions >= 3 else 0.08  # noqa: PLR2004
+    corners, faces = build_broken_sphere(subdivisions, shift)
+    cuts = [(direction.normalize(), distance) for direction, distance in _ROCK_CUTS]
+    hollows = [(direction.normalize(), depth) for direction, depth in _ROCK_HOLLOWS]
+    points: list[Vec3] = []
+    for d in corners:
+        length = 0.96 + 0.09 * math.sin(3.1 * d.x + 2.3 * d.y + 0.6) + 0.05 * math.cos(5.3 * d.z - 3.1 * d.y)
+        length += 0.022 * math.sin(11.3 * d.x - 7.1 * d.z) * math.cos(9.7 * d.y + 4.3 * d.x)
+        for unit, distance in cuts:
+            facing = d.dot(unit)
+            if facing > EPSILON:
+                length = _smooth_min(length, distance / facing, 0.14)
+        for unit, depth in hollows:
+            t = math.acos(max(-1.0, min(1.0, d.dot(unit)))) / 0.44
+            if t < 1.0:
+                length -= depth * 0.85 * (1.0 - t * t)
+            length += 0.16 * depth * max(0.0, 1.0 - abs(t - 1.0) / 0.35)
+        points.append(d * length)
+    return tuple(points), tuple(faces)
+
+
 # One direction per octant: crabs perch on the facets that these point at
 _ROCK_PERCH_DIRECTIONS: tuple[Vec3, ...] = (
     Vec3(1.0, 1.0, 1.0),

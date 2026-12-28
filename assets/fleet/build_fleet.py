@@ -447,6 +447,7 @@ def build_mining_ship():
                             on_facet(f, t + 0.5 * math.sin(k * 2.1 + t), s, -1.15),
                             1.55 + 0.25 * math.sin(k * 3 + t),
                             k * 1.3 + t,
+                            subdivisions=1,
                         )
                 continue
             for t in (-2.15, 2.15):
@@ -469,7 +470,7 @@ def build_mining_ship():
     for f in range(WARSHIP_FACETS):
         ring_part("machine", 10.6, 15.4, 2.2, 5.2, f * 30, f * 30 + 30)
     disc("black", (0, 0, 0), 10.8, 4.6, 5.2)
-    rock((0, 0.6, 0), 8.0, 0.7)
+    rock((0, 0.6, 0), 8.0, 0.7, subdivisions=3)
     for k in range(6):
         base = math.radians(k * 60)
         w = 0.17

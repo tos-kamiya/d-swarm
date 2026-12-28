@@ -24,6 +24,8 @@ AO_RAYS = 32
 AO_DISTANCE = (
     0.45  # Surfaces further away than this do not darken a spot, unless a model is exported with another reach
 )
+SMOOTH_MATERIALS = frozenset({"rock"})
+SMOOTH_CREASE_COS = 0.35  # Faces meeting at a steeper angle (e.g. broken rock cuts) stay flat
 
 
 def toward_minus_z(v):
@@ -37,17 +39,35 @@ def toward_plus_z(v):
 
 
 def collect_triangles(collection, part_of):
-    """Return (part, material, corners, normal) of all triangles with their modifiers applied."""
+    """Return (part, material, corners, face_normal, corner_normals) of all triangles with modifiers applied."""
     depsgraph = bpy.context.evaluated_depsgraph_get()
     triangles = []
     for obj in collection.objects:
         mesh = obj.evaluated_get(depsgraph).to_mesh()
         mesh.calc_loop_triangles()
+        face_lists = {}
+        for tri in mesh.loop_triangles:
+            if tri.area > 1e-9 and mesh.materials[tri.material_index].name in SMOOTH_MATERIALS:
+                entry = (tri.normal.copy(), tri.area)
+                for v in tri.vertices:
+                    face_lists.setdefault(v, []).append(entry)
         for tri in mesh.loop_triangles:
             if tri.area > 1e-9:
                 corners = [mesh.vertices[v].co.copy() for v in tri.vertices]
                 part = part_of(obj.name, sum(c.x for c in corners))
-                triangles.append((part, mesh.materials[tri.material_index].name, corners, tri.normal.copy()))
+                material = mesh.materials[tri.material_index].name
+                face_normal = tri.normal.copy()
+                if material in SMOOTH_MATERIALS:
+                    corner_normals = []
+                    for v in tri.vertices:
+                        total = Vector()
+                        for other_normal, area in face_lists.get(v, ()):
+                            if other_normal.dot(face_normal) > SMOOTH_CREASE_COS:
+                                total += other_normal * area
+                        corner_normals.append(total.normalized() if total.length > 1e-9 else face_normal)
+                else:
+                    corner_normals = [face_normal, face_normal, face_normal]
+                triangles.append((part, material, corners, face_normal, corner_normals))
     return triangles
 
 
@@ -96,7 +116,7 @@ def export_model(
     slots = [material.name for material in palette]
     baked = {}
     parts = {}
-    for part, material, corners, normal in triangles:
+    for part, material, corners, normal, corner_normals in triangles:
         center = sum(corners, Vector()) / 3
         openness, visible = [], False
         for corner in corners:
@@ -106,7 +126,7 @@ def export_model(
             openness.append(baked[key][0])
             visible = visible or baked[key][1]
         if is_room or part.startswith(tuple(keep)) or visible or bake_openness(tree, center, normal, reach)[1]:
-            parts.setdefault(part, []).append((slots.index(material), corners, normal, openness))
+            parts.setdefault(part, []).append((slots.index(material), corners, corner_normals, openness))
 
     positions, normals = array("f"), array("h")
     materials, occlusion, indices = array("B"), array("B"), array("H")
@@ -114,10 +134,10 @@ def export_model(
     ranges = []
     for part, faces in sorted(parts.items()):
         first = len(indices)
-        for slot, corners, normal, openness in faces:
-            for corner, light in zip(corners, openness, strict=True):
+        for slot, corners, corner_normals, openness in faces:
+            for corner, shade_normal, light in zip(corners, corner_normals, openness, strict=True):
                 position = tuple(round(c, 5) for c in axes(corner))
-                direction = tuple(round(c * 32767) for c in axes(normal))
+                direction = tuple(round(c * 32767) for c in axes(shade_normal))
                 shade = round(light * 255)
                 key = (part, position, direction, slot, shade)
                 if key not in known:
