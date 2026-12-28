@@ -3988,7 +3988,7 @@ class GameWindow(pyglet.window.Window):
             if scene.boss_asteroid is not None:
                 self._configure_fog_uniforms(self._rock_program, fog_on=self.fog_enabled, fog_max=0.68, fog_far=440.0)
                 self._rock_program["model"] = scene.boss_asteroid
-                self._rock_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
+                self._rock_program["tint_color"] = (0.82, 0.82, 0.82, 1.0)
                 inv_tile = 1.0 / BOSS_ASTEROID_TILE
                 self._rock_program["tex_scale"] = (inv_tile, inv_tile, inv_tile)
                 self._rock_program["bump_strength"] = BOSS_ASTEROID_BUMP_STRENGTH
@@ -4012,7 +4012,13 @@ class GameWindow(pyglet.window.Window):
             for obs, model in scene.rocks:
                 self._rock_program["model"] = model
                 self._rock_program["tex_scale"] = self._rock_tex_scale(obs.scale)
-                self._rock_program["tint_color"] = obs.color
+                tint = 0.82 if self.world.stage == "asteroid" else 1.0
+                self._rock_program["tint_color"] = (
+                    obs.color[0] * tint,
+                    obs.color[1] * tint,
+                    obs.color[2] * tint,
+                    obs.color[3],
+                )
                 self._rock_gpu.triangles.draw(gl.GL_TRIANGLES)
 
             # Meteors (far half only: parts ahead of the player's plane stay solid opaque)
@@ -4023,7 +4029,13 @@ class GameWindow(pyglet.window.Window):
                 for meteor, model in scene.meteors:
                     self._rock_program["model"] = model
                     self._rock_program["tex_scale"] = self._rock_tex_scale(meteor.scale)
-                    self._rock_program["tint_color"] = meteor.color
+                    tint = 0.82 if self.world.stage == "asteroid" else 1.0
+                    self._rock_program["tint_color"] = (
+                        meteor.color[0] * tint,
+                        meteor.color[1] * tint,
+                        meteor.color[2] * tint,
+                        meteor.color[3],
+                    )
                     self._rock_gpu.triangles.draw(gl.GL_TRIANGLES)
                 self._configure_fog_uniforms(
                     self._rock_program, fog_on=self.fog_enabled, fog_max=OBJECT_FOG_MAX, clip_mode=0.0
@@ -4327,7 +4339,13 @@ class GameWindow(pyglet.window.Window):
                 for meteor, model in scene.meteors:
                     self._rock_program["model"] = model
                     self._rock_program["tex_scale"] = self._rock_tex_scale(meteor.scale)
-                    self._rock_program["tint_color"] = meteor.color
+                    tint = 0.82 if self.world.stage == "asteroid" else 1.0
+                    self._rock_program["tint_color"] = (
+                        meteor.color[0] * tint,
+                        meteor.color[1] * tint,
+                        meteor.color[2] * tint,
+                        meteor.color[3],
+                    )
                     self._rock_gpu.triangles.draw(gl.GL_TRIANGLES)
         self._draw_solids(
             scene.split_pieces, fog_max=1.0, fog_far=STATION_VIS_RANGE, clip_mode=-1.0, near_alpha=SPLIT_NEAR_ALPHA
