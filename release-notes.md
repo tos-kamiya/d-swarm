@@ -1,5 +1,10 @@
 # d-swarm Release Notes
 
+## 0.7.1
+
+- Aim the lock-on sight with `IJKL` as well as the arrow keys, making it easier
+  to reach `Space` while aiming.
+
 ## 0.7.0
 
 - Hear which side a threat comes from. Outside sounds now pan left and right
