@@ -2262,8 +2262,8 @@ def build_boss_asteroid_mesh(
                 level = max(0.0, min(1.0, (30.0 - away) / 13.0))
                 point = Vec3(point.x, point.y, point.z + (terrace.z - point.z) * level)
         points.append(point)
-        tone = shade * 0.50
-        colors.append((tone, tone * 0.83, tone * 0.72, 1.0))
+        tone = shade * 0.34
+        colors.append((tone, tone * 0.85, tone * 0.78, 1.0))
 
     net_corners, net_faces = build_broken_sphere(2, 0.0)
     return _pack_smooth_rock_mesh(
