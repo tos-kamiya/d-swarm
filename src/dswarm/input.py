@@ -158,7 +158,7 @@ class InputManager:
         switch_view = bool(self._keys[key.V])
         pause = bool(self._keys[key.P])
 
-        # Keyboard: WASD moves across screen plane, Arrow keys aim diagonally into depth
+        # Keyboard: WASD moves across screen plane, Arrow keys / IJKL aim diagonally into depth
         if self._keys[key.D]:
             move_x += 1.0
         if self._keys[key.A]:
@@ -167,13 +167,13 @@ class InputManager:
             move_y += 1.0
         if self._keys[key.S]:
             move_y -= 1.0
-        if self._keys[key.RIGHT]:
+        if self._keys[key.RIGHT] or self._keys[key.L]:
             aim_x += 1.0
-        if self._keys[key.LEFT]:
+        if self._keys[key.LEFT] or self._keys[key.J]:
             aim_x -= 1.0
-        if self._keys[key.UP]:
+        if self._keys[key.UP] or self._keys[key.I]:
             aim_y += 1.0
-        if self._keys[key.DOWN]:
+        if self._keys[key.DOWN] or self._keys[key.K]:
             aim_y -= 1.0
         fire_buttons.update(name for name, symbol in FIRE_KEYS.items() if self._keys[symbol])
 
