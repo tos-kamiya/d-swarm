@@ -31,7 +31,16 @@ from pyglet.math import Mat4, Vec3
 
 from dswarm.entities import DomeBoss
 from dswarm.graphics import build_basis_matrix
-from dswarm.main import FLEET_SHIP_MODELS, GameWindow, _project_to_screen, _SolidDraw
+from dswarm.main import (
+    BOSS_ASTEROID_BUMP_STRENGTH,
+    BOSS_ASTEROID_SHADE_STRENGTH,
+    BOSS_ASTEROID_TILE,
+    FLEET_SHIP_MODELS,
+    ROCK_TEX_UNIT,
+    GameWindow,
+    _project_to_screen,
+    _SolidDraw,
+)
 from dswarm.models import load_model
 from dswarm.poses import tower_part_placement
 from dswarm.simulation import SKILLS, SimulatedPilot
@@ -262,10 +271,17 @@ class Catalog:
         draws = [_SolidDraw(window._load_solid(model), place, tint=tint) for model, place in parts]
         window._draw_solids(draws)
         if asteroid is not None:
-            with window._lit_program:
-                window._configure_fog_uniforms(window._lit_program, fog_on=False)
-                window._lit_program["model"] = asteroid
-                window._lit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
+            with window._rock_program:
+                window._rock_program["light_dir"] = window._light_dir
+                window._rock_program["rock_map"] = ROCK_TEX_UNIT
+                window._rock_program["planar_mode"] = 0.0
+                inv_tile = 1.0 / BOSS_ASTEROID_TILE
+                window._rock_program["tex_scale"] = (inv_tile, inv_tile, inv_tile)
+                window._rock_program["bump_strength"] = BOSS_ASTEROID_BUMP_STRENGTH
+                window._rock_program["shade_strength"] = BOSS_ASTEROID_SHADE_STRENGTH
+                window._configure_fog_uniforms(window._rock_program, fog_on=False)
+                window._rock_program["model"] = asteroid
+                window._rock_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
                 window._boss_asteroid_gpu.triangles.draw(gl.GL_TRIANGLES)
         with window._unlit_program:
             window._configure_fog_uniforms(window._unlit_program, fog_on=False)

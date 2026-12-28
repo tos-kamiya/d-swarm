@@ -42,6 +42,7 @@ PLANET_CURVE_RINGS = 30
 PLANET_CURVE_ANGLE = math.radians(32.0)  # Beyond the horizon of the highest point of the route
 PLANET_CURVE_SPLIT = 4  # Sectors of the curve per sector of the ground
 GRASS_FREE_RADIUS = 52.0  # Around the shaft of the base
+ROCK_TEX_SIZE = 512  # Seamless 2D regolith/crater normal+shade tile baked once at startup
 
 # --- Shaders (OpenGL 3.3 Core, WindowBlock UBO) ---
 
@@ -344,14 +345,278 @@ void main()
 }
 """
 
+# Shared lookup for the startup-baked 2D rock/regolith slope+shade tile
+ROCK_SURFACE_GLSL = """
+uniform sampler2D rock_map;
+
+// Sample the baked rock slope and shade from three axis-aligned planes in local space.
+// Returns vec4(grad_x, grad_y, grad_z, shade_delta), each centered around 0.
+vec4 rock_triplanar(vec3 p, vec3 local_n)
+{
+    vec3 w = max(abs(normalize(local_n)) - 0.2, 0.0);
+    w /= max(w.x + w.y + w.z, 1e-4);
+    vec3 sx = texture(rock_map, p.zy).rgb - 0.5;
+    vec3 sy = texture(rock_map, p.xz).rgb - 0.5;
+    vec3 sz = texture(rock_map, p.xy).rgb - 0.5;
+    vec3 grad = w.x * vec3(0.0, sx.y, sx.x)
+        + w.y * vec3(sy.x, 0.0, sy.y)
+        + w.z * vec3(sz.x, sz.y, 0.0);
+    float shade = w.x * sx.z + w.y * sy.z + w.z * sz.z;
+    return vec4(grad * 2.0, shade * 2.0);
+}
+"""
+
+ROCK_BAKE_VERTEX_SHADER = """#version 330 core
+in vec2 position;
+out vec2 v_uv;
+
+void main()
+{
+    v_uv = position * 0.5 + 0.5;
+    gl_Position = vec4(position, 0.0, 1.0);
+}
+"""
+
+# Bakes a seamless 2D regolith and crater tile once at startup: RG = height slope, B = shade
+ROCK_BAKE_FRAGMENT_SHADER = """#version 330 core
+in vec2 v_uv;
+out vec4 frag_color;
+
+vec2 wrap(vec2 p, float period)
+{
+    return mod(mod(p, period) + period, period);
+}
+
+float hash2(vec2 p)
+{
+    vec3 p3 = fract(vec3(p.xyx) * vec3(0.1031, 0.1030, 0.0973));
+    p3 += dot(p3, p3.yzx + 33.33);
+    return fract((p3.x + p3.y) * p3.z);
+}
+
+float periodic_noise(vec2 uv, float period, vec2 shift)
+{
+    vec2 p = uv * period;
+    vec2 i = floor(p);
+    vec2 f = p - i;
+    f = f * f * (3.0 - 2.0 * f);
+    vec2 i00 = wrap(i, period) + shift;
+    vec2 i10 = wrap(i + vec2(1.0, 0.0), period) + shift;
+    vec2 i01 = wrap(i + vec2(0.0, 1.0), period) + shift;
+    vec2 i11 = wrap(i + vec2(1.0, 1.0), period) + shift;
+    return mix(
+        mix(hash2(i00), hash2(i10), f.x),
+        mix(hash2(i01), hash2(i11), f.x),
+        f.y
+    );
+}
+
+// Returns vec2(height, bowl_darkness) for periodic craters with raised rims
+vec2 periodic_craters(vec2 uv, float period, vec2 shift, float chance)
+{
+    vec2 p = uv * period;
+    vec2 cell = floor(p);
+    float height = 0.0;
+    float dark = 0.0;
+    for (int x = -1; x <= 1; x++) {
+        for (int y = -1; y <= 1; y++) {
+            vec2 c = cell + vec2(float(x), float(y));
+            vec2 w = wrap(c, period) + shift;
+            if (hash2(w + 73.1) > chance) {
+                continue;
+            }
+            vec2 mid = c + 0.18 + 0.64 * vec2(hash2(w), hash2(w + 31.7));
+            float radius = 0.18 + 0.34 * hash2(w + 11.9);
+            float t = length(p - mid) / radius;
+            float bowl = 1.0 - smoothstep(0.0, 0.96, t);
+            float rim = max(0.0, 1.0 - abs(t - 1.0) / 0.34);
+            height += (-bowl + 0.28 * rim) * radius;
+            dark += bowl * (0.55 + 0.45 * radius) - 0.16 * rim;
+        }
+    }
+    return vec2(height, dark);
+}
+
+float rock_fbm(vec2 uv)
+{
+    return 0.50 * periodic_noise(uv, 4.0, vec2(1.0, 3.0))
+        + 0.25 * periodic_noise(uv, 8.0, vec2(11.0, 7.0))
+        + 0.13 * periodic_noise(uv, 16.0, vec2(23.0, 17.0))
+        + 0.07 * periodic_noise(uv, 32.0, vec2(41.0, 29.0))
+        + 0.05 * periodic_noise(uv, 64.0, vec2(59.0, 47.0));
+}
+
+float rock_height(vec2 uv)
+{
+    vec2 c1 = periodic_craters(uv, 5.0, vec2(3.0, 9.0), 0.55);
+    vec2 c2 = periodic_craters(uv, 11.0, vec2(19.0, 43.0), 0.50);
+    vec2 c3 = periodic_craters(uv, 23.0, vec2(61.0, 13.0), 0.45);
+    return 0.022 * rock_fbm(uv) + 0.044 * c1.x + 0.024 * c2.x + 0.011 * c3.x;
+}
+
+void main()
+{
+    const float STEP = 1.0 / 512.0;
+    float sx = (rock_height(v_uv + vec2(STEP, 0.0)) - rock_height(v_uv - vec2(STEP, 0.0))) / (2.0 * STEP);
+    float sy = (rock_height(v_uv + vec2(0.0, STEP)) - rock_height(v_uv - vec2(0.0, STEP))) / (2.0 * STEP);
+
+    vec2 c1 = periodic_craters(v_uv, 5.0, vec2(3.0, 9.0), 0.55);
+    vec2 c2 = periodic_craters(v_uv, 11.0, vec2(19.0, 43.0), 0.50);
+    vec2 c3 = periodic_craters(v_uv, 23.0, vec2(61.0, 13.0), 0.45);
+    float tone = 0.60 * periodic_noise(v_uv, 4.0, vec2(71.0, 29.0))
+        + 0.40 * periodic_noise(v_uv, 8.0, vec2(17.0, 83.0)) - 0.5;
+    float pit_dark = 0.40 * c1.y + 0.28 * c2.y + 0.16 * c3.y;
+    float shade = clamp(0.5 + tone * 0.55 - (pit_dark - 0.045) * 0.55, 0.0, 1.0);
+    vec2 slope = clamp(vec2(sx, sy) * 0.5 + 0.5, 0.0, 1.0);
+    frag_color = vec4(slope, shade, 1.0);
+}
+"""
+
+ROCK_VERTEX_SHADER = """#version 330 core
+in vec3 position;
+in vec3 normal;
+in vec4 color;
+
+out vec3 v_place;
+out vec3 v_local_normal;
+out vec3 v_normal;
+flat out vec3 v_axis_x;
+flat out vec3 v_axis_y;
+flat out vec3 v_axis_z;
+out vec4 v_color;
+out float v_view_dist;
+out float v_plane_dist;
+
+uniform WindowBlock
+{
+    mat4 projection;
+    mat4 view;
+} window;
+
+uniform mat4 model;
+uniform vec3 plane_origin;
+uniform vec3 plane_normal;
+
+void main()
+{
+    vec4 world_pos = model * vec4(position, 1.0);
+    vec4 view_pos = window.view * world_pos;
+    gl_Position = window.projection * view_pos;
+
+    mat3 normal_matrix = transpose(inverse(mat3(model)));
+    v_place = position;
+    v_local_normal = normal;
+    v_normal = normalize(normal_matrix * normal);
+    v_axis_x = normalize(model[0].xyz);
+    v_axis_y = normalize(model[1].xyz);
+    v_axis_z = normalize(model[2].xyz);
+    v_color = color;
+    v_view_dist = length(view_pos.xyz);
+    v_plane_dist = dot(world_pos.xyz - plane_origin, plane_normal);
+}
+"""
+
+ROCK_FRAGMENT_SHADER = (
+    """#version 330 core
+in vec3 v_place;
+in vec3 v_local_normal;
+in vec3 v_normal;
+flat in vec3 v_axis_x;
+flat in vec3 v_axis_y;
+flat in vec3 v_axis_z;
+in vec4 v_color;
+in float v_view_dist;
+in float v_plane_dist;
+
+out vec4 frag_color;
+
+uniform vec3 light_dir;
+uniform vec4 tint_color;
+uniform vec3 fog_color;
+uniform float fog_near;
+uniform float fog_far;
+uniform float fog_max;
+uniform float fog_enabled;
+uniform float clip_mode;   // 0 = full, +1 = far side only (opaque), -1 = near side only (translucent)
+uniform float near_alpha;
+uniform vec3 tex_scale;
+uniform float planar_mode;  // 1 = two rotated 2D XZ layers (moon terrain), 0 = 3D triplanar (asteroids)
+uniform float bump_strength;
+uniform float shade_strength;
+"""
+    + ROCK_SURFACE_GLSL
+    + """
+// Two rotated 2D scales across XZ so the lunar plain never shows a repeating grid
+vec4 rock_planar_xz(vec2 p)
+{
+    const mat2 TURN = mat2(0.8, -0.6, 0.6, 0.8);
+    vec3 a = texture(rock_map, p).rgb - 0.5;
+    vec3 b = texture(rock_map, TURN * p * 0.37 + vec2(0.31, 0.73)).rgb - 0.5;
+    vec2 grad_b = (transpose(TURN) * b.xy) * 0.65;
+    vec2 grad = a.xy * 0.85 + grad_b;
+    float shade = a.z * 0.70 + b.z * 0.55;
+    return vec4(grad.x * 2.0, 0.0, grad.y * 2.0, shade * 2.0);
+}
+
+void main()
+{
+    if (clip_mode > 0.5 && v_plane_dist < 0.0) {
+        discard;
+    }
+    if (clip_mode < -0.5 && v_plane_dist >= 0.0) {
+        discard;
+    }
+
+    vec3 n = normalize(v_normal);
+    vec4 detail = planar_mode > 0.5
+        ? rock_planar_xz(v_place.xz * tex_scale.x)
+        : rock_triplanar(v_place * tex_scale, v_local_normal);
+    vec3 world_grad = v_axis_x * detail.x + v_axis_y * detail.y + v_axis_z * detail.z;
+    world_grad -= n * dot(world_grad, n);
+    n = normalize(n - bump_strength * world_grad);
+
+    vec3 l = normalize(light_dir);
+    float diffuse = max(dot(n, l), 0.0);
+    float back_fill = max(dot(n, -l), 0.0) * 0.14;
+    float ambient = 0.24;
+    float lighting = min(ambient + diffuse * 0.76 + back_fill, 1.0);
+
+    float surface_shade = clamp(1.0 + detail.w * shade_strength, 0.62, 1.38);
+    vec3 base_rgb = v_color.rgb * tint_color.rgb * surface_shade * lighting;
+    float alpha = v_color.a * tint_color.a;
+
+    if (clip_mode > 0.5) {
+        // Subtle glowing seam right where a meteor slices through the player's plane
+        float seam = 1.0 - smoothstep(0.0, 0.38, v_plane_dist);
+        base_rgb = mix(base_rgb, vec3(1.0, 0.58, 0.22), seam * 0.65);
+    } else if (clip_mode < -0.5) {
+        // Cool slightly desaturated translucent look for parts closer to the camera than the player
+        base_rgb = mix(base_rgb, vec3(0.45, 0.62, 0.80), 0.25);
+        alpha *= near_alpha;
+    }
+
+    float fog_factor = clamp((v_view_dist - fog_near) / max(fog_far - fog_near, 0.001), 0.0, 1.0);
+    fog_factor = min(fog_factor * fog_factor, fog_max) * fog_enabled;
+
+    vec3 final_rgb = mix(base_rgb, fog_color, fog_factor);
+    frag_color = vec4(final_rgb, alpha);
+}
+"""
+)
+
 SOLID_VERTEX_SHADER = """#version 330 core
 in vec3 position;
 in vec3 normal;
 in vec3 color;
 in vec4 surface;  // Metallic, roughness, glow, openness
 
+out vec3 v_place;
+out vec3 v_local_normal;
 out vec3 v_world_pos;
 out vec3 v_normal;
+flat out vec3 v_axis_x;
+flat out vec3 v_axis_y;
+flat out vec3 v_axis_z;
 out vec3 v_color;
 out vec4 v_surface;
 out float v_view_dist;
@@ -372,8 +637,13 @@ void main()
     vec4 world_pos = model * vec4(position, 1.0);
     vec4 view_pos = window.view * world_pos;
     gl_Position = window.projection * view_pos;
+    v_place = position;
+    v_local_normal = normal;
     v_world_pos = world_pos.xyz;
     v_normal = mat3(model) * normal;
+    v_axis_x = normalize(model[0].xyz);
+    v_axis_y = normalize(model[1].xyz);
+    v_axis_z = normalize(model[2].xyz);
     v_color = color;
     v_surface = surface;
     v_view_dist = length(view_pos.xyz);
@@ -407,8 +677,13 @@ vec3 dawn(vec3 dir, float h)
 
 SOLID_FRAGMENT_SHADER = (
     """#version 330 core
+in vec3 v_place;
+in vec3 v_local_normal;
 in vec3 v_world_pos;
 in vec3 v_normal;
+flat in vec3 v_axis_x;
+flat in vec3 v_axis_y;
+flat in vec3 v_axis_z;
 in vec3 v_color;
 in vec4 v_surface;
 in float v_view_dist;
@@ -430,6 +705,7 @@ uniform float shadows;  // 1 = the sun casts the shadows in shadow_map
 uniform sampler2D shadow_map;
 uniform mat4 shadow_matrix;  // From the world to the shadow map, each axis from -1 to 1
 uniform float shadow_texel;  // Size of a texel of the shadow map in the world
+uniform float rock_detail;  // 1 = add baked crater/regolith detail on rock material (roughness > 0.9)
 uniform float flash;  // 0 = normal, 1 = white-hot (blinking after a hit)
 uniform float ghost;  // 0 = solid, 1 = see-through with brighter rims
 uniform float opacity;  // Below 1 for wrecks that fade out
@@ -447,6 +723,7 @@ uniform float clip_mode;   // 0 = full, +1 = far side only (opaque), -1 = near s
 uniform float near_alpha;
 """
     + DAWN_GLSL
+    + ROCK_SURFACE_GLSL
     + """
 const float PI = 3.14159265;
 const float DEEP_HAZE = 0.09;  // Share of the light from below that the air scatters
@@ -521,6 +798,13 @@ void main()
     float metallic = v_surface.x;
     float roughness = max(v_surface.y, 0.12);
     float openness = v_surface.w;
+    if (roughness > 0.9 && rock_detail > 0.5) {
+        vec4 detail = rock_triplanar(v_place * 0.42, v_local_normal);
+        vec3 world_grad = v_axis_x * detail.x + v_axis_y * detail.y + v_axis_z * detail.z;
+        world_grad -= n * dot(world_grad, n);
+        n = normalize(n - 0.85 * world_grad);
+        color *= clamp(1.0 + detail.w * 0.42, 0.55, 1.45);
+    }
     vec3 f0 = mix(vec3(0.04), color, metallic);
 
     vec3 lit = shade(n, v, sun, sun_color, color, f0, metallic, roughness) * mix(0.35, 1.0, openness)
@@ -974,6 +1258,22 @@ def solid_environment(
         atmo = PLANET_TWILIGHT_ENVIRONMENT.lerp(PLANET_DAWN_ENVIRONMENT, sunlight)
         return SPACE_ENVIRONMENT.lerp(atmo, air).lerp(STRONGHOLD_ENVIRONMENT, underground)
     return SPACE_ENVIRONMENT
+
+
+def create_rock_bake_program() -> ShaderProgram:
+    """Compile and link the shader program that bakes the seamless 2D rock/regolith tile once at startup."""
+    return ShaderProgram(
+        Shader(ROCK_BAKE_VERTEX_SHADER, "vertex"),
+        Shader(ROCK_BAKE_FRAGMENT_SHADER, "fragment"),
+    )
+
+
+def create_rock_program() -> ShaderProgram:
+    """Compile and link the lightweight 2D-textured shader program for asteroids and the lunar terrain."""
+    return ShaderProgram(
+        Shader(ROCK_VERTEX_SHADER, "vertex"),
+        Shader(ROCK_FRAGMENT_SHADER, "fragment"),
+    )
 
 
 def create_solid_program() -> ShaderProgram:

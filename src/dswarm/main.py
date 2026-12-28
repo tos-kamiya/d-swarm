@@ -26,6 +26,7 @@ from dswarm.graphics import (
     PYRAMID_BARRIER_EDGES,
     PYRAMID_BARRIER_FACES,
     PYRAMID_BARRIER_VERTICES,
+    ROCK_TEX_SIZE,
     SPACE_ENVIRONMENT,
     FlatMeshData,
     LineMeshData,
@@ -56,6 +57,8 @@ from dswarm.graphics import (
     create_body_program,
     create_ground_program,
     create_lit_fog_program,
+    create_rock_bake_program,
+    create_rock_program,
     create_sky_program,
     create_solid_program,
     create_unlit_fog_program,
@@ -209,6 +212,17 @@ STAGE_TITLES: dict[StageId, str] = {
     "stronghold": "STRONGHOLD",
 }
 SHADOW_UNIT = 5  # Texture unit that nothing else uses
+ROCK_TEX_UNIT = 6  # Seamless 2D regolith/crater map baked once at startup
+MOON_FLOOR_TILE = 42.0
+BOSS_ASTEROID_TILE = 76.0
+ROCK_TILE_BASE = 1.8
+ROCK_TILE_PER_RADIUS = 0.85
+MOON_BUMP_STRENGTH = 0.95
+MOON_SHADE_STRENGTH = 0.28
+ROCK_BUMP_STRENGTH = 0.85
+ROCK_SHADE_STRENGTH = 0.28
+BOSS_ASTEROID_BUMP_STRENGTH = 0.90
+BOSS_ASTEROID_SHADE_STRENGTH = 0.30
 # Radius at the distance of Mars and color of the layers of light around the sun in the opening
 SUN_GLARE = (
     (420.0, (0.95, 0.62, 0.38, 0.16)),
@@ -697,8 +711,10 @@ class GameWindow(pyglet.window.Window):
 
         # Shaders
         self._lit_program = create_lit_fog_program()
+        self._rock_program = create_rock_program()
         self._unlit_program = create_unlit_fog_program()
         self._solid_program = create_solid_program()
+        self._rock_texture = self._create_rock_texture()
 
         self._load_models()
         self._create_shapes()
@@ -771,7 +787,7 @@ class GameWindow(pyglet.window.Window):
             shape: [self._load_wreck(shape, sequence) for sequence in sequences]
             for shape, sequences in WRECK_SEQUENCES.items()
         }
-        self._rock_gpu = _GpuMesh(build_rock_mesh(), self._lit_program, self._unlit_program)
+        self._rock_gpu = _GpuMesh(build_rock_mesh(), self._rock_program, self._unlit_program)
         self._box_gpu = _GpuMesh(build_box_mesh(), self._lit_program, self._unlit_program)
         self._beacon_gpu = self._load_solid("beacon")
         self._turret_gpus = {name: self._load_solid(name) for name in ("turret", "small_turret", "heavy_turret")}
@@ -785,7 +801,7 @@ class GameWindow(pyglet.window.Window):
         self._boss_pod_gpu = self._load_solid("boss_pod")
         self._beacon_carrier_gpu = self._load_solid("boss")
         self._barrier_gen_gpu = self._load_solid("generator")
-        self._boss_asteroid_gpu = _GpuMesh(build_boss_asteroid_mesh(), self._lit_program, self._unlit_program)
+        self._boss_asteroid_gpu = _GpuMesh(build_boss_asteroid_mesh(), self._rock_program, self._unlit_program)
         self._mining_robot_gpu = self._load_solid("mining_robot")
         self._mass_driver_gpu = self._load_solid("mass_driver")
         # Bay and door by number of rows of fighters
@@ -1059,7 +1075,7 @@ class GameWindow(pyglet.window.Window):
         if self.world.stage == "moon":
             self._moon_floor_gpu = _GpuMesh(
                 build_moon_floor_mesh(ridges=self.world.crater_ridges),
-                self._lit_program,
+                self._rock_program,
                 self._unlit_program,
             )
         else:
@@ -1306,6 +1322,8 @@ class GameWindow(pyglet.window.Window):
             gl.glDeleteTextures(1, self._movie_color_texture)
         if self._movie_depth_buffer.value:
             gl.glDeleteRenderbuffers(1, self._movie_depth_buffer)
+        if self._rock_texture.value:
+            gl.glDeleteTextures(1, self._rock_texture)
         super().on_close()
 
     def update(self, dt: float) -> None:
@@ -2074,6 +2092,8 @@ class GameWindow(pyglet.window.Window):
         program["env_band"] = env.env_band
         program["fill"] = 1.0
         program["shadows"] = 0.0
+        program["rock_map"] = ROCK_TEX_UNIT
+        program["rock_detail"] = 1.0
         program["flash"] = 0.0
         program["ghost"] = 0.0
         program["opacity"] = 1.0
@@ -3041,6 +3061,53 @@ class GameWindow(pyglet.window.Window):
             ship = self._player_gpu if index == 0 else self._wingman_gpu
             ship.triangles.draw(gl.GL_TRIANGLES)
 
+    def _create_rock_texture(self) -> gl.GLuint:
+        """Bake the seamless 2D regolith and crater slope/shade tile once at startup."""
+        texture, fbo = gl.GLuint(), gl.GLuint()
+        gl.glGenTextures(1, texture)
+        gl.glGenFramebuffers(1, fbo)
+        gl.glActiveTexture(gl.GL_TEXTURE0 + ROCK_TEX_UNIT)
+        gl.glBindTexture(gl.GL_TEXTURE_2D, texture)
+        gl.glTexImage2D(
+            gl.GL_TEXTURE_2D,
+            0,
+            gl.GL_RGBA8,
+            ROCK_TEX_SIZE,
+            ROCK_TEX_SIZE,
+            0,
+            gl.GL_RGBA,
+            gl.GL_UNSIGNED_BYTE,
+            None,
+        )
+        for name, value in (
+            (gl.GL_TEXTURE_MIN_FILTER, gl.GL_LINEAR_MIPMAP_LINEAR),
+            (gl.GL_TEXTURE_MAG_FILTER, gl.GL_LINEAR),
+            (gl.GL_TEXTURE_WRAP_S, gl.GL_REPEAT),
+            (gl.GL_TEXTURE_WRAP_T, gl.GL_REPEAT),
+        ):
+            gl.glTexParameteri(gl.GL_TEXTURE_2D, name, value)
+
+        gl.glBindFramebuffer(gl.GL_FRAMEBUFFER, fbo)
+        gl.glFramebufferTexture2D(gl.GL_FRAMEBUFFER, gl.GL_COLOR_ATTACHMENT0, gl.GL_TEXTURE_2D, texture, 0)
+        gl.glDrawBuffer(gl.GL_COLOR_ATTACHMENT0)
+        gl.glViewport(0, 0, ROCK_TEX_SIZE, ROCK_TEX_SIZE)
+        gl.glDisable(gl.GL_DEPTH_TEST)
+        gl.glDisable(gl.GL_CULL_FACE)
+        gl.glDisable(gl.GL_BLEND)
+        bake_program = create_rock_bake_program()
+        positions = (-1.0, -1.0, 1.0, -1.0, 1.0, 1.0, -1.0, -1.0, 1.0, 1.0, -1.0, 1.0)
+        quad = bake_program.vertex_list(6, gl.GL_TRIANGLES, position=("f", positions))
+        with bake_program:
+            quad.draw(gl.GL_TRIANGLES)
+        quad.delete()
+        gl.glBindFramebuffer(gl.GL_FRAMEBUFFER, 0)
+        gl.glDeleteFramebuffers(1, fbo)
+        gl.glGenerateMipmap(gl.GL_TEXTURE_2D)
+        gl.glActiveTexture(gl.GL_TEXTURE0)
+        framebuffer_width, framebuffer_height = self.get_framebuffer_size()
+        gl.glViewport(0, 0, framebuffer_width, framebuffer_height)
+        return texture
+
     def _create_shadow_map(self) -> None:
         """Create a depth texture that is drawn into from the direction of the sun."""
         self._shadow_texture, self._shadow_buffer = gl.GLuint(), gl.GLuint()
@@ -3087,6 +3154,7 @@ class GameWindow(pyglet.window.Window):
         gl.glClear(gl.GL_DEPTH_BUFFER_BIT)
         with self._solid_program:
             self._configure_solid_program(fog_max=0.0, environment=SPACE_ENVIRONMENT)
+            self._solid_program["rock_detail"] = 0.0
             self._draw_carrier_and_ships(t, frame, shadow=True)
         gl.glBindFramebuffer(gl.GL_FRAMEBUFFER, scene_framebuffer.value)
         gl.glViewport(0, 0, *scene_size)
@@ -3872,12 +3940,16 @@ class GameWindow(pyglet.window.Window):
             self._ground_program["fog_enabled"] = 1.0 if self.fog_enabled else 0.0
             self._planet_gpu.triangles.draw(gl.GL_TRIANGLES)
 
+    @staticmethod
+    def _rock_tex_scale(scale: Vec3) -> tuple[float, float, float]:
+        tile = ROCK_TILE_BASE + ROCK_TILE_PER_RADIUS * max(scale.x, scale.y, scale.z)
+        return (scale.x / tile, scale.y / tile, scale.z / tile)
+
     def _draw_rocks_and_ground(self, scene: _Scene) -> None:
         """Draw the ground, the rocks, and the far halves of the meteors."""
-        with self._lit_program:
-            self._lit_program["light_dir"] = self._light_dir
-
-            if self._grass_gpu is not None:
+        if self._grass_gpu is not None:
+            with self._lit_program:
+                self._lit_program["light_dir"] = self._light_dir
                 self._configure_fog_uniforms(
                     self._lit_program, fog_on=self.fog_enabled, fog_max=PLANET_FOG_MAX, fog_far=self._planet_fog_far
                 )
@@ -3887,46 +3959,77 @@ class GameWindow(pyglet.window.Window):
                 self._grass_gpu.triangles.draw(gl.GL_TRIANGLES)
                 gl.glEnable(gl.GL_CULL_FACE)
 
+        if not (
+            self._moon_floor_gpu is not None
+            or scene.boss_asteroid is not None
+            or scene.boss_rocks
+            or scene.rocks
+            or scene.meteors
+        ):
+            return
+
+        with self._rock_program:
+            self._rock_program["light_dir"] = self._light_dir
+            self._rock_program["rock_map"] = ROCK_TEX_UNIT
+
             if self._moon_floor_gpu is not None:
-                self._configure_fog_uniforms(self._lit_program, fog_on=self.fog_enabled, fog_max=0.72, fog_far=440.0)
-                self._lit_program["model"] = Mat4()
-                self._lit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
+                self._configure_fog_uniforms(self._rock_program, fog_on=self.fog_enabled, fog_max=0.72, fog_far=440.0)
+                self._rock_program["model"] = Mat4()
+                self._rock_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
+                self._rock_program["planar_mode"] = 1.0
+                inv_tile = 1.0 / MOON_FLOOR_TILE
+                self._rock_program["tex_scale"] = (inv_tile, inv_tile, inv_tile)
+                self._rock_program["bump_strength"] = MOON_BUMP_STRENGTH
+                self._rock_program["shade_strength"] = MOON_SHADE_STRENGTH
                 self._moon_floor_gpu.triangles.draw(gl.GL_TRIANGLES)
 
+            self._rock_program["planar_mode"] = 0.0
+
             if scene.boss_asteroid is not None:
-                self._configure_fog_uniforms(self._lit_program, fog_on=self.fog_enabled, fog_max=0.68, fog_far=440.0)
-                self._lit_program["model"] = scene.boss_asteroid
-                self._lit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
+                self._configure_fog_uniforms(self._rock_program, fog_on=self.fog_enabled, fog_max=0.68, fog_far=440.0)
+                self._rock_program["model"] = scene.boss_asteroid
+                self._rock_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
+                inv_tile = 1.0 / BOSS_ASTEROID_TILE
+                self._rock_program["tex_scale"] = (inv_tile, inv_tile, inv_tile)
+                self._rock_program["bump_strength"] = BOSS_ASTEROID_BUMP_STRENGTH
+                self._rock_program["shade_strength"] = BOSS_ASTEROID_SHADE_STRENGTH
                 self._boss_asteroid_gpu.triangles.draw(gl.GL_TRIANGLES)
 
+            self._rock_program["bump_strength"] = ROCK_BUMP_STRENGTH
+            self._rock_program["shade_strength"] = ROCK_SHADE_STRENGTH
+
             if scene.boss_rocks:
-                self._configure_fog_uniforms(self._lit_program, fog_on=self.fog_enabled, fog_max=OBJECT_FOG_MAX)
+                self._configure_fog_uniforms(self._rock_program, fog_on=self.fog_enabled, fog_max=OBJECT_FOG_MAX)
                 for rock, model in scene.boss_rocks:
-                    self._lit_program["model"] = model
-                    self._lit_program["tint_color"] = (1.18, 0.72, 0.36, 1.0) if rock.fast else (0.64, 0.50, 0.38, 1.0)
+                    size = Vec3(rock.radius * 1.08, rock.radius * 0.94, rock.radius * 1.04)
+                    self._rock_program["model"] = model
+                    self._rock_program["tex_scale"] = self._rock_tex_scale(size)
+                    self._rock_program["tint_color"] = (1.18, 0.72, 0.36, 1.0) if rock.fast else (0.64, 0.50, 0.38, 1.0)
                     self._rock_gpu.triangles.draw(gl.GL_TRIANGLES)
 
-            self._configure_fog_uniforms(self._lit_program, fog_on=self.fog_enabled, fog_max=OBJECT_FOG_MAX)
+            self._configure_fog_uniforms(self._rock_program, fog_on=self.fog_enabled, fog_max=OBJECT_FOG_MAX)
 
             for obs, model in scene.rocks:
-                self._lit_program["model"] = model
-                self._lit_program["tint_color"] = obs.color
+                self._rock_program["model"] = model
+                self._rock_program["tex_scale"] = self._rock_tex_scale(obs.scale)
+                self._rock_program["tint_color"] = obs.color
                 self._rock_gpu.triangles.draw(gl.GL_TRIANGLES)
 
             # Meteors (far half only: parts ahead of the player's plane stay solid opaque)
             if scene.meteors:
                 self._configure_fog_uniforms(
-                    self._lit_program, fog_on=self.fog_enabled, fog_max=OBJECT_FOG_MAX, clip_mode=1.0
+                    self._rock_program, fog_on=self.fog_enabled, fog_max=OBJECT_FOG_MAX, clip_mode=1.0
                 )
                 for meteor, model in scene.meteors:
-                    self._lit_program["model"] = model
-                    self._lit_program["tint_color"] = meteor.color
+                    self._rock_program["model"] = model
+                    self._rock_program["tex_scale"] = self._rock_tex_scale(meteor.scale)
+                    self._rock_program["tint_color"] = meteor.color
                     self._rock_gpu.triangles.draw(gl.GL_TRIANGLES)
                 self._configure_fog_uniforms(
-                    self._lit_program, fog_on=self.fog_enabled, fog_max=OBJECT_FOG_MAX, clip_mode=0.0
+                    self._rock_program, fog_on=self.fog_enabled, fog_max=OBJECT_FOG_MAX, clip_mode=0.0
                 )
 
-            self._lit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
+            self._rock_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
 
     def _draw_models(self, scene: _Scene) -> None:
         """Draw the solid models, ships, and wrecks."""
@@ -4207,19 +4310,24 @@ class GameWindow(pyglet.window.Window):
         gl.glEnable(gl.GL_POLYGON_OFFSET_FILL)
         gl.glPolygonOffset(1.0, 1.0)
 
-        with self._lit_program:
-            self._lit_program["light_dir"] = self._light_dir
-            if scene.meteors:
+        if scene.meteors:
+            with self._rock_program:
+                self._rock_program["light_dir"] = self._light_dir
+                self._rock_program["rock_map"] = ROCK_TEX_UNIT
+                self._rock_program["planar_mode"] = 0.0
+                self._rock_program["bump_strength"] = ROCK_BUMP_STRENGTH
+                self._rock_program["shade_strength"] = ROCK_SHADE_STRENGTH
                 self._configure_fog_uniforms(
-                    self._lit_program,
+                    self._rock_program,
                     fog_on=self.fog_enabled,
                     fog_max=OBJECT_FOG_MAX,
                     clip_mode=-1.0,
                     near_alpha=0.26,
                 )
                 for meteor, model in scene.meteors:
-                    self._lit_program["model"] = model
-                    self._lit_program["tint_color"] = meteor.color
+                    self._rock_program["model"] = model
+                    self._rock_program["tex_scale"] = self._rock_tex_scale(meteor.scale)
+                    self._rock_program["tint_color"] = meteor.color
                     self._rock_gpu.triangles.draw(gl.GL_TRIANGLES)
         self._draw_solids(
             scene.split_pieces, fog_max=1.0, fog_far=STATION_VIS_RANGE, clip_mode=-1.0, near_alpha=SPLIT_NEAR_ALPHA

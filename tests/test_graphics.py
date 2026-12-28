@@ -31,7 +31,13 @@ from dswarm.graphics import (
     MOON_ENVIRONMENT,
     PLANET_DAWN_ENVIRONMENT,
     PLANET_TWILIGHT_ENVIRONMENT,
+    ROCK_BAKE_FRAGMENT_SHADER,
+    ROCK_FRAGMENT_SHADER,
+    ROCK_SURFACE_GLSL,
+    ROCK_TEX_SIZE,
+    ROCK_VERTEX_SHADER,
     SOLID_FRAGMENT_SHADER,
+    SOLID_VERTEX_SHADER,
     SPACE_ENVIRONMENT,
     STRONGHOLD_ENVIRONMENT,
     build_basis_matrix,
@@ -342,3 +348,17 @@ def test_solid_fragment_shader_includes_dawn_horizon_fog_without_name_collision(
     assert "uniform float dawn_fog;" in SOLID_FRAGMENT_SHADER
     assert "float sunlight(" not in SOLID_FRAGMENT_SHADER
     assert "float sun_visibility(" in SOLID_FRAGMENT_SHADER
+
+
+def test_rock_shaders_use_baked_2d_tile_without_heavy_3d_loops() -> None:
+    assert ROCK_TEX_SIZE >= 256
+    assert "periodic_craters" in ROCK_BAKE_FRAGMENT_SHADER
+    assert "periodic_noise" in ROCK_BAKE_FRAGMENT_SHADER
+    assert ROCK_SURFACE_GLSL in ROCK_FRAGMENT_SHADER
+    assert ROCK_SURFACE_GLSL in SOLID_FRAGMENT_SHADER
+    assert "rock_planar_xz" in ROCK_FRAGMENT_SHADER
+    assert "rock_triplanar" in ROCK_FRAGMENT_SHADER
+    assert "uniform float rock_detail;" in SOLID_FRAGMENT_SHADER
+    assert "flat out vec3 v_axis_x;" in ROCK_VERTEX_SHADER
+    assert "flat out vec3 v_axis_x;" in SOLID_VERTEX_SHADER
+    assert "for (int" not in ROCK_FRAGMENT_SHADER
