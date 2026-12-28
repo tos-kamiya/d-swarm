@@ -265,6 +265,11 @@ KEY_TOGGLE_SHADOW = ord("2")
 KEY_TOGGLE_EDGES = ord("3")
 MAX_WARNING_TRIANGLES = 12
 MAX_DEPTH_DASHES = 120
+MOVIE_RENDER_SCALES = (1.0, 0.5)
+MOVIE_MEASURE_INTERVAL = 1.0
+MOVIE_SLOW_FRAME_TIME = 1.0 / 45.0
+MOVIE_FAST_FRAME_TIME = 1.0 / 48.0
+MOVIE_FAST_WINDOWS_TO_UPSCALE = 3
 NEAR_BEAM_ALPHA = 0.26  # Of the half of a laser on the side of the camera
 STRIKE_BEAM_RADIUS = 0.62
 STRIKE_CORE_RADIUS = 0.22
@@ -680,6 +685,17 @@ class GameWindow(pyglet.window.Window):
         self._movie = movie
         self.opening_time: float | None = None
         self.ending_time: float | None = None
+        self._movie_render_scale = MOVIE_RENDER_SCALES[0]
+        self._movie_measure_elapsed = 0.0
+        self._movie_measure_frame_time = 0.0
+        self._movie_measure_samples = 0
+        self._movie_fast_windows = 0
+        self._movie_target_size = (0, 0)
+        self._movie_color_texture = gl.GLuint()
+        self._movie_depth_buffer = gl.GLuint()
+        self._movie_framebuffer = gl.GLuint()
+        self._movie_blit_program: pyglet.graphics.shader.ShaderProgram | None = None
+        self._movie_blit_quad: pyglet.graphics.vertexdomain.VertexList | None = None
         self._sun_dir = Vec3(*DAWN_SUN_DIR)
         self._deep_light_top = SHAFT_LIGHT_TOP
         self._load_stage(stage)
@@ -1240,6 +1256,14 @@ class GameWindow(pyglet.window.Window):
 
     def on_close(self) -> None:
         self.input_manager.close()
+        if self._movie_blit_quad is not None:
+            self._movie_blit_quad.delete()
+        if self._movie_framebuffer.value:
+            gl.glDeleteFramebuffers(1, self._movie_framebuffer)
+        if self._movie_color_texture.value:
+            gl.glDeleteTextures(1, self._movie_color_texture)
+        if self._movie_depth_buffer.value:
+            gl.glDeleteRenderbuffers(1, self._movie_depth_buffer)
         super().on_close()
 
     def update(self, dt: float) -> None:
@@ -1255,11 +1279,14 @@ class GameWindow(pyglet.window.Window):
             return
         inp = self._menu.without_menu_buttons(inp)
         if self.ending_time is not None:
+            if self.ending_time < ending.duration(self._ending_slots):
+                self._record_movie_performance(dt)
             self._update_ending(dt, fire_pressed=bool(inp.fire_buttons - self._prev_fire_buttons))
             self._prev_fire_buttons = inp.fire_buttons
             self._skip_held = inp.fire
             return
         if self.opening_time is not None:
+            self._record_movie_performance(dt)
             self.opening_time += min(dt, 0.1)
             self.sounds.launch(self.opening_time)
             if self._skip_held:
@@ -2664,6 +2691,7 @@ class GameWindow(pyglet.window.Window):
                 line.x, line.y, line.x2, line.y2 = x1, y1, x2, y2
 
     def _prepare_opening(self) -> None:
+        self._reset_movie_measurement()
         model = load_model("hex_carrier")
         groups: dict[str, list[int]] = {}
         for name, (start, count) in model.parts.items():
@@ -2710,7 +2738,7 @@ class GameWindow(pyglet.window.Window):
         for label in (self._opening_title, self._opening_skip):
             label.delete()
 
-    def _draw_opening(self, t: float) -> None:
+    def _draw_opening_scene(self, t: float) -> None:
         frame = opening.launch_frame(self.world, t)
         aspect = max(1, self.width) / max(1, self.height)
         # Preserve the horizontal framing on windows narrower than 4:3.
@@ -2737,6 +2765,8 @@ class GameWindow(pyglet.window.Window):
             program["shadow_texel"] = 2.0 * frame.reach / opening.SHADOW_MAP_SIZE
             self._draw_carrier_and_ships(t, frame)
         self._draw_launch_lights(t, frame)
+
+    def _draw_opening_overlay(self, t: float) -> None:
         gl.glDisable(gl.GL_DEPTH_TEST)
         gl.glDisable(gl.GL_CULL_FACE)
         self.projection = Mat4.orthogonal_projection(0, self.width, 0, self.height, -1, 1)
@@ -2750,6 +2780,141 @@ class GameWindow(pyglet.window.Window):
         skip.x, skip.y = self.width * 0.96, self.height * 0.065
         skip.draw()
         self._draw_blackout(opening.ease(t, opening.FADE_OUT, opening.DURATION - 0.15))
+
+    def _reset_movie_measurement(self) -> None:
+        """Start a fresh measurement window while keeping the current render scale."""
+        self._movie_measure_elapsed = 0.0
+        self._movie_measure_frame_time = 0.0
+        self._movie_measure_samples = 0
+        self._movie_fast_windows = 0
+
+    def _record_movie_performance(self, dt: float) -> None:
+        """Adjust movie resolution from one-second windows of the app's observed frame time."""
+        if dt <= 0.0:
+            return
+        self._movie_measure_elapsed += dt
+        self._movie_measure_frame_time += dt
+        self._movie_measure_samples += 1
+        if self._movie_measure_elapsed < MOVIE_MEASURE_INTERVAL:
+            return
+
+        average = self._movie_measure_frame_time / self._movie_measure_samples
+        current = MOVIE_RENDER_SCALES.index(self._movie_render_scale)
+        if average > MOVIE_SLOW_FRAME_TIME and current < len(MOVIE_RENDER_SCALES) - 1:
+            self._movie_render_scale = MOVIE_RENDER_SCALES[current + 1]
+            self._movie_fast_windows = 0
+        elif average < MOVIE_FAST_FRAME_TIME:
+            self._movie_fast_windows += 1
+            if self._movie_fast_windows >= MOVIE_FAST_WINDOWS_TO_UPSCALE and current > 0:
+                self._movie_render_scale = MOVIE_RENDER_SCALES[current - 1]
+                self._movie_fast_windows = 0
+        else:
+            self._movie_fast_windows = 0
+
+        self._movie_measure_elapsed = 0.0
+        self._movie_measure_frame_time = 0.0
+        self._movie_measure_samples = 0
+
+    def _begin_movie_scene(self) -> bool:
+        """Bind a scaled color/depth target for a movie scene when reduced resolution is active."""
+        framebuffer_width, framebuffer_height = self.get_framebuffer_size()
+        if self._movie_render_scale >= 1.0:
+            gl.glBindFramebuffer(gl.GL_FRAMEBUFFER, 0)
+            gl.glViewport(0, 0, framebuffer_width, framebuffer_height)
+            return False
+
+        target_size = (
+            max(1, round(framebuffer_width * self._movie_render_scale)),
+            max(1, round(framebuffer_height * self._movie_render_scale)),
+        )
+        if not self._movie_framebuffer.value:
+            gl.glGenFramebuffers(1, self._movie_framebuffer)
+            gl.glGenTextures(1, self._movie_color_texture)
+            gl.glGenRenderbuffers(1, self._movie_depth_buffer)
+        if target_size != self._movie_target_size:
+            self._movie_target_size = target_size
+            gl.glBindTexture(gl.GL_TEXTURE_2D, self._movie_color_texture)
+            gl.glTexImage2D(
+                gl.GL_TEXTURE_2D,
+                0,
+                gl.GL_RGBA8,
+                *target_size,
+                0,
+                gl.GL_RGBA,
+                gl.GL_UNSIGNED_BYTE,
+                None,
+            )
+            gl.glTexParameteri(gl.GL_TEXTURE_2D, gl.GL_TEXTURE_MIN_FILTER, gl.GL_LINEAR)
+            gl.glTexParameteri(gl.GL_TEXTURE_2D, gl.GL_TEXTURE_MAG_FILTER, gl.GL_LINEAR)
+            gl.glTexParameteri(gl.GL_TEXTURE_2D, gl.GL_TEXTURE_WRAP_S, gl.GL_CLAMP_TO_EDGE)
+            gl.glTexParameteri(gl.GL_TEXTURE_2D, gl.GL_TEXTURE_WRAP_T, gl.GL_CLAMP_TO_EDGE)
+            gl.glBindRenderbuffer(gl.GL_RENDERBUFFER, self._movie_depth_buffer)
+            gl.glRenderbufferStorage(gl.GL_RENDERBUFFER, gl.GL_DEPTH_COMPONENT24, *target_size)
+            gl.glBindFramebuffer(gl.GL_FRAMEBUFFER, self._movie_framebuffer)
+            gl.glFramebufferTexture2D(
+                gl.GL_FRAMEBUFFER, gl.GL_COLOR_ATTACHMENT0, gl.GL_TEXTURE_2D, self._movie_color_texture, 0
+            )
+            gl.glFramebufferRenderbuffer(
+                gl.GL_FRAMEBUFFER, gl.GL_DEPTH_ATTACHMENT, gl.GL_RENDERBUFFER, self._movie_depth_buffer
+            )
+            gl.glDrawBuffer(gl.GL_COLOR_ATTACHMENT0)
+            if gl.glCheckFramebufferStatus(gl.GL_FRAMEBUFFER) != gl.GL_FRAMEBUFFER_COMPLETE:
+                self._movie_render_scale = MOVIE_RENDER_SCALES[0]
+                self._movie_target_size = (0, 0)
+                gl.glBindFramebuffer(gl.GL_FRAMEBUFFER, 0)
+                gl.glViewport(0, 0, framebuffer_width, framebuffer_height)
+                return False
+
+        gl.glBindFramebuffer(gl.GL_FRAMEBUFFER, self._movie_framebuffer)
+        gl.glViewport(0, 0, *target_size)
+        gl.glClear(gl.GL_COLOR_BUFFER_BIT | gl.GL_DEPTH_BUFFER_BIT)
+        return True
+
+    def _finish_movie_scene(self) -> None:
+        """Scale the offscreen movie scene to the window before drawing its sharp overlay."""
+        framebuffer_width, framebuffer_height = self.get_framebuffer_size()
+        gl.glBindFramebuffer(gl.GL_FRAMEBUFFER, 0)
+        gl.glViewport(0, 0, framebuffer_width, framebuffer_height)
+        gl.glDisable(gl.GL_DEPTH_TEST)
+        gl.glDisable(gl.GL_CULL_FACE)
+        gl.glDisable(gl.GL_BLEND)
+        if self._movie_blit_program is None:
+            vertex = pyglet.graphics.shader.Shader(
+                """#version 330 core
+                in vec2 position;
+                out vec2 texture_position;
+                void main() {
+                    texture_position = position * 0.5 + 0.5;
+                    gl_Position = vec4(position, 0.0, 1.0);
+                }
+                """,
+                "vertex",
+            )
+            fragment = pyglet.graphics.shader.Shader(
+                """#version 330 core
+                uniform sampler2D movie_image;
+                in vec2 texture_position;
+                out vec4 frag_color;
+                void main() {
+                    frag_color = texture(movie_image, texture_position);
+                }
+                """,
+                "fragment",
+            )
+            self._movie_blit_program = pyglet.graphics.shader.ShaderProgram(vertex, fragment)
+            positions = (-1.0, -1.0, 1.0, -1.0, 1.0, 1.0, -1.0, -1.0, 1.0, 1.0, -1.0, 1.0)
+            self._movie_blit_quad = self._movie_blit_program.vertex_list(
+                6, gl.GL_TRIANGLES, position=("f", positions)
+            )
+        program = self._movie_blit_program
+        quad = self._movie_blit_quad
+        assert program is not None and quad is not None
+        gl.glActiveTexture(gl.GL_TEXTURE0)
+        gl.glBindTexture(gl.GL_TEXTURE_2D, self._movie_color_texture)
+        with program:
+            program["movie_image"] = 0
+            quad.draw(gl.GL_TRIANGLES)
+        gl.glBindTexture(gl.GL_TEXTURE_2D, 0)
 
     def _draw_carrier_and_ships(self, t: float, frame: opening.LaunchFrame) -> None:
         program = self._solid_program
@@ -2788,6 +2953,14 @@ class GameWindow(pyglet.window.Window):
 
     def _draw_shadow_map(self, t: float, frame: opening.LaunchFrame) -> Mat4:
         """Draw what the sun sees into the shadow map. Return the matrix that finds a place in it."""
+        scene_framebuffer = gl.GLint()
+        gl.glGetIntegerv(gl.GL_FRAMEBUFFER_BINDING, scene_framebuffer)
+        framebuffer_width, framebuffer_height = self.get_framebuffer_size()
+        scene_size = (
+            self._movie_target_size
+            if scene_framebuffer.value == self._movie_framebuffer.value and self._movie_target_size != (0, 0)
+            else (framebuffer_width, framebuffer_height)
+        )
         # The map stays bound to its unit only while it is not drawn into
         gl.glActiveTexture(gl.GL_TEXTURE0 + SHADOW_UNIT)
         gl.glBindTexture(gl.GL_TEXTURE_2D, 0)
@@ -2801,8 +2974,8 @@ class GameWindow(pyglet.window.Window):
         with self._solid_program:
             self._configure_solid_program(fog_max=0.0, environment=SPACE_ENVIRONMENT)
             self._draw_carrier_and_ships(t, frame)
-        gl.glBindFramebuffer(gl.GL_FRAMEBUFFER, 0)
-        gl.glViewport(0, 0, *self.get_framebuffer_size())
+        gl.glBindFramebuffer(gl.GL_FRAMEBUFFER, scene_framebuffer.value)
+        gl.glViewport(0, 0, *scene_size)
         gl.glBindTexture(gl.GL_TEXTURE_2D, self._shadow_texture)
         gl.glActiveTexture(gl.GL_TEXTURE0)
         return projection @ view
@@ -2841,6 +3014,7 @@ class GameWindow(pyglet.window.Window):
 
     def _start_ending(self, slots: tuple[int, ...], results: Sequence[StageResult]) -> None:
         """Load both places of the ending, which only wingmen in the given slots have lived to see."""
+        self._reset_movie_measurement()
         if self.world.stage != "stronghold":
             self._load_stage("stronghold")
         stronghold = self.world
@@ -2924,11 +3098,11 @@ class GameWindow(pyglet.window.Window):
             self.opening_time = 0.0
             self._prepare_opening()
 
-    def _draw_ending(self, t: float) -> None:
+    def _draw_ending_scene(self, t: float) -> ending.EndingFrame:
         end = ending.duration(self._ending_slots)
         if t >= end:
             self._draw_result(t - end)
-            return
+            return ending.ending_frame(end, self._ending_slots)
         frame = ending.ending_frame(t, self._ending_slots)
         world = self.world = self._ending_worlds[frame.place]
         world.elapsed = t
@@ -2973,7 +3147,7 @@ class GameWindow(pyglet.window.Window):
                 self._solid_program["model"] = model
                 (self._wingman_gpu if slot else self._player_gpu).triangles.draw(gl.GL_TRIANGLES)
         self._draw_ending_lights(t, frame)
-        self._draw_ending_overlay(t, frame)
+        return frame
 
     def _draw_core(self, frame: ending.EndingFrame) -> None:
         """Draw the last boss as it comes apart."""
@@ -3244,10 +3418,21 @@ class GameWindow(pyglet.window.Window):
             gl.glClearColor(*opening.SPACE_COLOR, 1.0)
         self.clear()
         if self.opening_time is not None:
-            self._draw_opening(self.opening_time)
+            scaled = self._begin_movie_scene()
+            self._draw_opening_scene(self.opening_time)
+            if scaled:
+                self._finish_movie_scene()
+            self._draw_opening_overlay(self.opening_time)
             return
         if self.ending_time is not None:
-            self._draw_ending(self.ending_time)
+            if self.ending_time >= ending.duration(self._ending_slots):
+                self._draw_result(self.ending_time - ending.duration(self._ending_slots))
+                return
+            scaled = self._begin_movie_scene()
+            frame = self._draw_ending_scene(self.ending_time)
+            if scaled:
+                self._finish_movie_scene()
+            self._draw_ending_overlay(self.ending_time, frame)
             return
 
         self.world.view_aspect = max(self.width, 1) / max(self.height, 1)
