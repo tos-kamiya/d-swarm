@@ -42,6 +42,14 @@ def _on_carrier(frame: opening.LaunchFrame, matrix: Mat4) -> Vec3:
     return Vec3(*((~frame.carrier) @ Vec4(*_position(matrix), 1))[:3])
 
 
+def test_static_carrier_parts_share_the_carrier_transform() -> None:
+    frame = opening.launch_frame(GameWorld(stage="space"), 1.0)
+    origin = Vec4(0.0, 0.0, 0.0, 1.0)
+    carrier_origin = frame.carrier @ origin
+    for part in ("hull_00", "hull_05", "hatch_01_port"):
+        assert frame.part(part) @ origin == carrier_origin
+
+
 def test_both_waves_come_out_of_the_lifts_level_with_the_deck() -> None:
     world = GameWorld(stage="space")
     for wave in range(2):

@@ -270,6 +270,9 @@ MOVIE_MEASURE_INTERVAL = 1.0
 MOVIE_SLOW_FRAME_TIME = 1.0 / 45.0
 MOVIE_FAST_FRAME_TIME = 1.0 / 48.0
 MOVIE_FAST_WINDOWS_TO_UPSCALE = 3
+CARRIER_HULL_SLICES = 6
+OPENING_CULL_SAMPLES = 32
+OPENING_CULL_FOV_MARGIN = 2.0
 NEAR_BEAM_ALPHA = 0.26  # Of the half of a laser on the side of the camera
 STRIKE_BEAM_RADIUS = 0.62
 STRIKE_CORE_RADIUS = 0.22
@@ -289,6 +292,41 @@ class EdgeWarning:
     y3: float
     size: float
     color: tuple[int, int, int, int]
+
+
+def _model_bounds(model: SolidModel, indices: Sequence[int]) -> tuple[Vec3, Vec3]:
+    """Return the local-space box around the vertices referenced by these triangle indices."""
+    vertices = set(indices)
+    xs = [model.positions[index * 3] for index in vertices]
+    ys = [model.positions[index * 3 + 1] for index in vertices]
+    zs = [model.positions[index * 3 + 2] for index in vertices]
+    return Vec3(min(xs), min(ys), min(zs)), Vec3(max(xs), max(ys), max(zs))
+
+
+def _bounds_intersect_clip(matrix: Mat4, bounds: tuple[Vec3, Vec3]) -> bool:
+    """Conservatively test whether a transformed box touches the OpenGL clip volume."""
+    low, high = bounds
+    corners = [
+        matrix @ Vec4(x, y, z, 1.0)
+        for x in (low.x, high.x)
+        for y in (low.y, high.y)
+        for z in (low.z, high.z)
+    ]
+    for axis in ("x", "y", "z"):
+        values = [getattr(corner, axis) for corner in corners]
+        outside_low = all(
+            value < -corner.w - 0.02 * max(1.0, abs(corner.w))
+            for value, corner in zip(values, corners, strict=True)
+        )
+        outside_high = all(
+            value > corner.w + 0.02 * max(1.0, abs(corner.w))
+            for value, corner in zip(values, corners, strict=True)
+        )
+        if outside_low:
+            return False
+        if outside_high:
+            return False
+    return True
 
 
 def compute_edge_warning(
@@ -696,6 +734,8 @@ class GameWindow(pyglet.window.Window):
         self._movie_framebuffer = gl.GLuint()
         self._movie_blit_program: pyglet.graphics.shader.ShaderProgram | None = None
         self._movie_blit_quad: pyglet.graphics.vertexdomain.VertexList | None = None
+        self._launch_part_bounds: dict[str, tuple[Vec3, Vec3]] = {}
+        self._opening_part_visibility: tuple[tuple[frozenset[str], frozenset[str]], ...] = ()
         self._sun_dir = Vec3(*DAWN_SUN_DIR)
         self._deep_light_top = SHAFT_LIGHT_TOP
         self._load_stage(stage)
@@ -1131,6 +1171,8 @@ class GameWindow(pyglet.window.Window):
     def on_resize(self, width: int, height: int) -> None:
         super().on_resize(width, height)
         self._layout_hud(width, height)
+        if self.opening_time is not None and self._launch_part_bounds:
+            self._build_opening_part_visibility()
 
     def _layout_hud(self, width: int, height: int) -> None:
         self._status_label.y = height - 24
@@ -2694,13 +2736,28 @@ class GameWindow(pyglet.window.Window):
         self._reset_movie_measurement()
         model = load_model("hex_carrier")
         groups: dict[str, list[int]] = {}
+        hull_start, hull_count = model.parts["hull"]
+        hull_indices = model.indices[hull_start : hull_start + hull_count]
+        hull_vertices = set(hull_indices)
+        minimum_z = min(model.positions[index * 3 + 2] for index in hull_vertices)
+        maximum_z = max(model.positions[index * 3 + 2] for index in hull_vertices)
+        hull_span = max(maximum_z - minimum_z, 1e-6)
+        for offset in range(0, len(hull_indices), 3):
+            triangle = hull_indices[offset : offset + 3]
+            center_z = sum(model.positions[index * 3 + 2] for index in triangle) / 3
+            slice_index = min(
+                CARRIER_HULL_SLICES - 1, int(CARRIER_HULL_SLICES * (center_z - minimum_z) / hull_span)
+            )
+            groups.setdefault(f"hull_{slice_index:02}", []).extend(triangle)
         for name, (start, count) in model.parts.items():
-            group = name if name.startswith(("lift_", "clamp_")) else "hull"
-            groups.setdefault(group, []).extend(model.indices[start : start + count])
+            if name != "hull":
+                groups[name] = list(model.indices[start : start + count])
+        self._launch_part_bounds = {name: _model_bounds(model, indices) for name, indices in groups.items()}
         self._launch_parts = {
             name: _GpuModel(pick_triangles(model, indices), self._solid_program, self._unlit_program)
             for name, indices in groups.items()
         }
+        self._build_opening_part_visibility()
         self._create_shadow_map()
         self._body_program = create_body_program()
         self._mars_gpu = _GpuMesh(build_mars_mesh(), self._body_program, self._unlit_program)
@@ -2709,6 +2766,57 @@ class GameWindow(pyglet.window.Window):
         self._opening_skip = pyglet.text.Label(
             "FIRE   /   SKIP", anchor_x="right", anchor_y="center", color=(172, 211, 235, 220)
         )
+
+    def _opening_cut_index(self, t: float) -> int:
+        cut_ends = (
+            opening.DECK_CUT,
+            opening.CHASE_CUT,
+            opening.CRUISE_CUT,
+            opening.SECOND_CHASE_CUT,
+            opening.BOW_CUT,
+            opening.DURATION,
+        )
+        return next((index for index, end in enumerate(cut_ends) if t < end), len(cut_ends) - 1)
+
+    def _build_opening_part_visibility(self) -> None:
+        """Precompute conservative carrier visibility for each fixed camera cut and its shadow view."""
+        cut_ends = (
+            opening.DECK_CUT,
+            opening.CHASE_CUT,
+            opening.CRUISE_CUT,
+            opening.SECOND_CHASE_CUT,
+            opening.BOW_CUT,
+            opening.DURATION,
+        )
+        aspect = max(1, self.width) / max(1, self.height)
+        widen = max(1.0, (4 / 3) / aspect)
+        visible_by_cut: list[tuple[frozenset[str], frozenset[str]]] = []
+        start = 0.0
+        for end in cut_ends:
+            camera_visible: set[str] = set()
+            shadow_visible: set[str] = set()
+            for sample in range(OPENING_CULL_SAMPLES + 1):
+                t = start + (end - start) * sample / OPENING_CULL_SAMPLES
+                frame = opening.launch_frame(self.world, t)
+                fov = math.degrees(2 * math.atan(math.tan(math.radians(frame.fov / 2)) * widen))
+                projection = Mat4.perspective_projection(aspect, 0.1, 3000.0, fov + OPENING_CULL_FOV_MARGIN)
+                view = Mat4.look_at(frame.eye, frame.target, frame.up)
+                shadow_projection, shadow_view = opening.shadow_view(frame)
+                for name, bounds in self._launch_part_bounds.items():
+                    model = frame.part(name)
+                    if name not in camera_visible and _bounds_intersect_clip(projection @ view @ model, bounds):
+                        camera_visible.add(name)
+                    if name not in shadow_visible and _bounds_intersect_clip(
+                        shadow_projection @ shadow_view @ model, bounds
+                    ):
+                        shadow_visible.add(name)
+                if len(camera_visible) == len(self._launch_part_bounds) and len(shadow_visible) == len(
+                    self._launch_part_bounds
+                ):
+                    break
+            visible_by_cut.append((frozenset(camera_visible), frozenset(shadow_visible)))
+            start = end
+        self._opening_part_visibility = tuple(visible_by_cut)
 
     @staticmethod
     def _create_title() -> pyglet.text.Label:
@@ -2731,6 +2839,8 @@ class GameWindow(pyglet.window.Window):
         for gpu in self._launch_parts.values():
             gpu.triangles.delete()
         self._launch_parts.clear()
+        self._launch_part_bounds.clear()
+        self._opening_part_visibility = ()
         gl.glDeleteFramebuffers(1, self._shadow_buffer)
         gl.glDeleteTextures(1, self._shadow_texture)
         for body in (self._mars_gpu, self._phobos_gpu):
@@ -2916,9 +3026,13 @@ class GameWindow(pyglet.window.Window):
             quad.draw(gl.GL_TRIANGLES)
         gl.glBindTexture(gl.GL_TEXTURE_2D, 0)
 
-    def _draw_carrier_and_ships(self, t: float, frame: opening.LaunchFrame) -> None:
+    def _draw_carrier_and_ships(self, t: float, frame: opening.LaunchFrame, *, shadow: bool = False) -> None:
         program = self._solid_program
+        cut = self._opening_cut_index(t)
+        visible = self._opening_part_visibility[cut][shadow]
         for name, gpu in self._launch_parts.items():
+            if name not in visible:
+                continue
             program["model"] = frame.part(name)
             gpu.triangles.draw(gl.GL_TRIANGLES)
         for index, matrix in enumerate(frame.ships):
@@ -2973,7 +3087,7 @@ class GameWindow(pyglet.window.Window):
         gl.glClear(gl.GL_DEPTH_BUFFER_BIT)
         with self._solid_program:
             self._configure_solid_program(fog_max=0.0, environment=SPACE_ENVIRONMENT)
-            self._draw_carrier_and_ships(t, frame)
+            self._draw_carrier_and_ships(t, frame, shadow=True)
         gl.glBindFramebuffer(gl.GL_FRAMEBUFFER, scene_framebuffer.value)
         gl.glViewport(0, 0, *scene_size)
         gl.glBindTexture(gl.GL_TEXTURE_2D, self._shadow_texture)

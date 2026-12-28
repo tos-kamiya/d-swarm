@@ -168,9 +168,11 @@ class LaunchFrame:
 
     def part(self, name: str) -> Mat4:
         """Translate the lifts and the clamps along the axes of their own decks."""
-        if name == "hull":
+        if name == "hull" or name.startswith(("hull_", "hatch_")):
             return self.carrier
         kind, deck, *side = name.split("_")
+        if kind not in ("lift", "clamp"):
+            return self.carrier
         angle = math.tau * (int(deck) - 1) / DECK_COUNT
         outward = Vec3(math.sin(angle), math.cos(angle), 0)
         aside = Vec3(outward.y, -outward.x, 0) * (-1 if side == ["port"] else 1)
