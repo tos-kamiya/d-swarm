@@ -85,7 +85,7 @@ Set the volume of the sound effects in the settings of the game, which are kept 
 ## Controls
 
 - **Move (Screen Plane)**: Left Stick / `W` `A` `S` `D`
-- **Diagonal Aim**: Right Stick / Arrow keys (the stick locks targets without firing and keeps in-range locks as aim returns over 3 seconds)
+- **Diagonal Aim**: Right Stick / Arrow keys / `IJKL` (the stick locks targets without firing and keeps in-range locks as aim returns over 3 seconds)
 - **Fire**: `A` / Right Trigger / `Space` / `Z` / `Enter` (hold: auto-laser on sighted targets and missile lock-on; release any of them, even while holding another: homing missiles at locked targets)
 - **Next Stage / Retry**: press Fire after a stage is cleared or failed
 - **Switch View**: `LB` / `V` (far: see more around you; close: a wider lock-on range)
@@ -99,7 +99,7 @@ Set the volume of the sound effects in the settings of the game, which are kept 
 
 ### Keyboard aiming
 
-Move with `WASD` using your left hand, hold `Space` with your left thumb to lock on, and aim with the arrow keys using your right hand. The arrow keys alone only move the sight. **Release `Space` while still holding the arrow keys** to launch missiles. Releasing the arrows first lets the sight move back immediately, which can break the lock.
+Move with `WASD` using your left hand, hold `Space` with your left thumb to lock on, and aim with the arrow keys or `IJKL` using your right hand. The aim keys alone only move the sight. **Release `Space` while still holding the aim keys** to launch missiles. Releasing the aim keys first lets the sight move back immediately, which can break the lock.
 
 Moving and aiming diagonally while firing requires five simultaneous keys. Some keyboards may miss a key in this combination.
 
