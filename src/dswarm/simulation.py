@@ -112,7 +112,7 @@ def find_threats(world: GameWorld, enemy_motion: dict[int, tuple[float, float, f
             4.0 if proj.damage > 0 else 0.5,
         )
     for enemy in world.enemies:
-        if enemy.alive and enemy.active and enemy.kind not in ("repair_bot", "howitzer", "bomber", "tank"):
+        if enemy.alive and enemy.active and enemy.kind not in ("repair_bot", "howitzer", "bomber", "tank", "infantry"):
             ahead, u, v = _planar(world, enemy.position)
             motion_ahead, motion_u, motion_v = enemy_motion.get(enemy.enemy_id, (-speed, 0.0, 0.0))
             if ahead > 0.0 and motion_ahead < -1.0:
@@ -349,7 +349,7 @@ class SimulatedPilot:
 
     def _targets(self, world: GameWorld) -> Iterator[tuple[object, Vec3]]:
         for enemy in world.enemies:
-            if enemy.alive and enemy.active and enemy.kind not in ("repair_bot", "tank"):
+            if enemy.alive and enemy.active and enemy.kind not in ("repair_bot", "tank", "infantry"):
                 if enemy.kind == "springer" and (
                     not 0.0 < enemy.s - world.player.s < 120.0  # noqa: PLR2004
                     or world.moon_stage.is_behind_terrain(enemy.center)

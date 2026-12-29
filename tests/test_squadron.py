@@ -452,7 +452,7 @@ def test_the_units_on_the_fleet_ships_earn_the_bonus_by_row_hatch_and_cut_face()
     world = GameWorld(stage="fleet")
     rows = Counter(e.squad_key for e in world.enemies if e.host_group > 0)
     sizes = {kind: sorted(n for key, n in rows.items() if key and key[0] == kind) for kind in ("crab", "hatch_drone")}
-    assert sizes == {"crab": [3] * 12, "hatch_drone": [5] * 9 + [10] * 3}
+    assert sizes == {"crab": [3] * 12, "hatch_drone": [5] * 10 + [10] * 2}
     escorts = {c.cylinder_id for c in world.station_cylinders if c.is_boss_escort}
     replaced = [e for e in world.enemies if e.kind == "hatch_drone" and e.host_cylinder_id in escorts]
     assert replaced

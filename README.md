@@ -71,7 +71,7 @@ d-swarm --stage moon
 | --- | --- |
 | `space` | 1: Borderline (fixed wide ring formation and enemy beacons) |
 | `asteroid` | 2: Asteroids (crossing meteors) |
-| `moon` | 3: Moon (crater walls as cover from a distant laser tower) |
+| `moon` | 3: Moon (dive over a ruined lunar city, then take cover behind crater walls from a distant laser tower) |
 | `fleet` | 4: Fleet (rotating warships) |
 | `planet` | 5: Dawn (shaky atmospheric entry, air and ground forces, gravity-curved shells) |
 | `stronghold` | 6: Stronghold (three underground rooms whose pillars are obstacles and shields) |

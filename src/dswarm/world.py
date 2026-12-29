@@ -159,6 +159,7 @@ from dswarm.tuning import (
     MOON_CAMERA_CLEARANCE,
     MOON_FLOOR_CLEARANCE,
     MOON_GENERATOR_SPIN,
+    MOON_START_S,
     MOON_TERRAIN_SEED,
     MOON_TOWER_EMITTER_HEIGHT,
     OUTWARD_FLARE_RAD,
@@ -308,7 +309,7 @@ class GameWorld:
         self.enemy_motion = EnemyMotion(self)
         self.weapons = Weapons(self)
         self.damage = Damage(self)
-        start_s = ASTEROID_START_S if stage == "asteroid" else START_S
+        start_s = {"asteroid": ASTEROID_START_S, "moon": MOON_START_S}.get(stage, START_S)
         self._start_s = min(start_s, self.rail.total_length * 0.12)
         self.planet: PlanetSurface | None = PlanetSurface() if stage == "planet" else None
         self.stronghold_layers: tuple[StrongholdLayer, ...] = build_stronghold_layers() if stage == "stronghold" else ()
@@ -457,10 +458,9 @@ class GameWorld:
     def _place_player(self) -> None:
         """Put the player, the wingmen, and the camera at the start of the stage."""
         is_open_space = self.stage in ("space", "asteroid", "fleet")
-        start_v = -2.4 if self.stage == "moon" else 0.0
         self.ring_radius = SPACE_RING_RADIUS if is_open_space else 0.0
         self.ring_center_u = 0.0
-        self.ring_center_v = start_v - self.ring_radius
+        self.ring_center_v = -self.ring_radius
         start_frame = self.rail.sample(self._start_s)
         self._frame = start_frame
         if self.stage == "stronghold":
@@ -477,12 +477,12 @@ class GameWorld:
             score=self.squadron.score,
             s=self._start_s,
             base_u=0.0,
-            base_v=start_v,
+            base_v=0.0,
             offset_u=0.0,
             offset_v=0.0,
             u=0.0,
-            v=start_v,
-            world_pos=start_frame.to_world(0.0, start_v),
+            v=0.0,
+            world_pos=start_frame.to_world(0.0, 0.0),
             forward=start_frame.forward,
             right=start_frame.right,
             up=start_frame.up,
@@ -1584,7 +1584,7 @@ class GameWorld:
         for enemy in self.enemies:
             if not enemy.alive or not enemy.active:
                 continue
-            if enemy.kind in ("repair_bot", "tank"):
+            if enemy.kind in ("repair_bot", "tank", "infantry"):
                 continue  # Harmless by themselves; only the pillar of the robot can hurt
             if enemy.cut_side != 0:
                 continue  # Parked on a wall that already hurts, like the guns there
@@ -2039,6 +2039,15 @@ class GameWorld:
         )
         self.camera.up = cam_frame.up
         if self.stage == "moon":
+            # Keep the level stretch ahead from pulling the view up before the ship, especially at close range.
+            if self._frame.forward.y < 0.0:
+                tangent = (
+                    self._frame.to_world(
+                        self.camera.smooth_u * view.look_u, self.camera.smooth_v * view.look_v + CAMERA_LOOK_DOWN_OFFSET
+                    )
+                    + self._frame.forward * CAMERA_LOOK_AHEAD
+                )
+                self.camera.target = self.camera.target.lerp(tangent, 0.45 + 0.55 * closeness)
             eye = self.camera.position
             floor = moon_terrain_height(eye.x, eye.z, self.crater_ridges) + MOON_CAMERA_CLEARANCE
             self.camera.position = Vec3(eye.x, max(eye.y, floor), eye.z)

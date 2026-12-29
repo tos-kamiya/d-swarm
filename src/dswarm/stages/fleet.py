@@ -13,7 +13,13 @@ from pyglet.math import Mat4, Vec3
 
 from dswarm.entities import BurstEffect, FleetGunBeam, Projectile
 from dswarm.geometry import WARSHIP_CORE_RATIO, ray_annular_sector_prism_intersect, ray_cylinder_intersect
-from dswarm.placement import angle_diff_abs, compute_hatch_drone_pose, fleet_boss_base_angle, station_hull_radius_at
+from dswarm.placement import (
+    angle_diff_abs,
+    compute_hatch_drone_pose,
+    fleet_boss_base_angle,
+    fleet_cruise_speed,
+    station_hull_radius_at,
+)
 from dswarm.poses import leech_placement
 from dswarm.tuning import (
     BASE_SPEED,
@@ -488,19 +494,20 @@ class FleetStage:
         return any(c.carries_boss and world.player.s >= c.s_start for c in world.station_cylinders)
 
     def update_fleet_pace(self, dt: float) -> None:
-        """Set the speed relative to the ships, which keep pace with the squadron from the hold point on.
+        """Set the speed relative to the ships, slowing through Wave 2 and keeping pace from the boss hold point on.
 
-        The rail position stands still while the ships follow; fleet_scroll keeps the space dust streaming past.
+        The rail position slows or stands still while the ships follow; fleet_scroll keeps the space dust streaming past.
         """
         world = self.world
         p = world.player
+        cruise = fleet_cruise_speed(p.s, world.station_cylinders)
         hold_s: float | None = None
         if world.active_boss is not None and world.active_boss.alive:
             hold_s = next((c.s_start + FLEET_BOSS_HOLD_OFFSET for c in world.station_cylinders if c.carries_boss), None)
         elif world.fleet_cleared:
             # Victory cruise through empty space at the end of the course, as after the other bosses
             hold_s = world.rail.total_length - END_MARGIN_S - 1.0
-        p.speed = min(BASE_SPEED, p.speed + FLEET_BOSS_RELEASE_ACCEL * dt)
+        p.speed = min(cruise, p.speed + FLEET_BOSS_RELEASE_ACCEL * dt)
         if hold_s is not None:
             p.speed = min(p.speed, max(0.0, hold_s - p.s) * FLEET_BOSS_BRAKE_RATE)
         world.fleet_scroll += (BASE_SPEED - p.speed) * dt
@@ -519,7 +526,7 @@ class FleetStage:
         host = next((c for c in world.station_cylinders if c.carries_boss), None)
         if host is None:
             return
-        base_angle = fleet_boss_base_angle(host)
+        base_angle = fleet_boss_base_angle(host, world.station_cylinders)
         angle = base_angle + host.angle
         boss.surface_normal = (host.right * math.cos(angle) + host.up * math.sin(angle)).normalize()
         boss.surface_forward = host.axis_dir

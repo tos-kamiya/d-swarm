@@ -1821,19 +1821,19 @@ def build_starfield_mesh(count: int = 380, radius: float = 360.0) -> LineMeshDat
     """Build deterministic unfogged background star points centered at the origin (render at camera pos)."""
     positions: list[float] = []
     colors: list[float] = []
-    golden_angle = math.pi * (3.0 - math.sqrt(5.0))
+    rng = random.Random(42)  # noqa: S311
 
-    for i in range(count):
-        y_unit = 1.0 - (2.0 * (i + 0.5)) / count
+    for _ in range(count):
+        y_unit = rng.uniform(-1.0, 1.0)
         r_xz = math.sqrt(max(0.0, 1.0 - y_unit * y_unit))
-        theta = golden_angle * i
-        dist = radius * (0.78 + 0.22 * ((i * 37) % 13) / 12.0)
+        theta = rng.uniform(0.0, math.tau)
+        dist = radius * rng.uniform(0.78, 1.0)
         x = math.cos(theta) * r_xz * dist
         y = y_unit * dist
         z = math.sin(theta) * r_xz * dist
         positions.extend((x, y, z))
 
-        bright = 0.55 + 0.45 * ((i * 19) % 7) / 6.0
+        bright = rng.uniform(0.55, 1.0)
         colors.extend((bright * 0.9, bright * 0.95, bright, 1.0))
 
     return LineMeshData(positions=tuple(positions), colors=tuple(colors))

@@ -83,6 +83,7 @@ CATALOG_MODELS = (
         "repair_bot",
         "howitzer",
         "tank",
+        "infantry",
         "springer",
         "beacon",
     ),

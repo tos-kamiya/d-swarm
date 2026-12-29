@@ -15,7 +15,7 @@ import argparse
 import sys
 
 from dswarm.input import InputState
-from dswarm.tuning import BASE_SPEED, START_S
+from dswarm.placement import fleet_arrival_time
 from dswarm.world import GameWorld
 
 TIME_STEP = 1.0 / 30.0
@@ -69,7 +69,7 @@ def simulate(mode: str) -> None:
     turrets = [t for t in world.turrets if t.cylinder_id in (host.cylinder_id, escort.cylinder_id)]
     drones = [e for e in world.enemies if e.kind == "hatch_drone" and e.host_cylinder_id == escort.cylinder_id]
     world.player.s = host.s_start - START_AHEAD
-    world.elapsed = (world.player.s - START_S) / BASE_SPEED
+    world.elapsed = fleet_arrival_time(world.player.s, world.station_cylinders)
     start_time = world.elapsed
 
     pilot = Pilot()

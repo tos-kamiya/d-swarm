@@ -43,11 +43,12 @@ VOLUMES = {
     "impact": 0.23,
     "loss": 0.85,
     "blast": 0.49,
+    "kill": 0.19,
     "boom": 0.8,
     "shield": 0.4,
     "alarm": 0.24,
     "entry": 0.36,
-    "thruster": 0.105,
+    "thruster": 0.07,
 }
 LOCK_INTERVAL = 0.07  # Several targets locked at once are still heard one by one
 KILL_INTERVAL = 0.06  # Kills closer together than this share a sound
@@ -93,7 +94,7 @@ SOUND_NAMES = (
     "boost",
     *(f"laser_{i + 1}" for i in range(LASER_VARIANTS)),
     *(f"missile_{i + 1}" for i in range(MAX_LOCKONS)),
-    *("lock", "hit", "loss", "blast", "boom", "shield", "alarm", "entry"),
+    *("lock", "kill", "hit", "loss", "blast", "boom", "shield", "alarm", "entry"),
 )
 JET_DEADBAND = 0.07  # Radians per second, ignore small stick fluctuations
 JET_FULL_RATE = 1.8
@@ -400,9 +401,14 @@ class SoundEffects:
             elif event.kind == "boss_kill":
                 if has_air:
                     self._start("boom", "boom", event.pan)
+                else:
+                    self._start("kill", "kill")
             elif event.kind == "kill":
-                if has_air and self._kill_delay == 0.0:
-                    self._start("blast", "blast", event.pan)
+                if self._kill_delay == 0.0:
+                    if has_air:
+                        self._start("blast", "blast", event.pan)
+                    else:
+                        self._start("kill", "kill")
                     self._kill_delay = KILL_INTERVAL
             else:
                 self._start(event.kind, event.kind)

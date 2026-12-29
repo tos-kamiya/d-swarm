@@ -1,5 +1,37 @@
 # d-swarm Release Notes
 
+## 0.8.0
+
+- Stage 4 Wave 2 now eases down to half rail speed as you approach the
+  carriers and speeds back up once you clear the wave, giving you more time
+  to track and shoot down launching mini-fighters.
+- The third launch hatch on the Wave 2 carrier now carries a single row of
+  5 mini-fighters instead of 10, creating a 5-10-5-10 cadence across its
+  four hatches.
+
+## 0.7.7
+
+- Redesign the player laser, missile, and thruster sounds to stand out better
+  in the silence of space. Lasers now open with a sharp electric spark and
+  trail off in a plasma rush, missiles launch with heavier recoil and roaring
+  plumes, and thrusters use a plasma drive hum.
+- Add a low electronic confirmation pulse in space stages when an enemy or
+  boss is destroyed, pairing with the higher lock-on beep.
+
+## 0.7.6
+
+- Stage 3 now opens with a dive over a human settlement destroyed in an alien
+  raid. Fly past the ruined habitats and a blast crater on the main road
+  before leveling out at the first crater ridge.
+- An alien infantry robot fires from the tallest surviving building. Its
+  bursts shake your aim without costing HP. One laser hit takes it down
+  for 50 points, or you can fly past it.
+
+## 0.7.5
+
+- Stars now vary in spacing and brightness to make the sky look more natural
+  as the camera moves during the opening, gameplay, and ending.
+
 ## 0.7.4
 
 - The window title now shows the game version and the current stage number

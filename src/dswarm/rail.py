@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import bisect
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from pyglet.math import Vec3
 
@@ -275,6 +275,36 @@ def build_asteroid_rail() -> RailPath:
     return RailPath(nodes, closed=False, samples_per_segment=18)
 
 
+class _MoonRail(RailPath):
+    """Approach the city on a tangent and pull out along a circular arc above the rooftops."""
+
+    def sample(self, s: float) -> RailFrame:
+        return self._approach(super().sample(s))
+
+    @property
+    def sample_frames(self) -> tuple[RailFrame, ...]:
+        return tuple(self._approach(frame) for frame in super().sample_frames)
+
+    @staticmethod
+    def _approach(frame: RailFrame) -> RailFrame:
+        # Measure backwards from level flight so the crater positions and wave timings stay unchanged.
+        remaining = 147.0 - frame.s
+        if remaining <= 0:
+            return frame
+        radius = 80.0
+        pitch = min(math.radians(32), remaining / radius)
+        straight = remaining - radius * pitch
+        sine, cosine = math.sin(pitch), math.cos(pitch)
+        rise = radius * (1 - cosine) + straight * sine
+        run = radius * sine + straight * cosine
+        return replace(
+            frame,
+            position=frame.position + Vec3(0, rise, run - remaining),
+            forward=Vec3(0, -sine, -cosine),
+            up=Vec3(0, cosine, -sine),
+        )
+
+
 def build_moon_rail() -> RailPath:
     """Create a two-wave low-altitude lunar approach with an inter-wave pause toward the laser tower."""
     step = 120.0
@@ -301,7 +331,7 @@ def build_moon_rail() -> RailPath:
     for section in sections:
         nodes.append(RailNode(Vec3(0.0, 10.6, z), u_half=13.0, v_half=7.4, section_name=section))
         z -= quiet_step if section == "QUIET MARE" else step
-    return RailPath(nodes, closed=False, samples_per_segment=12)
+    return _MoonRail(nodes, closed=False, samples_per_segment=12)
 
 
 def _station_section_name(s: float) -> str:

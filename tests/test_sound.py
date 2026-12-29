@@ -79,7 +79,7 @@ def test_enemies_explode_audibly_only_in_air() -> None:
     heard = Heard()
     assert heard.names(WorldEvent("kill"), has_air=True) == ["blast"]
     assert heard.names(frames=10) == []
-    assert heard.names(WorldEvent("kill"), has_air=False) == []
+    assert heard.names(WorldEvent("kill"), has_air=False) == ["kill"]
     assert heard.names(WorldEvent("loss"), has_air=False) == ["loss"]
 
 
@@ -89,7 +89,7 @@ def test_barriers_and_bosses_are_heard_only_in_air() -> None:
     assert heard.names(WorldEvent("boss_kill"), has_air=True) == ["boom"]
     assert heard.names(frames=10) == []
     assert heard.names(WorldEvent("blocked")) == []
-    assert heard.names(WorldEvent("boss_kill")) == []
+    assert heard.names(WorldEvent("boss_kill")) == ["kill"]
 
 
 def test_the_end_of_a_boss_is_an_event_of_its_own() -> None:
@@ -124,6 +124,7 @@ def test_the_alarm_warns_of_each_sweep_when_it_starts_to_charge() -> None:
 
 def test_kills_at_once_share_a_sound() -> None:
     assert Heard().names(WorldEvent("kill"), WorldEvent("kill"), has_air=True) == ["blast"]
+    assert Heard().names(WorldEvent("kill"), WorldEvent("kill"), has_air=False) == ["kill"]
 
 
 def test_locks_at_once_are_heard_one_by_one() -> None:
@@ -472,6 +473,10 @@ def test_outside_sounds_pan_to_target_side_and_cockpit_stays_centered() -> None:
     heard.pans.clear()
     heard.effects.update([WorldEvent("laser")], FRAME, has_air=True)
     assert heard.pans == [("laser_1", 0.0)]
+    # In vacuum, the kill confirmation click is a cockpit instrument sound and stays centered
+    vacuum = Heard()
+    vacuum.effects.update(world.events, FRAME, has_air=False)
+    assert vacuum.pans == [("kill", 0.0)]
 
 
 def test_boss_beam_pan_tracks_firing_source_and_holds_during_release() -> None:

@@ -489,11 +489,9 @@ class MoonStage:
         nearest_wm = min(world.wingmen, key=lambda wm: (wm.position - tank.position).length())
         return nearest_wm.position
 
-    def update_tank(self, tank: MoonTank, dt: float) -> None:
-        """Advance a slow-moving tiny lunar tank and fire its harmless autocannon bursts."""
+    def _patrol(self, tank: MoonTank, dt: float) -> None:
+        """Follow the terrain around the patrol anchor."""
         world = self.world
-        p_pos = world.player.world_pos
-        p_fwd = world.player.forward
         tank.orbit_angle += tank.orbit_speed * dt
         tank.walk_phase += dt * 9.5
         if tank.is_boss_escort:
@@ -508,6 +506,14 @@ class MoonStage:
         tank.position = Vec3(wx, wy + bob, wz)
         tank.surface_normal = wn
 
+    def update_tank(self, tank: MoonTank, dt: float) -> None:
+        """Share the tank autocannon with the stationary rooftop guard."""
+        world = self.world
+        p_pos = world.player.world_pos
+        p_fwd = world.player.forward
+        if tank.kind != "infantry":
+            self._patrol(tank, dt)
+        wn = tank.surface_normal
         target_pos = self._select_boss_tank_target(tank) if tank.is_boss_escort else p_pos
         to_target = target_pos - tank.position
         dist = to_target.length()
@@ -556,7 +562,7 @@ class MoonStage:
         else:
             tank.fire_timer -= dt
             if tank.fire_timer <= 0.0:
-                muzzle = tank.position + tank.surface_normal * 0.85
+                muzzle = tank.muzzle if tank.kind == "infantry" else tank.position + tank.surface_normal * 0.85
                 ray = target_pos - muzzle
                 ray_len = ray.length()
                 if ray_len > 1e-3:  # noqa: PLR2004
@@ -616,7 +622,7 @@ class MoonStage:
     def _spawn_moon_tank_shot(self, tank: MoonTank, target_pos: Vec3 | None = None) -> None:
         """Fire a weak harmless autocannon tracer round toward the player or a wingman."""
         world = self.world
-        muzzle = tank.position + tank.surface_normal * 0.82 + tank.facing * 0.85
+        muzzle = tank.muzzle
         aim_base = world.player.world_pos if target_pos is None else target_pos
         if not tank.is_boss_escort:
             flight_t = min(1.4, (aim_base - muzzle).length() / MOON_TANK_SHOT_SPEED)
@@ -740,8 +746,8 @@ class MoonStage:
             world.player.kills += 1
             world.add_score(50, tank.center, from_wingman=from_wingman)
             world.bursts.append(BurstEffect(position=tank.center, duration=0.32))
-            if tank is not world.supply_carrier or world.stage_cleared:  # That one falls apart into voxels on the spot
-                world.add_wreck("tank", tank.position, enemy_orientation(tank), Vec3(0.0, 0.0, 0.0))
+            if tank is not world.supply_carrier or world.stage_cleared:
+                world.add_wreck(tank.kind, tank.position, enemy_orientation(tank), Vec3(0.0, 0.0, 0.0))
             world.count_kill(tank, tank.facing)
 
     def is_behind_terrain(self, point: Vec3) -> bool:

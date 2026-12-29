@@ -706,6 +706,20 @@ QUARTERS = ((1, 1), (-1, 1), (-1, -1), (1, -1))  # Signs of X and Y, countercloc
 X, Y, Z = Vec3(1.0, 0.0, 0.0), Vec3(0.0, 1.0, 0.0), Vec3(0.0, 0.0, 1.0)
 
 WRECK_SEQUENCES: dict[str, tuple[WreckSequence, ...]] = {
+    "infantry": tuple(
+        WreckSequence(
+            (
+                Break(0.04, lambda _m, c: c.z > 0.7, _toward(roll, 1.0, 3.0), X, 7.0),  # noqa: PLR2004
+                Break(0.09, lambda _m, c: c.y > 2, _toward(-roll, 4.0, 0.3), Z, -6.0),  # noqa: PLR2004
+                Break(0.14, lambda _m, c: abs(c.x) > 0.6, _sideways(3.0, 1.6), Y, 5.0, together=False),  # noqa: PLR2004
+                Break(0.2, _rest, _sideways(1.4, 1.2), Z, -4.0, together=False),
+            ),
+            spin=roll,
+            flashes=((0.05, Vec3(0, 1.5, 0.8)), (0.16, Vec3(0, 1.8, 0))),
+            fall=4.0,
+        )
+        for roll in (-2.5, 0.0, 2.5)
+    ),
     "fighter": (
         # The four shells peel open, and the bare core tumbles on
         WreckSequence(

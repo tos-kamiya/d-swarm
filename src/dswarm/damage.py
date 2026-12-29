@@ -97,7 +97,7 @@ class Damage:
 
     def apply_damage_to_enemy(self, enemy: Enemy, *, damage: int, from_wingman: bool) -> None:
         world = self.world
-        if enemy.kind == "tank":
+        if enemy.kind in ("tank", "infantry"):
             world.moon_stage.apply_damage_to_tank(enemy, damage=damage, from_wingman=from_wingman)
             return
         enemy.hp -= damage

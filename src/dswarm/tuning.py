@@ -220,6 +220,10 @@ FLEET_GUN_GRAZE_DIST = 4.4  # Beam axis to fighter center: a near miss, with roo
 FLEET_GUN_SQUADRON_RANGE = 190.0  # Ships whose axis passes this close to any fighter join the salvo
 FLEET_FORMATION_SIZE = 5  # The first warship waits at the center of a 5x5 grid of identical hulls
 FLEET_FORMATION_PITCH = 135.0  # Axis spacing: ~99 m between hulls, so only the closest ships loom at close range
+# Stage 4 Wave 2: slow rail progress while passing the carriers and escort so mini-fighters stay in view longer
+FLEET_WAVE2_SPEED = BASE_SPEED * 0.5  # Half rail speed while passing Wave 2 (12 u/s)
+FLEET_WAVE2_SLOW_AHEAD = 116.0  # Distance ahead of Wave 2 Ship 1 where the slowdown begins
+FLEET_WAVE2_RAMP_DIST = 36.0  # Distance over which rail speed eases down into and back out of Wave 2
 # Stage 4 finale: once the squadron is partway along the last two ships, they match its speed until the boss dies
 FLEET_BOSS_HOLD_OFFSET = 45.0  # Distance past the front caps at which both ships start keeping pace
 FLEET_BOSS_BRAKE_RATE = 1.2  # Closing speed per meter left to the hold point (1/s), for a smooth match
@@ -308,6 +312,10 @@ MOON_ENEMY_MIN_ALTITUDE = 18.5
 MOON_ENEMY_OVERLOOK_OFFSET = 5.5
 MOON_ENEMY_PULLUP_AHEAD = 26.0
 MOON_GENERATOR_SPIN = 1.3  # Speed of the barrier generators, as that of a boss
+MOON_START_S = 27.0
+MOON_BUILDING_SCALE = 0.8
+MOON_ROOF = (-9.0, 15.2 * MOON_BUILDING_SCALE, -76.0)  # Center of the surviving roof in world coordinates
+MOON_INFANTRY_RADIUS = 1.35
 MOON_TANK_RADIUS = 0.78
 MOON_TANK_PATROL_SPEED = 2.1
 MOON_TANK_FIRE_RANGE = 122.0

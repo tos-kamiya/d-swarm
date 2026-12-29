@@ -134,37 +134,184 @@ def click(pitch: float, length: float, seed: int = 20) -> Samples:
 # Inside the cockpit, the pilot hears the housings and mounts through the airframe.
 
 
+def _plasma_body(seed: int, detune: float, delay: float = 0.0) -> list[tuple[float, float, Samples]]:
+    """Return the plasma discharge body and deep trailing double-formant airglow."""
+    return [
+        (
+            delay,
+            0.78,
+            noise(
+                0.045,
+                glide(7200, 2100, 0.032),
+                lambda t: decay(t, 0.038, 0.0004),
+                seed=seed,
+                band=True,
+                damping=0.45,
+            ),
+        ),
+        (delay, 0.44, tone(0.085, glide(210, 88, 0.03), lambda t: decay(t, 0.075, 0.0015))),
+        (
+            delay,
+            0.44,
+            noise(
+                0.16,
+                glide(3300 * detune, 1600 * detune, 0.10),
+                lambda t: decay(t, 0.145, 0.002),
+                seed=seed + 4,
+                band=True,
+                damping=0.10,
+            ),
+        ),
+        # Lingering double-formant plasma airglow tail (noise-only)
+        (
+            delay + 0.01,
+            0.30,
+            noise(
+                0.56,
+                glide(2850 * detune, 1080 * detune, 0.54),
+                lambda t: min(1.0, t / 0.028) * math.exp(-5.0 * t / 0.56),
+                seed=seed + 12,
+                band=True,
+                damping=0.065,
+            ),
+        ),
+        (
+            delay + 0.01,
+            0.28,
+            noise(
+                0.56,
+                glide(1480 * detune, 540 * detune, 0.54),
+                lambda t: min(1.0, t / 0.028) * math.exp(-5.0 * t / 0.56),
+                seed=seed + 16,
+                band=True,
+                damping=0.095,
+            ),
+        ),
+        (
+            delay + 0.01,
+            0.19,
+            noise(
+                0.48,
+                glide(4400, 1950, 0.46),
+                lambda t: min(1.0, t / 0.025) * math.exp(-5.4 * t / 0.48),
+                seed=seed + 20,
+                band=True,
+                damping=0.32,
+            ),
+        ),
+    ]
+
+
+def _spark_impulse(seconds: float, pitch: float, seed: int) -> Samples:
+    """Return a sharp, hard-clipped electrical spark transient."""
+    rng = random.Random(seed)  # noqa: S311
+    raw = [
+        math.sin(math.tau * pitch * (i / RATE))
+        * (0.4 + 0.6 * rng.uniform(-1.0, 1.0))
+        * decay(i / RATE, seconds, 0.0001)
+        for i in range(round(seconds * 1.4 * RATE))
+    ]
+    return drive(raw, 4.5)
+
+
 def laser_a(seed: int = 40) -> Samples:
-    """A soft rush of air opening into a high, breathy resonance."""
-    length = 0.225
-
-    def breath(t: float) -> float:
-        return min(1.0, t / 0.014) * math.exp(-max(0.0, t - 0.057) / 0.054)
-
-    return mix(
-        (0.0, 0.52, noise(length, lambda _t: 4250, lambda t: decay(t, 0.19, 0.006), seed=seed, band=True)),
-        (0.0, 0.48, noise(length, glide(2370, 1830, 0.17), breath, seed=seed + 4, band=True, damping=0.105)),
-        (0.0, 0.32, noise(length, glide(3420, 2780, 0.16), breath, seed=seed + 8, band=True, damping=0.43)),
+    """Bright jagged twin-spark electric zap opening into a sharp plasma discharge and deep airglow."""
+    detune = 1.0 + 0.015 * ((seed - 41.5) / 1.5)
+    rng = random.Random(seed + 90)  # noqa: S311
+    gap = 0.0085 + rng.uniform(0.0, 0.002)
+    zap = drive(
+        mix(
+            (0.0, 1.25, _spark_impulse(0.007, 3800 * detune, seed + 91)),
+            (
+                0.0,
+                0.90,
+                tone(
+                    0.018,
+                    glide(4600 * detune, 1650 * detune, 0.009),
+                    lambda t: decay(t, 0.015, 0.0001),
+                    ratio=2.37,
+                    bite=lambda t: 3.4 * math.exp(-120.0 * t),
+                ),
+            ),
+            (gap, 1.35, _spark_impulse(0.010, 2200 * detune, seed + 92)),
+            (
+                gap,
+                0.95,
+                tone(
+                    0.024,
+                    glide(2950 * detune, 840 * detune, 0.014),
+                    lambda t: decay(t, 0.021, 0.0001),
+                    ratio=3.41,
+                    bite=lambda t: 3.8 * math.exp(-95.0 * t),
+                ),
+            ),
+        ),
+        2.4,
     )
+    return drive(mix((0.0, 1.2, zap), *_plasma_body(seed, detune, delay=0.018)), 1.35)
+
+
+PYLON_PITCHES = (1.00, 1.04, 0.96, 1.08, 0.93, 1.02)
 
 
 def missile_a(count: int = 1) -> Samples:
-    """A brief jet leads the whole salvo, followed by each ejector and the vibrating rack."""
-    lead = 0.032
-    layers = [
-        (0.0, 0.83, noise(0.135, glide(4600, 980, 0.12), lambda t: decay(t, 0.24, 0.009), seed=298, band=True)),
-        (0.0, 1.4, noise(0.16, glide(1150, 290, 0.14), lambda t: decay(t, 0.29, 0.016), seed=299)),
+    """Heavy hardpoint recoil and twin-band roaring rocket plumes."""
+    lead = 0.025
+    step = 0.062
+    layers: list[tuple[float, float, Samples]] = [
+        (0.0, 0.65, noise(0.09, glide(3200, 700, 0.08), lambda t: decay(t, 0.09, 0.006), seed=460, band=True)),
     ]
     for i in range(count):
-        at = lead + i * 0.065
+        at = lead + i * step
+        p = PYLON_PITCHES[i % len(PYLON_PITCHES)]
         layers.extend(
             (
-                (at, 0.75, ring(0.14, [(167, 0.68, 0.17), (413, 0.41, 0.09), (956, 0.21, 0.065)])),
-                (at + 0.012, 1.1, noise(0.12, glide(2200, 275, 0.07), lambda t: decay(t, 0.19), seed=300 + i)),
+                (
+                    at,
+                    0.88,
+                    tone(
+                        0.15,
+                        glide(168 * p, 52, 0.055),
+                        lambda t: decay(t, 0.14, 0.0015),
+                        ratio=1.5,
+                        bite=lambda t: 0.5 * math.exp(-26 * t),
+                    ),
+                ),
+                (at, 0.68, click(4600 * p, 0.01, 470 + i)),
+                (
+                    at + 0.008,
+                    1.05,
+                    noise(
+                        0.24,
+                        glide(2700 * p, 520, 0.19),
+                        lambda t: decay(t, 0.23, 0.005),
+                        seed=480 + i,
+                        band=True,
+                        damping=0.52,
+                    ),
+                ),
+                (
+                    at + 0.008,
+                    0.72,
+                    noise(
+                        0.21,
+                        glide(6400, 1950, 0.16),
+                        lambda t: decay(t, 0.20, 0.004),
+                        seed=490 + i,
+                        band=True,
+                        damping=0.42,
+                    ),
+                ),
             )
         )
-    layers.append((lead + 0.03, 1.75, noise(0.43, glide(335, 90, 0.39), lambda t: decay(t, 0.68, 0.05), seed=308)))
-    return drive(mix(*layers), 1.45)
+    layers.append(
+        (
+            lead + 0.01,
+            1.45,
+            noise(lead + count * step + 0.26, glide(240, 68, 0.42), lambda t: decay(t, 0.58, 0.03), seed=500),
+        )
+    )
+    return drive(mix(*layers), 1.5)
 
 
 def _armour_strike() -> Samples:
@@ -228,6 +375,17 @@ def loss_a() -> Samples:
 def lock_a() -> Samples:
     """One identical pulse per acquired target, shorter than the lock interval."""
     return tone(0.054, glide(1020, 1280, 0.012), lambda t: decay(t, 0.099, 0.005))
+
+
+def kill_a() -> Samples:
+    """Deep clean low electronic pulse (120 Hz, 110 ms), well below lock_a."""
+    return tone(
+        0.11,
+        lambda _t: 120,
+        lambda t: min(1.0, t / 0.005, (0.11 - t) / 0.045),
+        ratio=2.0,
+        bite=lambda _t: 0.28,
+    )
 
 
 def alarm_b() -> Samples:
@@ -596,16 +754,26 @@ def boss_beam() -> Samples:
     return out
 
 
+def _endless_hum(modes: Sequence[tuple[float, float]]) -> Samples:
+    """Return a seamless loop of harmonic modes. Frequencies must be multiples of 0.5 Hz for stereo widening."""
+    count = round(LOOP_LENGTH * RATE)
+    return [sum(amp * math.sin(math.tau * freq * i / RATE) for freq, amp in modes) for i in range(count)]
+
+
 def thruster_a() -> Samples:
-    """Gas rushing through a valve, with a low vibration through the wing."""
-    return drive(
-        mix(
-            (0.0, 1.8, _endless_noise(315, 351, band=False)),
-            (0.0, 1.2, _endless_noise(820, 352, band=False)),
-            (0.0, 0.17, _endless_noise(2900, 353, band=True)),
-        ),
-        1.0,
+    """Sleek plasma/ion drive resonance with a silky high-band stream."""
+    base_hum = _endless_hum(((64.0, 0.36), (96.0, 0.28), (128.0, 0.22), (192.0, 0.16), (256.0, 0.09), (320.0, 0.05)))
+    hum = _match_rms(
+        [
+            v * (1.0 + 0.12 * math.sin(math.tau * 3.5 * i / RATE) + 0.08 * math.sin(math.tau * 7.0 * i / RATE))
+            for i, v in enumerate(base_hum)
+        ],
+        0.22,
     )
+    low = _match_rms(_endless_noise(175, 357, band=False), 0.20)
+    ion_mid = _match_rms(_endless_noise(2350, 358, band=True, damping=0.22), 0.14)
+    ion_high = _match_rms(_endless_noise(5100, 359, band=True, damping=0.35), 0.09)
+    return drive([h + lo + m + hi for h, lo, m, hi in zip(hum, low, ion_mid, ion_high, strict=True)], 1.15)
 
 
 def entry_b() -> Samples:
@@ -785,6 +953,7 @@ CANDIDATES: dict[str, tuple[Callable[[], Samples], ...]] = {
     "siege_mortar": (siege_mortar_a,),
     "entry": (entry_b,),
     "lock": (lock_a,),
+    "kill": (kill_a,),
     "damage": (damage_a,),
     "scrape": (scrape_a,),
     "impact": (impact_a,),
@@ -806,6 +975,7 @@ CHOSEN: dict[str, Callable[[], Samples]] = {
     **{f"laser_{i + 1}": partial(laser_a, 40 + i) for i in range(4)},
     **{f"missile_{count}": partial(missile_a, count) for count in range(1, 7)},
     "lock": lock_a,
+    "kill": kill_a,
     "hit": damage_a,
     "scrape": scrape_a,
     "impact": impact_a,
@@ -837,6 +1007,7 @@ TITLES = {
     "entry": "大気圏突入",
     "laser": "自機のレーザー",
     "lock": "ロックオン成立",
+    "kill": "撃破の確認クリック（宇宙空間）",
     "missile": "ミサイル発射",
     "damage": "自機の被弾",
     "scrape": "自機の衝突",
@@ -854,15 +1025,16 @@ LABELS = {
     "boost_a": "最大噴射",
     "blast_d": "コアの爆発",
     "boom_b": "地表への噴出",
-    "laser_a": "高く息の抜ける「ファー」",
-    "thruster_a": "噴射と翼の振動（地上飛行では一定の音量で続く）",
+    "laser_a": "鋭い二連スパーク「ビチッ」と深く尾を引くプラズマ気流",
+    "thruster_a": "プラズマ／イオン推進の共鳴音と繊細な気流（地上飛行では一定の音量で続く）",
     "boss_beam": "砕けるガラスの粒が走る硬い高音",
     "mortar_a": "重く低い迫撃砲の「ドムッ」",
     "bomb_a": "圧縮ガス射出のような硬い「カポンッ」",
     "siege_mortar_a": "重い発射音と遠い残響",
     "entry_b": "外板の振動と風切り音",
     "lock_a": "高い短音",
-    "missile_a": "短い噴射音と射出機の打音",
+    "kill_a": "ごく低い電子短音",
+    "missile_a": "重厚な射出衝撃と双帯域のロケット噴射",
     "loss_a": "機体の破断と誘爆",
     "damage_a": "鈍い二度打ちと外板の摩擦",
     "scrape_a": "低く一度響く「ごん」",
@@ -880,13 +1052,35 @@ def in_use(name: str, sound: Callable[..., Samples]) -> Samples | None:
     kind = name.split("_")[0]
     if kind == "laser":
         shots = [finish(sound(seed)) for seed in range(40, 44)]  # The same noise over and over would rattle
-        return mix(*[(LASER_INTERVAL * i, 1.0, shots[i % len(shots)]) for i in range(16)])
+        # 3-shot burst with pause to hear the lingering tail, then 10-shot rapid fire
+        times = [*(LASER_INTERVAL * i for i in range(3)), *(1.1 + LASER_INTERVAL * i for i in range(10))]
+        return mix(*[(at, 1.0, shots[i % len(shots)]) for i, at in enumerate(times)])
+    if kind == "thruster":
+        # Simulate short space attitude-control bursts (attack + 0.13s release) over the loop
+        loop = finish_loop(sound())
+        bursts = ((0.10, 0.18, 0.75), (0.65, 0.34, 1.0), (1.35, 0.14, 0.65), (1.65, 0.22, 0.9), (2.30, 0.55, 1.0))
+        attack = 0.025
+        release = 0.13
+        out = [0.0] * round(3.3 * RATE)
+        for start, hold, strength in bursts:
+            a0 = round(start * RATE)
+            a1 = round((start + hold + 0.22) * RATE)
+            for i in range(a0, min(len(out), a1)):
+                t = (i - a0) / RATE
+                if t < attack:
+                    env = t / attack
+                elif t < hold:
+                    env = 1.0
+                else:
+                    env = max(0.0, 1.0 - (t - hold) / release)
+                out[i] += strength * env * loop[i % len(loop)]
+        return out
     if kind == "lock":
         once = finish(sound())
         return mix(*[(0.07 * i, 1.0, once) for i in range(6)])
     if kind == "missile":  # Salvos of one, two, three, and six
         return mix(*[(0.8 * i, 0.7 + 0.05 * count, finish(sound(count))) for i, count in enumerate((1, 2, 3, 6))])
-    if kind in ("blast", "shield"):
+    if kind in ("blast", "kill", "shield"):
         once = finish(sound())
         return mix(*[(at, 1.0, once) for at in (0.0, 0.35, 0.5, 0.62, 1.3)])
     return None

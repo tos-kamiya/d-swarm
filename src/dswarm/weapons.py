@@ -473,7 +473,9 @@ class Weapons:
                 continue
             center = enemy.center
             depth = self._lock_depth(center, enemy.radius)
-            if depth is None or (enemy.kind in ("tank", "springer") and world.moon_stage.is_behind_terrain(center)):
+            if depth is None or (
+                enemy.kind in ("tank", "infantry", "springer") and world.moon_stage.is_behind_terrain(center)
+            ):
                 continue
             candidates.append(LockedTarget("enemy", enemy.enemy_id, center, depth, enemy.hp))
 
@@ -714,7 +716,7 @@ class Weapons:
             for e in world.enemies
             if e.alive
             and e.active
-            and e.kind not in ("spiral", "chain", "repair_bot", "tank", "springer")
+            and e.kind not in ("spiral", "chain", "repair_bot", "tank", "infantry", "springer")
             and not (e.kind == "crab" and e.crab_state == "perched")
             and not e.is_entering
             and e.s > world.player.s + 10.0

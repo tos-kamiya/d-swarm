@@ -67,6 +67,7 @@ from dswarm.graphics import (
 from dswarm.input import InputManager
 from dswarm.menu import ITEMS, MAX_VOLUME, PauseMenu, step_volume
 from dswarm.models import SolidModel, build_model_voxels, build_pillar_rows, load_model, pick_triangles
+from dswarm.moon_city import build_moon_city
 from dswarm.placement import compute_barrier_basis, compute_station_hatch_frame
 from dswarm.planet import ENTRY_SPEED, ballistic_position
 from dswarm.poses import (
@@ -492,6 +493,7 @@ SOLID_ENEMY_MODELS = {
             "bomber",
             "howitzer",
             "tank",
+            "infantry",
             "springer",
         )
     },
@@ -512,7 +514,7 @@ MOON_GROUND_FOG = (0.72, 440.0)
 MOON_TOWER_FOG = (0.56, 1800.0)
 FLEET_FOG = (1.0, STATION_VIS_RANGE)
 FLEET_GUN_SHAPES = ("turret", "small_turret", "heavy_turret")  # The other units have the fog of the enemies
-MOON_GROUND_SHAPES = ("tank", "springer")
+MOON_GROUND_SHAPES = ("tank", "infantry", "springer")
 SPRING_TRAP_VIEW = (-30.0, 260.0)  # Distances ahead of the player between which the many traps are drawn
 MOON_TOWER_SHAPES = ("moon_tower", "tower_panel", "tower_pillar", "laser_cannon", "generator")
 WRECK_NEAR = (2.0, 8.0)  # Distances ahead of the player between which wrecks fade in
@@ -736,6 +738,7 @@ class GameWindow(pyglet.window.Window):
         self._station_split_slice_gpus: tuple[_GpuModel, ...] = ()
         self._repair_pillars_gpu: _GpuModel | None = None
         self._moon_floor_gpu: _GpuMesh | None = None
+        self._moon_city_gpu: _GpuModel | None = None
         self._dust_vlist: pyglet.graphics.vertexdomain.VertexList | None = None
         self.world = GameWorld(stage=stage)
         self._movie = movie
@@ -1075,6 +1078,9 @@ class GameWindow(pyglet.window.Window):
 
     def _rebuild_moon_terrain_mesh(self) -> None:
         if self.world.stage == "moon":
+            self._moon_city_gpu = _GpuModel(
+                build_moon_city(self.world.crater_ridges), self._solid_program, self._unlit_program
+            )
             self._moon_floor_gpu = _GpuMesh(
                 build_moon_floor_mesh(ridges=self.world.crater_ridges),
                 self._rock_program,
@@ -1082,6 +1088,7 @@ class GameWindow(pyglet.window.Window):
             )
         else:
             self._moon_floor_gpu = None
+            self._moon_city_gpu = None
 
     def _build_room(self, layer: StrongholdLayer) -> list[_SolidDraw]:
         """Return the walls, floor, and ceiling of a stronghold room, and the scenery in it."""
@@ -1145,6 +1152,7 @@ class GameWindow(pyglet.window.Window):
         self._station_split_slice_gpus = ()
         self._repair_pillars_gpu = None
         self._moon_floor_gpu = None
+        self._moon_city_gpu = None
         self._room_draws = []
         self._dust_vlist = None
 
@@ -3760,6 +3768,8 @@ class GameWindow(pyglet.window.Window):
         self._collect_fleet(scene)
         (scene.fleet if world.stage == "fleet" else scene.solids).extend(self._turret_draws())
         scene.moon_ground = self._moon_plant_draws()
+        if self._moon_city_gpu is not None and world.player.world_pos.z > -125.0:  # noqa: PLR2004
+            scene.moon_ground.append(_SolidDraw(self._moon_city_gpu, Mat4()))
         tower_lamp = self._collect_boss(scene)
         if world.stage == "moon" and not world.moon_cleared:
             tower_model = Mat4.from_translation(world.moon_tower_base)
