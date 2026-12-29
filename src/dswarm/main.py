@@ -1158,10 +1158,10 @@ class GameWindow(pyglet.window.Window):
             self.set_caption(f"{APP_TITLE} - Planet Descent Stage")
         elif stage == "moon":
             self._rebuild_moon_terrain_mesh()
-            self.set_caption(f"{APP_TITLE} - Moon Stage (Crater Cover & Laser Tower)")
+            self.set_caption(f"{APP_TITLE} - Moon Stage")
         elif stage == "stronghold":
             self._room_draws = [d for layer in self.world.stronghold_layers for d in self._build_room(layer)]
-            self.set_caption(f"{APP_TITLE} - Enemy Stronghold (Multi-Layer Subterranean Boss Rush)")
+            self.set_caption(f"{APP_TITLE} - Enemy Stronghold")
         else:
             if stage == "fleet":
                 self._fleet_ship_gpus = {name: self._load_solid(name) for name in FLEET_SHIP_MODELS}
@@ -1180,7 +1180,7 @@ class GameWindow(pyglet.window.Window):
             dust = build_spacedust_mesh(tuple(f.position for f in self.world.rail.sample_frames))
             self._dust_vlist = self._upload(dust, gl.GL_POINTS)
             if stage == "asteroid":
-                self.set_caption(f"{APP_TITLE} - Asteroid Belt Stage (Meteor Crossing)")
+                self.set_caption(f"{APP_TITLE} - Asteroid Belt Stage")
             elif stage == "fleet":
                 self.set_caption(f"{APP_TITLE} - Alien Fleet Stage")
             else:
