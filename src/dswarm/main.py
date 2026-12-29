@@ -1184,7 +1184,7 @@ class GameWindow(pyglet.window.Window):
             elif stage == "fleet":
                 self.set_caption(f"{APP_TITLE} - Alien Fleet Stage")
             else:
-                self.set_caption(f"{APP_TITLE} - Borderline Stage (Beacon Run)")
+                self.set_caption(f"{APP_TITLE} - Borderline Stage")
 
     def on_resize(self, width: int, height: int) -> None:
         super().on_resize(width, height)
