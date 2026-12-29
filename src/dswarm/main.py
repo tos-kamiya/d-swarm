@@ -15,7 +15,7 @@ from pyglet.math import Mat4, Vec3, Vec4
 from pyglet.window import key
 from wakepy import keep
 
-from dswarm import ending, opening
+from dswarm import __version__, ending, opening
 from dswarm.entities import SpringTrap
 from dswarm.factory import CRANES, TRANSPORTERS, WORKSTATIONS
 from dswarm.geometry import PLANET_SPHERE_CENTER, PLANET_SPHERE_RADIUS
@@ -125,6 +125,8 @@ from dswarm.wreck import (
     mining_orientation,
     wreck_part_matrix,
 )
+
+APP_TITLE = f"d-swarm v{__version__}"
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -676,7 +678,7 @@ class GameWindow(pyglet.window.Window):
         self,
         width: int = 1280,
         height: int = 720,
-        caption: str = "dswarm",
+        caption: str = APP_TITLE,
         *,
         stage: StageId = "planet",
         play_opening: bool = False,
@@ -1153,13 +1155,13 @@ class GameWindow(pyglet.window.Window):
             route = [f.position for f in frames if f.position.y < PLANET_GRASS_ALTITUDE]
             self._grass_gpu = _GpuMesh(build_grass_mesh(planet, route), self._lit_program, self._unlit_program)
             self._energy_tower_draws = self._build_energy_towers()
-            self.set_caption("dswarm - Planet Descent Stage")
+            self.set_caption(f"{APP_TITLE} - Planet Descent Stage")
         elif stage == "moon":
             self._rebuild_moon_terrain_mesh()
-            self.set_caption("dswarm - Moon Stage (Crater Cover & Laser Tower)")
+            self.set_caption(f"{APP_TITLE} - Moon Stage (Crater Cover & Laser Tower)")
         elif stage == "stronghold":
             self._room_draws = [d for layer in self.world.stronghold_layers for d in self._build_room(layer)]
-            self.set_caption("dswarm - Enemy Stronghold (Multi-Layer Subterranean Boss Rush)")
+            self.set_caption(f"{APP_TITLE} - Enemy Stronghold (Multi-Layer Subterranean Boss Rush)")
         else:
             if stage == "fleet":
                 self._fleet_ship_gpus = {name: self._load_solid(name) for name in FLEET_SHIP_MODELS}
@@ -1178,11 +1180,11 @@ class GameWindow(pyglet.window.Window):
             dust = build_spacedust_mesh(tuple(f.position for f in self.world.rail.sample_frames))
             self._dust_vlist = self._upload(dust, gl.GL_POINTS)
             if stage == "asteroid":
-                self.set_caption("dswarm - Asteroid Belt Stage (Meteor Crossing)")
+                self.set_caption(f"{APP_TITLE} - Asteroid Belt Stage (Meteor Crossing)")
             elif stage == "fleet":
-                self.set_caption("dswarm - Alien Fleet Stage")
+                self.set_caption(f"{APP_TITLE} - Alien Fleet Stage")
             else:
-                self.set_caption("dswarm - Borderline Stage (Beacon Run)")
+                self.set_caption(f"{APP_TITLE} - Borderline Stage (Beacon Run)")
 
     def on_resize(self, width: int, height: int) -> None:
         super().on_resize(width, height)
@@ -3215,7 +3217,7 @@ class GameWindow(pyglet.window.Window):
         self._ending_title = self._create_title()
         self._ending_hint = pyglet.text.Label("", anchor_x="right", anchor_y="center", color=(172, 211, 235, 220))
         self._ending_result = self._create_result(results, len(slots))
-        self.set_caption("dswarm")
+        self.set_caption(APP_TITLE)
         self.ending_time = 0.0
 
     @staticmethod
