@@ -1,5 +1,14 @@
 # d-swarm Release Notes
 
+## 0.7.6
+
+- Stage 3 now opens with a dive over a human settlement destroyed in an alien
+  raid. Fly past the ruined habitats and a blast crater on the main road
+  before leveling out at the first crater ridge.
+- An alien infantry robot fires from the tallest surviving building. Its
+  bursts shake your aim without costing HP. One laser hit takes it down
+  for 50 points, or you can fly past it.
+
 ## 0.7.5
 
 - Stars now vary in spacing and brightness to make the sky look more natural
