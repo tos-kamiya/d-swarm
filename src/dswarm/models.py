@@ -212,6 +212,15 @@ class BlockModel:
         self.materials: list[int] = []
         self.indices: list[int] = []
 
+    def triangle(self, material: str, a: Vec3, b: Vec3, c: Vec3) -> None:
+        """Add a flat-shaded face for an irregular surface."""
+        normal = (b - a).cross(c - a).normalize()
+        for point in (a, b, c):
+            self.indices.append(len(self.materials))
+            self.positions.extend(point)
+            self.normals.extend(normal)
+            self.materials.append(self.slots[material])
+
     def box(
         self, material: str, center: tuple[float, float, float], size: tuple[float, float, float], roll: float = 0.0
     ) -> None:

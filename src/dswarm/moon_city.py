@@ -9,9 +9,11 @@ import math
 import random
 from typing import TYPE_CHECKING
 
+from pyglet.math import Vec3
+
 from dswarm.geometry import moon_terrain_height
 from dswarm.models import BlockModel, Material, SolidModel
-from dswarm.tuning import MOON_ROOF
+from dswarm.tuning import MOON_BUILDING_SCALE, MOON_ROOF
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -26,6 +28,7 @@ PALETTE = (
     Material("steel", (0.5, 0.52, 0.54), 0.4, 0.42, 0),
     Material("sheet", (0.36, 0.35, 0.33), 0.45, 0.48, 0),
     Material("armor", (0.17, 0.185, 0.21), 0.2, 0.5, 0),
+    Material("soot", (0.009, 0.008, 0.008), 0, 1, 0),
     Material("road", (0.085, 0.085, 0.095), 0.1, 0.8, 0),
     Material("char", (0.045, 0.04, 0.04), 0.1, 0.9, 0),
     Material("glass", (0.035, 0.095, 0.15), 0.55, 0.3, 0),
@@ -34,26 +37,86 @@ PALETTE = (
 )
 
 
+def _bombed_pavement(city: BlockModel, z: float) -> None:
+    """Replace one square of pavement with a scorched bowl and a jagged raised lip."""
+    rng = random.Random(311)  # noqa: S311
+    center = Vec3(2.5, 0.16, z)
+    spokes = []
+    sectors = 24
+    for i in range(sectors):
+        angle = math.tau * i / sectors
+        direction = Vec3(math.cos(angle), 0, -math.sin(angle))
+        # The blast tore through the right kerb. Stop the pavement at the lip on that side.
+        reach = 4 / max(abs(direction.x), abs(direction.z))
+        edge = Vec3(center.x, 0.23, z) + direction * reach
+        foot = center + direction * rng.uniform(1.1, 1.6)
+        rim = center + direction * rng.uniform(1.95, 2.5) + Vec3(0, rng.uniform(0.4, 1.05), 0)
+        outer = center + direction * rng.uniform(2.8, 3.3) + Vec3(0, 0.07, 0)
+        if direction.x > abs(direction.z) + 1e-6:
+            edge = outer
+        elif edge.x > 4:  # noqa: PLR2004
+            edge = Vec3(max(4.0, outer.x), edge.y, edge.z)
+        spokes.append((foot, rim, outer, edge))
+    for i, (foot, rim, outer, edge) in enumerate(spokes):
+        last_foot, last_rim, last_outer, last_edge = spokes[i - 1]
+        city.triangle("soot", center, last_foot, foot)
+        city.triangle("soot", last_foot, last_rim, foot)
+        city.triangle("char", foot, last_rim, rim)
+        city.triangle(rng.choice(("sheet", "char", "armor")), last_rim, last_outer, rim)
+        city.triangle("char", rim, last_outer, outer)
+        if last_edge != last_outer:
+            city.triangle("road", last_outer, last_edge, outer)
+        if edge != outer:
+            city.triangle("road", outer, last_edge, edge)
+    for _ in range(18):
+        x = center.x + rng.uniform(-3.4, 3.4)
+        dz = rng.choice((-1, 1)) * rng.uniform(3, 5.5)
+        city.box(
+            rng.choice(("char", "sheet")), (x, 0.28, z + dz), (rng.uniform(0.2, 0.85), 0.18, 0.36), rng.uniform(-1, 1)
+        )
+
+
 def build_moon_city(ridges: Sequence[CraterRidge]) -> SolidModel:
     """Bake the whole settlement into one draw, leaving a low corridor down the middle."""
     city = BlockModel(PALETTE)
-    box = city.box
     rng = random.Random(73)  # noqa: S311
 
     # Only the main street is paved. Leave gaps in the kerbs for traffic crossing the dust.
     junction = MOON_ROOF[2] + 10
     radius = 29.0
-    box("road", (0, 0.08, junction), (8, 0.3, 56))
+    impact = junction + 10
+    _bombed_pavement(city, impact)
+    city.box("road", (-2.75, 0.08, impact), (2.5, 0.3, 8))
+    for start, end in ((junction - 28, impact - 4), (impact + 4, junction + 28)):
+        city.box("road", (0, 0.08, (start + end) / 2), (8, 0.3, end - start))
     for side in (-1, 1):
         for edge in (-3.8, 3.8):
-            box("concrete", (edge, 0.23, junction + side * 16), (0.32, 0.18, 24))
+            if side > 0 and edge > 0:
+                city.box("concrete", (edge, 0.23, impact - 5), (0.32, 0.18, 2))
+                city.box("concrete", (edge, 0.23, impact + 11), (0.32, 0.18, 14))
+                continue
+            city.box("concrete", (edge, 0.23, junction + side * 16), (0.32, 0.18, 24))
         for offset in range(2, 28, 4):
-            box("paint", (0, 0.24, junction + side * offset), (0.18, 0.04, 2))
+            mark_z = junction + side * offset
+            if mark_z != impact:
+                city.box("paint", (0, 0.24, mark_z), (0.18, 0.04, 2))
 
     x: float
+    y: float
     z: float
     dz: float
     dx: float
+
+    scale = MOON_BUILDING_SCALE
+
+    def box(
+        material: str, center: tuple[float, float, float], size: tuple[float, float, float], roll: float = 0.0
+    ) -> None:
+        """Scale every part of the current building about its foundation at (x, y, z)."""
+        cx, cy, cz = center
+        position = (x + (cx - x) * scale, y + (cy - y) * scale, z + (cz - z) * scale)
+        city.box(material, position, (size[0] * scale, size[1] * scale, size[2] * scale), roll)
+
     # Ribbed pressure cabins and their narrow passageways along the original landing strip.
     for side in (-1, 1):
         for z in (junction + 22, junction + 10):
@@ -74,10 +137,14 @@ def build_moon_city(ridges: Sequence[CraterRidge]) -> SolidModel:
             for dz in (-3.5, 0, 3.5):
                 box("paint", (x, y + 1.1, z + dz), (4, 2.1, 0.28))
             if z == junction + 22:
-                box("concrete", (x, y + 0.36, z - 6), (1.8, 1.5, 5))
+                # Span the larger gap between the two smaller cabins.
+                length = 12 - 7 * scale
+                city.box("concrete", (x, y + 0.36 * scale, z - 6), (1.8 * scale, 1.5 * scale, length))
 
     # Only the steel cap reaches the roof. Coplanar glazing and trim would flicker from above.
-    x, roof, z = MOON_ROOF
+    x, roof_height, z = MOON_ROOF
+    y = 0.0
+    roof = roof_height / scale
     slab_height = 0.28
     wall = roof - slab_height
     box("steel", (x, roof - slab_height / 2, z), (5.4, slab_height, 6))
@@ -140,7 +207,7 @@ def build_moon_city(ridges: Sequence[CraterRidge]) -> SolidModel:
         if math.hypot(x, z - junction) > radius:
             continue
         y = moon_terrain_height(x, z, ridges)
-        box(
+        city.box(
             rng.choice(("sheet", "char", "steel")),
             (x, y, z),
             (rng.uniform(0.4, 3), 0.62, 1.2),

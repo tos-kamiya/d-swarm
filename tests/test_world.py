@@ -2041,7 +2041,7 @@ def test_moon_approach_passes_the_rooftop_then_levels_out_before_the_crater() ->
     world = GameWorld(stage="moon")
     guard = next(e for e in world.enemies if e.kind == "infantry")
     player = world.player
-    assert math.isclose(guard.position.y, 15.2)
+    assert math.isclose(guard.position.y, 12.16)
     assert player.world_pos.y > guard.center.y + 40
     assert player.forward.y < 0
     for _ in range(74):
@@ -2050,7 +2050,7 @@ def test_moon_approach_passes_the_rooftop_then_levels_out_before_the_crater() ->
         assert player.world_pos.y <= previous.y
         assert player.world_pos.z < previous.z
     assert abs(player.world_pos.z - guard.position.z) < 1
-    assert abs(player.world_pos.y - guard.center.y) < 1
+    assert 3 < player.world_pos.y - guard.center.y < 4
     for _ in range(26):
         world.update(0.05, InputState())
     assert player.s < world.crater_ridges[0].s
