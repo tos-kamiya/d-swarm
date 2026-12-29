@@ -377,6 +377,17 @@ def lock_a() -> Samples:
     return tone(0.054, glide(1020, 1280, 0.012), lambda t: decay(t, 0.099, 0.005))
 
 
+def kill_a() -> Samples:
+    """Deep clean low electronic pulse (120 Hz, 110 ms), well below lock_a."""
+    return tone(
+        0.11,
+        lambda _t: 120,
+        lambda t: min(1.0, t / 0.005, (0.11 - t) / 0.045),
+        ratio=2.0,
+        bite=lambda _t: 0.28,
+    )
+
+
 def alarm_b() -> Samples:
     """Three clipped warning pulses at a single frequency."""
     pulse = tone(
@@ -942,6 +953,7 @@ CANDIDATES: dict[str, tuple[Callable[[], Samples], ...]] = {
     "siege_mortar": (siege_mortar_a,),
     "entry": (entry_b,),
     "lock": (lock_a,),
+    "kill": (kill_a,),
     "damage": (damage_a,),
     "scrape": (scrape_a,),
     "impact": (impact_a,),
@@ -963,6 +975,7 @@ CHOSEN: dict[str, Callable[[], Samples]] = {
     **{f"laser_{i + 1}": partial(laser_a, 40 + i) for i in range(4)},
     **{f"missile_{count}": partial(missile_a, count) for count in range(1, 7)},
     "lock": lock_a,
+    "kill": kill_a,
     "hit": damage_a,
     "scrape": scrape_a,
     "impact": impact_a,
@@ -994,6 +1007,7 @@ TITLES = {
     "entry": "大気圏突入",
     "laser": "自機のレーザー",
     "lock": "ロックオン成立",
+    "kill": "撃破の確認クリック（宇宙空間）",
     "missile": "ミサイル発射",
     "damage": "自機の被弾",
     "scrape": "自機の衝突",
@@ -1019,6 +1033,7 @@ LABELS = {
     "siege_mortar_a": "重い発射音と遠い残響",
     "entry_b": "外板の振動と風切り音",
     "lock_a": "高い短音",
+    "kill_a": "ごく低い電子短音",
     "missile_a": "重厚な射出衝撃と双帯域のロケット噴射",
     "loss_a": "機体の破断と誘爆",
     "damage_a": "鈍い二度打ちと外板の摩擦",
@@ -1065,7 +1080,7 @@ def in_use(name: str, sound: Callable[..., Samples]) -> Samples | None:
         return mix(*[(0.07 * i, 1.0, once) for i in range(6)])
     if kind == "missile":  # Salvos of one, two, three, and six
         return mix(*[(0.8 * i, 0.7 + 0.05 * count, finish(sound(count))) for i, count in enumerate((1, 2, 3, 6))])
-    if kind in ("blast", "shield"):
+    if kind in ("blast", "kill", "shield"):
         once = finish(sound())
         return mix(*[(at, 1.0, once) for at in (0.0, 0.35, 0.5, 0.62, 1.3)])
     return None
