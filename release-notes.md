@@ -1,5 +1,14 @@
 # d-swarm Release Notes
 
+## 0.7.4
+
+- The window title now shows the game version and the current stage number
+  and name, for example `d-swarm v0.7.4 - 01/Borderline`.
+- Ships now leave visible engine exhaust during the opening and ending.
+- Rocks and lunar crater walls have smoother shapes and more surface detail.
+  Darker asteroids improve contrast, including during the Stage 2 boss fight.
+- Refine the guide grids in the asteroid and moon stages.
+
 ## 0.7.3
 
 - Improve performance of the opening and ending on slower GPUs. The game now
