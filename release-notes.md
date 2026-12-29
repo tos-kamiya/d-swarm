@@ -1,5 +1,14 @@
 # d-swarm Release Notes
 
+## 0.8.0
+
+- Stage 4 Wave 2 now eases down to half rail speed as you approach the
+  carriers and speeds back up once you clear the wave, giving you more time
+  to track and shoot down launching mini-fighters.
+- The third launch hatch on the Wave 2 carrier now carries a single row of
+  5 mini-fighters instead of 10, creating a 5-10-5-10 cadence across its
+  four hatches.
+
 ## 0.7.7
 
 - Redesign the player laser, missile, and thruster sounds to stand out better
