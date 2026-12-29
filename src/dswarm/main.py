@@ -1155,13 +1155,10 @@ class GameWindow(pyglet.window.Window):
             route = [f.position for f in frames if f.position.y < PLANET_GRASS_ALTITUDE]
             self._grass_gpu = _GpuMesh(build_grass_mesh(planet, route), self._lit_program, self._unlit_program)
             self._energy_tower_draws = self._build_energy_towers()
-            self.set_caption(f"{APP_TITLE} - Planet Descent Stage")
         elif stage == "moon":
             self._rebuild_moon_terrain_mesh()
-            self.set_caption(f"{APP_TITLE} - Moon Stage")
         elif stage == "stronghold":
             self._room_draws = [d for layer in self.world.stronghold_layers for d in self._build_room(layer)]
-            self.set_caption(f"{APP_TITLE} - Enemy Stronghold")
         else:
             if stage == "fleet":
                 self._fleet_ship_gpus = {name: self._load_solid(name) for name in FLEET_SHIP_MODELS}
@@ -1179,12 +1176,9 @@ class GameWindow(pyglet.window.Window):
                 )
             dust = build_spacedust_mesh(tuple(f.position for f in self.world.rail.sample_frames))
             self._dust_vlist = self._upload(dust, gl.GL_POINTS)
-            if stage == "asteroid":
-                self.set_caption(f"{APP_TITLE} - Asteroid Belt Stage")
-            elif stage == "fleet":
-                self.set_caption(f"{APP_TITLE} - Alien Fleet Stage")
-            else:
-                self.set_caption(f"{APP_TITLE} - Borderline Stage")
+
+        number = STAGE_ORDER.index(stage) + 1
+        self.set_caption(f"{APP_TITLE} - {number:02}/{STAGE_TITLES[stage].title()}")
 
     def on_resize(self, width: int, height: int) -> None:
         super().on_resize(width, height)
