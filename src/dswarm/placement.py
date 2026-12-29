@@ -73,6 +73,9 @@ from dswarm.tuning import (
     FLEET_ESCORT_ROW_FOOTPRINT,
     FLEET_FORMATION_PITCH,
     FLEET_FORMATION_SIZE,
+    FLEET_WAVE2_RAMP_DIST,
+    FLEET_WAVE2_SLOW_AHEAD,
+    FLEET_WAVE2_SPEED,
     HOWITZER_HP,
     HOWITZER_RANGE,
     METEOR_CHAIN_DIAG_STEP,
@@ -869,22 +872,81 @@ def station_hull_radius_at(s_local: float, hull_angle: float, length: float = ST
     return warship_hull_radius(s_local, hull_angle, STATION_RADIUS, length)
 
 
-def _fleet_hold_time(cyl: StationCylinder) -> float:
+def _fleet_wave2_slow_zone(cylinders: Sequence[StationCylinder]) -> tuple[float, float] | None:
+    """Return (slow_start_s, slow_end_s) of the Wave 2 half-speed zone, or None if Wave 2 is absent."""
+    wave2 = [c for c in cylinders if c.wave_index == 2]  # noqa: PLR2004
+    if not wave2:
+        return None
+    return wave2[0].s_start - FLEET_WAVE2_SLOW_AHEAD, max(c.s_end for c in wave2)
+
+
+def fleet_cruise_speed(s: float, cylinders: Sequence[StationCylinder]) -> float:
+    """Return the rail speed at position s before the finale boss hold, slowing through Wave 2."""
+    zone = _fleet_wave2_slow_zone(cylinders)
+    if zone is None:
+        return BASE_SPEED
+    slow_start, slow_end = zone
+    ramp = FLEET_WAVE2_RAMP_DIST
+    if s <= slow_start or s >= slow_end + ramp:
+        return BASE_SPEED
+    if s < slow_start + ramp:
+        frac = (s - slow_start) / ramp
+        return BASE_SPEED + (FLEET_WAVE2_SPEED - BASE_SPEED) * frac
+    if s <= slow_end:
+        return FLEET_WAVE2_SPEED
+    frac = (s - slow_end) / ramp
+    return FLEET_WAVE2_SPEED + (BASE_SPEED - FLEET_WAVE2_SPEED) * frac
+
+
+def _segment_travel_time(a: float, b: float, seg_start: float, seg_end: float, v0: float, v1: float) -> float:
+    """Integrate dx / v(x) over the overlap of [a, b] with [seg_start, seg_end] for linear v(x)."""
+    lo = max(a, seg_start)
+    hi = min(b, seg_end)
+    if hi <= lo:
+        return 0.0
+    if math.isclose(v0, v1):
+        return (hi - lo) / v0
+    span = seg_end - seg_start
+    va = v0 + (v1 - v0) * ((lo - seg_start) / span)
+    vb = v0 + (v1 - v0) * ((hi - seg_start) / span)
+    return (span / (v1 - v0)) * math.log(vb / va)
+
+
+def fleet_arrival_time(s: float, cylinders: Sequence[StationCylinder]) -> float:
+    """Return the expected stage time to reach rail position s from START_S under fleet_cruise_speed."""
+    if s <= START_S:
+        return 0.0
+    zone = _fleet_wave2_slow_zone(cylinders)
+    if zone is None:
+        return (s - START_S) / BASE_SPEED
+    slow_start, slow_end = zone
+    ramp = FLEET_WAVE2_RAMP_DIST
+    segments = (
+        (START_S, slow_start, BASE_SPEED, BASE_SPEED),
+        (slow_start, slow_start + ramp, BASE_SPEED, FLEET_WAVE2_SPEED),
+        (slow_start + ramp, slow_end, FLEET_WAVE2_SPEED, FLEET_WAVE2_SPEED),
+        (slow_end, slow_end + ramp, FLEET_WAVE2_SPEED, BASE_SPEED),
+        (slow_end + ramp, max(s, slow_end + ramp), BASE_SPEED, BASE_SPEED),
+    )
+    return sum(_segment_travel_time(START_S, s, a, b, v0, v1) for a, b, v0, v1 in segments)
+
+
+def _fleet_hold_time(cyl: StationCylinder, cylinders: Sequence[StationCylinder]) -> float:
     """Return the expected stage time at which the squadron settles alongside a finale ship."""
-    return (cyl.s_start + FLEET_BOSS_HOLD_OFFSET - START_S) / BASE_SPEED + 2.0
+    return fleet_arrival_time(cyl.s_start + FLEET_BOSS_HOLD_OFFSET, cylinders) + 2.0
 
 
-def fleet_boss_base_angle(host: StationCylinder) -> float:
+def fleet_boss_base_angle(host: StationCylinder, cylinders: Sequence[StationCylinder]) -> float:
     """Return the hull angle of the boss, which starts hidden and rolls into view soon after the hold begins."""
     face_angle = math.atan2(-host.center_v, -host.center_u)
-    return face_angle - host.spin_rate * (_fleet_hold_time(host) + FLEET_BOSS_FIRST_FACING_DELAY)
+    return face_angle - host.spin_rate * (_fleet_hold_time(host, cylinders) + FLEET_BOSS_FIRST_FACING_DELAY)
 
 
-def _fleet_escort_rows(cyl: StationCylinder) -> list[tuple[float, float]]:
+def _fleet_escort_rows(cyl: StationCylinder, cylinders: Sequence[StationCylinder]) -> list[tuple[float, float]]:
     """Return (axial offset, hull angle) of the center of each mini-fighter row on the boss escort ship."""
     face_angle = math.atan2(-cyl.center_v, -cyl.center_u)
     quarter_turn = 0.5 * math.pi / abs(cyl.spin_rate)
-    first_facing = _fleet_hold_time(cyl) + 2.0
+    first_facing = _fleet_hold_time(cyl, cylinders) + 2.0
     return [
         (s_off, face_angle - cyl.spin_rate * (first_facing + turns * quarter_turn))
         for s_off, turns in FLEET_ESCORT_DRONE_ROWS
@@ -919,19 +981,19 @@ def build_station_hatches(cylinders: list[StationCylinder]) -> list[StationHatch
     player_face = math.atan2(-cyl.center_v, -cyl.center_u)
     # 4 well-spaced hatches, all hinged on the left end (+1). The spin carries open doors to the left, away from the
     # ship flying abreast on the right; varied angles scatter them so they do not overlap on screen.
-    # Hatch #1 opens with 1 row (5 craft), then Hatches #2-#4 escalate to 2 rows (2x5 = 10 craft)
+    # Hatches #1 and #3 open with 1 row (5 craft), while Hatches #2 and #4 launch 2 rows (2x5 = 10 craft)
     # (s_offset, center_arrival_angle, hinge_side, rows)
     hatch_specs: tuple[tuple[float, float, int, int], ...] = (
         (24.0, player_face + 0.06, 1, 1),
         (58.0, player_face - 0.10, 1, 2),
-        (92.0, player_face + 0.12, 1, 2),
+        (92.0, player_face + 0.12, 1, 1),
         (126.0, player_face - 0.06, 1, 2),
     )
     hatches: list[StationHatch] = []
     open_ref_ahead = 74.0
     for hid, (s_off, center_arrival_ang, hinge_side, rows) in enumerate(hatch_specs, start=1):
         s_center = cyl.s_start + s_off
-        est_t = max(0.0, (s_center - open_ref_ahead - START_S) / BASE_SPEED)
+        est_t = fleet_arrival_time(s_center - open_ref_ahead, cylinders)
         hinge_arrival_ang = center_arrival_ang + hinge_side * (STATION_HATCH_ARC_SPAN * 0.5)
         base_ang = hinge_arrival_ang - cyl.spin_rate * est_t
         hatches.append(
@@ -981,7 +1043,7 @@ def build_station_turrets(
         ref_ahead = 66.0
         for h_idx, (s_off, arrival_ang) in enumerate(heavy_specs, start=1):
             s_turret = cyl6.s_start + s_off
-            est_t = max(0.0, (s_turret - ref_ahead - START_S) / BASE_SPEED)
+            est_t = fleet_arrival_time(s_turret - ref_ahead, cylinders)
             base_ang = arrival_ang - cyl6.spin_rate * est_t
             heavy_footprints_by_cyl.setdefault(cyl6.cylinder_id, []).append((s_turret, base_ang))
 
@@ -1093,16 +1155,19 @@ def build_station_turrets(
         # Hull spots taken by the finale boss or its escort's mini-fighters: (s, angle, axial and angular half-size)
         reserved: list[tuple[float, float, float, float]] = []
         if cyl.carries_boss:
-            reserved.append((cyl.s_start + FLEET_BOSS_OFFSET, fleet_boss_base_angle(cyl), *FLEET_BOSS_FOOTPRINT))
+            reserved.append(
+                (cyl.s_start + FLEET_BOSS_OFFSET, fleet_boss_base_angle(cyl, cylinders), *FLEET_BOSS_FOOTPRINT)
+            )
         if cyl.is_boss_escort:
             reserved.extend(
-                (cyl.s_start + s_off, ang, *FLEET_ESCORT_ROW_FOOTPRINT) for s_off, ang in _fleet_escort_rows(cyl)
+                (cyl.s_start + s_off, ang, *FLEET_ESCORT_ROW_FOOTPRINT)
+                for s_off, ang in _fleet_escort_rows(cyl, cylinders)
             )
 
         for b_idx in range(batteries_per_cylinder):
             frac = b_idx / max(1, batteries_per_cylinder - 1)
             base_s = s_lo + frac * (s_hi - s_lo)
-            est_t = max(0.0, (base_s - 50.0 - START_S) / BASE_SPEED)
+            est_t = fleet_arrival_time(base_s - 50.0, cylinders)
             # Offset on the approaching horizon side so turrets roll steadily across face_angle
             arrival_angle = face_angle - spin_sign * math.radians(24.0 + ((b_idx % 3) - 1) * 14.0)
             base_lead_angle = arrival_angle - cyl.spin_rate * est_t
@@ -1511,13 +1576,13 @@ def build_station_enemies(
                 s_off,
                 cyl4_face
                 + face_off
-                - cyl4.spin_rate * max(0.0, (cyl4.s_start + s_off - takeoff_ref_ahead - START_S) / BASE_SPEED),
+                - cyl4.spin_rate * fleet_arrival_time(cyl4.s_start + s_off - takeoff_ref_ahead, cylinders),
             )
             for s_off, face_off in ((22.0, -0.08), (56.0, 0.10), (90.0, -0.06), (124.0, 0.08))
         ]
         perched_ships.append((cyl4, rows4, 15.0))
     perched_ships.extend(
-        (c, _fleet_escort_rows(c), FLEET_ESCORT_DRONE_CLOSE_SPEED) for c in cylinders if c.is_boss_escort
+        (c, _fleet_escort_rows(c, cylinders), FLEET_ESCORT_DRONE_CLOSE_SPEED) for c in cylinders if c.is_boss_escort
     )
     row_arc_span = math.radians(30.0)
     for perch_cyl, perched_rows, close_speed in perched_ships:
@@ -1602,7 +1667,7 @@ def build_station_enemies(
                     )
                 )
 
-    # Wave 2 Cylinder 2 (bottom): compact mini-fighters stowed in 1x5 (hatch #1) and 2x5 (hatches #2-#4) rows
+    # Wave 2 Cylinder 2 (bottom): compact mini-fighters stowed in 1x5 (hatches #1 and #3) and 2x5 (hatches #2 and #4) rows
     cyl_by_id = {c.cylinder_id: c for c in cylinders}
     for hatch in hatches or ():
         h_cyl = cyl_by_id.get(hatch.cylinder_id)

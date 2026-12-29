@@ -16,7 +16,13 @@ from dswarm.entities import Missile, MoonTank, Projectile, RoomSweep, SpringTrap
 from dswarm.geometry import compute_rock_surface_pose, moon_terrain_height
 from dswarm.input import InputState
 from dswarm.main import compute_edge_warning, compute_ring_projection_segment, enemy_lamp_level
-from dswarm.placement import closest_point_to_split_piece, compute_hatch_drone_pose, sample_chain_path
+from dswarm.placement import (
+    closest_point_to_split_piece,
+    compute_hatch_drone_pose,
+    fleet_arrival_time,
+    fleet_cruise_speed,
+    sample_chain_path,
+)
 from dswarm.rail import planet_course_s
 from dswarm.squadron import ATTACK_DAMAGE
 from dswarm.stages.moon import compute_moon_beam_geometry
@@ -27,6 +33,7 @@ from dswarm.tuning import (
     CHAIN_SPACING_T,
     CHARGER_HOLD_DIST,
     FLEET_GUN_BEAM_RADIUS,
+    FLEET_WAVE2_SPEED,
     LOCKON_FRAME_DIST,
     LOCKON_MAX_DIST,
     LOCKON_RADIUS,
@@ -48,7 +55,6 @@ from dswarm.tuning import (
     SPRINGER_SPACING,
     SPRINGER_TRIGGER_U,
     STAGE_ORDER,
-    START_S,
     STATION_HULL_CLEARANCE,
     STATION_RADIUS,
     STATION_TURRET_HEIGHT,
@@ -1174,7 +1180,8 @@ def _check_helix_chains_wrap_ship(ship_idx: int, clearance: float, drone_count: 
 
     world.invincible = True  # Nobody dodges in this test
     world.player.s = ship.s_start - 60.0
-    world.elapsed = (world.player.s - START_S) / BASE_SPEED
+    world.player.speed = fleet_cruise_speed(world.player.s, world.station_cylinders)
+    world.elapsed = fleet_arrival_time(world.player.s, world.station_cylinders)
     radii: list[float] = []
     spacings: list[float] = []
     occluded_states: set[bool] = set()
@@ -1215,11 +1222,12 @@ def test_fleet_stage_wave2_helix_chain_can_be_shot_down_with_fixed_aim() -> None
     world.turrets = []
     world.wingmen = []
     world.player.s = ship.s_start - 5.0
-    world.elapsed = (world.player.s - START_S) / BASE_SPEED
+    world.player.speed = fleet_cruise_speed(world.player.s, world.station_cylinders)
+    world.elapsed = fleet_arrival_time(world.player.s, world.station_cylinders)
 
     # Holding the laser on one spot, without steering, picks off nearly the whole chain as it streams past
     while world.player.s < ship.s_end:
-        world.update(1.0 / 60.0, InputState(aim_x=0.25, aim_y=0.75, fire=True))
+        world.update(1.0 / 60.0, InputState(aim_x=0.15, aim_y=0.45, fire=True))
         world.missiles.clear()
     assert sum(e.hp <= 0 for e in chain) >= 10
 
@@ -1236,7 +1244,8 @@ def _fleet_world_at_finale() -> GameWorld:
     world = GameWorld(stage="fleet")
     world.invincible = True
     world.player.s = world.station_cylinders[8].s_start - 60.0
-    world.elapsed = (world.player.s - START_S) / BASE_SPEED
+    world.player.speed = fleet_cruise_speed(world.player.s, world.station_cylinders)
+    world.elapsed = fleet_arrival_time(world.player.s, world.station_cylinders)
     return world
 
 
@@ -1429,12 +1438,12 @@ def test_fleet_stage_wave2_perched_drones_and_drum2_hatches() -> None:
     assert len(perched_drones) == 20
     assert all(e.host_cylinder_id == cyl4.cylinder_id for e in perched_drones)
 
-    # Wave 2 Cylinder 2 (bottom) hosts 4 end-hinged hatches: hatch #1 has 1x5=5 craft, hatches #2-#4 have 2x5=10 each
+    # Wave 2 Cylinder 2 (bottom) hosts 4 end-hinged hatches: #1 and #3 have 1x5=5 craft, #2 and #4 have 2x5=10 each
     assert len(world.station_hatches) == 4
-    assert [h.rows for h in world.station_hatches] == [1, 2, 2, 2]
+    assert [h.rows for h in world.station_hatches] == [1, 2, 1, 2]
     assert all(h.cylinder_id == cyl5.cylinder_id for h in world.station_hatches)
     hatch_drones = [e for e in world.enemies if e.kind == "hatch_drone" and e.host_hatch_id > 0]
-    assert len(hatch_drones) == 35
+    assert len(hatch_drones) == 30
     # Initially all hatches are closed and all stowed mini-fighters remain hidden
     assert all(h.state == "closed" and math.isclose(h.open_angle, 0.0) for h in world.station_hatches)
     assert all(not e.active and not e.hatch_launched for e in hatch_drones)
@@ -1445,7 +1454,7 @@ def test_fleet_stage_wave2_perched_drones_and_drum2_hatches() -> None:
     saw_clinging_row: set[int] = set()
     first_launch_tick: dict[int, int] = {}
 
-    for step in range(2500):
+    for step in range(3000):
         world.update(0.05, InputState())
         for e in perched_drones:
             if e.active and not e.hatch_launched:
@@ -1474,7 +1483,7 @@ def test_fleet_stage_wave2_perched_drones_and_drum2_hatches() -> None:
     assert len(saw_perched_on_cyl4) >= 16
     assert len(took_off_from_cyl4) >= 16
 
-    # Wave 2 Drum 2: hatch #1 launches 5 craft simultaneously; hatches #2-#4 launch 2x5=10 craft simultaneously
+    # Wave 2 Drum 2: hatches #1 and #3 launch 5 craft simultaneously; hatches #2 and #4 launch 2x5=10 simultaneously
     assert len(saw_clinging_row) == 4
     for h in world.station_hatches:
         assert h.state == "launched"
@@ -1483,6 +1492,36 @@ def test_fleet_stage_wave2_perched_drones_and_drum2_hatches() -> None:
         assert len(group) == h.rows * 5
         assert all(e.enemy_id in first_launch_tick for e in group)
         assert len({first_launch_tick[e.enemy_id] for e in group}) == 1
+
+
+def test_fleet_stage_wave2_slows_rail_speed_and_matches_arrival_time() -> None:
+    world = GameWorld(stage="fleet")
+    world.invincible = True
+    cyl4 = world.station_cylinders[3]
+    cyl6 = world.station_cylinders[5]
+
+    saw_full_before = False
+    saw_half_in_wave2 = False
+    saw_full_after = False
+    max_time_error = 0.0
+
+    while world.player.s < cyl6.s_end + 80.0:
+        world.update(0.05, InputState())
+        expected = fleet_arrival_time(world.player.s, world.station_cylinders)
+        max_time_error = max(max_time_error, abs(world.elapsed - expected))
+        if world.player.s < cyl4.s_start - 130.0:
+            saw_full_before = saw_full_before or math.isclose(world.player.speed, BASE_SPEED)
+        elif cyl4.s_start <= world.player.s <= cyl6.s_end:
+            assert math.isclose(world.player.speed, FLEET_WAVE2_SPEED, abs_tol=1e-3)
+            saw_half_in_wave2 = True
+        elif world.player.s > cyl6.s_end + 50.0:
+            saw_full_after = saw_full_after or math.isclose(world.player.speed, BASE_SPEED)
+
+    assert saw_full_before
+    assert saw_half_in_wave2
+    assert saw_full_after
+    assert max_time_error < 0.15
+    assert world.fleet_scroll > 250.0
 
 
 def test_fleet_stage_main_guns_graze_squadron_before_ship_is_visible() -> None:
@@ -1555,7 +1594,8 @@ def test_fleet_stage_open_hatch_doors_do_not_overlap_on_screen() -> None:
     world = GameWorld(stage="fleet")
     cyl5 = world.station_cylinders[4]
     world.player.s = cyl5.s_start - 70.0
-    world.elapsed = (world.player.s - START_S) / BASE_SPEED
+    world.player.speed = fleet_cruise_speed(world.player.s, world.station_cylinders)
+    world.elapsed = fleet_arrival_time(world.player.s, world.station_cylinders)
 
     pairs_seen: set[tuple[int, int]] = set()
     while world.player.s < cyl5.s_end:
