@@ -1,5 +1,14 @@
 # d-swarm Release Notes
 
+## 0.7.7
+
+- Redesign the player laser, missile, and thruster sounds to stand out better
+  in the silence of space. Lasers now open with a sharp electric spark and
+  trail off in a plasma rush, missiles launch with heavier recoil and roaring
+  plumes, and thrusters use a plasma drive hum.
+- Add a low electronic confirmation pulse in space stages when an enemy or
+  boss is destroyed, pairing with the higher lock-on beep.
+
 ## 0.7.6
 
 - Stage 3 now opens with a dive over a human settlement destroyed in an alien
