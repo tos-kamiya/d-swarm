@@ -47,7 +47,7 @@ VOLUMES = {
     "shield": 0.4,
     "alarm": 0.24,
     "entry": 0.36,
-    "thruster": 0.105,
+    "thruster": 0.07,
 }
 LOCK_INTERVAL = 0.07  # Several targets locked at once are still heard one by one
 KILL_INTERVAL = 0.06  # Kills closer together than this share a sound
