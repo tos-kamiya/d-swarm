@@ -1,5 +1,10 @@
 # d-swarm Release Notes
 
+## 0.7.5
+
+- Stars now vary in spacing and brightness to make the sky look more natural
+  as the camera moves during the opening, gameplay, and ending.
+
 ## 0.7.4
 
 - The window title now shows the game version and the current stage number
