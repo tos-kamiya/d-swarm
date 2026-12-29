@@ -123,6 +123,8 @@ def parse_model(content: bytes) -> SolidModel:
 
 def load_model(name: str) -> SolidModel:
     """Load a model that is shipped with the game."""
+    if name in ("infantry", "infantry_wreck"):
+        return build_infantry(load_model("repair_bot"), wreck=name == "infantry_wreck")
     return parse_model((files("dswarm") / "assets" / f"{name}.model").read_bytes())
 
 
@@ -196,4 +198,87 @@ def pick_triangles(model: SolidModel, indices: list[int]) -> SolidModel:
         openness=tuple(model.openness[i] for i in used),
         indices=tuple(place[i] for i in indices),
         parts={"hull": (0, len(indices))},
+    )
+
+
+class BlockModel:
+    """Batch oriented panels into a single indexed solid, including the exposed ends."""
+
+    def __init__(self, palette: tuple[Material, ...]) -> None:
+        self.palette = palette
+        self.slots = {m.name: i for i, m in enumerate(palette)}
+        self.positions: list[float] = []
+        self.normals: list[float] = []
+        self.materials: list[int] = []
+        self.indices: list[int] = []
+
+    def box(
+        self, material: str, center: tuple[float, float, float], size: tuple[float, float, float], roll: float = 0.0
+    ) -> None:
+        """Place a box tilted about its local Z axis."""
+        c, s = math.cos(roll), math.sin(roll)
+        axes = (Vec3(c, s, 0), Vec3(-s, c, 0), Vec3(0, 0, 1))
+        half = [axis * (length / 2) for axis, length in zip(axes, size, strict=True)]
+        for i, axis in enumerate(axes):
+            for sign in (-1, 1):
+                face = Vec3(*center) + half[i] * sign
+                u, v = half[i - 2] * sign, half[i - 1]
+                first = len(self.materials)
+                for point in (face - u - v, face + u - v, face + u + v, face - u + v):
+                    self.positions.extend(point)
+                    self.normals.extend(axis * sign)
+                    self.materials.append(self.slots[material])
+                self.indices.extend(first + j for j in (0, 1, 2, 0, 2, 3))
+
+    def build(self) -> SolidModel:
+        return SolidModel(
+            tuple(self.positions),
+            tuple(self.normals),
+            tuple(self.materials),
+            (1.0,) * len(self.materials),
+            tuple(self.indices),
+            self.palette,
+            {"hull": (0, len(self.indices))},
+        )
+
+
+def build_infantry(worker: SolidModel, *, wreck: bool) -> SolidModel:
+    """Keep the repair robot's steel chassis, bands and visor. Replace its tool arms and wheelbase."""
+    body = BlockModel(worker.palette)
+    box = body.box
+    box("steel", (0, 1.53, 0), (1.2, 0.86, 0.72))
+    for x in (-0.4, 0.4):
+        box("tarnish", (x, 1.53, 0), (0.16, 0.92, 0.79))
+    box("machine", (0, 1.02, 0), (0.88, 0.28, 0.58))
+    box("black", (0, 2, 0), (0.4, 0.24, 0.4))
+    box("steel", (0, 2.27, 0.08), (0.65, 0.46, 0.55))
+    box("black", (0, 2.26, 0.36), (0.6, 0.24, 0.07))
+    box("lamp", (0, 2.26, 0.41), (0.48, 0.12, 0.06))
+    for side in (-1, 1):
+        x = side * 0.52
+        z = side * 0.16
+        box("machine", (x * 0.78, 0.76, z), (0.32, 0.58, 0.34), side * 0.42)
+        box("tarnish", (x, 0.39, z), (0.4, 0.54, 0.42))
+        box("steel", (x, 0.59, z + 0.21), (0.35, 0.3, 0.15))
+        box("machine", (x, 0.1, z + 0.09), (0.5, 0.2, 0.72))
+        box("machine", (side * 0.8, 1.55, 0), (0.34, 0.75, 0.43), side * 0.2)
+        box("steel", (side * 0.77, 1.87, 0), (0.5, 0.45, 0.72), side * -0.24)
+        box("tarnish", (side * 0.67, 1.28, 0.45), (0.4, 0.42, 0.95))
+    box("machine", (0, 1.5, 0.77), (1.15, 0.52, 0.55))
+    box("black", (0, 1.5, 1.23), (0.4, 0.4, 0.55))
+    box("lamp", (0, 1.5, 1.51), (0.24, 0.24, 0.03))
+    if wreck:
+        # Each box comes off as a separate part (six faces of two triangles).
+        stride = 6 * 2 * 3
+        parts = {str(i): (i, stride) for i in range(0, len(body.indices), stride)}
+        return replace(body.build(), parts=parts)
+    return replace(
+        body.build(),
+        line_positions=tuple(
+            value * scale
+            for value, scale in zip(
+                worker.line_positions, (1.45, 2.0, 1.1) * (len(worker.line_positions) // 3), strict=True
+            )
+        ),
+        line_colors=worker.line_colors,
     )

@@ -63,11 +63,13 @@ from dswarm.graphics import (
     solid_environment,
 )
 from dswarm.models import load_model
+from dswarm.moon_city import build_moon_city
 from dswarm.rail import build_moon_rail, build_prototype_rail
 from dswarm.tuning import (
     ASTEROID_BOSS_DRIVER_OFFSET,
     ASTEROID_BOSS_ROBOT_OFFSET,
     METEOR_SOLID_CORE_RATIO,
+    MOON_ROOF,
     MOON_TERRAIN_SEED,
 )
 
@@ -308,6 +310,18 @@ def test_guide_lines_of_rocks_are_a_coarse_net_around_them() -> None:
             for sign in (-1.0, 1.0):
                 rock, net = (max(sign * p[axis] for p in points) for points in (corners, lines))
                 assert rock < net < rock * 1.4
+
+
+def test_moon_rooftop_has_one_steel_surface() -> None:
+    city = build_moon_city([])
+    roof = MOON_ROOF[1]
+    assert math.isclose(max(city.positions[1::3]), roof)
+    top = [
+        city.palette[city.slots[vertex]].name
+        for vertex, height in enumerate(city.positions[1::3])
+        if math.isclose(height, roof) and city.normals[3 * vertex + 1] > 0
+    ]
+    assert top == ["steel"] * 4
 
 
 def test_guide_lines_of_the_moon_run_above_its_ground() -> None:

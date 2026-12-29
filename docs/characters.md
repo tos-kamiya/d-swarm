@@ -39,6 +39,7 @@ The internal name is `Enemy.kind`. `tank` and `springer` are the subclasses `Moo
 | <img src="characters/spiral.png" width="200" alt="Ring moving in a spiral"> | `spiral` | Ring moving in a spiral | Space, Asteroids, Fleet | `spiral` |
 | <img src="characters/crab.png" width="200" alt="Crab"> | `crab` | Crab | Asteroids, Fleet | `crab` |
 | <img src="characters/tank.png" width="200" alt="Many-legged moon tank"> | `tank` | Many-legged moon tank | Moon | `tank` |
+| <img src="characters/infantry.png" width="200" alt="Rooftop infantry robot"> | `infantry` | Rooftop infantry robot | Moon | `infantry` |
 | <img src="characters/springer.png" width="200" alt="Bellows gas bag (a trap that leaps at ships passing above)"> | `springer` | Bellows gas bag (a trap that leaps at ships passing above) | Moon | `springer` |
 | <img src="characters/hatch_drone.png" width="200" alt="Small fighter"> | `hatch_drone` | Small fighter | Fleet | `hatch_drone` |
 | <img src="characters/repair_bot.png" width="200" alt="Repair robot (unarmed)"> | `repair_bot` | Repair robot (unarmed) | Fleet | `repair_bot` |

@@ -1837,16 +1837,16 @@ def test_moon_stage_crater_cover_and_sweeping_tower_laser() -> None:
     assert world.moon_tower_active is False
     assert world.moon_blade_laser is None
     assert len(world.tower_strikes) == 0
-    for _ in range(95):  # 4.75s (s ~ 50 -> 164): past Ridge 1, still no tower beams and no aerial enemies
+    for _ in range(95):  # 4.75s (s ~ 27 -> 141): approaching Ridge 1, still no tower beams and no aerial enemies
         world.update(0.05, InputState())
     assert world.moon_tower_active is False
     assert world.moon_blade_laser is None
     assert len(world.tower_strikes) == 0
-    aerial = [e for e in world.enemies if e.kind not in ("tank", "springer")]
+    aerial = [e for e in world.enemies if e.kind not in ("tank", "infantry", "springer")]
     assert all(not e.active for e in aerial)
 
     # Continuing into mid-Wave 1 activates the first aerial enemy formation while the tower stays silent
-    for _ in range(85):  # +4.25s (s ~ 164 -> 266)
+    for _ in range(85):  # +4.25s (s ~ 141 -> 243)
         world.update(0.05, InputState())
     assert world.moon_tower_active is False
     assert world.moon_blade_laser is None
@@ -2004,6 +2004,13 @@ def test_moon_stage_enemies_fly_high_above_walls_on_overlook_trajectory() -> Non
 def test_moon_stage_valley_plants_are_grounded_and_unarmed() -> None:
     world = GameWorld(stage="moon")
     assert len(world.moon_plants) >= 16
+    # The opening plants and the entire patrol circle of each escort clear the city on opposite sides.
+    outskirts = [p for p in world.moon_plants if p.s < world.crater_ridges[0].s]
+    assert len(outskirts) == 2
+    for side, plant in zip((-1, 1), outskirts, strict=True):
+        assert side * plant.position.x > 30
+        escort = next(t for t in _moon_tanks(world) if t.plant_id == plant.plant_id)
+        assert side * escort.anchor_x - escort.orbit_radius > 30
     # At least one plant sits in every intra-wave valley, while the wide inter-wave pause stays clear
     for r0, r1 in itertools.pairwise(world.crater_ridges):
         if r1.s - r0.s > 240.0:
@@ -2027,7 +2034,45 @@ def test_moon_stage_valley_plants_are_grounded_and_unarmed() -> None:
 
 
 def _moon_tanks(world: GameWorld) -> list[MoonTank]:
-    return [e for e in world.enemies if isinstance(e, MoonTank)]
+    return [e for e in world.enemies if isinstance(e, MoonTank) and e.kind == "tank"]
+
+
+def test_moon_approach_passes_the_rooftop_then_levels_out_before_the_crater() -> None:
+    world = GameWorld(stage="moon")
+    guard = next(e for e in world.enemies if e.kind == "infantry")
+    player = world.player
+    assert math.isclose(guard.position.y, 15.2)
+    assert player.world_pos.y > guard.center.y + 40
+    assert player.forward.y < 0
+    for _ in range(74):
+        previous = player.world_pos
+        world.update(0.05, InputState())
+        assert player.world_pos.y <= previous.y
+        assert player.world_pos.z < previous.z
+    assert abs(player.world_pos.z - guard.position.z) < 1
+    assert abs(player.world_pos.y - guard.center.y) < 1
+    for _ in range(26):
+        world.update(0.05, InputState())
+    assert player.s < world.crater_ridges[0].s
+    assert math.isclose(player.world_pos.y, 10.6)
+    assert player.forward == Vec3(0, 0, -1)
+
+
+def test_rooftop_infantry_stands_fires_and_falls_to_one_laser() -> None:
+    world = GameWorld(stage="moon")
+    guard = next(e for e in world.enemies if e.kind == "infantry")
+    start = guard.position
+    for _ in range(16):
+        world.update(0.05, InputState())
+    assert guard.position == start
+    assert sum(1 for p in world.projectiles if not p.friendly and p.damage == 0) >= 2
+    _aim_circle_at(world, guard.center)
+    world.weapons._update_lockon_targets()  # noqa: SLF001
+    assert any(t.target_id == guard.enemy_id for t in world.locked_targets)
+    world.player.aim_dir = (guard.center - world.player.world_pos).normalize()
+    assert world.weapons._fire_instant_laser()  # noqa: SLF001
+    assert not guard.alive
+    assert world.wrecks[-1].shape == "infantry"
 
 
 def test_moon_stage_mini_tanks_patrol_near_plants_and_jolt_ship_harmlessly() -> None:

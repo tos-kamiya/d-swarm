@@ -1074,6 +1074,9 @@ def build_moon_plants(
             # Distribute across left, center-offset, and right sides of the valley floor
             lane_sign = -1.0 if (valley_idx + slot) % 2 == 0 else 1.0
             u_off = lane_sign * rng.uniform(5.5, 21.0) if slot != 1 else rng.uniform(-7.0, 7.0)
+            if s_hi < sorted_ridges[0].s:
+                # Keep both plants and their patrols outside the ruins. Preserve the random sequence for later valleys.
+                u_off = lane_sign * 37.0
             frame = rail.sample(s_pos)
             world_x = frame.position.x + u_off
             world_z = frame.position.z

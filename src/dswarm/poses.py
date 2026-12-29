@@ -39,7 +39,7 @@ def enemy_orientation(enemy: Enemy) -> Mat4:
         stretched = Mat4.from_scale(Vec3(enemy.girth, enemy.stretch, enemy.girth))
         return perched_orientation(enemy.surface_normal, enemy.facing) @ stretched
     if (
-        enemy.kind in ("repair_bot", "howitzer", "tank")
+        enemy.kind in ("repair_bot", "howitzer", "tank", "infantry")
         or (enemy.kind == "crab" and enemy.crab_state == "perched")
         or (enemy.kind == "hatch_drone" and not enemy.hatch_launched)
     ):

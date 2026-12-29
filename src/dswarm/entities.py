@@ -830,10 +830,7 @@ class Enemy:
 
 @dataclass(slots=True, kw_only=True)
 class MoonTank(Enemy):
-    """Tiny rounded patrol tank on four wheeled legs near a lunar plant, firing harmless autocannon tracers.
-
-    It circles its anchor on the ground from the start of the stage, and has no place on the flight path.
-    """
+    """Lunar autocannon unit. Tanks patrol the ground and the infantry guard holds its rooftop."""
 
     enemy_id: int
     kind: str = "tank"
@@ -869,7 +866,14 @@ class MoonTank(Enemy):
     @property
     def center(self) -> Vec3:
         """Return the middle of the hull, as the position is on the ground."""
-        return self.position + self.surface_normal * 0.55
+        return self.position + self.surface_normal * (self.radius if self.kind == "infantry" else 0.55)
+
+    @property
+    def muzzle(self) -> Vec3:
+        """The infantry carries its gun at chest height."""
+        if self.kind == "infantry":
+            return self.center + self.surface_normal * 0.15 + self.facing * 1.45
+        return self.position + self.surface_normal * 0.82 + self.facing * 0.85
 
 
 @dataclass(slots=True, kw_only=True)

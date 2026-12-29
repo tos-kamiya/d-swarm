@@ -82,6 +82,8 @@ from dswarm.tuning import (
     MOON_BOSS_GROUND_CANNON_CENTER_Y,
     MOON_BOSS_GROUND_CANNON_DIST,
     MOON_BOSS_PANEL_HP,
+    MOON_INFANTRY_RADIUS,
+    MOON_ROOF,
     MOON_TANK_PATROL_SPEED,
     MOON_TOWER_EMITTER_HEIGHT,
     OCTAHEDRON_LOCAL_DIRS,
@@ -1842,6 +1844,24 @@ def build_moon_tanks(
             )
             number += 1
             break
+    roof = Vec3(*MOON_ROOF)
+    tanks.append(
+        MoonTank(
+            kind="infantry",
+            enemy_id=first_id + len(tanks),
+            number=len(tanks) + 1,
+            plant_id=-1,
+            anchor_x=roof.x,
+            anchor_z=roof.z,
+            orbit_radius=0.0,
+            orbit_angle=0.0,
+            orbit_speed=0.0,
+            position=roof,
+            facing=Vec3(0.0, 0.0, 1.0),
+            radius=MOON_INFANTRY_RADIUS,
+            fire_timer=0.35,
+        )
+    )
     return tanks
 
 
