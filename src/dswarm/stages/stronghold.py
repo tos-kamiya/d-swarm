@@ -102,6 +102,7 @@ from dswarm.tuning import (
     SHAFT_LASER_RESPAWN_TIME,
     SHAFT_LASER_STAGGER,
     SHAFT_LASER_VOLLEYS,
+    SHAFT_SWEEP_FIRE_TIME,
     SHAFT_SWEEP_RADIUS,
     SHAFT_SWEEP_REACH,
     SHAFT_SWEEP_VOLLEYS,
@@ -531,6 +532,20 @@ class StrongholdStage:
                     break
         if sweep.is_done:
             world.shaft_sweep = None
+
+    @property
+    def is_sweep_coming(self) -> bool:
+        """Return True while the guns sweep the shaft, until they are below the reach of the player."""
+        sweep = self.world.shaft_sweep
+        if sweep is None:
+            return False
+        lowest = (
+            self.world.stronghold_y - 7.5 - SHAFT_SWEEP_RADIUS
+        )  # The player gets no lower than 7.5 m below the track
+        return any(
+            guns[0].pillar_base.y >= lowest and sweep.time_to_fire(level) > -SHAFT_SWEEP_FIRE_TIME
+            for level, guns in enumerate(sweep.levels)
+        )
 
     def shaft_sweep_beams(self) -> list[ShaftBeam]:
         """Return the lasers of the guns that take part in a sweep at the moment. A destroyed gun leaves a gap."""
@@ -1459,7 +1474,7 @@ class StrongholdStage:
         if boss.layer_index == 2:  # noqa: PLR2004
             self._update_pod_turns(dt, boss, b_frame)
             self._update_shaft_sweep(dt)
-            if world.shaft_sweep is not None:
+            if self.is_sweep_coming:
                 return  # The guns on the wall have the room to themselves, but for the shots of the boss
             self._fire_shaft_lasers(dt, frame)
             boss.laser_timer -= dt

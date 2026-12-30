@@ -1352,7 +1352,7 @@ class GameWindow(pyglet.window.Window):
                 return "SHIELDED"
             is_square = world.stronghold_layers[world.stronghold_layer_idx].shape == "square"
             return f"TAKE COVER BEHIND A {'TOWER' if is_square else 'PILLAR'}!"
-        if world.shaft_sweep is not None:
+        if world.stronghold_stage.is_sweep_coming:
             return "LASERS FROM ABOVE - CHANGE HEIGHT!"
         if world.sweep_pause is not None and world.stronghold_stage.is_pillar_ahead:
             return "MOVE LEFT OR RIGHT TO CLEAR THE WAY!"

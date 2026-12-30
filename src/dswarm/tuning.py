@@ -476,7 +476,8 @@ SHAFT_HEIGHT = 288.0
 SHAFT_LASER_ROWS = 6
 # Between the levels, close enough for a sweep to leave no free height. Neighboring rows take turns to have a gun there
 SHAFT_LASER_SPACING = 4.4
-SHAFT_LASER_HEIGHTS = (-13.2, 30.8)  # Range covered by each row, relative to the flight level: most of it above
+# Range covered by each row, relative to the flight level. It ends out of view, and the camera shows more of what is below
+SHAFT_LASER_HEIGHTS = (-44.0, 26.4)
 SHAFT_RAIL_DEPTH = 1.2  # How far the rails that carry the guns stand out from the wall
 SHAFT_LASER_BEARING = (0.95, 2.0)  # Angle ahead on the circular track between which a row fires
 SHAFT_LASER_INTERVAL = 3.4  # Between volleys

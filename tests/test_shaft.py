@@ -53,7 +53,7 @@ def test_third_room_is_a_deep_shaft_lined_with_upright_rows_of_guns() -> None:
     assert not world.cover_pillars
     rows = Counter(round(math.degrees(math.atan2(t.position.z, t.position.x))) % 360 for t in world.turrets)
     assert len(rows) == SHAFT_LASER_ROWS
-    assert min(rows.values()) >= 5
+    assert min(rows.values()) >= 8
     # Neighboring rows are staggered
     heights = {
         y: {t.base_angle for t in world.turrets if t.position.y == y} for y in {t.position.y for t in world.turrets}
@@ -129,13 +129,20 @@ def test_guns_sweep_the_shaft_level_by_level_from_the_top() -> None:
     assert sweep is not None
     assert all(len(guns) == SHAFT_LASER_ROWS / 2 for guns in sweep.levels)
     fired: list[float] = []
+    has_passed = False
     while world.shaft_sweep is sweep:
-        assert not world.tower_strikes  # Nothing else to dodge but shots
+        if world.stronghold_stage.is_sweep_coming:
+            assert not world.tower_strikes  # Nothing else to dodge but shots
+            assert not has_passed
+        else:
+            has_passed = True
+            assert fired[-1] < world.stronghold_y - 7.5
         heights = {b.start.y for b in world.stronghold_stage.shaft_sweep_beams() if b.charge is None}
         assert len(heights) <= 1
         fired += [y for y in heights if y not in fired]
-        assert world.boss_beam_active == bool(heights)
+        assert has_passed or world.boss_beam_active == bool(heights)  # The boss fires its own laser again later
         _step(world)
+    assert has_passed
     assert len(fired) == len(sweep.levels)
     assert fired == sorted(fired, reverse=True)
     # There is no height at which to wait between two levels within reach of the player

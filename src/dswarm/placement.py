@@ -1292,7 +1292,7 @@ def build_shaft_lasers(layer: StrongholdLayer) -> list[StationTurret]:
     """Line the wall of the shaft with upright rows of laser guns that point inward."""
     guns: list[StationTurret] = []
     low, high = SHAFT_LASER_HEIGHTS
-    levels = int((high - low) / SHAFT_LASER_SPACING) + 1
+    levels = round((high - low) / SHAFT_LASER_SPACING) + 1
     mount_r = layer.dome_radius - SHAFT_RAIL_DEPTH - STATION_TURRET_HEIGHT
     for row in range(SHAFT_LASER_ROWS):
         angle = math.tau * row / SHAFT_LASER_ROWS
