@@ -1,5 +1,13 @@
 # d-swarm Release Notes
 
+## 0.9.1
+
+- Stage 3 now opens from about twice the height: you dive fast toward the
+  ruined city and slow down before you reach it. From up there, the lunar
+  ground now goes on to the horizon.
+- The infantry robot and the tanks of the city open fire about a second later,
+  as you start farther away.
+
 ## 0.9.0
 
 - In the first room of Stage 6, groups of three small fighters now lie in
