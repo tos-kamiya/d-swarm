@@ -1,5 +1,25 @@
 # d-swarm Release Notes
 
+## Unreleased
+
+- In the first room of Stage 6, groups of three small fighters now lie in
+  ambush behind some of the towers. The boss fires its room-wide laser when
+  you reach one of them, and the fighters take off at the same moment, get
+  behind you, and open fire. They overtake you in the end, which is your
+  chance to shoot them down.
+- In the second room of Stage 6, the small fighters now leave their pillars
+  during the boss's room-wide laser and fire at you in your shelter.
+- One of the three gun columns that rise together in the second room of
+  Stage 6 now stays below the floor until you come closer.
+- The first two bosses of Stage 6 no longer start their room-wide laser where
+  a pillar beside you blocks the way to shelter, or where the sheltered area
+  is very narrow.
+- You now get 10 missiles back, up to the maximum of 20, when a wingman
+  replaces your destroyed ship.
+- The crater rims of Stage 3 now vary more in height.
+- In a long fight against the boss of Stage 2, the rocks fired by its mass
+  driver now speed up after one minute, up to twice their usual speed.
+
 ## 0.8.0
 
 - Stage 4 Wave 2 now eases down to half rail speed as you approach the
