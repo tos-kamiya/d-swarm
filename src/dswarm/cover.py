@@ -55,6 +55,7 @@ class CoverPillar:
     rise: float = 0.0
     facing: Vec3 = field(default_factory=lambda: Vec3(0.0, 0.0, 1.0))  # Horizontal direction the notches open to
     retracting: bool = False
+    is_waiting: bool = False  # Below the floor until the squadron comes close
 
     @property
     def current_height(self) -> float:

@@ -71,7 +71,7 @@ RoomShape = Literal["square", "dome", "shaft"]
 StrongholdPhase = Literal["orbit", "descent", "cleared"]
 ChargerState = Literal["rush", "hold", "lunge"]
 CrabState = Literal["perched", "leaping"]
-SentryState = Literal["peeking", "parked", "swinging", "tailing", "escaping"]
+SentryState = Literal["peeking", "sortie", "returning", "parked", "swinging", "tailing", "escaping"]
 TrapState = Literal["folded", "inflating", "leaping"]
 EventKind = Literal[
     "laser",

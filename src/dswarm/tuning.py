@@ -447,6 +447,8 @@ GUN_COLUMN_WAVE_GUNS = (2, 3, 4)  # Guns on each column of a wave
 GUN_COLUMN_OFFSETS = (-6.0, 5.5, -3.0, 7.0, 3.0, -7.0, 0.5)  # Repeating offsets from the flight path
 GUN_COLUMN_FIRST_ARC = 62.0  # Well beyond the boss
 GUN_COLUMN_SPACING_ARC = 26.0
+GUN_COLUMN_LATE_SPOTS = (1,)  # Those of each wave that stay below the floor until the squadron is close
+GUN_COLUMN_LATE_ARC = 52.0  # How close; a column takes 21 m of flight to rise, and its guns need time to be shot
 GUN_COLUMN_MIN_GAP_ARC = 14.0  # Between neighboring columns
 GUN_COLUMN_RETRACT_TIME = 1.8
 GUN_COLUMN_GUN_HP = 3
@@ -472,6 +474,13 @@ FALLING_GUN_GRAVITY = 20.0
 SENTRY_HP = 2
 SENTRY_RANGE = (9.0, 44.0)
 SENTRY_FIRE_INTERVAL = 2.4
+# While the second boss sweeps the room, they come out and fire past the pillar that shields the player
+SENTRY_SORTIE_AHEAD = 15.0
+SENTRY_SORTIE_OFFSETS = (7.0, -7.0, 9.0, -9.0, 11.0, -11.0)  # Places to try, to the right of the player
+SENTRY_SORTIE_SPEED = 30.0
+SENTRY_SORTIE_RANGE = 85.0  # They also come from a pillar this far ahead, the distance between two of them
+SENTRY_SORTIE_FIRE_INTERVAL = 1.1
+SENTRY_CLEARANCE = 1.2  # Kept from the pillars on the way
 # Sentries that wait on the floor of the first room, at the only towers where its boss sweeps the room
 AMBUSH_TOWER_IDS = (5, 9, 13)  # Every fourth tower on the track, as far apart as the boss needs between its sweeps
 AMBUSH_SPOTS = ((6.5, -1.3), (6.5, 1.3), (9.0, 0.0))  # Behind the tower as the squadron sees it, and to the right

@@ -447,7 +447,7 @@ def enemy_lamp_level(enemy: Enemy, elapsed: float = 0.0) -> float:
         return 2.0 + math.sin(elapsed * 18.0 + enemy.enemy_id)
     if enemy.sentry_state == "parked":
         return 0.35
-    if enemy.sentry_state in ("swinging", "tailing") and enemy.fire_timer < AMBUSH_WARNING_TIME:
+    if enemy.sentry_state in ("sortie", "swinging", "tailing") and enemy.fire_timer < AMBUSH_WARNING_TIME:
         return 2.0 + math.sin(elapsed * 18.0 + enemy.phase)
     return 1.0
 
