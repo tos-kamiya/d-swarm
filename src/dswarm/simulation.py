@@ -44,9 +44,12 @@ class PilotSkill:
     miss_rate: float  # Share of the threats that go unnoticed
     aim_error: float  # Standard deviation of the aim stick
     danger_margin: float  # Extra distance kept from threats
+    holds_still: bool = False  # Only holds the trigger down, without ever moving, aiming, or launching missiles
 
 
 SKILLS: dict[str, PilotSkill] = {
+    # Not a beginner but no player at all: shows whether a stage can be cleared from a safe spot (anchi in Japanese)
+    "anchi": PilotSkill("anchi", 0.0, 0.0, 1.0, 0.0, 0.0, holds_still=True),
     "novice": PilotSkill("novice", 0.60, 0.30, 0.45, 0.16, 0.2),
     "average": PilotSkill("average", 0.45, 0.18, 0.20, 0.08, 0.6),
     "expert": PilotSkill("expert", 0.30, 0.10, 0.05, 0.03, 0.9),
@@ -239,6 +242,8 @@ class SimulatedPilot:
 
     def poll(self, world: GameWorld) -> InputState:
         """Return the input for the next step."""
+        if self.skill.holds_still:
+            return InputState(fire=True, device_name=self.skill.name)
         now = world.elapsed
         self._observe_enemies(world)
         if now >= self._next_decision:

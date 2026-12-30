@@ -42,6 +42,17 @@ def test_careful_pilot_takes_less_damage_than_a_blind_one() -> None:
     assert careful_damage < blind_damage
 
 
+def test_anchi_only_holds_the_trigger_down() -> None:
+    world = GameWorld(stage="space", seed=0)
+    pilot = SimulatedPilot(SKILLS["anchi"], random.Random(1))
+    for _ in range(90):
+        inp = pilot.poll(world)
+        assert inp.fire
+        assert (inp.move_x, inp.move_y, inp.aim_x, inp.aim_y) == (0.0, 0.0, 0.0, 0.0)
+        world.update(1.0 / 30.0, inp)
+    assert (world.player.offset_u, world.player.offset_v) == (0.0, 0.0)
+
+
 def test_pilot_keeps_track_of_moves_it_has_already_decided_on() -> None:
     pilot = SimulatedPilot(SKILLS["novice"], random.Random(1))
     pilot._move = (1.0, 0.0)  # noqa: SLF001
