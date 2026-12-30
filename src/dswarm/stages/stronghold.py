@@ -74,6 +74,14 @@ from dswarm.tuning import (
     GUN_COLUMN_WAVE_SIZE,
     GUN_COLUMN_WAVES,
     OVERMIND_BURST_INTERVAL,
+    OVERMIND_POD_MIN_ROUND,
+    OVERMIND_POD_SALVOS,
+    OVERMIND_POD_SHOT_INTERVAL,
+    OVERMIND_POD_TURN_PAUSE,
+    OVERMIND_WHIP_REACH,
+    OVERMIND_WHIP_SHOT_INTERVAL,
+    OVERMIND_WHIP_SHOTS,
+    OVERMIND_WHIPS,
     PLAYER_RADIUS,
     SENTRY_CLEARANCE,
     SENTRY_FIRE_INTERVAL,
@@ -1317,6 +1325,8 @@ class StrongholdStage:
                 continue
             if world.room_sweep is not None or world.sweep_pause is not None:
                 continue  # All power goes into the sweep
+            if boss.layer_index == 2:  # noqa: PLR2004
+                continue  # These take turns
             pod.fire_timer -= dt
             if pod.fire_timer <= 0.0:
                 to_p = world.player.world_pos - pod.position
@@ -1367,6 +1377,7 @@ class StrongholdStage:
 
         # Final Boss (Layer 3): periodic telegraphed core laser strike projected onto player's plane
         if boss.layer_index == 2:  # noqa: PLR2004
+            self._update_pod_turns(dt, boss, b_frame)
             self._fire_shaft_lasers(dt, frame)
             boss.laser_timer -= dt
             if boss.laser_timer <= 0.0 and all(s.source_turret_id != 0 for s in world.tower_strikes):
@@ -1396,12 +1407,7 @@ class StrongholdStage:
             progress = 1.0 - (boss.whip_shots_left - 1) / (WHIP_SHOTS - 1)
             reach = WHIP_REACH[0] + (WHIP_REACH[1] - WHIP_REACH[0]) * progress**WHIP_FLARE
             # The shots are laid out around the place where they meet the player, who flies on along the circle
-            distance = (boss.position - p.world_pos).length() - WHIP_CLAW_TIP[0]
-            lead = p.speed * distance / (STRONGHOLD_SHOT_SPEED + p.speed)
-            radius = world.stronghold_radius
-            meeting = sample_stronghold_frame(
-                world.stronghold_angle - lead / radius, world.stronghold_y, 0.0, radius=radius
-            )
+            meeting = self._meeting_frame((boss.position - p.world_pos).length() - WHIP_CLAW_TIP[0])
             ahead = (p.world_pos - boss.position).normalize()
             for claw in range(WHIP_CLAWS):
                 # The claws are between the pods, the first of which starts at the right
@@ -1425,6 +1431,83 @@ class StrongholdStage:
                 )
             boss.whip_shots_left -= 1
             boss.fire_timer += WHIP_SHOT_INTERVAL if boss.whip_shots_left > 0 else WHIP_PAUSE
+
+    def _meeting_frame(self, distance: float) -> RailFrame:
+        """Return the place on the circle where the player meets a shot fired from this distance ahead."""
+        world = self.world
+        speed = world.player.speed
+        lead = speed * distance / (STRONGHOLD_SHOT_SPEED + speed)
+        radius = world.stronghold_radius
+        return sample_stronghold_frame(world.stronghold_angle - lead / radius, world.stronghold_y, 0.0, radius=radius)
+
+    def _update_pod_turns(self, dt: float, boss: DomeBoss, b_frame: RailFrame) -> None:
+        """Let the pods of the last boss fire one after another, each in its own way."""
+        p = self.world.player
+        alive_count = sum(pod.alive for pod in boss.pods)
+        if alive_count == 0:
+            return
+        pause = max(OVERMIND_POD_TURN_PAUSE, OVERMIND_POD_MIN_ROUND / alive_count)
+        if boss.pod_salvos_left > 0 and not boss.pods[boss.pod_turn].alive:  # Shot down during its turn
+            boss.pod_salvos_left = 0
+            boss.pod_turn_timer = pause
+        boss.pod_turn_timer -= dt
+        while boss.pod_turn_timer <= 0.0:
+            if boss.pod_salvos_left == 0:
+                boss.pod_turn = next(
+                    idx
+                    for step in range(1, len(boss.pods) + 1)
+                    if boss.pods[idx := (boss.pod_turn + step) % len(boss.pods)].alive
+                )
+                is_whip = boss.pod_turn >= len(OVERMIND_POD_SALVOS)
+                boss.pod_salvos_left = OVERMIND_WHIP_SHOTS if is_whip else len(OVERMIND_POD_SALVOS[boss.pod_turn])
+                boss.whip_aim = (p.u, p.v)
+            pod = boss.pods[boss.pod_turn]
+            if boss.pod_turn >= len(OVERMIND_POD_SALVOS):
+                interval = OVERMIND_WHIP_SHOT_INTERVAL
+                aim = boss.whip_aim
+                points = self._pod_whip_points(pod, boss)
+            else:
+                interval = OVERMIND_POD_SHOT_INTERVAL
+                aim = (p.u, p.v)
+                points = OVERMIND_POD_SALVOS[boss.pod_turn][-boss.pod_salvos_left]
+            self._fire_pod_salvo(pod, aim, points, b_frame, -boss.pod_turn_timer)
+            boss.pod_salvos_left -= 1
+            boss.pod_turn_timer += interval if boss.pod_salvos_left > 0 else pause
+
+    @staticmethod
+    def _pod_whip_points(pod: BossPod, boss: DomeBoss) -> tuple[tuple[float, float], ...]:
+        """Return where the next shots of the whips of a pod pass, further out and around with every shot."""
+        progress = 1.0 - (boss.pod_salvos_left - 1) / (OVERMIND_WHIP_SHOTS - 1)
+        near, far = OVERMIND_WHIP_REACH
+        reach = near + (far - near) * progress**WHIP_FLARE
+        first = pod.angle_offset + boss.spin * STRONGHOLD_POD_TURN + WHIP_CURL * progress * progress
+        angles = [first + math.tau * whip / OVERMIND_WHIPS for whip in range(OVERMIND_WHIPS)]
+        return tuple((math.cos(angle) * reach, math.sin(angle) * reach) for angle in angles)
+
+    def _fire_pod_salvo(
+        self,
+        pod: BossPod,
+        aim: tuple[float, float],
+        points: tuple[tuple[float, float], ...],
+        b_frame: RailFrame,
+        age: float,
+    ) -> None:
+        """Fire a shot at each of the points around the aim, where they meet the player. They were due `age` ago."""
+        world = self.world
+        muzzle = pod.position - b_frame.forward * (pod.radius + 0.5)
+        meeting = self._meeting_frame((muzzle - world.player.world_pos).length())
+        for u, v in points:
+            velocity = (meeting.to_world(aim[0] + u, aim[1] + v) - muzzle).normalize() * STRONGHOLD_SHOT_SPEED
+            world.projectiles.append(
+                Projectile(
+                    position=muzzle + velocity * age,  # Even gaps at any frame rate
+                    velocity=velocity,
+                    friendly=False,
+                    ttl=3.6,
+                    radius=0.45,
+                    source="pod shot",
+                )
+            )
 
     def stronghold_boss_orientation(self, boss: DomeBoss) -> Mat4:
         """Return how a boss of the stronghold is turned: its shells between the pods and its eye on the player."""

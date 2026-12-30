@@ -42,6 +42,10 @@ from dswarm.tuning import (
     MOON_BOSS_STANDOFF_S,
     MOON_BOSS_TRIGGER_S,
     MOON_WAVE2_TRIGGER_S,
+    OVERMIND_POD_MIN_ROUND,
+    OVERMIND_POD_TURN_PAUSE,
+    OVERMIND_WHIP_SHOTS,
+    OVERMIND_WHIPS,
     PLAYER_MAX_PLANAR_OFFSET,
     PLAYER_RADIUS,
     SPACE_BOSS_AHEAD,
@@ -3142,6 +3146,66 @@ def test_second_stronghold_boss_lashes_out_with_a_whip_of_shots_from_each_claw()
         assert all(step > 0.0 for step in steps)
         turns.append(sum(steps))
     assert all(0.8 < turn < 2.6 for turn in turns)
+
+
+def _last_boss_pod_shots(dead: tuple[int, ...] = (), seconds: float = 10.0) -> list[tuple[int, float, Projectile]]:
+    """Return the pod, the time, and the shot for all pod shots of the last boss, some pods of which are destroyed."""
+    world = _stronghold_on_track(2)
+    world.invincible = True
+    boss = world.active_boss
+    assert boss is not None
+    boss.pod_turn, boss.pod_turn_timer, boss.pod_salvos_left = -1, 0.5, 0
+    for idx in dead:
+        boss.pods[idx].alive = False
+    world.projectiles.clear()
+    seen: set[int] = set()
+    shots = []
+    for frame in range(int(seconds * 60.0)):
+        boss.hp = boss.max_hp
+        for pod in boss.pods:
+            pod.hp = pod.max_hp
+        world.update(1.0 / 60.0, InputState())
+        for shot in world.projectiles:
+            if shot.source == "pod shot" and shot.shot_id not in seen:
+                seen.add(shot.shot_id)
+                shots.append((boss.pod_turn, frame / 60.0, shot))
+                distances = [(pod.position - shot.position).length() for pod in boss.pods]
+                assert distances.index(min(distances)) == boss.pod_turn
+    return shots
+
+
+def test_pods_of_the_last_stronghold_boss_take_turns_with_their_own_salvos() -> None:
+    shots = _last_boss_pod_shots()
+    turns = [(idx, list(group)) for idx, group in itertools.groupby(shots, key=lambda shot: shot[0])]
+    assert [idx for idx, _ in turns[:6]] == [0, 1, 2, 3, 4, 0]
+    whip_count = OVERMIND_WHIPS * OVERMIND_WHIP_SHOTS
+    assert [len(group) for _, group in turns[:5]] == [1, 2, 3, 3, whip_count]
+    assert whip_count < WHIP_CLAWS * WHIP_SHOTS / 3
+    # A turn begins only after the one before it is over
+    for (_, before), (_, after) in itertools.pairwise(turns):
+        assert after[0][1] - before[-1][1] == pytest.approx(OVERMIND_POD_TURN_PAUSE, abs=0.04)
+
+
+def test_turns_skip_destroyed_pods_of_the_last_stronghold_boss() -> None:
+    shots = _last_boss_pod_shots(dead=(0, 2, 3))
+    order = [idx for idx, _ in itertools.groupby(shots, key=lambda shot: shot[0])]
+    assert order[:4] == [1, 4, 1, 4]
+    # A pod left alone does not fire without a break
+    times = [time for _, time, _ in _last_boss_pod_shots(dead=(1, 2, 3, 4))]
+    assert all(b - a > OVERMIND_POD_MIN_ROUND - 0.04 for a, b in itertools.pairwise(times))
+    assert len(times) >= 2
+
+
+def test_pod_of_the_last_stronghold_boss_stops_firing_when_destroyed_in_its_turn() -> None:
+    world = _stronghold_on_track(2)
+    boss = world.active_boss
+    assert boss is not None
+    boss.pod_turn, boss.pod_salvos_left, boss.pod_turn_timer = 4, 3, 0.0
+    boss.pods[4].alive = False
+    world.projectiles.clear()
+    world.update(1.0 / 60.0, InputState())
+    assert boss.pod_salvos_left == 0
+    assert not any(shot.source == "pod shot" for shot in world.projectiles)
 
 
 def test_room_sweep_cuts_a_lash_of_the_second_stronghold_boss_short() -> None:

@@ -518,6 +518,9 @@ class DomeBoss:
     volley_count: int = 0
     whip_shots_left: int = 0  # Of each claw, in the current lash
     whip_aim: tuple[float, float] = (0.0, 0.0)  # Where the player was when the lash began
+    pod_turn: int = -1  # Index of the pod whose turn it is to fire, for the last stronghold boss
+    pod_turn_timer: float = 1.4  # Until the next salvo or the next turn
+    pod_salvos_left: int = 0  # In the current turn
     reserve_pods: list[BossPod] = field(default_factory=list)  # Brought up once all pods are destroyed
     core_exposure: float = 0.0  # How far the armor of the mortar fortress has sunk away from its core, 0 to 1
 

@@ -14,6 +14,9 @@
 - The first two bosses of Stage 6 no longer start their room-wide laser where
   a pillar beside you blocks the way to shelter, or where the sheltered area
   is very narrow.
+- The five pods around the last boss of Stage 6 now take turns firing, each in
+  its own way: a single shot, a pair on both sides of you, three in a row, an
+  upright line of three, and a small version of the whips of the second boss.
 - The second and third rooms of Stage 6 are now darker. In the second one, the
   orange energy channels light the room, with surges that run from the center
   over the floor and up the walls. In the third one, the blue light from the

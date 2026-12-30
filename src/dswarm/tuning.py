@@ -416,6 +416,21 @@ WHIP_REACH = (0.7, 16.0)  # Distances from the aim at which the first and the la
 WHIP_FLARE = 0.6  # Below 1, the whips part early, so that they can be told from each other
 WHIP_CURL = 1.0  # Angle by which the end of a whip runs ahead of its claw
 WHIP_PAUSE = 2.0  # Between the last shot of a lash and the next lash
+# The pods of the last boss take turns. Each fires its own salvos, one after another, given as the places
+# (right, up) relative to the player at which the shots pass. The fifth pod lashes out with whips instead
+OVERMIND_POD_SALVOS: tuple[tuple[tuple[tuple[float, float], ...], ...], ...] = (
+    (((0.0, 0.0),),),  # A single shot
+    (((-2.4, 0.0), (2.4, 0.0)),),  # A pair on both sides, against dodging sideways
+    (((0.0, 0.0),), ((0.0, 0.0),), ((0.0, 0.0),)),  # Three in a row, which follow the player
+    (((0.0, -3.0), (0.0, 0.0), (0.0, 3.0)),),  # Upright, unlike the bursts of the core
+)
+OVERMIND_POD_SHOT_INTERVAL = 0.25  # Between the salvos of a turn
+OVERMIND_POD_TURN_PAUSE = 1.5  # Between the turns of two pods
+OVERMIND_POD_MIN_ROUND = 4.0  # The last pods left do not get their turns more often than this
+OVERMIND_WHIPS = 2  # Of the fifth pod, on opposite sides
+OVERMIND_WHIP_SHOTS = 4  # In each whip
+OVERMIND_WHIP_SHOT_INTERVAL = 0.12
+OVERMIND_WHIP_REACH = (0.7, 9.0)
 STRONGHOLD_ORBIT_HEIGHT = 15.0
 STRONGHOLD_WALL_HEIGHT = 21.0
 STRONGHOLD_VAULT_HEIGHT = 13.0
