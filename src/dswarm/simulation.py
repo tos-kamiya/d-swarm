@@ -102,9 +102,9 @@ def find_threats(world: GameWorld, enemy_motion: dict[int, tuple[float, float, f
         ahead, u, v = _planar(world, proj.position)
         rel_velocity = proj.velocity - p.forward * speed
         closing = -rel_velocity.dot(p.forward)
-        if ahead <= 0.0 or closing <= 1.0:
+        if ahead * closing <= 0.0 or abs(closing) <= 1.0:
             continue
-        time = ahead / closing
+        time = ahead / closing  # Also for a shot that catches up from behind
         yield Threat(
             ("shot", proj.shot_id),
             time,

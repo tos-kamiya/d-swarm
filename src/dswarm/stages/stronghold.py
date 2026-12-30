@@ -38,6 +38,24 @@ from dswarm.poses import worn_tint
 from dswarm.rail import RailFrame
 from dswarm.stages.moon import compute_moon_beam_geometry
 from dswarm.tuning import (
+    AMBUSH_DODGE_SPEED,
+    AMBUSH_ESCAPE_ARC,
+    AMBUSH_ESCAPE_SPEED,
+    AMBUSH_FIRE_DELAY,
+    AMBUSH_FIRE_INTERVAL,
+    AMBUSH_FIRE_STAGGER,
+    AMBUSH_FOLLOW_RATE,
+    AMBUSH_LEAVE_ASIDE,
+    AMBUSH_MIN_HEIGHT,
+    AMBUSH_REFILL_ARC,
+    AMBUSH_SHOT_SPEED,
+    AMBUSH_SPOTS,
+    AMBUSH_STATIONS,
+    AMBUSH_SWING_ASIDE,
+    AMBUSH_SWING_TIME,
+    AMBUSH_TAIL_TIME,
+    AMBUSH_TOWER_IDS,
+    AMBUSH_VIEW_ARC,
     ENEMY_DESPAWN_BEHIND,
     ENEMY_FORMATIONS,
     FALLING_GUN_GRAVITY,
@@ -182,6 +200,7 @@ class StrongholdStage:
         self._room_age = 0.0  # Duration of the fight in the second room
         self._boss_wait_angle = 0.0  # Position of a waiting stronghold boss on the circular track
         self._boss_lag = 0.0  # Remaining angle between a boss that has just started moving and its usual position
+        self._sentries_built = 0
         self._boss_u = 0.0  # Smoothed offset of the stronghold boss, which slips past the pillars
 
     def steer_around_cover(self, wm: Wingman, position: Vec3, dt: float, *, surrounding: bool) -> Vec3:
@@ -331,6 +350,8 @@ class StrongholdStage:
         self._descent_start_radius = world.stronghold_radius
         self._build_room_cover(0, STRONGHOLD_ENTRY_ANGLE - STRONGHOLD_ENTRY_TURN)
         self._place_boss(0, STRONGHOLD_ENTRY_ANGLE - STRONGHOLD_ENTRY_TURN)
+        world.enemies = []
+        self._post_ambushes()
 
     def _build_room_cover(self, layer_idx: int, arrival_angle: float) -> None:
         """Set up the obstacles and guns of a room, which are there before the squadron arrives."""
@@ -541,10 +562,10 @@ class StrongholdStage:
         self._sweep_timer = SWEEP_COOLDOWNS[layer_idx]
         if world.cover_layer_idx != layer_idx:
             self._build_room_cover(layer_idx, world.stronghold_angle)
-        world.enemies = self._build_sentries(layer)
+        world.enemies += self._build_sentries(layer)
 
     def _build_sentries(self, layer: StrongholdLayer) -> list[Enemy]:
-        """Post provisional sentry drones behind the first pillars, spread around the room."""
+        """Post provisional sentry drones behind the first pillars of the second room, spread around it."""
         hosts = [p for p in self.world.cover_pillars if abs(p.u) < STRONGHOLD_CORRIDOR_U_HALF]
         sentries: list[Enemy] = []
         for idx in range(layer.sentry_count):
@@ -574,9 +595,178 @@ class StrongholdStage:
             )
         return sentries
 
+    def _post_ambushes(self) -> None:
+        """Hide three sentries on the floor behind each tower to which the first boss is going to pin the player."""
+        world = self.world
+        layer = world.stronghold_layers[0]
+        orbit_r = layer.orbit_radius
+        for tower in world.cover_pillars:
+            if tower.pillar_id not in AMBUSH_TOWER_IDS or any(
+                e.alive and e.host_pillar_id == tower.pillar_id for e in world.enemies
+            ):
+                continue
+            world.enemies = [e for e in world.enemies if e.host_pillar_id != tower.pillar_id]
+            view = tower.angle + AMBUSH_VIEW_ARC / orbit_r
+            seen_from = Vec3(math.cos(view) * orbit_r, layer.floor_y, math.sin(view) * orbit_r)
+            away = (tower.base - seen_from).normalize()
+            right = away.cross(Vec3(0.0, 1.0, 0.0))
+            for slot, (behind, aside) in enumerate(AMBUSH_SPOTS):
+                spot = tower.base + away * behind + right * aside
+                u, v = math.hypot(spot.x, spot.z) - orbit_r, layer.floor_y - layer.orbit_y
+                self._sentries_built += 1
+                world.enemies.append(
+                    Enemy(
+                        enemy_id=2000 + self._sentries_built,
+                        kind="sentry",
+                        trigger_s=0.0,
+                        base_s=0.0,
+                        s=0.0,
+                        u=u,
+                        v=v,
+                        spawn_u=u,
+                        spawn_v=v,
+                        target_u=0.0,
+                        target_v=0.0,
+                        close_speed=0.0,
+                        position=spot,
+                        facing=away * -1.0,  # Toward the approaching squadron
+                        radius=1.3,
+                        hp=SENTRY_HP,
+                        max_hp=SENTRY_HP,
+                        phase=slot * 1.3,
+                        host_pillar_id=tower.pillar_id,
+                        sentry_state="parked",
+                        ambush_slot=slot,
+                    )
+                )
+
+    def _refill_ambushes(self) -> None:
+        """Bring up new sentries where all have left, as long as the squadron is on the other side of the room."""
+        world = self.world
+        if world.stronghold_phase != "orbit" or world.stronghold_layer_idx != 0:
+            return
+        orbit_r = world.stronghold_layers[0].orbit_radius
+        if any(
+            tower.pillar_id in AMBUSH_TOWER_IDS
+            and abs(arc_ahead(world.stronghold_angle, tower, orbit_r)) > AMBUSH_REFILL_ARC
+            and not any(e.alive and e.host_pillar_id == tower.pillar_id for e in world.enemies)
+            for tower in world.cover_pillars
+        ):
+            self._post_ambushes()
+
+    def _launch_ambush(self, tower_id: int) -> None:
+        """Let the sentries at a tower take off all at once."""
+        world = self.world
+        p = world.player
+        orbit_r = world.stronghold_layers[0].orbit_radius
+        for sentry in world.enemies:
+            if sentry.sentry_state != "parked" or sentry.host_pillar_id != tower_id:
+                continue
+            angle = math.atan2(sentry.position.z, sentry.position.x)
+            sentry.base_s = sentry.s = math.remainder(world.stronghold_angle - angle, math.tau) * orbit_r
+            sentry.target_u, sentry.target_v = p.u, p.v
+            sentry.age = 0.0
+            sentry.active = True
+            sentry.sentry_state = "swinging"
+            sentry.fire_timer = AMBUSH_SWING_TIME + AMBUSH_FIRE_DELAY + AMBUSH_FIRE_STAGGER * sentry.ambush_slot
+
+    def _update_ambusher(self, sentry: Enemy, dt: float) -> None:
+        """Take off, swing around the player to the back, fire from there, and overtake in the end."""
+        world = self.world
+        p = world.player
+        layer = world.stronghold_layers[world.stronghold_layer_idx]
+        sentry.age += dt
+        sentry.fire_timer -= dt
+        station_s, station_u, station_v = AMBUSH_STATIONS[sentry.ambush_slot]
+        if sentry.s < 0.0 or sentry.sentry_state == "swinging":
+            follow = min(1.0, dt * AMBUSH_FOLLOW_RATE)
+            sentry.target_u += (p.u - sentry.target_u) * follow
+            sentry.target_v += (p.v - sentry.target_v) * follow
+        u, v = sentry.target_u + station_u, sentry.target_v + station_v
+        host = None
+        if sentry.sentry_state == "swinging":
+            t = min(1.0, sentry.age / AMBUSH_SWING_TIME)
+            t = t * t * (3.0 - 2.0 * t)
+            host = next((c for c in world.cover_pillars if c.pillar_id == sentry.host_pillar_id), None)
+            leave_u = (host.u if host is not None else sentry.spawn_u) + math.copysign(AMBUSH_LEAVE_ASIDE, station_u)
+            if station_u == 0.0:  # Low past the tower, and up from below
+                pass_u, pass_v = leave_u, v - 4.0
+            else:
+                # Beside the player, but not back through the tower
+                outer = max if station_u > 0.0 else min
+                pass_u, pass_v = outer(sentry.target_u + math.copysign(AMBUSH_SWING_ASIDE, station_u), leave_u), v
+            # Bezier curve: up and out from behind the tower at first, and past the player before turning in
+            w0, w1, w2, w3 = (1.0 - t) ** 3, 3.0 * t * (1.0 - t) ** 2, 3.0 * t * t * (1.0 - t), t**3
+            sentry.s = w0 * sentry.base_s + w1 * sentry.base_s + w2 * 2.0 + w3 * station_s
+            u = w0 * sentry.spawn_u + w1 * leave_u + w2 * pass_u + w3 * u
+            v = w0 * sentry.spawn_v + w1 * (sentry.spawn_v + 8.0) + w2 * pass_v + w3 * v
+            if t >= 1.0:
+                sentry.sentry_state = "tailing"
+                sentry.age = 0.0
+        elif sentry.sentry_state == "tailing":
+            sentry.s = station_s + 0.8 * math.sin(sentry.age * 1.7)
+            v += 0.5 * math.sin(sentry.age * 2.3)
+            self._fire_from_behind(sentry)
+            if sentry.age >= AMBUSH_TAIL_TIME:
+                sentry.sentry_state = "escaping"
+                sentry.age = 0.0
+        else:
+            speed = AMBUSH_ESCAPE_SPEED * min(1.0, sentry.age / 0.8)
+            sentry.close_speed = -(p.speed + speed)  # For the missiles that chase it
+            sentry.s += speed * dt
+            if sentry.s > AMBUSH_ESCAPE_ARC:
+                sentry.alive = False
+                return
+            # Those that come from below rise once they are past the player
+            v += (sentry.target_v * 0.5 + 1.5 - v) * max(0.0, min(1.0, (sentry.s - 6.0) / 14.0))
+        angle = world.stronghold_angle - sentry.s / layer.orbit_radius
+        airborne = min(1.0, (v - sentry.spawn_v) / AMBUSH_MIN_HEIGHT) if sentry.sentry_state == "swinging" else 1.0
+        sentry.v = max(v, sentry.spawn_v + AMBUSH_MIN_HEIGHT * airborne)
+        frame = sample_stronghold_frame(angle, layer.orbit_y, 0.0, radius=layer.orbit_radius)
+        before = sentry.position
+        beside = self._pass_beside_cover(frame.to_world(u, sentry.v), before, host)
+        u = math.hypot(beside.x, beside.z) - layer.orbit_radius
+        if sentry.sentry_state != "swinging":
+            u = max(sentry.u - AMBUSH_DODGE_SPEED * dt, min(sentry.u + AMBUSH_DODGE_SPEED * dt, u))
+        sentry.u = u
+        sentry.position = frame.to_world(u, sentry.v)
+        heading = p.world_pos - sentry.position if sentry.sentry_state == "tailing" else sentry.position - before
+        if heading.length() > 1e-3:  # noqa: PLR2004
+            turned = sentry.facing + (heading.normalize() - sentry.facing) * min(1.0, dt * 7.0)
+            if turned.length() > 1e-3:  # noqa: PLR2004
+                sentry.facing = turned.normalize()
+
+    def _fire_from_behind(self, sentry: Enemy) -> None:
+        """Shoot at the place that the player reaches without steering."""
+        world = self.world
+        p = world.player
+        if sentry.fire_timer > 0.0 or cover_between(sentry.position, p.world_pos, world.cover_pillars) is not None:
+            return
+        sentry.fire_timer = AMBUSH_FIRE_INTERVAL
+        time = (p.world_pos - sentry.position).length() / AMBUSH_SHOT_SPEED
+        radius = world.stronghold_radius
+        meeting = sample_stronghold_frame(
+            world.stronghold_angle - p.speed * time / radius, world.stronghold_y, 0.0, radius=radius
+        )
+        world.projectiles.append(
+            Projectile(
+                position=sentry.position,
+                velocity=(meeting.to_world(p.u, p.v) - sentry.position) * (1.0 / time),
+                friendly=False,
+                ttl=3.0,
+                radius=0.45,
+                source="sentry shot",
+            )
+        )
+
     def update_sentry(self, sentry: Enemy, dt: float) -> None:
         """Slip in and out from behind the host pillar while the player approaches, firing when in the open."""
         world = self.world
+        if sentry.sentry_state == "parked":
+            return
+        if sentry.sentry_state != "peeking":
+            self._update_ambusher(sentry, dt)
+            return
         host = next((p for p in world.cover_pillars if p.pillar_id == sentry.host_pillar_id), None)
         if host is None:
             sentry.alive = False
@@ -624,7 +814,12 @@ class StrongholdStage:
         )
         boss_pos = boss_frame.to_world(self._boss_u, boss.position.y - world.stronghold_y)
         reach = STRONGHOLD_CORRIDOR_U_HALF - PLAYER_RADIUS - 1.0
-        for pillar in world.cover_pillars:
+        pillars = world.cover_pillars
+        if boss.layer_index == 0:
+            # The first boss wants to pin the player where sentries lie in ambush
+            manned = {e.host_pillar_id for e in world.enemies if e.alive and e.sentry_state == "parked"}
+            pillars = [p for p in pillars if p.pillar_id in manned]
+        for pillar in pillars:
             if (
                 pillar.rise < 1.0
                 or pillar.retracting
@@ -665,8 +860,9 @@ class StrongholdStage:
             return
         if sweep is None:
             self._sweep_timer -= dt
-            if self._sweep_timer <= 0.0 and self._find_sweep_shelter() is not None:
-                world.room_sweep = RoomSweep()
+            shelter = self._find_sweep_shelter() if self._sweep_timer <= 0.0 else None
+            if shelter is not None:
+                world.room_sweep = RoomSweep(ambush_tower_id=shelter.pillar_id if boss.layer_index == 0 else 0)
                 world.events.append(WorldEvent("alarm"))
             return
         sweep.age += dt
@@ -677,6 +873,9 @@ class StrongholdStage:
             return
         if not sweep.is_firing:
             return
+        if sweep.ambush_tower_id:
+            self._launch_ambush(sweep.ambush_tower_id)
+            sweep.ambush_tower_id = 0
         # Beams fan out over the whole flight corridor and stop at the pillars
         sweep.beams = []
         swing = math.sin(sweep.age * 21.0) * 1.1
@@ -697,6 +896,7 @@ class StrongholdStage:
         # Only the pillars in the way of the dive vanish, and all guns blow up with the boss
         world.old_pillars, blocking = split_for_dive(world.cover_pillars, self._dive_course(next_layer_idx))
         world.bursts.extend(BurstEffect(position=gun.position) for gun in world.turrets if gun.alive)
+        world.bursts.extend(BurstEffect(position=enemy.position) for enemy in world.enemies if enemy.is_visible)
         for pillar in blocking:
             if abs(arc_ahead(world.stronghold_angle, pillar, world.stronghold_radius)) < 60.0:  # noqa: PLR2004
                 world.bursts.append(
@@ -857,7 +1057,7 @@ class StrongholdStage:
                 world.stronghold_radius = layer_orbit_r
                 world.stronghold_phase = "orbit"
                 world.obstacles = []
-                world.enemies = []
+                world.enemies = [enemy for enemy in world.enemies if enemy.sentry_state == "parked"]
                 self._spawn_layer_boss(world.stronghold_layer_idx)
             elif level:
                 # Drift outward onto the track before the fight starts
@@ -971,6 +1171,7 @@ class StrongholdStage:
         if not boss.waiting:
             self._update_room_sweep(dt, boss, frame)
             self._update_gun_columns(dt, boss)
+            self._refill_ambushes()
         layer = world.stronghold_layers[boss.layer_index]
         boss.spin += dt * (1.1 + boss.layer_index * 0.28)
 

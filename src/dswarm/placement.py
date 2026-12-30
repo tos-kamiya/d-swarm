@@ -1759,7 +1759,7 @@ def build_stronghold_layers() -> tuple[StrongholdLayer, ...]:
             pod_count=3,
             pod_hp=8,
             pod_orbit_radius=5.0,
-            sentry_count=4,
+            sentry_count=0,  # They wait in ambushes instead
             shape="square",
             flight_speed=STRONGHOLD_CHASE_SPEED,
         ),

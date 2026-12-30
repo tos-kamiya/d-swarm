@@ -23,6 +23,7 @@ from dswarm.cover import (
 from dswarm.entities import Projectile
 from dswarm.input import InputState
 from dswarm.tuning import (
+    AMBUSH_TOWER_IDS,
     GUN_COLUMN_WAVE_GUNS,
     GUN_COLUMN_WAVES,
     PLAYER_RADIUS,
@@ -188,7 +189,8 @@ def test_every_room_sweep_leaves_a_shelter_within_reach_all_around_the_room() ->
             assert world.elapsed < 200.0
             # Sweep often, but move on to the next pillar in between
             world.stronghold_stage._sweep_timer = min(world.stronghold_stage._sweep_timer, 1.0)  # noqa: SLF001
-            world.enemies.clear()
+            if layer_idx > 0:  # The first boss only sweeps the room where sentries lie in ambush
+                world.enemies.clear()
             world.projectiles.clear()
             world.update(STEP, InputState(move_x=math.sin(world.elapsed * 0.9)))
             boss = world.active_boss
@@ -207,7 +209,7 @@ def test_every_room_sweep_leaves_a_shelter_within_reach_all_around_the_room() ->
                 world.update(STEP, InputState())
             assert sheltered
             assert min(abs(u - start_u) for u in sheltered) < PLAYER_STRAFE_SPEED * (SWEEP_CHARGE_TIME - 0.5)
-        assert sweeps >= 5
+        assert sweeps >= (len(AMBUSH_TOWER_IDS) if layer_idx == 0 else 5)
 
 
 def test_second_room_starts_with_a_few_plain_columns_already_standing() -> None:

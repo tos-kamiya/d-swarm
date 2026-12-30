@@ -91,6 +91,7 @@ from dswarm.squadron import (
 from dswarm.stages.moon import compute_moon_beam_geometry
 from dswarm.tuning import (
     AIM_AHEAD_DIST,
+    AMBUSH_WARNING_TIME,
     BALLISTIC_EXTRA_TTL,
     FLEET_GUN_BEAM_RADIUS,
     LAUNCHED_BEACON_TINT,
@@ -437,13 +438,17 @@ def compute_ring_projection_segment(
 
 
 def enemy_lamp_level(enemy: Enemy, elapsed: float = 0.0) -> float:
-    """Return the brightness of the lamps of a solid enemy, which flicker while it is about to ram the player."""
+    """Return the brightness of the lamps of a solid enemy, which flicker while it is about to ram or shoot the player."""
     if enemy.kind == "charger" and enemy.charger_state in ("hold", "lunge"):
         return 2.0 + math.sin(elapsed * 16.0 + enemy.phase)
     if enemy.kind == "crab" and enemy.crab_state == "leaping":
         return 2.0 + math.sin(elapsed * 18.0 + enemy.phase)
     if isinstance(enemy, SpringTrap) and enemy.trap_state != "folded":
         return 2.0 + math.sin(elapsed * 18.0 + enemy.enemy_id)
+    if enemy.sentry_state == "parked":
+        return 0.35
+    if enemy.sentry_state in ("swinging", "tailing") and enemy.fire_timer < AMBUSH_WARNING_TIME:
+        return 2.0 + math.sin(elapsed * 18.0 + enemy.phase)
     return 1.0
 
 
@@ -1679,7 +1684,7 @@ class GameWindow(pyglet.window.Window):
             @ Mat4.from_scale(scale)
         )
 
-    def _update_meteor_warnings(self, projection: Mat4, view: Mat4) -> None:
+    def _update_edge_warnings(self, projection: Mat4, view: Mat4) -> None:
         pulse = 0.85 + 0.15 * math.sin(self.world.elapsed * 9.0)
         warnings: list[EdgeWarning] = []
         for meteor in self.world.meteors:
@@ -1699,6 +1704,14 @@ class GameWindow(pyglet.window.Window):
             )
             if w is not None:
                 warnings.append(w)
+        # In the close view, the sentries behind the player are out of sight
+        for enemy in self.world.enemies:
+            if enemy.alive and enemy.sentry_state == "tailing":
+                w = compute_edge_warning(
+                    enemy.position, enemy.radius, projection, view, self.width, self.height, pulse=pulse
+                )
+                if w is not None:
+                    warnings.append(w)
 
         for idx, tri in enumerate(self._warning_triangles):
             if idx < len(warnings):
@@ -3787,7 +3800,7 @@ class GameWindow(pyglet.window.Window):
             if m.active and not m.passed
         ]
         for enemy in world.enemies:
-            if enemy.alive and enemy.active:
+            if enemy.is_visible:
                 if isinstance(enemy, SpringTrap) and not (
                     SPRING_TRAP_VIEW[0] < enemy.s - world.player.s < SPRING_TRAP_VIEW[1]
                 ):
@@ -4523,7 +4536,7 @@ class GameWindow(pyglet.window.Window):
         """Draw the 2D HUD, aim reticle, lock-on marks, and translucent edge meteor warnings."""
         self._update_reticle(projection, view)
         self._update_lockon_marks(projection, view)
-        self._update_meteor_warnings(projection, view)
+        self._update_edge_warnings(projection, view)
         self._update_score_popups(projection)
         gl.glDisable(gl.GL_DEPTH_TEST)
         gl.glDisable(gl.GL_CULL_FACE)

@@ -71,6 +71,7 @@ RoomShape = Literal["square", "dome", "shaft"]
 StrongholdPhase = Literal["orbit", "descent", "cleared"]
 ChargerState = Literal["rush", "hold", "lunge"]
 CrabState = Literal["perched", "leaping"]
+SentryState = Literal["peeking", "parked", "swinging", "tailing", "escaping"]
 TrapState = Literal["folded", "inflating", "leaping"]
 EventKind = Literal[
     "laser",
@@ -805,6 +806,9 @@ class Enemy:
     crab_leap_age: float = 0.0
     crab_visible_time: float = 0.0
     host_pillar_id: int = 0
+    # The ones in an ambush wait on the floor, get behind the player, and overtake in the end; s is their distance ahead
+    sentry_state: SentryState = "peeking"
+    ambush_slot: int = 0
     last_position: Vec3 | None = None  # In the previous step, while active
     velocity: Vec3 = field(default_factory=lambda: Vec3(0.0, 0.0, 0.0))  # Measured, for its wreck
 
@@ -812,6 +816,11 @@ class Enemy:
     def center(self) -> Vec3:
         """Return the point to aim at."""
         return self.position
+
+    @property
+    def is_visible(self) -> bool:
+        """Return True if it is to be drawn. One that still waits on the floor cannot be aimed at."""
+        return self.alive and (self.active or self.sentry_state == "parked")
 
     @property
     def squad_key(self) -> tuple[str, int, float] | None:
@@ -976,6 +985,7 @@ class RoomSweep:
     hit_player: bool = False
     beams: list[tuple[Vec3, Vec3]] = field(default_factory=list)
     wingmen_sent: bool = False  # Whether the wingmen have been told where to hide
+    ambush_tower_id: int = 0  # Tower whose sentries take off when the boss fires; 0 for none
 
     @property
     def is_firing(self) -> bool:
