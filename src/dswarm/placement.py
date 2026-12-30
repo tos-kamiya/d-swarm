@@ -2567,12 +2567,13 @@ def build_planet_enemies(rail: RailPath, planet: PlanetSurface) -> list[Enemy]:
     """Build the provisional Stage 5 roster: fighters and bombers first, then howitzer batteries on the ground."""
     enemies: list[Enemy] = []
 
-    # (pattern, kind, trig_frac, ahead, su_m, sv_m, tu_r, tv_r, close_spd); none during the atmospheric entry
+    # (pattern, kind, trig_frac, ahead, su_m, sv_m, tu_r, tv_r, close_spd). The first ones come while the craft
+    # still levels off, so that the fight begins in sight of the other squadrons
     formation_specs: list[tuple[str, str, float, float, float, float, float, float, float]] = [
         # Air defense zone
-        ("v_wedge", "flank", 0.315, 70.0, -3.2, 0.40, -0.18, 0.10, 8.0),
-        ("diamond", "swoop", 0.360, 68.0, -0.30, 2.9, 0.16, 0.10, 8.0),
-        ("echelon_right", "flank", 0.430, 68.0, 3.2, 0.20, 0.18, 0.10, 8.5),
+        ("v_wedge", "flank", 0.254, 70.0, -3.2, 0.40, -0.18, 0.10, 8.0),
+        ("diamond", "swoop", 0.300, 68.0, -0.30, 2.9, 0.16, 0.10, 8.0),
+        ("echelon_right", "flank", 0.385, 68.0, 3.2, 0.20, 0.18, 0.10, 8.5),
         ("line_abreast", "flank", 0.505, 68.0, -3.2, 0.25, -0.10, 0.12, 8.5),
         ("v_wedge", "swoop", 0.550, 68.0, 0.30, 2.8, 0.10, 0.12, 8.5),
         # Ground defense line: light air cover above the batteries
@@ -2601,8 +2602,8 @@ def build_planet_enemies(rail: RailPath, planet: PlanetSurface) -> list[Enemy]:
 
     # Bomber flights hold above the flight path and drop bombs: (trig_frac, lateral offsets)
     bomber_specs: list[tuple[float, tuple[float, ...]]] = [
-        (0.395, (0.0,)),
-        (0.465, (-7.0, 7.0)),
+        (0.335, (0.0,)),
+        (0.440, (-7.0, 7.0)),
         (0.590, (-8.0, 8.0)),
     ]
     for trig_frac, offsets in bomber_specs:

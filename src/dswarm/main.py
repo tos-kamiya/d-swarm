@@ -16,6 +16,7 @@ from pyglet.window import key
 from wakepy import keep
 
 from dswarm import __version__, ending, opening
+from dswarm.allies import AlliedView, allied_view, build_light_triangles
 from dswarm.entities import SpringTrap
 from dswarm.factory import CRANES, TRANSPORTERS, WORKSTATIONS
 from dswarm.geometry import PLANET_SPHERE_CENTER, PLANET_SPHERE_RADIUS, build_tower_field
@@ -312,6 +313,7 @@ MOVIE_FAST_WINDOWS_TO_UPSCALE = 3
 CARRIER_HULL_SLICES = 6
 OPENING_CULL_SAMPLES = 32
 OPENING_CULL_FOV_MARGIN = 2.0
+ALLIED_LIGHT_WIDTH = 0.0011  # Least half width of a distant light, relative to its distance: under a pixel
 NEAR_BEAM_ALPHA = 0.26  # Of the half of a laser on the side of the camera
 STRIKE_BEAM_RADIUS = 0.62
 STRIKE_CORE_RADIUS = 0.22
@@ -651,6 +653,7 @@ class _Scene:
     boss_asteroid: Mat4 | None = None
     rock_stakes: list[_SolidDraw] = field(default_factory=list)
     meteor_stakes: list[_SolidDraw] = field(default_factory=list)  # Split at the player's plane like their rocks
+    allies: AlliedView | None = None  # The other squadrons of the planet stage
 
 
 @dataclass(frozen=True, slots=True)
@@ -1420,7 +1423,7 @@ class GameWindow(pyglet.window.Window):
             roar=roar,
             boss_beam=self.world.boss_beam_active,
             boss_beam_pan=self.world.boss_beam_pan,
-            hovering=self.world.hovering,
+            hover=self.world.hover_power,
             jet_rate=self.world.jet_rate if self.world.player.hp > 0 else 0.0,
         )
         self._handle_stage_flow(fire_pressed=bool(inp.fire_buttons - self._prev_fire_buttons))
@@ -3747,6 +3750,7 @@ class GameWindow(pyglet.window.Window):
         self._draw_models(scene)
         if self.edges_enabled:
             self._draw_guide_lines(scene)
+        self._draw_allied_lights(scene)
 
         self._draw_flight_guides(scene)
         self._draw_near_halves(scene)
@@ -3853,6 +3857,8 @@ class GameWindow(pyglet.window.Window):
             if m.active and not m.passed
         ]
         self._collect_gravity_stakes(scene)
+        if world.stage == "planet":
+            scene.allies = allied_view(world.elapsed, world.player.s - world.entry_end_s)
         for enemy in world.enemies:
             if enemy.is_visible:
                 if isinstance(enemy, SpringTrap) and not (
@@ -3874,6 +3880,32 @@ class GameWindow(pyglet.window.Window):
         for m, _ in scene.meteors:
             model = gravity_stake_matrix(m.position, m.rot_x, m.rot_y, m.scale, m.radius, m.stake_face)
             scene.meteor_stakes.append(_SolidDraw(self._gravity_stake_gpu, model))
+
+    def _draw_allied_lights(self, scene: _Scene) -> None:
+        """Draw the engines, the lasers, and the explosions of the other squadrons."""
+        if scene.allies is None:
+            return
+        positions, colors = build_light_triangles(
+            scene.allies.streaks, scene.allies.flashes, self.world.camera.position, ALLIED_LIGHT_WIDTH
+        )
+        if not positions:
+            return
+        gl.glEnable(gl.GL_BLEND)
+        gl.glBlendFunc(gl.GL_SRC_ALPHA, gl.GL_ONE)
+        gl.glDepthMask(gl.GL_FALSE)
+        gl.glDisable(gl.GL_CULL_FACE)
+        with self._unlit_program:
+            self._configure_fog_uniforms(self._unlit_program, fog_on=False)
+            self._unlit_program["model"] = Mat4()
+            self._unlit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
+            lights = self._unlit_program.vertex_list(
+                len(positions) // 3, gl.GL_TRIANGLES, position=("f", positions), color=("f", colors)
+            )
+            lights.draw(gl.GL_TRIANGLES)
+            lights.delete()
+        gl.glEnable(gl.GL_CULL_FACE)
+        gl.glDepthMask(gl.GL_TRUE)
+        gl.glDisable(gl.GL_BLEND)
 
     def _collect_fleet(self, scene: _Scene) -> None:
         """Add the ships of the fleet stage, with their hatches and the pieces of the one that splits."""

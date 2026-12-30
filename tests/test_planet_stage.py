@@ -52,7 +52,7 @@ def test_squadron_falls_fast_from_orbit_and_slows_down_before_the_plains() -> No
                 near_misses.setdefault(o.pass_time, world.elapsed)
         assert all((wm.position - world.player.world_pos).length() < 60.0 for wm in world.wingmen)
     assert fastest > 500.0
-    assert 15.0 < world.elapsed < 22.0
+    assert 23.0 < world.elapsed < 29.0  # The last seconds are a glide in view of the other squadrons
     assert world.player.speed < BASE_SPEED * 1.3
     # The debris falls along, so that it passes one after the other, and slowly enough to dodge
     assert len(near_misses) >= len(debris) - 1

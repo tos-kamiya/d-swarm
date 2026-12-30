@@ -93,8 +93,13 @@ from dswarm.planet import (
     ENTRY_SPEED,
     ENTRY_STEER_LAG,
     ENTRY_STEER_LOSS,
+    GLIDE_VIEW_DROP,
+    GLIDE_VIEW_FOV,
+    GLIDE_VIEW_RISE,
+    engine_power,
     entry_buffet_velocity,
     entry_turbulence,
+    glide_view,
 )
 from dswarm.rail import (
     RailFrame,
@@ -639,11 +644,13 @@ class GameWorld:
         return self.stage in ("space", "asteroid", "fleet")
 
     @property
-    def hovering(self) -> bool:
-        """The player holds the ship up under power over the ground."""
+    def hover_power(self) -> float:
+        """How strongly the engines hold the ship up over the ground, from 0 to 1."""
         if self.mission_failed or self.respawn_timer > 0.0 or self.player.hp <= 0:
-            return False
-        return self.stage == "stronghold" or (self.stage == "planet" and self.player.s >= self.entry_end_s)
+            return 0.0
+        if self.stage == "planet":
+            return engine_power(self._frame.position.y)
+        return 1.0 if self.stage == "stronghold" else 0.0
 
     def sound_pan(self, position: Vec3) -> float:
         """Return the left-to-right stereo pan (-1 to 1) of a world position relative to the player."""
@@ -1654,6 +1661,11 @@ class GameWorld:
         self.player.pitch_angle = max(-0.45, min(0.45, self.player.pitch_angle + dv * 0.24 * strength))
         self.update_player_frame(self._frame)
 
+    @property
+    def glide_view(self) -> float:
+        """How far the camera has turned to the view of the glide at the end of the entry, from 0 to 1."""
+        return glide_view(self.entry_end_s - self.player.s) if self.stage == "planet" else 0.0
+
     def camera_projection(self) -> Mat4:
         """Use the same field of view for drawing and choosing a replacement."""
         planet = self.stage == "planet"
@@ -1662,7 +1674,7 @@ class GameWorld:
             self.view_aspect,
             z_near=0.2,
             z_far=PLANET_VIEW_FAR if planet else 2200.0,
-            fov=62.0 + ENTRY_FOV_GAIN * min(1.0, rush),
+            fov=62.0 + ENTRY_FOV_GAIN * min(1.0, rush) + GLIDE_VIEW_FOV * self.glide_view,
         )
 
     def _choose_replacement(self) -> Wingman:
@@ -2054,6 +2066,11 @@ class GameWorld:
             eye = self.camera.position
             floor = moon_terrain_height(eye.x, eye.z, self.crater_ridges) + MOON_CAMERA_CLEARANCE
             self.camera.position = Vec3(eye.x, max(eye.y, floor), eye.z)
+        glide = self.glide_view
+        if glide > 0.0:
+            reach = (self.camera.target - self.camera.position).length()
+            self.camera.position -= cam_frame.up * (GLIDE_VIEW_DROP * view.above * glide)
+            self.camera.target += cam_frame.up * (GLIDE_VIEW_RISE * reach * glide)
         if self.turbulence > 0.0:
             shake = 0.34 * self.turbulence
             offset = cam_frame.right * (shake * math.sin(self.elapsed * 31.0) * math.sin(self.elapsed * 5.3))

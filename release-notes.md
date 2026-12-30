@@ -28,6 +28,10 @@
 - The rocks that rush at you in Stage 2 and float in Stages 5 and 6 now carry the
   small alien device that steers them by gravity: a low stake with a hazy orange
   ring of light. It is only for show.
+- You are no longer alone in Stage 5: other squadrons have landed before you, and
+  are already fighting their way to the shaft over the plains, from all
+  directions. You see the faint lights of their battles in the distance. The end
+  of the descent now takes some seconds longer, with a wider view of the plains.
 - You now get 10 missiles back, up to the maximum of 20, when a wingman
   replaces your destroyed ship.
 - The crater rims of Stage 3 now vary more in height.
