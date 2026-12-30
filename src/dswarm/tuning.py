@@ -474,8 +474,9 @@ GUN_COLUMN_GUN_SPOTS = ((0, -1), (1, 1), (0, 1), (1, -1))
 # Third room: a deep shaft, whose wall carries upright rows of laser guns that never run out
 SHAFT_HEIGHT = 288.0
 SHAFT_LASER_ROWS = 6
-SHAFT_LASER_SPACING = 10.0
-SHAFT_LASER_HEIGHTS = (-60.0, 50.0)  # Range covered by each row, relative to the flight level
+# Between the levels, close enough for a sweep to leave no free height. Neighboring rows take turns to have a gun there
+SHAFT_LASER_SPACING = 4.4
+SHAFT_LASER_HEIGHTS = (-13.2, 30.8)  # Range covered by each row, relative to the flight level: most of it above
 SHAFT_RAIL_DEPTH = 1.2  # How far the rails that carry the guns stand out from the wall
 SHAFT_LASER_BEARING = (0.95, 2.0)  # Angle ahead on the circular track between which a row fires
 SHAFT_LASER_INTERVAL = 3.4  # Between volleys
@@ -486,6 +487,14 @@ SHAFT_LASER_RADIUS = 1.3
 SHAFT_LASER_BEAM_SCALE = 0.4  # Thickness of the beam, relative to that of the lunar tower
 SHAFT_LASER_RESPAWN_TIME = 5.0
 SHAFT_LASER_EMERGE_TIME = 1.0
+# After some volleys, the guns of the same height, on every other row, sweep their level together, one level after another from the top down
+SHAFT_SWEEP_VOLLEYS = 4  # Before each sweep
+SHAFT_SWEEP_STEP = 0.4  # Between the levels; what is left of it after the beams is the time to change places
+SHAFT_SWEEP_CHARGE_TIME = 1.2
+SHAFT_SWEEP_FIRE_TIME = 0.25  # Shorter than the step, so that only one level fires at a time
+SHAFT_SWEEP_YAW = math.radians(65.0)  # To both sides; enough for three rows to cover the track between them
+SHAFT_SWEEP_REACH = 62.0  # Only one or two of the guns of a level reach any place on the track
+SHAFT_SWEEP_RADIUS = 1.3
 FALLING_GUN_GRAVITY = 20.0
 SENTRY_HP = 2
 SENTRY_RANGE = (9.0, 44.0)

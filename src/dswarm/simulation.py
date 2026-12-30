@@ -13,7 +13,16 @@ from typing import TYPE_CHECKING, TypeAlias
 
 from dswarm.input import InputState
 from dswarm.planet import ballistic_position
-from dswarm.tuning import AIM_STICK_DEFLECT_X, AIM_STICK_DEFLECT_Y, PLAYER_RADIUS, PLAYER_STRAFE_SPEED, STAGE_ORDER
+from dswarm.tuning import (
+    AIM_STICK_DEFLECT_X,
+    AIM_STICK_DEFLECT_Y,
+    PLAYER_RADIUS,
+    PLAYER_STRAFE_SPEED,
+    SHAFT_SWEEP_CHARGE_TIME,
+    SHAFT_SWEEP_FIRE_TIME,
+    SHAFT_SWEEP_RADIUS,
+    STAGE_ORDER,
+)
 from dswarm.world import GameWorld
 
 if TYPE_CHECKING:
@@ -69,6 +78,7 @@ class Threat:
     duration: float  # Seconds it stays in the plane
     weight: float
     is_column: bool = False  # Blocks every height
+    is_level: bool = False  # Blocks its height from wall to wall
 
 
 def _planar(world: GameWorld, position: Vec3) -> tuple[float, float, float]:
@@ -190,6 +200,14 @@ def _find_beams(world: GameWorld) -> Iterator[Threat]:
             _, u, v = _planar(world, strike.target_pos)
             time = max(0.0, strike.charge_duration - strike.age)
             yield Threat(50_000 + strike.strike_id, time, u, v, strike.radius, strike.fire_duration, 4.0)
+    sweep = world.shaft_sweep
+    if sweep is not None and not sweep.hit_player:
+        for level, guns in enumerate(sweep.levels):
+            time = sweep.time_to_fire(level)
+            if -SHAFT_SWEEP_FIRE_TIME < time <= SHAFT_SWEEP_CHARGE_TIME:
+                v = world.player.v + guns[0].pillar_base.y - world.player.world_pos.y
+                left = SHAFT_SWEEP_FIRE_TIME + min(0.0, time)
+                yield Threat(60_000 + level, max(0.0, time), 0.0, v, SHAFT_SWEEP_RADIUS, left, 4.0, is_level=True)
     blade = world.moon_blade_laser
     if blade is not None and not world.player_in_crater_cover and blade.trail_uv:
         u, v = blade.trail_uv[-1]
@@ -317,7 +335,9 @@ class SimulatedPilot:
                 for threat in threats:
                     if not (threat.time - 0.12 <= time <= threat.time + threat.duration + 0.12):
                         continue
-                    dist = abs(u - threat.u) if threat.is_column else math.hypot(u - threat.u, v - threat.v)
+                    dist = math.hypot(
+                        0.0 if threat.is_level else u - threat.u, 0.0 if threat.is_column else v - threat.v
+                    )
                     clear = threat.radius + PLAYER_RADIUS + self.skill.danger_margin
                     if dist < clear:
                         cost += threat.weight * (1.2 - dist / clear)

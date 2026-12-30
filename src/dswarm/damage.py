@@ -237,6 +237,7 @@ class Damage:
                     (1.0, 1.0, 1.0),
                 )
             world.tower_strikes.clear()
+            world.shaft_sweep = None
 
             if boss.kind == "beacon_carrier":
                 world.space_stage.finish_mothership(boss)

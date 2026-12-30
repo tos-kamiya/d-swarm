@@ -37,6 +37,7 @@ from dswarm.entities import (
     Projectile,
     RoomSweep,
     ScorePopup,
+    ShaftSweep,
     SpringTrap,
     StationTurret,
     TowerBladeLaser,
@@ -545,6 +546,7 @@ class GameWorld:
         self.cover_pillars: list[CoverPillar] = []
         self.old_pillars: list[CoverPillar] = []  # Of the last room, out of reach. Only for show
         self.room_sweep: RoomSweep | None = None
+        self.shaft_sweep: ShaftSweep | None = None
         self.sweep_pause: float | None = None  # Time since the end of a sweep while the squadron still waits
         self.sheltering_pillar_id = 0  # Pillar currently between the boss and the player, or 0
         self.cover_layer_idx = -1  # Room that the current obstacles belong to
@@ -665,6 +667,7 @@ class GameWorld:
         return self.stage == "stronghold" and (
             (self.room_sweep is not None and bool(self.room_sweep.beams))
             or any(s.is_firing for s in self.tower_strikes)
+            or any(beam.charge is None for beam in self.stronghold_stage.shaft_sweep_beams())
         )
 
     @property
@@ -675,6 +678,7 @@ class GameWorld:
         if self.room_sweep is not None and self.room_sweep.beams and self.active_boss is not None:
             return self.sound_pan(self.active_boss.position)
         origins = [s.origin for s in self.tower_strikes if s.is_firing]
+        origins += [beam.start for beam in self.stronghold_stage.shaft_sweep_beams() if beam.charge is None]
         if not origins:
             return 0.0
         center = sum(origins, Vec3(0.0, 0.0, 0.0)) * (1.0 / len(origins))
@@ -801,6 +805,7 @@ class GameWorld:
         self.locked_targets.clear()
         self.boss_rocks.clear()
         self.tower_strikes.clear()
+        self.shaft_sweep = None
         self.fleet_gun_beams.clear()
         self.moon_blade_laser = None
 
@@ -916,6 +921,7 @@ class GameWorld:
         self.locked_targets.clear()
         self.boss_rocks.clear()
         self.tower_strikes.clear()
+        self.shaft_sweep = None
         self._respawn_stage_entities()
 
     def _steer_player(self, dt: float, inp: InputState, frame: RailFrame) -> None:

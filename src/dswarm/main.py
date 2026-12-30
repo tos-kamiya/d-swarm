@@ -111,6 +111,7 @@ from dswarm.tuning import (
     OUTWARD_FLARE_RAD,
     PLANET_HOVER_FLARE_RAD,
     PLAYER_RADIUS,
+    SHAFT_SWEEP_RADIUS,
     SHELL_RADIUS,
     SIEGE_BOSS_CORE_HEIGHT,
     STAGE_ORDER,
@@ -320,6 +321,10 @@ ALLIED_LIGHT_WIDTH = 0.0011  # Least half width of a distant light, relative to 
 NEAR_BEAM_ALPHA = 0.26  # Of the half of a laser on the side of the camera
 STRIKE_BEAM_RADIUS = 0.62
 STRIKE_CORE_RADIUS = 0.22
+SHAFT_SWEEP_BEAM_RADIUS = 0.95
+SHAFT_SWEEP_CORE_RADIUS = 0.36
+SHAFT_SWEEP_GUIDE_HEIGHT = 9.0  # Levels further above or below the player are not marked
+SHAFT_SWEEP_GUIDE_WIDTH = 9.0
 PIERCE_RING_RADIUS = 0.68  # Where a laser goes through the plane of the player
 PIERCE_RING_COLOR = (1.0, 0.92, 0.75, 0.95)
 
@@ -1347,6 +1352,8 @@ class GameWindow(pyglet.window.Window):
                 return "SHIELDED"
             is_square = world.stronghold_layers[world.stronghold_layer_idx].shape == "square"
             return f"TAKE COVER BEHIND A {'TOWER' if is_square else 'PILLAR'}!"
+        if world.shaft_sweep is not None:
+            return "LASERS FROM ABOVE - CHANGE HEIGHT!"
         if world.sweep_pause is not None and world.stronghold_stage.is_pillar_ahead:
             return "MOVE LEFT OR RIGHT TO CLEAR THE WAY!"
         if world.planet_stage.siege_reserves_rising:
@@ -2629,6 +2636,39 @@ class GameWindow(pyglet.window.Window):
             self._draw_near_beam(beam)
         gl.glDepthMask(gl.GL_TRUE)
         self._configure_fog_uniforms(self._unlit_program, fog_on=False)
+
+    def _draw_shaft_sweep(self) -> None:
+        """Draw the beams that sweep the shaft level by level, and the height of each level at the player."""
+        world = self.world
+        p = world.player
+        gl.glDepthMask(gl.GL_FALSE)
+        heights: dict[float, float | None] = {}
+        for shaft_beam in world.stronghold_stage.shaft_sweep_beams():
+            heights[shaft_beam.start.y] = shaft_beam.charge
+            beam = _Beam(
+                shaft_beam.start,
+                shaft_beam.end,
+                SHAFT_SWEEP_BEAM_RADIUS,
+                SHAFT_SWEEP_CORE_RADIUS,
+                charge=shaft_beam.charge,
+            )
+            self._draw_far_beam(beam)
+            self._draw_near_beam(beam)
+        # Where the levels cross the plane of the player, as far as they matter
+        self._configure_fog_uniforms(self._unlit_program, fog_on=False)
+        self._unlit_program["model"] = Mat4()
+        for y, charge in heights.items():
+            height = y - p.world_pos.y
+            if abs(height) > SHAFT_SWEEP_GUIDE_HEIGHT:
+                continue
+            strength = 1.0 if charge is None else 0.25 + 0.6 * charge
+            gl.glLineWidth(2.4)
+            for edge in (-SHAFT_SWEEP_RADIUS, SHAFT_SWEEP_RADIUS):
+                middle = p.world_pos + Vec3(0.0, height + edge, 0.0)
+                side = p.right * SHAFT_SWEEP_GUIDE_WIDTH
+                self._draw_line(middle - side, middle + side, (1.0, 0.30, 0.20, strength))
+        gl.glLineWidth(1.2)
+        gl.glDepthMask(gl.GL_TRUE)
 
     def _draw_moon_blade(self, blade: TowerBladeLaser) -> None:
         """Draw the continuously firing laser blade that sweeps across the player and the wingmen."""
@@ -3965,8 +4005,11 @@ class GameWindow(pyglet.window.Window):
         ships = self.world.fleet_stage.visible_station_cylinders() if self._fleet_ship_gpus else []
         ship_by_id = {c.cylinder_id: c for c in ships}
         alive = [t for t in self.world.turrets if t.alive]
+        charging = {beam.gun_id: beam.charge for beam in self.world.stronghold_stage.shaft_sweep_beams()}
         draws = [
-            self._turret_draw(t)
+            replace(self._turret_draw(t), lamp=1.0 + 4.0 * (charging[t.turret_id] or 1.0))
+            if t.turret_id in charging
+            else self._turret_draw(t)
             for t in alive
             if not t.is_heavy and not t.is_cut_turret and (t.cylinder_id == 0 or t.cylinder_id in ship_by_id)
         ]
@@ -4359,6 +4402,8 @@ class GameWindow(pyglet.window.Window):
                 self._draw_formation_ring(scene, shown)
             self._draw_hit_rings()
             self._draw_boss_barrier()
+            if self.world.shaft_sweep is not None:
+                self._draw_shaft_sweep()
             if self.world.tower_strikes or self.world.moon_blade_laser is not None or self.world.fleet_gun_beams:
                 self._draw_boss_beams()
             if self.shadow_enabled and self.world.stage in ("planet", "fleet", "moon", "stronghold"):

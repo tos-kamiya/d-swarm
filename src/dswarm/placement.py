@@ -1297,7 +1297,7 @@ def build_shaft_lasers(layer: StrongholdLayer) -> list[StationTurret]:
     for row in range(SHAFT_LASER_ROWS):
         angle = math.tau * row / SHAFT_LASER_ROWS
         inward = Vec3(-math.cos(angle), 0.0, -math.sin(angle))
-        for level in range(levels):
+        for level in range(row % 2, levels, 2):  # Staggered from row to row
             y = layer.orbit_y + low + level * SHAFT_LASER_SPACING
             position = inward * -mount_r + Vec3(0.0, y, 0.0)
             guns.append(

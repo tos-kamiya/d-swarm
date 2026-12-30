@@ -31,6 +31,10 @@ from dswarm.tuning import (
     MISSILE_DAMAGE,
     MOON_TANK_RADIUS,
     SCORE_POPUP_TIME,
+    SHAFT_SWEEP_CHARGE_TIME,
+    SHAFT_SWEEP_FIRE_TIME,
+    SHAFT_SWEEP_STEP,
+    SHAFT_SWEEP_YAW,
     SPACE_BOSS_AHEAD,
     SPRINGER_HEIGHT,
     SPRINGER_HP,
@@ -1002,6 +1006,46 @@ class RoomSweep:
     @property
     def charge_progress(self) -> float:
         return min(1.0, self.age / SWEEP_CHARGE_TIME)
+
+
+@dataclass(slots=True)
+class ShaftSweep:
+    """Attack of the guns on the shaft wall: they sweep one level after another, from the top down."""
+
+    levels: list[tuple[StationTurret, ...]]  # From the top down
+    age: float = 0.0
+    hit_player: bool = False
+
+    @property
+    def is_done(self) -> bool:
+        last_start = (len(self.levels) - 1) * SHAFT_SWEEP_STEP
+        return self.age >= last_start + SHAFT_SWEEP_CHARGE_TIME + SHAFT_SWEEP_FIRE_TIME
+
+    def charge_progress(self, level: int) -> float:
+        """Return how far a level has charged, from 0 to 1."""
+        return max(0.0, min(1.0, (self.age - level * SHAFT_SWEEP_STEP) / SHAFT_SWEEP_CHARGE_TIME))
+
+    def time_to_fire(self, level: int) -> float:
+        """Return the seconds until a level fires, negative once it does."""
+        return level * SHAFT_SWEEP_STEP + SHAFT_SWEEP_CHARGE_TIME - self.age
+
+    def is_firing(self, level: int) -> bool:
+        return -SHAFT_SWEEP_FIRE_TIME < self.time_to_fire(level) <= 0.0
+
+    def yaw(self, level: int) -> float:
+        """Return how far the beams of a level are turned from straight inward. The levels take turns in direction."""
+        progress = max(0.0, min(1.0, -self.time_to_fire(level) / SHAFT_SWEEP_FIRE_TIME))
+        return (2.0 * progress - 1.0) * SHAFT_SWEEP_YAW * (1.0 if level % 2 == 0 else -1.0)
+
+
+@dataclass(frozen=True, slots=True)
+class ShaftBeam:
+    """Laser of a gun in a sweep of the shaft. While it charges, it only shows where it will start."""
+
+    gun_id: int
+    start: Vec3
+    end: Vec3
+    charge: float | None  # From 0 to 1, or None when it fires
 
 
 @dataclass(frozen=True, slots=True)

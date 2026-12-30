@@ -17,6 +17,10 @@
 - The five pods around the last boss of Stage 6 now take turns firing, each in
   its own way: a single shot, a pair on both sides of you, three in a row, an
   upright line of three, and a small version of the whips of the second boss.
+- In the third room of Stage 6, the guns on the wall are now staggered from
+  row to row, and from time to time they sweep the whole shaft with their
+  lasers, one level after another from the top down. Change your height to get
+  past them, or destroy the guns near you to open a gap.
 - The second and third rooms of Stage 6 are now darker. In the second one, the
   orange energy channels light the room, with surges that run from the center
   over the floor and up the walls. In the third one, the blue light from the

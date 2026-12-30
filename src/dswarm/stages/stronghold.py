@@ -29,6 +29,8 @@ from dswarm.entities import (
     FallingGun,
     Projectile,
     RoomSweep,
+    ShaftBeam,
+    ShaftSweep,
     StationTurret,
     TowerLaserStrike,
     WorldEvent,
@@ -100,6 +102,9 @@ from dswarm.tuning import (
     SHAFT_LASER_RESPAWN_TIME,
     SHAFT_LASER_STAGGER,
     SHAFT_LASER_VOLLEYS,
+    SHAFT_SWEEP_RADIUS,
+    SHAFT_SWEEP_REACH,
+    SHAFT_SWEEP_VOLLEYS,
     STATION_TURRET_HEIGHT,
     STRONGHOLD_BOSS_ARC_RATIO,
     STRONGHOLD_BOSS_START_TIME,
@@ -214,6 +219,7 @@ class StrongholdStage:
         self._sweep_timer = SWEEP_COOLDOWNS[0]
         self._shaft_laser_timer = 0.0
         self._shaft_volley_count = 0
+        self._volleys_to_sweep = SHAFT_SWEEP_VOLLEYS
         self._gun_waves = 0
         self._gun_columns_built = 0
         self._room_age = 0.0  # Duration of the fight in the second room
@@ -382,6 +388,8 @@ class StrongholdStage:
             world.turrets = build_shaft_lasers(layer)
             self._shaft_laser_timer = SHAFT_LASER_INTERVAL
             self._shaft_volley_count = 0
+            self._volleys_to_sweep = SHAFT_SWEEP_VOLLEYS
+            world.shaft_sweep = None
         else:
             build = build_cover_towers if layer.shape == "square" else build_first_columns
             world.cover_pillars = build(
@@ -441,6 +449,10 @@ class StrongholdStage:
         self._shaft_laser_timer -= dt
         if self._shaft_laser_timer > 0.0:
             return
+        if self._volleys_to_sweep == 0:
+            if not world.tower_strikes:
+                self._begin_shaft_sweep()
+            return
         low, high = SHAFT_LASER_BEARING
         ready = [
             gun
@@ -455,6 +467,7 @@ class StrongholdStage:
         self._shaft_laser_timer = SHAFT_LASER_INTERVAL
         points = shaft_volley_points(self._shaft_volley_count)
         self._shaft_volley_count += 1
+        self._volleys_to_sweep -= 1
         guns = world.rng.sample(ready, len(ready))
         turn = world.rng.uniform(0.0, math.pi)
         right, up = math.cos(turn), math.sin(turn)
@@ -477,6 +490,73 @@ class StrongholdStage:
                 )
             )
             world.next_strike_id += 1
+
+    def _begin_shaft_sweep(self) -> None:
+        """Get the guns ready to sweep the shaft level by level."""
+        world = self.world
+        self._volleys_to_sweep = SHAFT_SWEEP_VOLLEYS
+        self._shaft_laser_timer = SHAFT_LASER_INTERVAL
+        levels: dict[float, list[StationTurret]] = {}
+        for gun in world.turrets:
+            levels.setdefault(gun.pillar_base.y, []).append(gun)
+        world.shaft_sweep = ShaftSweep([tuple(levels[y]) for y in sorted(levels, reverse=True)])
+
+    def _update_shaft_sweep(self, dt: float) -> None:
+        """Turn the beams of the level that fires, and hurt a player whom one of them passes."""
+        world = self.world
+        sweep = world.shaft_sweep
+        if sweep is None:
+            return
+        yaws = [sweep.yaw(level) for level in range(len(sweep.levels))]
+        sweep.age += dt
+        p = world.player
+        for level, guns in enumerate(sweep.levels):
+            # Also in the step in which the beams go out, which have turned until then
+            if sweep.hit_player or sweep.yaw(level) == yaws[level]:
+                continue
+            if abs(p.world_pos.y - guns[0].pillar_base.y) > SHAFT_SWEEP_RADIUS + PLAYER_RADIUS:
+                continue
+            low, high = sorted((yaws[level], sweep.yaw(level)))
+            for gun in guns:
+                rel = p.world_pos - gun.position
+                distance = math.hypot(rel.x, rel.z)
+                if not gun.alive or gun.emerge < 1.0 or distance > SHAFT_SWEEP_REACH:
+                    continue
+                across = gun.normal.x * rel.z - gun.normal.z * rel.x
+                bearing = math.atan2(across, gun.normal.x * rel.x + gun.normal.z * rel.z)
+                margin = math.atan2(SHAFT_SWEEP_RADIUS + PLAYER_RADIUS, distance)
+                if low - margin <= bearing <= high + margin:
+                    sweep.hit_player = True
+                    world.damage_player("wall sweep")
+                    break
+        if sweep.is_done:
+            world.shaft_sweep = None
+
+    def shaft_sweep_beams(self) -> list[ShaftBeam]:
+        """Return the lasers of the guns that take part in a sweep at the moment. A destroyed gun leaves a gap."""
+        sweep = self.world.shaft_sweep
+        beams: list[ShaftBeam] = []
+        if sweep is None:
+            return beams
+        for level, guns in enumerate(sweep.levels):
+            charge = sweep.charge_progress(level)
+            is_firing = sweep.is_firing(level)
+            if charge <= 0.0 or (charge >= 1.0 and not is_firing):
+                continue
+            c, s = math.cos(sweep.yaw(level)), math.sin(sweep.yaw(level))
+            for gun in guns:
+                if gun.alive and gun.emerge >= 1.0:
+                    n = gun.normal
+                    aim = Vec3(n.x * c - n.z * s, 0.0, n.x * s + n.z * c)
+                    beams.append(
+                        ShaftBeam(
+                            gun.turret_id,
+                            gun.position + n * 2.2,
+                            gun.position + aim * SHAFT_SWEEP_REACH,
+                            None if is_firing else charge,
+                        )
+                    )
+        return beams
 
     def _update_gun_columns(self, dt: float, boss: DomeBoss) -> None:
         """Bring up columns with guns as the fight in the second room goes on, and lower those without guns left."""
@@ -1378,6 +1458,9 @@ class StrongholdStage:
         # Final Boss (Layer 3): periodic telegraphed core laser strike projected onto player's plane
         if boss.layer_index == 2:  # noqa: PLR2004
             self._update_pod_turns(dt, boss, b_frame)
+            self._update_shaft_sweep(dt)
+            if world.shaft_sweep is not None:
+                return  # The guns on the wall have the room to themselves, but for the shots of the boss
             self._fire_shaft_lasers(dt, frame)
             boss.laser_timer -= dt
             if boss.laser_timer <= 0.0 and all(s.source_turret_id != 0 for s in world.tower_strikes):
