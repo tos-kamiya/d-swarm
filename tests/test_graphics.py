@@ -199,6 +199,29 @@ def test_surface_height_matches_the_ground_that_rays_hit() -> None:
         assert math.isclose(hit.point.y, planet.surface_y(x, z), abs_tol=1e-3)
 
 
+def test_shaft_of_the_planet_looks_open() -> None:
+    planet = PlanetSurface()
+    mesh = build_planet_mesh(planet)
+    center = Vec3(planet.center_x, 0.0, planet.center_z)
+    corners = [Vec3(*mesh.positions[i : i + 3]) for i in range(0, len(mesh.positions), 3)]
+    normals = [Vec3(*mesh.normals[i : i + 3]) for i in range(0, len(mesh.normals), 3)]
+    dark = 0
+    for i in range(0, len(corners), 3):
+        a, b, c = corners[i : i + 3]
+        inside = all(planet.is_over_shaft(center + (p - center) * 0.999) for p in (a, b, c))
+        assert inside == (mesh.colors[i * 4 + 3] == 2.0)
+        if inside:
+            dark += 1
+            # Its faces look into the shaft, and none of them closes it near the mouth
+            assert (b - a).cross(c - a).dot(normals[i]) > 0.0
+            assert min(a.y, b.y, c.y) < -50.0
+    assert dark
+
+    # The guide lines do not meet in the middle, as they would on a floor
+    ends = [Vec3(*mesh.edge_positions[i : i + 3]) for i in range(0, len(mesh.edge_positions), 3)]
+    assert min(math.hypot(p.x - center.x, p.z - center.z) for p in ends) > 19.0
+
+
 def test_planet_shadow_and_starfield_meshes() -> None:
     planet_mesh = build_planet_mesh(PlanetSurface())
     assert planet_mesh.vertex_count > 300

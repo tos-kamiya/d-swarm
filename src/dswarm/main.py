@@ -4358,6 +4358,7 @@ class GameWindow(pyglet.window.Window):
         """Mark the spots under and ahead of the player on the ground."""
         shadow_hit = self.world.player.shadow_hit
         ahead_hit = self.world.player.obstacle_ahead_hit
+        planet = self.world.planet
         self._configure_fog_uniforms(self._unlit_program, fog_on=self.fog_enabled, fog_max=0.45)
         p_pos = self.world.player.world_pos
         for hit, ring_tint, dashed_line, draw_ring in (
@@ -4365,6 +4366,8 @@ class GameWindow(pyglet.window.Window):
             (ahead_hit, (1.0, 0.45, 0.18, 0.95), False, True),
         ):
             if hit is None:
+                continue
+            if planet is not None and not hit.is_obstacle and planet.is_over_shaft(hit.point):
                 continue
             marker_scale = max(1.1, min(3.2, 1.2 + hit.distance * 0.014))
             in_split_drum = self.world.stage == "fleet" and bool(scene.split_pieces)

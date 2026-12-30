@@ -41,6 +41,9 @@ PLANET_RADII = (
     1450.0,
 )
 PLANET_SECTORS = 36
+PLANET_SHAFT_RADIUS = PLANET_RADII[1]  # Mouth of the shaft to the stronghold. It has a floor for rays, but looks open
+PLANET_PIT_RADIUS = 46.0  # Rim of the pit around it
+PLANET_PIT_SPOKES = 12  # Guide lines that run down the pit
 # The rest of the planet, only seen from afar. The plains bulge a little out of it, and it meets their outer edge
 PLANET_SPHERE_RADIUS = 100000.0
 PLANET_SPHERE_CENTER = Vec3(PLANET_CENTER_X, -37.0 - PLANET_SPHERE_RADIUS, PLANET_CENTER_Z)
@@ -540,6 +543,10 @@ class PlanetSurface:
         dz = z - self.center_z
         return _planet_elevation(math.hypot(dx, dz), math.atan2(dz, dx))
 
+    def is_over_shaft(self, point: Vec3) -> bool:
+        """Return True over the mouth of the shaft, where the ground looks open."""
+        return math.hypot(point.x - self.center_x, point.z - self.center_z) < PLANET_SHAFT_RADIUS
+
     def surface_y(self, x: float, z: float) -> float:
         """Return the exact elevation of the facet under a point, much faster than a ray."""
         dx = x - self.center_x
@@ -599,7 +606,6 @@ class PlanetSurface:
                     cx = (center_pt.x + p11.x + p10.x) / 3.0
                     cz = (center_pt.z + p11.z + p10.z) / 3.0
                     self.triangles.append(TerrainTriangle(center_pt, p11, p10, n, c1, (cx, cz)))
-                    self.edge_segments.append((center_pt, p10))
                     self.edge_segments.append((p10, p11))
                 else:
                     n1 = compute_face_normal(p00, p01, p11)
@@ -624,7 +630,9 @@ class PlanetSurface:
                     self.triangles.append(TerrainTriangle(t1[0], t1[1], t1[2], n1, c1, (cx1, cz1)))
                     self.triangles.append(TerrainTriangle(t2[0], t2[1], t2[2], n2, c2, (cx2, cz2)))
 
-                    self.edge_segments.append((p00, p10))
+                    # Fewer lines in the pit, or they would crowd around the shaft
+                    if r_mid > PLANET_PIT_RADIUS or s_idx % (sectors // PLANET_PIT_SPOKES) == 0:
+                        self.edge_segments.append((p00, p10))
                     self.edge_segments.append((p10, p11))
 
     def raycast(

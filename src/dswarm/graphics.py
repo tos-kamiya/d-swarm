@@ -14,8 +14,10 @@ from pyglet.graphics.shader import Shader, ShaderProgram
 from pyglet.math import Mat4, Vec3
 
 from dswarm.geometry import (
+    PLANET_PIT_SPOKES,
     PLANET_RADII,
     PLANET_SECTORS,
+    PLANET_SHAFT_RADIUS,
     PLANET_SPHERE_CENTER,
     PLANET_SPHERE_RADIUS,
     build_broken_sphere,
@@ -1079,7 +1081,7 @@ GROUND_FRAGMENT_SHADER = (
     """#version 330 core
 in vec3 v_world_pos;
 in vec3 v_normal;
-in vec4 v_color;  // Alpha: 1 = built surface in this color, 0 = sand and grass
+in vec4 v_color;  // Alpha: 2 = the dark of the shaft, 1 = built surface in this color, 0 = sand and grass
 out vec4 frag_color;
 
 uniform vec3 camera_pos;
@@ -1129,6 +1131,10 @@ vec3 bumps(vec2 p)
 
 void main()
 {
+    if (v_color.a > 1.5) {
+        frag_color = vec4(0.0, 0.0, 0.0, 1.0);
+        return;
+    }
     vec2 p = v_world_pos.xz;
     // Details smaller than a few pixels would flicker
     float pixel = max(length(dFdx(p)), length(dFdy(p)));
@@ -1517,6 +1523,13 @@ def _pack_flat_triangles(
     )
 
 
+PLANET_GUIDE_COLOR = (0.45, 0.68, 0.92)
+PLANET_SHAFT_RIM_COLOR = (1.0, 0.50, 0.16)
+PLANET_SHAFT_BOTTOM = -60.0  # Height of its black bottom, some 33 m below the mouth
+# Depth and visibility of the guide lines around the shaft. They end close to its mouth, or it would look very deep
+PLANET_SHAFT_RINGS = ((0.0, 0.70), (4.5, 0.28), (10.0, 0.0))
+
+
 def _planet_curve_rings() -> list[tuple[float, float]]:
     """Return the radius and the height of the rings that continue the ground around the curve of the planet."""
     rim = PLANET_RADII[-1]
@@ -1561,25 +1574,74 @@ def _append_planet_curve(
                 colors.extend((0.56, 0.47, 0.34, 0.0))
 
 
+def _append_planet_shaft(planet: PlanetSurface, positions: list[float], normals: list[float]) -> list[Vec3]:
+    """Sink a dark shaft into the pit in place of its floor, and return the corners of its mouth."""
+    mouth: list[Vec3] = []
+    for i in range(PLANET_SECTORS):
+        angle = math.tau * i / PLANET_SECTORS
+        x = planet.center_x + math.cos(angle) * PLANET_SHAFT_RADIUS
+        z = planet.center_z + math.sin(angle) * PLANET_SHAFT_RADIUS
+        mouth.append(Vec3(x, planet.height_at(x, z), z))
+    bottom = Vec3(planet.center_x, PLANET_SHAFT_BOTTOM, planet.center_z)
+    for i, a in enumerate(mouth):
+        b = mouth[(i + 1) % PLANET_SECTORS]
+        a_low, b_low = Vec3(a.x, bottom.y, a.z), Vec3(b.x, bottom.y, b.z)
+        inward = Vec3(bottom.x - a.x, 0.0, bottom.z - a.z).normalize()
+        for corner in (a, b_low, b, a, a_low, b_low):
+            positions.extend((corner.x, corner.y, corner.z))
+            normals.extend((inward.x, inward.y, inward.z))
+        for corner in (bottom, b_low, a_low):
+            positions.extend((corner.x, corner.y, corner.z))
+            normals.extend((0.0, 1.0, 0.0))
+    return mouth
+
+
+def _planet_shaft_lines(mouth: Sequence[Vec3]) -> tuple[list[float], list[float]]:
+    """Return guide lines of the shaft: a rim lit like the hatch of the stronghold, and lines that fade into the dark."""
+    positions: list[float] = []
+    colors: list[float] = []
+
+    def add(p: Vec3, q: Vec3, color: tuple[float, float, float], start: float, end: float) -> None:
+        positions.extend((p.x, p.y, p.z, q.x, q.y, q.z))
+        colors.extend((*color, start, *color, end))
+
+    level = sum(p.y for p in mouth) / len(mouth)
+    axis = Vec3(sum(p.x for p in mouth) / len(mouth), 0.0, sum(p.z for p in mouth) / len(mouth))
+    # Just inside the wall, which would hide them otherwise
+    wall = [axis + (Vec3(p.x, 0.0, p.z) - axis) * 0.99 for p in mouth]
+    for p, q in pairwise((*mouth, mouth[0])):
+        lift = Vec3(0.0, 0.1, 0.0)
+        add(p + lift, q + lift, PLANET_SHAFT_RIM_COLOR, 1.0, 1.0)
+    for depth, alpha in PLANET_SHAFT_RINGS[1:-1]:
+        down = Vec3(0.0, level - depth, 0.0)
+        for p, q in pairwise((*wall, wall[0])):
+            add(p + down, q + down, PLANET_GUIDE_COLOR, alpha, alpha)
+    for i in range(0, len(wall), len(wall) // PLANET_PIT_SPOKES):
+        for (d0, a0), (d1, a1) in pairwise(PLANET_SHAFT_RINGS):
+            top = mouth[i].y if d0 == 0.0 else level - d0
+            add(wall[i] + Vec3(0.0, top, 0.0), wall[i] + Vec3(0.0, level - d1, 0.0), PLANET_GUIDE_COLOR, a0, a1)
+    return positions, colors
+
+
 def build_planet_mesh(planet: PlanetSurface) -> FlatMeshData:
     """Convert a PlanetSurface into flat-shaded triangles and edge-highlight lines, and add the rest of the planet."""
     positions: list[float] = []
     normals: list[float] = []
     colors: list[float] = []
 
-    for tri in planet.triangles:
+    for tri in planet.triangles[PLANET_SECTORS:]:  # The first ones are the floor of the pit
         for v in (tri.a, tri.b, tri.c):
             positions.extend((v.x, v.y, v.z))
             normals.extend((tri.normal.x, tri.normal.y, tri.normal.z))
             colors.extend(tri.color)
     _append_planet_curve(planet, positions, normals, colors)
+    mouth = _append_planet_shaft(planet, positions, normals)
+    colors.extend((0.0, 0.0, 0.0, 2.0) * (len(positions) // 3 - len(colors) // 4))
 
-    edge_color = (0.45, 0.68, 0.92, 1.0)
-    edge_positions: list[float] = []
-    edge_colors: list[float] = []
-    for p, q in planet.edge_segments:
+    edge_positions, edge_colors = _planet_shaft_lines(mouth)
+    for p, q in planet.edge_segments[PLANET_SECTORS:]:  # The first ones are the mouth of the shaft
         edge_positions.extend((p.x, p.y, p.z, q.x, q.y, q.z))
-        edge_colors.extend(edge_color * 2)
+        edge_colors.extend((*PLANET_GUIDE_COLOR, 1.0) * 2)
 
     return FlatMeshData(
         positions=tuple(positions),

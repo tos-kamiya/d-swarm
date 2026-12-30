@@ -21,6 +21,8 @@
 - The ground of Stage 5 no longer looks like a patchwork of triangles: the sand
   lies in smooth dunes, and the grass thins out into it. It also takes less
   time to draw.
+- After the boss of Stage 5, there is now a dark shaft to dive into, which leads
+  on to Stage 6. It used to look like the closed bottom of a pit.
 - You now get 10 missiles back, up to the maximum of 20, when a wingman
   replaces your destroyed ship.
 - The crater rims of Stage 3 now vary more in height.
