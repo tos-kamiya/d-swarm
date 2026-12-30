@@ -206,6 +206,10 @@ class RailPath:
             return s % total
         return max(0.0, min(total, s))
 
+    def s_behind(self, s: float, distance: float) -> float:
+        """Return the arc-length distance of the place that lies some meters of flight behind s."""
+        return max(0.0, s - distance)
+
     def sample(self, s: float) -> RailFrame:
         """Sample an interpolated orthonormal frame at arc-length distance s."""
         target_s = self.normalize_s(s)
@@ -276,7 +280,23 @@ def build_asteroid_rail() -> RailPath:
 
 
 class _MoonRail(RailPath):
-    """Approach the city on a tangent and pull out along a circular arc above the rooftops."""
+    """Approach the city on a tangent and pull out along a circular arc above the rooftops.
+
+    The tangent is stretched toward its start, so that the ships come from high up, fast at first, and reach the arc
+    at the speed of the level flight.
+    """
+
+    LEVEL_S = 147.0
+    RADIUS = 80.0
+    PITCH = math.radians(32)
+    STRETCH = 0.019  # Extra meters per square meter of the tangent before the arc
+
+    def s_behind(self, s: float, distance: float) -> float:
+        tangent = self.LEVEL_S - s - self.RADIUS * self.PITCH  # Negative after the start of the arc
+        flown = tangent + self.STRETCH * max(0.0, tangent) ** 2 + distance
+        if flown > 0.0:
+            flown = (math.sqrt(1.0 + 4.0 * self.STRETCH * flown) - 1.0) / (2.0 * self.STRETCH)
+        return max(0.0, self.LEVEL_S - self.RADIUS * self.PITCH - flown)
 
     def sample(self, s: float) -> RailFrame:
         return self._approach(super().sample(s))
@@ -285,15 +305,16 @@ class _MoonRail(RailPath):
     def sample_frames(self) -> tuple[RailFrame, ...]:
         return tuple(self._approach(frame) for frame in super().sample_frames)
 
-    @staticmethod
-    def _approach(frame: RailFrame) -> RailFrame:
+    @classmethod
+    def _approach(cls, frame: RailFrame) -> RailFrame:
         # Measure backwards from level flight so the crater positions and wave timings stay unchanged.
-        remaining = 147.0 - frame.s
+        remaining = cls.LEVEL_S - frame.s
         if remaining <= 0:
             return frame
-        radius = 80.0
-        pitch = min(math.radians(32), remaining / radius)
+        radius = cls.RADIUS
+        pitch = min(cls.PITCH, remaining / radius)
         straight = remaining - radius * pitch
+        straight += cls.STRETCH * straight**2
         sine, cosine = math.sin(pitch), math.cos(pitch)
         rise = radius * (1 - cosine) + straight * sine
         run = radius * sine + straight * cosine

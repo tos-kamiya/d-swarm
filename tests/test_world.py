@@ -2105,11 +2105,13 @@ def test_moon_approach_passes_the_rooftop_then_levels_out_before_the_crater() ->
     guard = next(e for e in world.enemies if e.kind == "infantry")
     player = world.player
     assert math.isclose(guard.position.y, 12.16)
-    assert player.world_pos.y > guard.center.y + 40
+    assert 115 < player.world_pos.y < 125
     assert player.forward.y < 0
     for _ in range(74):
         previous = player.world_pos
         world.update(0.05, InputState())
+        # The camera keeps its distance, however fast the dive is
+        assert 24 < (world.camera.position - player.world_pos).length() < 30
         assert player.world_pos.y <= previous.y
         assert player.world_pos.z < previous.z
     assert abs(player.world_pos.z - guard.position.z) < 1
@@ -2126,7 +2128,7 @@ def test_rooftop_infantry_stands_fires_and_falls_to_one_laser() -> None:
     world = GameWorld(stage="moon")
     guard = next(e for e in world.enemies if e.kind == "infantry")
     start = guard.position
-    for _ in range(16):
+    for _ in range(36):
         world.update(0.05, InputState())
     assert guard.position == start
     assert sum(1 for p in world.projectiles if not p.friendly and p.damage == 0) >= 2

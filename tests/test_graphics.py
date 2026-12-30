@@ -452,6 +452,22 @@ def test_detailed_rock_and_boss_asteroid_are_finely_subdivided_and_smooth() -> N
         assert differing > 50
 
 
+def test_moon_ground_runs_out_into_a_flat_plain_up_to_the_horizon() -> None:
+    mesh = build_moon_floor_mesh(cols=12, rows=24)
+    points = [Vec3(*mesh.positions[i : i + 3]) for i in range(0, len(mesh.positions), 3)]
+    triangles = [points[i : i + 3] for i in range(0, len(points), 3)]
+    assert all((b - a).cross(c - a).y > 0.0 for a, b, c in triangles)
+    # Only the outer border of the plain belongs to a single triangle, so that there is no gap before it
+    sides: dict[frozenset[tuple[float, ...]], int] = {}
+    for a, b, c in triangles:
+        for side in ((a, b), (b, c), (c, a)):
+            key = frozenset(tuple(p) for p in side)
+            sides[key] = sides.get(key, 0) + 1
+    border = [p for key, count in sides.items() if count == 1 for p in key]
+    assert border
+    assert all(y == 0.0 and (abs(x) > 2000.0 or z > 2000.0 or z < -4000.0) for x, y, z in border)
+
+
 def test_moon_floor_refines_crater_ridges_without_bloating_flat_basins() -> None:
     flat = build_moon_floor_mesh(cols=12, rows=24, ridges=())
     ridges = build_moon_crater_ridges(build_moon_rail(), random.Random(MOON_TERRAIN_SEED))

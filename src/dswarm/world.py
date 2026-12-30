@@ -1196,8 +1196,7 @@ class GameWorld:
                 wm_y = self.stronghold_y + ds_arc * math.sin(self.stronghold_pitch)
                 wm_frame = sample_stronghold_frame(wm_angle, wm_y, self.stronghold_pitch, radius=self.stronghold_radius)
             else:
-                wm_s = max(0.0, self.player.s + wm.v_offset_s)
-                wm_frame = self.rail.sample(wm_s)
+                wm_frame = self.rail.sample(self.rail.s_behind(self.player.s, -wm.v_offset_s))
             wm.base_u = self.player.u * 0.90 + wm.v_offset_u * spread
             wm.base_v = self.player.v * 0.90 + wm.v_offset_v
             if self.stage == "stronghold":
@@ -2050,7 +2049,7 @@ class GameWorld:
             self.camera.up = base_cam.up
             return
 
-        cam_frame = self.rail.sample(max(0.0, self.player.s - view.back))
+        cam_frame = self.rail.sample(self.rail.s_behind(self.player.s, view.back))
         look_frame = self.rail.sample(min(self.rail.total_length, self.player.s + CAMERA_LOOK_AHEAD))
 
         self.camera.position = cam_frame.to_world(

@@ -2129,6 +2129,7 @@ GUIDE_NET_PULLS = 40
 ROCK_NET_TURN = (0.2, 0.0)  # Around X and Y
 MOON_NET_STEPS = (2, 2)  # Cells of the lunar ground per cell of the guide lines above it, along and across
 MOON_NET_PULLS = 12
+MOON_NET_FADE = 80.0  # Width of the border in which the lines fade out
 MOON_NET_LIFT = 0.15  # Of the lines over the highest points of the ground
 
 
@@ -2303,6 +2304,40 @@ def _triangulate_moon_grid(
     return points, faces
 
 
+MOON_PLAIN_SLOPE = 300.0  # Over which the high edges of the lunar terrain run out into the plain
+MOON_PLAIN_STEPS = (45.0, 100.0, 160.0, 225.0, MOON_PLAIN_SLOPE, 700.0, 1400.0, 2500.0)
+
+
+def _surround_with_plain(points: list[Vec3], faces: list[tuple[int, int, int]], rows: int, cols: int) -> None:
+    """Add a coarse slope around the lunar terrain and a flat plain up to the horizon, so that it has no edge."""
+    stride = cols + 1
+    # Once around the terrain, sharing its vertices: down the left side, along the far end, and back
+    border = [r * stride for r in range(rows)]
+    border += [rows * stride + c for c in range(cols)]
+    border += [r * stride + cols for r in range(rows, 0, -1)]
+    border += list(range(cols, 0, -1))
+    first, last = points[0], points[rows * stride + cols]
+    middle = (first + last) * 0.5
+    half_x, half_z = abs(last.x - first.x) * 0.5, abs(last.z - first.z) * 0.5
+    edge = [points[i] for i in border]
+    inner = border
+    for step in MOON_PLAIN_STEPS:
+        t = min(1.0, step / MOON_PLAIN_SLOPE)
+        left = 1.0 - t * t * (3.0 - 2.0 * t)
+        outer = list(range(len(points), len(points) + len(border)))
+        points += [
+            Vec3(
+                middle.x + (p.x - middle.x) * (half_x + step) / half_x,
+                p.y * left,
+                middle.z + (p.z - middle.z) * (half_z + step) / half_z,
+            )
+            for p in edge
+        ]
+        for i in range(len(border)):
+            faces += [(inner[i - 1], inner[i], outer[i]), (inner[i - 1], outer[i], outer[i - 1])]
+        inner = outer
+
+
 def build_moon_floor_mesh(
     z_start: float = 90.0,
     z_end: float = -1800.0,
@@ -2311,7 +2346,7 @@ def build_moon_floor_mesh(
     rows: int = 280,
     ridges: Sequence[CraterRidge] = (),
 ) -> FlatMeshData:
-    """Build a continuous lunar terrain with smooth-shaded, adaptively refined crater walls."""
+    """Build a continuous lunar terrain with smooth-shaded, adaptively refined crater walls and a plain around it."""
     # Concentrate lateral vertex resolution near the flight corridor while spanning wide horizons
     xs: list[float] = []
     for c in range(cols + 1):
@@ -2339,6 +2374,7 @@ def build_moon_floor_mesh(
         grid.append(row_pts)
 
     points, faces = _triangulate_moon_grid(grid, ridges)
+    _surround_with_plain(points, faces, rows, cols)
     v_normals = _smooth_vertex_normals(points, faces)
     v_colors = [_moon_vertex_color(p, n, ridges) for p, n in zip(points, v_normals, strict=True)]
     order = [i for face in faces for i in face]
@@ -2355,7 +2391,11 @@ def build_moon_floor_mesh(
             lines.append((p, q))
         for start, end in lines:
             edge_positions.extend((*start, *end))
-            edge_colors.extend(_moon_edge_color(start, end, ridges) * 2)
+            red, green, blue, _ = _moon_edge_color(start, end, ridges)
+            for point in (start, end):
+                # Fade out toward the plain, which has no lines
+                inside = min(half_width - abs(point.x), z_start - point.z, point.z - z_end)
+                edge_colors.extend((red, green, blue, max(0.0, min(1.0, inside / MOON_NET_FADE))))
 
     return FlatMeshData(
         positions=tuple(value for i in order for value in points[i]),

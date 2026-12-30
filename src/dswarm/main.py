@@ -540,6 +540,7 @@ BLAST_LAYERS = ((1.0, 0.0, 0.45), (0.78, 0.35, 0.55), (0.5, 0.9, 0.9))
 # Strength and reach of the fog
 OBJECT_FOG = (OBJECT_FOG_MAX, FOG_FAR)
 MOON_GROUND_FOG = (0.72, 440.0)
+MOON_FOG_CLIMB = (30.0, 6.0)  # Height of the camera above which the fog recedes, and how far for each meter
 MOON_TOWER_FOG = (0.56, 1800.0)
 FLEET_FOG = (1.0, STATION_VIS_RANGE)
 FLEET_GUN_SHAPES = ("turret", "small_turret", "heavy_turret")  # The other units have the fog of the enemies
@@ -2269,7 +2270,14 @@ class GameWindow(pyglet.window.Window):
             return MOON_TOWER_FOG
         if self.world.stage == "fleet" and shape in FLEET_GUN_SHAPES:
             return FLEET_FOG
-        return MOON_GROUND_FOG if shape in MOON_GROUND_SHAPES else OBJECT_FOG
+        return self._moon_ground_fog if shape in MOON_GROUND_SHAPES else OBJECT_FOG
+
+    @property
+    def _moon_ground_fog(self) -> tuple[float, float]:
+        """Return the fog over the lunar ground, which recedes for the view from high up at the start."""
+        fog_max, fog_far = MOON_GROUND_FOG
+        low, climb = MOON_FOG_CLIMB
+        return fog_max, fog_far + climb * max(0.0, self.world.camera.position.y - low)
 
     def _draw_wrecks(self) -> None:
         """Draw the enemies that come apart, without the guide lines, which only mark live ones."""
@@ -4208,7 +4216,10 @@ class GameWindow(pyglet.window.Window):
             self._rock_program["rock_map"] = ROCK_TEX_UNIT
 
             if self._moon_floor_gpu is not None:
-                self._configure_fog_uniforms(self._rock_program, fog_on=self.fog_enabled, fog_max=0.72, fog_far=440.0)
+                fog_max, fog_far = self._moon_ground_fog
+                self._configure_fog_uniforms(
+                    self._rock_program, fog_on=self.fog_enabled, fog_max=fog_max, fog_far=fog_far
+                )
                 self._rock_program["model"] = Mat4()
                 self._rock_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
                 self._rock_program["planar_mode"] = 1.0
@@ -4291,7 +4302,8 @@ class GameWindow(pyglet.window.Window):
         self._draw_solids(scene.fleet, fog_max=FLEET_FOG[0], fog_far=FLEET_FOG[1])
         self._draw_solids(scene.split_pieces, fog_max=1.0, fog_far=STATION_VIS_RANGE, clip_mode=1.0)
         self._draw_solids(scene.covers, fog_max=0.78, fog_far=200.0, clip_mode=1.0)
-        self._draw_solids(scene.moon_ground, fog_max=MOON_GROUND_FOG[0], fog_far=MOON_GROUND_FOG[1])
+        ground_fog = self._moon_ground_fog
+        self._draw_solids(scene.moon_ground, fog_max=ground_fog[0], fog_far=ground_fog[1])
         self._draw_solids(scene.moon, fog_max=MOON_TOWER_FOG[0], fog_far=MOON_TOWER_FOG[1])
         gl.glDisable(gl.GL_POLYGON_OFFSET_FILL)
         # The ships have no edge lines, so that they need no offset
@@ -4318,10 +4330,16 @@ class GameWindow(pyglet.window.Window):
                 self._unlit_program["fog_fade"] = 0.0
 
             if self._moon_floor_gpu is not None:
-                self._configure_fog_uniforms(self._unlit_program, fog_on=self.fog_enabled, fog_max=0.72, fog_far=440.0)
+                fog_max, fog_far = self._moon_ground_fog
+                self._configure_fog_uniforms(
+                    self._unlit_program, fog_on=self.fog_enabled, fog_max=fog_max, fog_far=fog_far
+                )
                 if self._moon_floor_gpu.edges is not None:
                     self._unlit_program["model"] = Mat4()
+                    gl.glEnable(gl.GL_BLEND)
+                    gl.glBlendFunc(gl.GL_SRC_ALPHA, gl.GL_ONE_MINUS_SRC_ALPHA)
                     self._moon_floor_gpu.edges.draw(gl.GL_LINES)
+                    gl.glDisable(gl.GL_BLEND)
                 self._draw_solid_guides(scene.moon_ground)
                 self._configure_fog_uniforms(self._unlit_program, fog_on=self.fog_enabled, fog_max=0.54, fog_far=1800.0)
                 self._draw_solid_guides(scene.moon)
