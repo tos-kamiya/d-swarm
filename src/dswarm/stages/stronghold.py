@@ -114,6 +114,8 @@ from dswarm.tuning import (
     SWEEP_BEAM_RANGE,
     SWEEP_COOLDOWNS,
     SWEEP_COVER_ARC,
+    SWEEP_FREE_MARGIN,
+    SWEEP_MIN_SHADOW,
     SWEEP_PAUSE_LOOK_AHEAD,
     SWEEP_PAUSE_MARGIN,
     SWEEP_PAUSE_TIMES,
@@ -906,7 +908,12 @@ class StrongholdStage:
             hold_angle - STRONGHOLD_BOSS_ARC_RATIO, world.stronghold_y, 0.0, radius=orbit_r
         )
         boss_pos = boss_frame.to_world(self._boss_u, boss.position.y - world.stronghold_y)
-        reach = STRONGHOLD_CORRIDOR_U_HALF - PLAYER_RADIUS - 1.0
+        steps = int((STRONGHOLD_CORRIDOR_U_HALF - PLAYER_RADIUS) / 0.5)
+        spots = [frame.to_world(step * 0.5, 0.0) for step in range(-steps, steps + 1)]
+        # A pillar beside the player would bar the way to the shadow
+        room = PLAYER_RADIUS + SWEEP_FREE_MARGIN
+        if any(point_hits_cover(spot, room, world.cover_pillars) is not None for spot in spots):
+            return None
         pillars = world.cover_pillars
         if boss.layer_index == 0:
             # The first boss wants to pin the player where sentries lie in ambush
@@ -919,11 +926,8 @@ class StrongholdStage:
                 or not (SWEEP_COVER_ARC[0] <= arc_ahead(world.stronghold_angle, pillar, orbit_r) <= SWEEP_COVER_ARC[1])
             ):
                 continue
-            hidden = sum(
-                cover_between(boss_pos, frame.to_world(reach * step / 8.0, 0.0), (pillar,)) is not None
-                for step in range(-8, 9)
-            )
-            if hidden >= 2:  # Shadow at least about 2 m wide  # noqa: PLR2004
+            hidden = sum(cover_between(boss_pos, spot, (pillar,)) is not None for spot in spots)
+            if hidden * 0.5 >= SWEEP_MIN_SHADOW:
                 return pillar
         return None
 

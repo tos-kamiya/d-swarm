@@ -483,7 +483,7 @@ SENTRY_SORTIE_RANGE = 85.0  # They also come from a pillar this far ahead, the d
 SENTRY_SORTIE_FIRE_INTERVAL = 1.1
 SENTRY_CLEARANCE = 1.2  # Kept from the pillars on the way
 # Sentries that wait on the floor of the first room, at the only towers where its boss sweeps the room
-AMBUSH_TOWER_IDS = (5, 9, 13)  # Every fourth tower on the track, as far apart as the boss needs between its sweeps
+AMBUSH_TOWER_IDS = (5, 9, 12)  # On the track, near its middle, and farther apart than the boss flies between its sweeps
 AMBUSH_SPOTS = ((6.5, -1.3), (6.5, 1.3), (9.0, 0.0))  # Behind the tower as the squadron sees it, and to the right
 AMBUSH_VIEW_ARC = 18.0  # Distance of the squadron from the tower for which that applies
 AMBUSH_LEAVE_ASIDE = 9.0  # How far they swerve to the side at first, to come out from behind the tower
@@ -505,7 +505,9 @@ AMBUSH_ESCAPE_ARC = 95.0  # Distance ahead at which they are gone, around the be
 SWEEP_CHARGE_TIME = 2.4  # Time to get behind a pillar before the boss sweeps the room
 SWEEP_FIRE_TIME = 0.9
 SWEEP_COVER_ARC = (9.0, 14.0)  # Distance to the sheltering pillar at which the boss starts charging
-SWEEP_COOLDOWNS = (7.0, 6.5, 6.0)
+SWEEP_MIN_SHADOW = 4.5  # Width of the shadow that the player can reach
+SWEEP_FREE_MARGIN = 1.0  # Kept from the pillars all along the way to it
+SWEEP_COOLDOWNS = (5.0, 6.5, 6.0)
 # After the sweep, the squadron waits until the player has steered clear of the pillar ahead
 SWEEP_PAUSE_TIMES = (0.7, 3.0)  # Shortest and longest wait
 SWEEP_PAUSE_LOOK_AHEAD = 20.0

@@ -209,6 +209,11 @@ def test_every_room_sweep_leaves_a_shelter_within_reach_all_around_the_room() ->
                 world.projectiles.clear()
                 world.update(STEP, InputState())
             assert sheltered
+            assert len(sheltered) * 0.25 >= 2.5
+            # No pillar beside the player bars the way to the shadow
+            for step in range(-24, 25):
+                spot = world._frame.to_world(step * 0.5, world.player.v)  # noqa: SLF001
+                assert point_hits_cover(spot, PLAYER_RADIUS, world.cover_pillars) is None
             assert min(abs(u - start_u) for u in sheltered) < PLAYER_STRAFE_SPEED * (SWEEP_CHARGE_TIME - 0.5)
         assert sweeps >= (len(AMBUSH_TOWER_IDS) if layer_idx == 0 else 5)
 
