@@ -808,6 +808,25 @@ def test_asteroid_stage_second_pause_and_asteroid_shielded_chains() -> None:
     assert kill_world.player.hp == kill_world.player.max_hp
 
 
+def test_rocks_of_the_mass_driver_speed_up_only_in_a_long_fight() -> None:
+    world = GameWorld(stage="asteroid", seed=0)
+    world.invincible = True
+    world.player.s = ASTEROID_BOSS_TRIGGER_S + 1.0
+    speeds: dict[bool, dict[int, float]] = {False: {}, True: {}}
+    while world.active_boss is None or world.active_boss.approach_age < 130.0:
+        world.update(0.05, InputState())
+        assert world.active_boss is not None
+        age = world.active_boss.approach_age
+        for rock in world.boss_rocks:
+            relative = rock.velocity - world.player.forward * world.player.speed
+            speeds[rock.fast].setdefault(int(age // 10.0), relative.length())
+    slow, fast = speeds[False], speeds[True]
+    assert max(slow.values()) < min(slow.values()) * 1.1
+    assert all(abs(fast[span] - fast[2]) < 2.0 for span in range(2, 6))
+    assert fast[6] < fast[8] < fast[10]
+    assert abs(fast[12] - 2.0 * fast[2]) < 3.0
+
+
 def test_asteroid_stage_mining_boss_offscreen_entry_rocks_and_pyramid_barrier() -> None:
     world = GameWorld(stage="asteroid")
     world.invincible = True  # Nobody dodges in this test

@@ -90,6 +90,10 @@ ASTEROID_BOSS_DRIVER_BARRIER_XY = 5.8
 ASTEROID_BOSS_DRIVER_BARRIER_Z = 9.6
 ASTEROID_BOSS_SLOW_ROCK_REL_SPEED = 18.0  # Mining Robot: slow looming boulder
 ASTEROID_BOSS_FAST_ROCK_REL_SPEED = 62.0  # Mass Driver: high-speed railgun rock
+# A long fight must not end in a stalemate in which the laser of an idle player shoots down every rock of the Mass Driver
+ASTEROID_BOSS_FAST_ROCK_RAMP_START = 60.0  # Seconds after the boss appears; every usual fight is over by then
+ASTEROID_BOSS_FAST_ROCK_RAMP_TIME = 60.0  # Seconds until the rocks reach their top speed
+ASTEROID_BOSS_FAST_ROCK_MAX_SCALE = 2.0
 ASTEROID_BOSS_SLOW_ROCK_INTERVAL = 2.45
 ASTEROID_BOSS_FAST_ROCK_INTERVAL = 2.65
 ASTEROID_BOSS_DRIVER_CHARGE_TIME = 0.65
