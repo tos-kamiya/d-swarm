@@ -2113,7 +2113,8 @@ def test_moon_approach_passes_the_rooftop_then_levels_out_before_the_crater() ->
     for _ in range(26):
         world.update(0.05, InputState())
     assert player.s < world.crater_ridges[0].s
-    assert math.isclose(player.world_pos.y, 10.6)
+    # Its course is level by now, apart from what the slope of the first rim may already push the ship up
+    assert math.isclose(player.world_pos.y - player.offset_v, 10.6)
     assert player.forward == Vec3(0, 0, -1)
 
 
