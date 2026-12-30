@@ -1,6 +1,6 @@
 # d-swarm Release Notes
 
-## Unreleased
+## 0.9.0
 
 - In the first room of Stage 6, groups of three small fighters now lie in
   ambush behind some of the towers. The boss fires its room-wide laser when
