@@ -3858,7 +3858,7 @@ class GameWindow(pyglet.window.Window):
         ]
         self._collect_gravity_stakes(scene)
         if world.stage == "planet":
-            scene.allies = allied_view(world.elapsed, world.player.s - world.entry_end_s)
+            scene.allies = allied_view(world.elapsed, world.player.s - world.entry_end_s, world.camera.position)
         for enemy in world.enemies:
             if enemy.is_visible:
                 if isinstance(enemy, SpringTrap) and not (

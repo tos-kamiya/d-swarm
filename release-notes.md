@@ -30,8 +30,9 @@
   ring of light. It is only for show.
 - You are no longer alone in Stage 5: other squadrons have landed before you, and
   are already fighting their way to the shaft over the plains, from all
-  directions. You see the faint lights of their battles in the distance. The end
-  of the descent now takes some seconds longer, with a wider view of the plains.
+  directions. You see the faint lights of their battles in the distance, until
+  the haze near the ground hides them. The end of the descent now takes some
+  seconds longer, with a wider view of the plains.
 - You now get 10 missiles back, up to the maximum of 20, when a wingman
   replaces your destroyed ship.
 - The crater rims of Stage 3 now vary more in height.

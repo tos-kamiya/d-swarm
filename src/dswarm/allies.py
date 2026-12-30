@@ -57,6 +57,12 @@ SPARKS = 7
 
 FADE_IN_TIME = 0.8
 FADE_OUT_DISTANCES = (170.0, 420.0)  # Beyond the end of the entry, well after the first fights of the player
+# The haze near the ground: how far one sees through it grows with the height of the eye
+HAZE_REACH = 250.0
+HAZE_REACH_CLIMB = 65.0
+HAZE_BLAST_POWER = 0.3  # Explosions shine through the haze that hides the ships,
+HAZE_BLAST_SPREAD = 1.3  # and light up this much more of it around them
+
 LIGHT_CORNERS = 8  # Of the disc of a flash
 LIGHT_RIM = tuple(
     (math.cos(math.tau * i / LIGHT_CORNERS), math.sin(math.tau * i / LIGHT_CORNERS)) for i in range(LIGHT_CORNERS)
@@ -125,6 +131,12 @@ def allied_visibility(time: float, beyond_entry: float) -> float:
     return _smooth(time, 0.0, FADE_IN_TIME) * (1.0 - _smooth(beyond_entry, *FADE_OUT_DISTANCES))
 
 
+def haze_clearness(distance: float, height: float) -> float:
+    """Return the share of the light that gets through the haze to an eye at a height above the ground."""
+    reach = HAZE_REACH + HAZE_REACH_CLIMB * max(0.0, height)
+    return math.exp(-((distance / reach) ** 2))
+
+
 def far_position(squadron: FarSquadron, time: float) -> Vec3:
     """Return where the leader of a distant squadron is."""
     away = max(NEAREST, squadron.distance - ADVANCE_SPEED * time)
@@ -158,14 +170,17 @@ def ship_position(squadron: FarSquadron, index: int, time: float) -> Vec3:
     return here + right * aside + up * above
 
 
-def _add_blast(view: AlliedView, position: Vec3, age: float, radius: float, brightness: float, seed: int) -> None:
-    """Add an explosion with a few sparks."""
+def _add_blast(view: AlliedView, position: Vec3, age: float, brightness: float, clearness: float, seed: int) -> None:
+    """Add an explosion with a few sparks. In the haze, only a wide glow is left of it."""
     if not 0.0 <= age < BLAST_TIME:
         return
     t = age / BLAST_TIME
     fade = (1.0 - t) ** 2 * brightness
+    radius = BLAST_RADIUS
     size = radius * (0.35 + 0.65 * math.sqrt(t))
-    view.flashes.append(Flash(position, size, BLAST_COLOR, fade))
+    glow = size * (1.0 + HAZE_BLAST_SPREAD * (1.0 - clearness))
+    view.flashes.append(Flash(position, glow, BLAST_COLOR, fade * clearness**HAZE_BLAST_POWER))
+    fade *= clearness
     view.flashes.append(Flash(position, size * 0.45, (1.0, 0.95, 0.85), fade))
     for i in range(SPARKS):
         around, rise = seed + i * 2.4, math.sin(seed * 1.7 + i * 1.9)
@@ -176,8 +191,11 @@ def _add_blast(view: AlliedView, position: Vec3, age: float, radius: float, brig
         )
 
 
-def _add_far_fight(view: AlliedView, index: int, squadron: FarSquadron, time: float, brightness: float) -> None:
+def _add_far_fight(
+    view: AlliedView, index: int, squadron: FarSquadron, time: float, strength: float, clearness: float
+) -> None:
     """Add the shots around a distant squadron. Each of them depends only on its number in its series."""
+    brightness = strength * clearness
 
     def path(at: float) -> Vec3:
         return far_position(squadron, at)
@@ -207,7 +225,7 @@ def _add_far_fight(view: AlliedView, index: int, squadron: FarSquadron, time: fl
                 spot = there + ahead_then * ahead + right_then * aside + up_then * above
                 if number % 2:
                     spot = Vec3(spot.x, GROUND_BLAST_HEIGHT, spot.z)  # A gun on the ground
-                _add_blast(view, spot, age, BLAST_RADIUS, brightness, number)
+                _add_blast(view, spot, age, strength, clearness, number)
             elif age < BOLT_TIME:
                 origin = here + forward * ahead + right * aside + up * above
                 if number % 2:
@@ -228,8 +246,8 @@ def _add_far_ships(view: AlliedView, squadron: FarSquadron, time: float, brightn
         view.flashes.append(Flash(ship, 3.6, (1.0, 0.94, 0.84), 0.9 * brightness))
 
 
-def allied_view(time: float, beyond_entry: float) -> AlliedView:
-    """Return what is seen of the other squadrons at a time since the start of the stage.
+def allied_view(time: float, beyond_entry: float, eye: Vec3) -> AlliedView:
+    """Return what the eye sees of the other squadrons through the haze at a time since the start of the stage.
 
     The lights go out as the player gets beyond the end of the entry by the given distance.
     """
@@ -239,8 +257,9 @@ def allied_view(time: float, beyond_entry: float) -> AlliedView:
         return view
     for index, squadron in enumerate(FAR_SQUADRONS):
         strength = brightness * min(1.0, DIMMING_DISTANCE / squadron.distance)
-        _add_far_ships(view, squadron, time, strength)
-        _add_far_fight(view, index, squadron, time, strength)
+        clearness = haze_clearness((far_position(squadron, time) - eye).length(), eye.y)
+        _add_far_ships(view, squadron, time, strength * clearness)
+        _add_far_fight(view, index, squadron, time, strength, clearness)
     return view
 
 
