@@ -95,6 +95,29 @@ def test_the_way_home_leads_to_the_left_and_then_into_the_screen() -> None:
         assert (frame.target - frame.eye).normalize().dot(frame.sun_dir) < -0.8  # The sun is behind the camera
 
 
+def test_the_other_squadrons_head_home_in_rings_of_their_own() -> None:
+    assert not ending.ending_frame(ending.ORBIT_CUT - 0.1, ALL).allies
+    leave = ending.orbit_time(ALL)
+    departures = [squadron.departure for squadron in ending.HOMEWARD_SQUADRONS]
+    assert len(set(departures)) == len(departures)
+    for t in (ending.ORBIT_CUT, leave, leave + 2.0):
+        frame = ending.ending_frame(t, ALL)
+        player = _position(frame.ships[0][1])
+        rest = list(frame.allies)
+        for squadron in ending.HOMEWARD_SQUADRONS:
+            ships, rest = rest[: squadron.ships], rest[squadron.ships :]
+            places = [_position(matrix) for matrix, _ in ships]
+            assert all(_nose(matrix).dot(ending.HOME) > 0.999 for matrix, _ in ships)
+            assert len({burn for _, burn in ships}) == 1  # All engines at once
+            assert max(abs((place - places[0]).dot(ending.HOME)) for place in places) < 0.01
+            # The corners of a hexagon are as far from their neighbors as from its middle
+            nearest = min((a - b).length() for a, b in pairwise(places))
+            assert math.isclose(nearest, max((a - b).length() for a, b in pairwise(places)), abs_tol=0.01)
+            assert 9.9 < nearest < 14.1
+            assert min((place - player).length() for place in places) > 60
+        assert not rest
+
+
 def test_the_sun_rises_and_the_squadron_leaves_the_camera_behind() -> None:
     assert ending.ending_frame(ending.PLAIN_CUT, ALL).sun_dir.y < 0
     assert ending.ending_frame(ending.CLIMB_CUT, ALL).sun_dir.y > 0

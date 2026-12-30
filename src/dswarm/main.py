@@ -16,7 +16,7 @@ from pyglet.window import key
 from wakepy import keep
 
 from dswarm import __version__, ending, opening
-from dswarm.allies import AlliedView, allied_view, build_light_triangles
+from dswarm.allies import ENGINE_COLOR, AlliedView, Flash, Streak, allied_view, build_light_triangles
 from dswarm.entities import SpringTrap
 from dswarm.factory import CRANES, TRANSPORTERS, WORKSTATIONS
 from dswarm.geometry import PLANET_SPHERE_CENTER, PLANET_SPHERE_RADIUS, build_tower_field
@@ -3400,6 +3400,9 @@ class GameWindow(pyglet.window.Window):
             for slot, model in frame.ships:
                 self._solid_program["model"] = model
                 (self._wingman_gpu if slot else self._player_gpu).triangles.draw(gl.GL_TRIANGLES)
+            for model, _ in frame.allies:
+                self._solid_program["model"] = model
+                self._wingman_gpu.triangles.draw(gl.GL_TRIANGLES)
         self._draw_ending_lights(t, frame)
         return frame
 
@@ -3444,6 +3447,7 @@ class GameWindow(pyglet.window.Window):
                 )
                 program["tint_color"] = (*SHAFT_GLOW_COLOR, min(0.6, 0.01 * frame.column))
                 self._glow_disc_vlist.draw(gl.GL_TRIANGLES)
+            self._draw_homeward_engines(frame.allies)
             length = ENDING_BURN[2] * frame.burn
             for slot, model in frame.ships:
                 self._draw_exhaust(
@@ -3460,6 +3464,17 @@ class GameWindow(pyglet.window.Window):
             program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
         gl.glDepthMask(gl.GL_TRUE)
         gl.glDisable(gl.GL_BLEND)
+
+    def _draw_homeward_engines(self, allies: Sequence[tuple[Mat4, float]]) -> None:
+        """Draw the exhaust of the other squadrons, which are too far away for its details."""
+        streaks, flashes = [], []
+        for model, burn in allies:
+            back = Vec3(*model[8:11])
+            engine = Vec3(*model[12:15]) + back * 1.06
+            tail = engine + back * (ENDING_BURN[2] * burn)
+            streaks.append(Streak(tail, engine, 1.1, ENGINE_COLOR, 0.0, 0.9))
+            flashes.append(Flash(engine, 0.55 + 0.2 * burn, ENGINE_COLOR, 0.8))
+        self._draw_far_lights(streaks, flashes)
 
     def _draw_light_column(self, foot: Vec3, height: float, radius: float, t: float) -> None:
         """Draw an upright beam of blue light with the unlit program in use. It gets thinner in steps toward its tip."""
@@ -3885,27 +3900,29 @@ class GameWindow(pyglet.window.Window):
         """Draw the engines, the lasers, and the explosions of the other squadrons."""
         if scene.allies is None:
             return
-        positions, colors = build_light_triangles(
-            scene.allies.streaks, scene.allies.flashes, self.world.camera.position, ALLIED_LIGHT_WIDTH
-        )
-        if not positions:
-            return
         gl.glEnable(gl.GL_BLEND)
         gl.glBlendFunc(gl.GL_SRC_ALPHA, gl.GL_ONE)
         gl.glDepthMask(gl.GL_FALSE)
         gl.glDisable(gl.GL_CULL_FACE)
         with self._unlit_program:
             self._configure_fog_uniforms(self._unlit_program, fog_on=False)
-            self._unlit_program["model"] = Mat4()
-            self._unlit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
-            lights = self._unlit_program.vertex_list(
-                len(positions) // 3, gl.GL_TRIANGLES, position=("f", positions), color=("f", colors)
-            )
-            lights.draw(gl.GL_TRIANGLES)
-            lights.delete()
+            self._draw_far_lights(scene.allies.streaks, scene.allies.flashes)
         gl.glEnable(gl.GL_CULL_FACE)
         gl.glDepthMask(gl.GL_TRUE)
         gl.glDisable(gl.GL_BLEND)
+
+    def _draw_far_lights(self, streaks: Sequence[Streak], flashes: Sequence[Flash]) -> None:
+        """Draw lights that face the camera, with the unlit program in use."""
+        positions, colors = build_light_triangles(streaks, flashes, self.world.camera.position, ALLIED_LIGHT_WIDTH)
+        if not positions:
+            return
+        self._unlit_program["model"] = Mat4()
+        self._unlit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
+        lights = self._unlit_program.vertex_list(
+            len(positions) // 3, gl.GL_TRIANGLES, position=("f", positions), color=("f", colors)
+        )
+        lights.draw(gl.GL_TRIANGLES)
+        lights.delete()
 
     def _collect_fleet(self, scene: _Scene) -> None:
         """Add the ships of the fleet stage, with their hatches and the pieces of the one that splits."""

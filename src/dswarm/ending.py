@@ -102,6 +102,29 @@ HOME = Vec3(0.62, 0.03, 0.78).normalize()
 
 
 @dataclass(frozen=True, slots=True)
+class HomewardSquadron:
+    """One of the other squadrons on their way home."""
+
+    right: float  # Place relative to the squadron of the player in orbit
+    above: float
+    ahead: float
+    departure: float  # Seconds after the player
+    ships: int  # Of six. Lost ones leave gaps in the ring
+
+
+# Those that have fought on the plains. The camera first looks to the right of the player, and then ahead
+HOMEWARD_SQUADRONS = (
+    HomewardSquadron(230.0, -4.0, -50.0, -2.2, 5),  # Overtakes the camera
+    HomewardSquadron(-95.0, -12.0, 340.0, -1.0, 6),
+    HomewardSquadron(300.0, 38.0, -190.0, -0.4, 4),
+    HomewardSquadron(135.0, 34.0, 175.0, 0.6, 5),
+    HomewardSquadron(-190.0, 46.0, 230.0, 1.2, 6),
+    HomewardSquadron(110.0, 10.0, 430.0, 1.8, 5),
+    HomewardSquadron(430.0, 62.0, 60.0, 2.4, 4),
+)
+
+
+@dataclass(frozen=True, slots=True)
 class Blast:
     """Ball of light, whose age runs from 0 to 1."""
 
@@ -121,6 +144,7 @@ class EndingFrame:
     fov: float
     ships: tuple[tuple[int, Mat4], ...] = ()  # With their slots. The player has slot 0
     burn: float = 0.0  # Of the engines
+    allies: tuple[tuple[Mat4, float], ...] = ()  # Ships of the other squadrons, and how their engines burn
     core: Mat4 | None = None
     core_clock: float = 0.0
     core_lamp: float = 1.0
@@ -395,6 +419,33 @@ def _dash(since: float) -> float:
     return 520.0 * max(0.0, since / DASH_TIME) ** 2.4
 
 
+def _burn(since: float) -> float:
+    """Return how the engines burn at a time after the departure."""
+    return 0.6 + 2.9 * ease(since, -0.4, 0.4)
+
+
+def _orbit_ring_radius(since: float) -> float:
+    """Return the radius of a ring at a time after its departure, for which the ships close up."""
+    return ORBIT_RING_RADIUS - 4.0 * ease(since, -1.0, 1.0)
+
+
+def _homeward_ships(center: Vec3, since: float) -> tuple[tuple[Mat4, float], ...]:
+    """Place the other squadrons around that of the player, at a time after its departure.
+
+    Each of them keeps the same ring as the player's, and all of its ships leave at once.
+    """
+    right = HOME.cross(UP).normalize()
+    above = right.cross(HOME)
+    ships = []
+    for squadron in HOMEWARD_SQUADRONS:
+        gone = since - squadron.departure
+        ahead = squadron.ahead + _dash(gone)
+        middle = center + right * squadron.right + above * squadron.above + HOME * ahead
+        ring = _ring(range(1, squadron.ships), middle, HOME, _orbit_ring_radius(gone))
+        ships += [(matrix, _burn(gone)) for _, matrix in ring]
+    return tuple(ships)
+
+
 def _orbit_frame(t: float, slots: Sequence[int]) -> EndingFrame:
     """See the squadron pass to the left, then swing behind it and watch it leave for Phobos.
 
@@ -416,8 +467,9 @@ def _orbit_frame(t: float, slots: Sequence[int]) -> EndingFrame:
         target=center + HOME * _dash(t - leave),
         up=UP,
         fov=56.0,
-        ships=_ring(slots, ships, HOME, ORBIT_RING_RADIUS - 4.0 * ease(t, leave - 1.0, leave + 1.0)),
-        burn=0.6 + 2.9 * ease(t, leave - 0.4, leave + 0.4),
+        ships=_ring(slots, ships, HOME, _orbit_ring_radius(t - leave)),
+        burn=_burn(t - leave),
+        allies=_homeward_ships(center, t - leave),
         sun_height=SUN_ORBIT_HEIGHT,
         shows_home=True,
         black=max(1 - ease(since, 0.0, 0.9), ease(t, leave + DASH_TIME - FADE_TIME, leave + DASH_TIME - 0.1)),
