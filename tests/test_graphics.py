@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import math
 import random
+import re
 
 from pyglet.math import Mat4, Vec3, Vec4
 
@@ -41,6 +42,7 @@ from dswarm.graphics import (
     SOLID_VERTEX_SHADER,
     SPACE_ENVIRONMENT,
     STRONGHOLD_ENVIRONMENT,
+    VAULT_LIGHT_GLSL,
     build_basis_matrix,
     build_beam_cylinder_mesh,
     build_boss_asteroid_mesh,
@@ -197,6 +199,29 @@ def test_surface_height_matches_the_ground_that_rays_hit() -> None:
         assert math.isclose(hit.point.y, planet.surface_y(x, z), abs_tol=1e-3)
 
 
+def test_shaft_of_the_planet_looks_open() -> None:
+    planet = PlanetSurface()
+    mesh = build_planet_mesh(planet)
+    center = Vec3(planet.center_x, 0.0, planet.center_z)
+    corners = [Vec3(*mesh.positions[i : i + 3]) for i in range(0, len(mesh.positions), 3)]
+    normals = [Vec3(*mesh.normals[i : i + 3]) for i in range(0, len(mesh.normals), 3)]
+    dark = 0
+    for i in range(0, len(corners), 3):
+        a, b, c = corners[i : i + 3]
+        inside = all(planet.is_over_shaft(center + (p - center) * 0.999) for p in (a, b, c))
+        assert inside == (mesh.colors[i * 4 + 3] == 2.0)
+        if inside:
+            dark += 1
+            # Its faces look into the shaft, and none of them closes it near the mouth
+            assert (b - a).cross(c - a).dot(normals[i]) > 0.0
+            assert min(a.y, b.y, c.y) < -50.0
+    assert dark
+
+    # The guide lines do not meet in the middle, as they would on a floor
+    ends = [Vec3(*mesh.edge_positions[i : i + 3]) for i in range(0, len(mesh.edge_positions), 3)]
+    assert min(math.hypot(p.x - center.x, p.z - center.z) for p in ends) > 19.0
+
+
 def test_planet_shadow_and_starfield_meshes() -> None:
     planet_mesh = build_planet_mesh(PlanetSurface())
     assert planet_mesh.vertex_count > 300
@@ -341,6 +366,28 @@ def test_guide_lines_of_the_moon_run_above_its_ground() -> None:
     assert sum(gaps) / len(gaps) < 1.5
 
 
+def test_vault_light_follows_the_channels_of_the_floor_model() -> None:
+    paths: dict[str, list[tuple[float, float]]] = {}
+    for name, body in re.findall(r"vec2 (\w+)\[8\] = vec2\[8\]\((.*?)\);", VAULT_LIGHT_GLSL, re.DOTALL):
+        paths[name] = [(float(x), float(y)) for x, y in re.findall(r"vec2\(([-\d.]+), ([-\d.]+)\)", body)]
+    assert len(paths) == 4
+    model = load_model("dome_floor")
+    lit = [i for i, slot in enumerate(model.slots) if model.palette[slot].glow > 0.0]
+    assert lit
+    found = set()
+    for i in lit:
+        x, _, z = model.positions[i * 3 : i * 3 + 3]
+        bay = math.floor(math.atan2(z, -x) / (math.tau / 12) + 0.5)
+        c, s = math.cos(bay * math.tau / 12), math.sin(bay * math.tau / 12)
+        along, aside = -x * c + z * s, z * c + x * s
+        suffix = "ODD" if bay % 2 else "EVEN"
+        corners = [(name, p) for name, path in paths.items() if name.endswith(suffix) for p in path]
+        name, corner = min(corners, key=lambda item: math.dist(item[1], (along, aside)))
+        assert math.dist(corner, (along, aside)) < 0.4
+        found.add(name)
+    assert found == set(paths)
+
+
 def test_solid_environment_matches_stage_and_planet_altitude() -> None:
     for stage in ("space", "asteroid", "fleet"):
         assert solid_environment(stage) == SPACE_ENVIRONMENT
@@ -403,6 +450,22 @@ def test_detailed_rock_and_boss_asteroid_are_finely_subdivided_and_smooth() -> N
             if any(abs(a - b) > 1e-4 for a, b in zip(n0, n1, strict=True)):
                 differing += 1
         assert differing > 50
+
+
+def test_moon_ground_runs_out_into_a_flat_plain_up_to_the_horizon() -> None:
+    mesh = build_moon_floor_mesh(cols=12, rows=24)
+    points = [Vec3(*mesh.positions[i : i + 3]) for i in range(0, len(mesh.positions), 3)]
+    triangles = [points[i : i + 3] for i in range(0, len(points), 3)]
+    assert all((b - a).cross(c - a).y > 0.0 for a, b, c in triangles)
+    # Only the outer border of the plain belongs to a single triangle, so that there is no gap before it
+    sides: dict[frozenset[tuple[float, ...]], int] = {}
+    for a, b, c in triangles:
+        for side in ((a, b), (b, c), (c, a)):
+            key = frozenset(tuple(p) for p in side)
+            sides[key] = sides.get(key, 0) + 1
+    border = [p for key, count in sides.items() if count == 1 for p in key]
+    assert border
+    assert all(y == 0.0 and (abs(x) > 2000.0 or z > 2000.0 or z < -4000.0) for x, y, z in border)
 
 
 def test_moon_floor_refines_crater_ridges_without_bloating_flat_basins() -> None:

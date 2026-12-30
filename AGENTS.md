@@ -25,8 +25,10 @@ Guidelines for coding agents working on `dswarm`.
 - `src/dswarm/entities.py` — Data classes of the player, enemies, ships, bosses, shots, and camera, and the names of their kinds.
 - `src/dswarm/placement.py` — Builders of the ships, enemies, guns, and bosses that wait in each stage.
 - `src/dswarm/squadron.py` — HP, damage, wingman repair, and stage carry-over rules.
+- `src/dswarm/allies.py` — The squadrons that already fight on the ground of the planet stage: where their ships and the lights of their fights are at any instant (scenery without collisions).
 - `src/dswarm/planet.py` / `src/dswarm/cover.py` — Entry turbulence and ballistics / stronghold pillars and line of sight.
 - `src/dswarm/wreck.py` — How enemies come apart when shot down: the sequences of each shape and the motion of the pieces (`*_wreck.model`).
+- `src/dswarm/gravity_stake.py` — The small alien device on floating rocks: its model, ring of light, and place on a rock (scenery without collisions).
 - `src/dswarm/factory.py` — Places of the cranes and transporters in the first room of the stronghold, and of the half-built weapons in the second one (scenery without collisions).
 - `src/dswarm/simulation.py` — Simulated player with skill levels, used by `tools/simulate_player.py`.
 - `src/dswarm/sound.py` — `SoundEffects`: chooses the sounds for `world.events`, the events of a frame / `Speaker`: plays them through pyglet.
@@ -49,7 +51,7 @@ Guidelines for coding agents working on `dswarm`.
 - `README.md` / `README_ja-JP.md` — Introduction for players, in English and Japanese. Keep both in step.
 - `release-notes.md` — Release history for players. Add an entry whenever the version changes, covering everything since the last one.
 - `docs/specification.md` — Game specification (Japanese). Keep it in step with every gameplay change.
-- `docs/difficulty.md` / `docs/campaign-*.csv` — Difficulty measured with the simulated player, a chapter for each version (Japanese) / its records by stage. Add a chapter for a new measurement, and leave the old ones as they are.
+- `docs/difficulty.md` / `docs/campaign-*.csv` — Difficulty measured with the simulated player, a chapter for each version (Japanese) / its records by stage. Save the records with `hatch run simulate-player campaign --runs 20 --csv FILE`. Add a chapter for a new measurement, and leave the old ones as they are.
 - `docs/characters.md` / `docs/characters_ja-JP.md` / `docs/characters/` — Table of the characters with their internal names and stages, in English and Japanese / its images, saved by `hatch run capture catalog docs/characters`. Keep all in step with the models.
 - `docs/screenshots/` — Images in `README.md`, which links to them by absolute URLs, as PyPI shows it too.
 - `tools/simulate_player.py` — Simulated play of all stages for difficulty tuning.

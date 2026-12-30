@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import csv
 import math
 import random
 from collections import Counter, deque
@@ -13,11 +14,21 @@ from typing import TYPE_CHECKING, TypeAlias
 
 from dswarm.input import InputState
 from dswarm.planet import ballistic_position
-from dswarm.tuning import AIM_STICK_DEFLECT_X, AIM_STICK_DEFLECT_Y, PLAYER_RADIUS, PLAYER_STRAFE_SPEED, STAGE_ORDER
+from dswarm.tuning import (
+    AIM_STICK_DEFLECT_X,
+    AIM_STICK_DEFLECT_Y,
+    PLAYER_RADIUS,
+    PLAYER_STRAFE_SPEED,
+    SHAFT_SWEEP_CHARGE_TIME,
+    SHAFT_SWEEP_FIRE_TIME,
+    SHAFT_SWEEP_RADIUS,
+    STAGE_ORDER,
+)
 from dswarm.world import GameWorld
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Iterable, Iterator
+    from typing import TextIO
 
     from pyglet.math import Vec3
 
@@ -25,6 +36,24 @@ if TYPE_CHECKING:
     from dswarm.squadron import SquadronState
 
 ThreatKey: TypeAlias = int | tuple[str, int]  # Never a memory address, or the play would not be repeatable
+
+# Columns of the records of campaigns, which docs/difficulty.md describes
+CAMPAIGN_COLUMNS = (
+    "skill",
+    "seed",
+    "stage",
+    "outcome",
+    "seconds",
+    "hp_at_start",
+    "hp_at_end",
+    "wingmen_start",
+    "wingmen_end",
+    "respawns",
+    "repairs",
+    "stage_score",
+    "hp_before_repair",
+    "squadron_bonus",
+)
 
 TIME_STEP = 1.0 / 30.0
 STAGE_TIME_LIMIT = 420.0
@@ -44,9 +73,12 @@ class PilotSkill:
     miss_rate: float  # Share of the threats that go unnoticed
     aim_error: float  # Standard deviation of the aim stick
     danger_margin: float  # Extra distance kept from threats
+    holds_still: bool = False  # Only holds the trigger down, without ever moving, aiming, or launching missiles
 
 
 SKILLS: dict[str, PilotSkill] = {
+    # Not a beginner but no player at all: shows whether a stage can be cleared from a safe spot (anchi in Japanese)
+    "anchi": PilotSkill("anchi", 0.0, 0.0, 1.0, 0.0, 0.0, holds_still=True),
     "novice": PilotSkill("novice", 0.60, 0.30, 0.45, 0.16, 0.2),
     "average": PilotSkill("average", 0.45, 0.18, 0.20, 0.08, 0.6),
     "expert": PilotSkill("expert", 0.30, 0.10, 0.05, 0.03, 0.9),
@@ -66,6 +98,7 @@ class Threat:
     duration: float  # Seconds it stays in the plane
     weight: float
     is_column: bool = False  # Blocks every height
+    is_level: bool = False  # Blocks its height from wall to wall
 
 
 def _planar(world: GameWorld, position: Vec3) -> tuple[float, float, float]:
@@ -99,9 +132,9 @@ def find_threats(world: GameWorld, enemy_motion: dict[int, tuple[float, float, f
         ahead, u, v = _planar(world, proj.position)
         rel_velocity = proj.velocity - p.forward * speed
         closing = -rel_velocity.dot(p.forward)
-        if ahead <= 0.0 or closing <= 1.0:
+        if ahead * closing <= 0.0 or abs(closing) <= 1.0:
             continue
-        time = ahead / closing
+        time = ahead / closing  # Also for a shot that catches up from behind
         yield Threat(
             ("shot", proj.shot_id),
             time,
@@ -187,6 +220,14 @@ def _find_beams(world: GameWorld) -> Iterator[Threat]:
             _, u, v = _planar(world, strike.target_pos)
             time = max(0.0, strike.charge_duration - strike.age)
             yield Threat(50_000 + strike.strike_id, time, u, v, strike.radius, strike.fire_duration, 4.0)
+    sweep = world.shaft_sweep
+    if sweep is not None and not sweep.hit_player:
+        for level, guns in enumerate(sweep.levels):
+            time = sweep.time_to_fire(level)
+            if -SHAFT_SWEEP_FIRE_TIME < time <= SHAFT_SWEEP_CHARGE_TIME:
+                v = world.player.v + guns[0].pillar_base.y - world.player.world_pos.y
+                left = SHAFT_SWEEP_FIRE_TIME + min(0.0, time)
+                yield Threat(60_000 + level, max(0.0, time), 0.0, v, SHAFT_SWEEP_RADIUS, left, 4.0, is_level=True)
     blade = world.moon_blade_laser
     if blade is not None and not world.player_in_crater_cover and blade.trail_uv:
         u, v = blade.trail_uv[-1]
@@ -239,6 +280,8 @@ class SimulatedPilot:
 
     def poll(self, world: GameWorld) -> InputState:
         """Return the input for the next step."""
+        if self.skill.holds_still:
+            return InputState(fire=True, device_name=self.skill.name)
         now = world.elapsed
         self._observe_enemies(world)
         if now >= self._next_decision:
@@ -312,7 +355,9 @@ class SimulatedPilot:
                 for threat in threats:
                     if not (threat.time - 0.12 <= time <= threat.time + threat.duration + 0.12):
                         continue
-                    dist = abs(u - threat.u) if threat.is_column else math.hypot(u - threat.u, v - threat.v)
+                    dist = math.hypot(
+                        0.0 if threat.is_level else u - threat.u, 0.0 if threat.is_column else v - threat.v
+                    )
                     clear = threat.radius + PLAYER_RADIUS + self.skill.danger_margin
                     if dist < clear:
                         cost += threat.weight * (1.2 - dist / clear)
@@ -420,7 +465,16 @@ class StageResult:
     damage_by_source: dict[str, int]
     collision_damage: int
     attack_damage: int
-    squadron: SquadronState
+    squadron: SquadronState  # At the end, after a repair
+    is_lost: bool  # Shot down without a wingman left. Neither this nor cleared: out of time
+    hp_at_start: int
+    wingmen_at_start: int
+    squadron_bonus: int  # Included in the score
+
+    @property
+    def respawns(self) -> int:
+        """Return how many wingmen have replaced the destroyed ship."""
+        return self.wingmen_at_start - self.wingmen_left - int(self.repaired)
 
     @property
     def total_damage(self) -> int:
@@ -439,6 +493,7 @@ def simulate_stage(
     """Play one stage from its start until it is cleared and debriefed, failed, or out of time."""
     world = GameWorld(stage=stage, squadron=squadron, seed=seed)
     world.invincible = invincible
+    hp_at_start, wingmen_at_start = world.player.hp, world.wingmen_left
     pilot = SimulatedPilot(skill, random.Random(f"{stage}-{skill.name}-{seed}"))  # noqa: S311
     clear_time = time_limit
     while world.elapsed < time_limit and not world.mission_failed:
@@ -468,6 +523,10 @@ def simulate_stage(
         collision_damage=by_cause["collision"],
         attack_damage=by_cause["attack"],
         squadron=world.squadron_after_stage(),
+        is_lost=world.mission_failed,
+        hp_at_start=hp_at_start,
+        wingmen_at_start=wingmen_at_start,
+        squadron_bonus=world.squadron_bonus,
     )
 
 
@@ -482,3 +541,29 @@ def simulate_campaign(skill: PilotSkill, seed: int) -> list[StageResult]:
             break
         squadron = result.squadron
     return results
+
+
+def write_campaigns(file: TextIO, campaigns: Iterable[list[StageResult]]) -> None:
+    """Write a table with a row for each stage of the campaigns, by skill and seed."""
+    writer = csv.writer(file, lineterminator="\n")
+    writer.writerow(CAMPAIGN_COLUMNS)
+    for campaign in sorted(campaigns, key=lambda results: (results[0].skill, results[0].seed)):
+        for r in campaign:
+            writer.writerow(
+                (
+                    r.skill,
+                    r.seed,
+                    r.stage,
+                    "clear" if r.cleared else "lost" if r.is_lost else "timeout",
+                    round(r.time, 2),
+                    r.hp_at_start,
+                    r.squadron.hp,
+                    r.wingmen_at_start,
+                    r.wingmen_left,
+                    r.respawns,
+                    int(r.repaired),
+                    r.score,
+                    r.hp_at_clear,
+                    r.squadron_bonus,
+                )
+            )

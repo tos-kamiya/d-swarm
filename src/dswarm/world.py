@@ -37,6 +37,7 @@ from dswarm.entities import (
     Projectile,
     RoomSweep,
     ScorePopup,
+    ShaftSweep,
     SpringTrap,
     StationTurret,
     TowerBladeLaser,
@@ -93,8 +94,13 @@ from dswarm.planet import (
     ENTRY_SPEED,
     ENTRY_STEER_LAG,
     ENTRY_STEER_LOSS,
+    GLIDE_VIEW_DROP,
+    GLIDE_VIEW_FOV,
+    GLIDE_VIEW_RISE,
+    engine_power,
     entry_buffet_velocity,
     entry_turbulence,
+    glide_view,
 )
 from dswarm.rail import (
     RailFrame,
@@ -153,6 +159,8 @@ from dswarm.tuning import (
     LOCKON_FRAME_DIST,
     MAX_SCORE_POPUPS,
     METEOR_CONTACT_RADIUS,
+    MISSILE_CAPACITY,
+    MISSILE_RESPAWN_BONUS,
     MOON_BOSS_SWAY_AMP,
     MOON_BOSS_SWAY_SPEED,
     MOON_BOSS_TRIGGER_S,
@@ -344,6 +352,7 @@ class GameWorld:
         self.bursts: list[BurstEffect] = []
         self.wrecks: list[Wreck] = []
         self.score_popups: list[ScorePopup] = []
+        self.squadron_bonus = 0  # Share of the stage score won for squadrons shot down whole
         self.events: list[WorldEvent] = []  # Of the last frame, for the sounds
         self.boss_rocks: list[BossRock] = []
         self.tower_strikes: list[TowerLaserStrike] = []
@@ -538,6 +547,7 @@ class GameWorld:
         self.cover_pillars: list[CoverPillar] = []
         self.old_pillars: list[CoverPillar] = []  # Of the last room, out of reach. Only for show
         self.room_sweep: RoomSweep | None = None
+        self.shaft_sweep: ShaftSweep | None = None
         self.sweep_pause: float | None = None  # Time since the end of a sweep while the squadron still waits
         self.sheltering_pillar_id = 0  # Pillar currently between the boss and the player, or 0
         self.cover_layer_idx = -1  # Room that the current obstacles belong to
@@ -637,11 +647,13 @@ class GameWorld:
         return self.stage in ("space", "asteroid", "fleet")
 
     @property
-    def hovering(self) -> bool:
-        """The player holds the ship up under power over the ground."""
+    def hover_power(self) -> float:
+        """How strongly the engines hold the ship up over the ground, from 0 to 1."""
         if self.mission_failed or self.respawn_timer > 0.0 or self.player.hp <= 0:
-            return False
-        return self.stage == "stronghold" or (self.stage == "planet" and self.player.s >= self.entry_end_s)
+            return 0.0
+        if self.stage == "planet":
+            return engine_power(self._frame.position.y)
+        return 1.0 if self.stage == "stronghold" else 0.0
 
     def sound_pan(self, position: Vec3) -> float:
         """Return the left-to-right stereo pan (-1 to 1) of a world position relative to the player."""
@@ -656,6 +668,7 @@ class GameWorld:
         return self.stage == "stronghold" and (
             (self.room_sweep is not None and bool(self.room_sweep.beams))
             or any(s.is_firing for s in self.tower_strikes)
+            or any(beam.charge is None for beam in self.stronghold_stage.shaft_sweep_beams())
         )
 
     @property
@@ -666,6 +679,7 @@ class GameWorld:
         if self.room_sweep is not None and self.room_sweep.beams and self.active_boss is not None:
             return self.sound_pan(self.active_boss.position)
         origins = [s.origin for s in self.tower_strikes if s.is_firing]
+        origins += [beam.start for beam in self.stronghold_stage.shaft_sweep_beams() if beam.charge is None]
         if not origins:
             return 0.0
         center = sum(origins, Vec3(0.0, 0.0, 0.0)) * (1.0 / len(origins))
@@ -716,6 +730,7 @@ class GameWorld:
             self.respawn_timer = 0.0 if self.respawn_timer <= dt + 1e-9 else self.respawn_timer - dt
             if self.respawn_timer == 0.0:
                 self.player.hp = self.player.max_hp
+                self.player.missiles_ready = min(MISSILE_CAPACITY, self.player.missiles_ready + MISSILE_RESPAWN_BONUS)
                 self.player.invuln_timer = RESPAWN_INVULN_TIME
             else:
                 inp = type(inp)()
@@ -791,6 +806,7 @@ class GameWorld:
         self.locked_targets.clear()
         self.boss_rocks.clear()
         self.tower_strikes.clear()
+        self.shaft_sweep = None
         self.fleet_gun_beams.clear()
         self.moon_blade_laser = None
 
@@ -906,6 +922,7 @@ class GameWorld:
         self.locked_targets.clear()
         self.boss_rocks.clear()
         self.tower_strikes.clear()
+        self.shaft_sweep = None
         self._respawn_stage_entities()
 
     def _steer_player(self, dt: float, inp: InputState, frame: RailFrame) -> None:
@@ -1179,8 +1196,7 @@ class GameWorld:
                 wm_y = self.stronghold_y + ds_arc * math.sin(self.stronghold_pitch)
                 wm_frame = sample_stronghold_frame(wm_angle, wm_y, self.stronghold_pitch, radius=self.stronghold_radius)
             else:
-                wm_s = max(0.0, self.player.s + wm.v_offset_s)
-                wm_frame = self.rail.sample(wm_s)
+                wm_frame = self.rail.sample(self.rail.s_behind(self.player.s, -wm.v_offset_s))
             wm.base_u = self.player.u * 0.90 + wm.v_offset_u * spread
             wm.base_v = self.player.v * 0.90 + wm.v_offset_v
             if self.stage == "stronghold":
@@ -1651,6 +1667,11 @@ class GameWorld:
         self.player.pitch_angle = max(-0.45, min(0.45, self.player.pitch_angle + dv * 0.24 * strength))
         self.update_player_frame(self._frame)
 
+    @property
+    def glide_view(self) -> float:
+        """How far the camera has turned to the view of the glide at the end of the entry, from 0 to 1."""
+        return glide_view(self.entry_end_s - self.player.s) if self.stage == "planet" else 0.0
+
     def camera_projection(self) -> Mat4:
         """Use the same field of view for drawing and choosing a replacement."""
         planet = self.stage == "planet"
@@ -1659,7 +1680,7 @@ class GameWorld:
             self.view_aspect,
             z_near=0.2,
             z_far=PLANET_VIEW_FAR if planet else 2200.0,
-            fov=62.0 + ENTRY_FOV_GAIN * min(1.0, rush),
+            fov=62.0 + ENTRY_FOV_GAIN * min(1.0, rush) + GLIDE_VIEW_FOV * self.glide_view,
         )
 
     def _choose_replacement(self) -> Wingman:
@@ -1858,6 +1879,8 @@ class GameWorld:
     def add_score(self, points: int, position: Vec3, *, from_wingman: bool, is_bonus: bool = False) -> None:
         """Add the points of a target destroyed at the position, and show those that the player has earned."""
         self.player.score += points
+        if is_bonus:
+            self.squadron_bonus += points
         if from_wingman:
             return
         camera = self.camera
@@ -2026,7 +2049,7 @@ class GameWorld:
             self.camera.up = base_cam.up
             return
 
-        cam_frame = self.rail.sample(max(0.0, self.player.s - view.back))
+        cam_frame = self.rail.sample(self.rail.s_behind(self.player.s, view.back))
         look_frame = self.rail.sample(min(self.rail.total_length, self.player.s + CAMERA_LOOK_AHEAD))
 
         self.camera.position = cam_frame.to_world(
@@ -2051,6 +2074,11 @@ class GameWorld:
             eye = self.camera.position
             floor = moon_terrain_height(eye.x, eye.z, self.crater_ridges) + MOON_CAMERA_CLEARANCE
             self.camera.position = Vec3(eye.x, max(eye.y, floor), eye.z)
+        glide = self.glide_view
+        if glide > 0.0:
+            reach = (self.camera.target - self.camera.position).length()
+            self.camera.position -= cam_frame.up * (GLIDE_VIEW_DROP * view.above * glide)
+            self.camera.target += cam_frame.up * (GLIDE_VIEW_RISE * reach * glide)
         if self.turbulence > 0.0:
             shake = 0.34 * self.turbulence
             offset = cam_frame.right * (shake * math.sin(self.elapsed * 31.0) * math.sin(self.elapsed * 5.3))

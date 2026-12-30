@@ -45,7 +45,7 @@ The internal name is `Enemy.kind`. `tank` and `springer` are the subclasses `Moo
 | <img src="characters/repair_bot.png" width="200" alt="Repair robot (unarmed)"> | `repair_bot` | Repair robot (unarmed) | Fleet | `repair_bot` |
 | <img src="characters/bomber.png" width="200" alt="Bomber"> | `bomber` | Bomber | Planet | `bomber` |
 | <img src="characters/howitzer.png" width="200" alt="Self-propelled howitzer"> | `howitzer` | Self-propelled howitzer | Planet | `howitzer` |
-| <img src="characters/hatch_drone.png" width="200" alt="Small fighter shooting from behind pillars"> | `sentry` | Small fighter shooting from behind pillars | Stronghold | `hatch_drone` |
+| <img src="characters/hatch_drone.png" width="200" alt="Small fighter lying in ambush or shooting from behind pillars"> | `sentry` | Small fighter lying in ambush or shooting from behind pillars | Stronghold | `hatch_drone` |
 
 The code still has `choke` and `ambush`, which both use `fighter`, but they do not appear in any stage now.
 

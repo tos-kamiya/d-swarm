@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import math
+import random
 from dataclasses import replace
 from itertools import combinations, pairwise
 from typing import TYPE_CHECKING
@@ -29,6 +30,7 @@ from dswarm.entities import (
     Wingman,
 )
 from dswarm.geometry import (
+    choose_stake_face,
     closest_point_on_annular_sector_2d,
     compute_rock_surface_pose,
     moon_ridges_elevation,
@@ -173,7 +175,6 @@ from dswarm.tuning import (
 )
 
 if TYPE_CHECKING:
-    import random
     from collections.abc import Sequence
 
     from dswarm.cover import CoverPillar
@@ -380,6 +381,7 @@ def build_asteroid_meteors(rail: RailPath) -> list[CrossingMeteor]:
     """
     total = rail.total_length
     meteors: list[CrossingMeteor] = []
+    stake_rng = random.Random(2)  # noqa: S311
 
     # Opening foreshadowing pebbles: 2 small, well-spaced rocks drifting gently across the forward view
     # (trigger_offset_s, lead_s, start_u, start_v, vel_u, vel_v, vel_s, radius, color)
@@ -414,6 +416,7 @@ def build_asteroid_meteors(rail: RailPath) -> list[CrossingMeteor]:
                 scale=scale,
                 position=frame.to_world(su, sv),
                 color=color,
+                stake_face=choose_stake_face(stake_rng),
                 rot_x=idx * 0.9,
                 rot_y=idx * 1.3,
                 spin_x=0.28 + (idx % 3) * 0.08,
@@ -487,6 +490,7 @@ def build_asteroid_meteors(rail: RailPath) -> list[CrossingMeteor]:
                 scale=scale,
                 position=frame.to_world(su, sv),
                 color=color,
+                stake_face=choose_stake_face(stake_rng),
                 rot_x=offset_idx * 0.7,
                 rot_y=offset_idx * 1.1,
                 spin_x=0.22 + (offset_idx % 3) * 0.14,
@@ -1288,12 +1292,12 @@ def build_shaft_lasers(layer: StrongholdLayer) -> list[StationTurret]:
     """Line the wall of the shaft with upright rows of laser guns that point inward."""
     guns: list[StationTurret] = []
     low, high = SHAFT_LASER_HEIGHTS
-    levels = int((high - low) / SHAFT_LASER_SPACING) + 1
+    levels = round((high - low) / SHAFT_LASER_SPACING) + 1
     mount_r = layer.dome_radius - SHAFT_RAIL_DEPTH - STATION_TURRET_HEIGHT
     for row in range(SHAFT_LASER_ROWS):
         angle = math.tau * row / SHAFT_LASER_ROWS
         inward = Vec3(-math.cos(angle), 0.0, -math.sin(angle))
-        for level in range(levels):
+        for level in range(row % 2, levels, 2):  # Staggered from row to row
             y = layer.orbit_y + low + level * SHAFT_LASER_SPACING
             position = inward * -mount_r + Vec3(0.0, y, 0.0)
             guns.append(
@@ -1759,7 +1763,7 @@ def build_stronghold_layers() -> tuple[StrongholdLayer, ...]:
             pod_count=3,
             pod_hp=8,
             pod_orbit_radius=5.0,
-            sentry_count=4,
+            sentry_count=0,  # They wait in ambushes instead
             shape="square",
             flight_speed=STRONGHOLD_CHASE_SPEED,
         ),
@@ -2563,12 +2567,13 @@ def build_planet_enemies(rail: RailPath, planet: PlanetSurface) -> list[Enemy]:
     """Build the provisional Stage 5 roster: fighters and bombers first, then howitzer batteries on the ground."""
     enemies: list[Enemy] = []
 
-    # (pattern, kind, trig_frac, ahead, su_m, sv_m, tu_r, tv_r, close_spd); none during the atmospheric entry
+    # (pattern, kind, trig_frac, ahead, su_m, sv_m, tu_r, tv_r, close_spd). The first ones come while the craft
+    # still levels off, so that the fight begins in sight of the other squadrons
     formation_specs: list[tuple[str, str, float, float, float, float, float, float, float]] = [
         # Air defense zone
-        ("v_wedge", "flank", 0.315, 70.0, -3.2, 0.40, -0.18, 0.10, 8.0),
-        ("diamond", "swoop", 0.360, 68.0, -0.30, 2.9, 0.16, 0.10, 8.0),
-        ("echelon_right", "flank", 0.430, 68.0, 3.2, 0.20, 0.18, 0.10, 8.5),
+        ("v_wedge", "flank", 0.254, 70.0, -3.2, 0.40, -0.18, 0.10, 8.0),
+        ("diamond", "swoop", 0.300, 68.0, -0.30, 2.9, 0.16, 0.10, 8.0),
+        ("echelon_right", "flank", 0.385, 68.0, 3.2, 0.20, 0.18, 0.10, 8.5),
         ("line_abreast", "flank", 0.505, 68.0, -3.2, 0.25, -0.10, 0.12, 8.5),
         ("v_wedge", "swoop", 0.550, 68.0, 0.30, 2.8, 0.10, 0.12, 8.5),
         # Ground defense line: light air cover above the batteries
@@ -2597,8 +2602,8 @@ def build_planet_enemies(rail: RailPath, planet: PlanetSurface) -> list[Enemy]:
 
     # Bomber flights hold above the flight path and drop bombs: (trig_frac, lateral offsets)
     bomber_specs: list[tuple[float, tuple[float, ...]]] = [
-        (0.395, (0.0,)),
-        (0.465, (-7.0, 7.0)),
+        (0.335, (0.0,)),
+        (0.440, (-7.0, 7.0)),
         (0.590, (-8.0, 8.0)),
     ]
     for trig_frac, offsets in bomber_specs:

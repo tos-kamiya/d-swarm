@@ -1,5 +1,54 @@
 # d-swarm Release Notes
 
+## 0.9.0
+
+- In the first room of Stage 6, groups of three small fighters now lie in
+  ambush behind some of the towers. The boss fires its room-wide laser when
+  you reach one of them, and the fighters take off at the same moment, get
+  behind you, and open fire. They overtake you in the end, which is your
+  chance to shoot them down.
+- In the second room of Stage 6, the small fighters now leave their pillars
+  during the boss's room-wide laser and fire at you in your shelter.
+- One of the three gun columns that rise together in the second room of
+  Stage 6 now stays below the floor until you come closer.
+- The first two bosses of Stage 6 no longer start their room-wide laser where
+  a pillar beside you blocks the way to shelter, or where the sheltered area
+  is very narrow.
+- The five pods around the last boss of Stage 6 now take turns firing, each in
+  its own way: a single shot, a pair on both sides of you, three in a row, an
+  upright line of three, and a small version of the whips of the second boss.
+- In the third room of Stage 6, the guns on the wall are now staggered from
+  row to row, and from time to time they sweep the whole shaft with their
+  lasers, one level after another from the top down. Change your height to get
+  past them, or destroy the guns near you to open a gap.
+- The second and third rooms of Stage 6 are now darker. In the second one, the
+  orange energy channels light the room, with surges that run from the center
+  over the floor and up the walls. In the third one, the blue light from the
+  bottom of the shaft now shimmers faintly on the walls like that of a reactor
+  pool.
+- The ground of Stage 5 no longer looks like a patchwork of triangles: the sand
+  lies in smooth dunes, and the grass thins out into it. It also takes less
+  time to draw.
+- After the boss of Stage 5, there is now a dark shaft to dive into, which leads
+  on to Stage 6. It used to look like the closed bottom of a pit.
+- Seen from above, Stage 5 now has hundreds of towers around its shaft, which
+  thin out with the distance, and no longer only along your route.
+- The rocks that rush at you in Stage 2 and float in Stages 5 and 6 now carry the
+  small alien device that steers them by gravity: a low stake with a hazy orange
+  ring of light. It is only for show.
+- You are no longer alone in Stage 5: other squadrons have landed before you, and
+  are already fighting their way to the shaft over the plains, from all
+  directions. You see the faint lights of their battles in the distance, until
+  the haze near the ground hides them. The end of the descent now takes some
+  seconds longer, with a wider view of the plains.
+- These squadrons also fly home with you in the ending: you see them in the
+  distance, and they leave for Phobos one after another.
+- You now get 10 missiles back, up to the maximum of 20, when a wingman
+  replaces your destroyed ship.
+- The crater rims of Stage 3 now vary more in height.
+- In a long fight against the boss of Stage 2, the rocks fired by its mass
+  driver now speed up after one minute, up to twice their usual speed.
+
 ## 0.8.0
 
 - Stage 4 Wave 2 now eases down to half rail speed as you approach the

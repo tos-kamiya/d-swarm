@@ -3,11 +3,14 @@
 # SPDX-License-Identifier: MIT
 from __future__ import annotations
 
+import csv
+import io
 import random
 from dataclasses import replace
 
 from dswarm.entities import Projectile
-from dswarm.simulation import SKILLS, SimulatedPilot, find_threats, simulate_stage
+from dswarm.simulation import SKILLS, SimulatedPilot, find_threats, simulate_stage, write_campaigns
+from dswarm.squadron import SquadronState
 from dswarm.world import GameWorld
 
 
@@ -17,6 +20,30 @@ def test_simulated_run_is_repeatable_and_accounts_for_all_damage() -> None:
     assert first == second
     assert first.kills > 0
     assert sum(first.damage_by_source.values()) == first.total_damage
+
+
+def test_records_of_campaigns_tell_what_happened_in_each_stage() -> None:
+    novice = SKILLS["novice"]
+    cleared = simulate_stage("space", novice, 1)
+    lost = simulate_stage("stronghold", novice, 1, squadron=SquadronState(hp=1, wingmen=1, score=500))
+    cut_short = simulate_stage("space", SKILLS["average"], 0, time_limit=5.0)
+    file = io.StringIO()
+    write_campaigns(file, [[cleared, lost], [cut_short]])
+    assert "\r" not in file.getvalue()
+    rows = list(csv.DictReader(io.StringIO(file.getvalue())))
+    assert [(r["skill"], r["stage"], r["outcome"]) for r in rows] == [
+        ("average", "space", "timeout"),
+        ("novice", "space", "clear"),
+        ("novice", "stronghold", "lost"),
+    ]
+    for r in rows:
+        assert int(r["wingmen_start"]) - int(r["respawns"]) - int(r["repairs"]) == int(r["wingmen_end"])
+        assert 0 <= int(r["squadron_bonus"]) <= int(r["stage_score"])
+    assert int(rows[1]["squadron_bonus"]) > 0
+    assert rows[1]["hp_before_repair"] == rows[1]["hp_at_end"]
+    assert (rows[2]["hp_at_start"], rows[2]["wingmen_start"], rows[2]["respawns"]) == ("1", "1", "1")
+    assert (rows[2]["hp_at_end"], rows[2]["hp_before_repair"]) == ("0", "0")
+    assert int(rows[2]["stage_score"]) == lost.squadron.score - 500
 
 
 def test_shots_are_told_apart_by_their_own_numbers() -> None:
@@ -40,6 +67,17 @@ def test_careful_pilot_takes_less_damage_than_a_blind_one() -> None:
         simulate_stage("stronghold", blind, s, invincible=True, time_limit=32.0).total_damage for s in range(3)
     )
     assert careful_damage < blind_damage
+
+
+def test_anchi_only_holds_the_trigger_down() -> None:
+    world = GameWorld(stage="space", seed=0)
+    pilot = SimulatedPilot(SKILLS["anchi"], random.Random(1))
+    for _ in range(90):
+        inp = pilot.poll(world)
+        assert inp.fire
+        assert (inp.move_x, inp.move_y, inp.aim_x, inp.aim_y) == (0.0, 0.0, 0.0, 0.0)
+        world.update(1.0 / 30.0, inp)
+    assert (world.player.offset_u, world.player.offset_v) == (0.0, 0.0)
 
 
 def test_pilot_keeps_track_of_moves_it_has_already_decided_on() -> None:

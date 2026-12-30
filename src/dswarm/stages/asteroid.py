@@ -19,6 +19,9 @@ from dswarm.tuning import (
     ASTEROID_BOSS_DRIVER_OFFSET,
     ASTEROID_BOSS_ENTRY_U,
     ASTEROID_BOSS_FAST_ROCK_INTERVAL,
+    ASTEROID_BOSS_FAST_ROCK_MAX_SCALE,
+    ASTEROID_BOSS_FAST_ROCK_RAMP_START,
+    ASTEROID_BOSS_FAST_ROCK_RAMP_TIME,
     ASTEROID_BOSS_FAST_ROCK_REL_SPEED,
     ASTEROID_BOSS_FLYBY_DURATION,
     ASTEROID_BOSS_ORBIT_RADIUS,
@@ -37,6 +40,12 @@ if TYPE_CHECKING:
     from dswarm.input import InputState
     from dswarm.rail import RailFrame
     from dswarm.world import GameWorld
+
+
+def fast_rock_speed(fight_time: float) -> float:
+    """Return how fast the Mass Driver hurls rocks toward the player, some time after the boss has appeared."""
+    ramp = max(0.0, min(1.0, (fight_time - ASTEROID_BOSS_FAST_ROCK_RAMP_START) / ASTEROID_BOSS_FAST_ROCK_RAMP_TIME))
+    return ASTEROID_BOSS_FAST_ROCK_REL_SPEED * (1.0 + (ASTEROID_BOSS_FAST_ROCK_MAX_SCALE - 1.0) * ramp)
 
 
 class AsteroidStage:
@@ -158,7 +167,7 @@ class AsteroidStage:
             if pod.pod_kind == "mining_robot":
                 pod.fire_timer -= dt
                 if pod.fire_timer <= 0.0:
-                    self._launch_boss_rock(pod.position, frame, fast=False)
+                    self._launch_boss_rock(pod.position, frame, ASTEROID_BOSS_SLOW_ROCK_REL_SPEED, fast=False)
                     pod.fire_timer = ASTEROID_BOSS_SLOW_ROCK_INTERVAL
             elif pod.pod_kind == "mass_driver":
                 driver_alive = True
@@ -171,7 +180,7 @@ class AsteroidStage:
                 else:
                     boss.mass_driver_charge = 0.0
                 if pod.fire_timer <= 0.0:
-                    self._launch_boss_rock(pod.position, frame, fast=True)
+                    self._launch_boss_rock(pod.position, frame, fast_rock_speed(boss.approach_age), fast=True)
                     boss.mass_driver_charge = 0.0
                     pod.fire_timer = ASTEROID_BOSS_FAST_ROCK_INTERVAL
         if not driver_alive:
@@ -227,11 +236,10 @@ class AsteroidStage:
                 )
             )
 
-    def _launch_boss_rock(self, origin: Vec3, frame: RailFrame, *, fast: bool) -> None:
+    def _launch_boss_rock(self, origin: Vec3, frame: RailFrame, rel_speed: float, *, fast: bool) -> None:
         """Hurl a slow boulder (Mining Robot) or high-speed rock (Mass Driver) toward the player."""
         world = self.world
         muzzle = origin - frame.forward * (5.2 if fast else 3.2)
-        rel_speed = ASTEROID_BOSS_FAST_ROCK_REL_SPEED if fast else ASTEROID_BOSS_SLOW_ROCK_REL_SPEED
         # Aim toward the player's current screen-plane slot while matching player forward travel speed
         to_target = world.player.world_pos - muzzle
         dist = to_target.length()

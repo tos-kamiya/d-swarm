@@ -32,6 +32,7 @@ LASER_SIGHT_MAX_PAD = 2.6
 MISSILE_COOLDOWN = 0.55
 MISSILE_CAPACITY = 20
 MISSILE_RELOAD_TIME = 1.0  # Seconds until one more missile is ready
+MISSILE_RESPAWN_BONUS = 10  # Brought along by the wingman that replaces the ship
 MISSILE_SPEED = 82.0 / 3.0
 MISSILE_DAMAGE = 3
 MISSILE_HIT_MARGIN = 0.65  # Added to the radii of the missile and its target
@@ -90,6 +91,10 @@ ASTEROID_BOSS_DRIVER_BARRIER_XY = 5.8
 ASTEROID_BOSS_DRIVER_BARRIER_Z = 9.6
 ASTEROID_BOSS_SLOW_ROCK_REL_SPEED = 18.0  # Mining Robot: slow looming boulder
 ASTEROID_BOSS_FAST_ROCK_REL_SPEED = 62.0  # Mass Driver: high-speed railgun rock
+# A long fight must not end in a stalemate in which the laser of an idle player shoots down every rock of the Mass Driver
+ASTEROID_BOSS_FAST_ROCK_RAMP_START = 60.0  # Seconds after the boss appears; every usual fight is over by then
+ASTEROID_BOSS_FAST_ROCK_RAMP_TIME = 60.0  # Seconds until the rocks reach their top speed
+ASTEROID_BOSS_FAST_ROCK_MAX_SCALE = 2.0
 ASTEROID_BOSS_SLOW_ROCK_INTERVAL = 2.45
 ASTEROID_BOSS_FAST_ROCK_INTERVAL = 2.65
 ASTEROID_BOSS_DRIVER_CHARGE_TIME = 0.65
@@ -265,7 +270,7 @@ REPAIR_BOT_ACTIVE_AHEAD = 130.0
 
 # Moon crater-cover & distant laser tower parameters
 MOON_TOWER_EMITTER_HEIGHT = 45.6
-MOON_TERRAIN_SEED = 4  # Of the ridges, plants, and gas bags, which never change; one that rewards skill
+MOON_TERRAIN_SEED = 342  # Of the ridges, plants, and gas bags, which never change
 MOON_WAVE2_TRIGGER_S = 675.0
 MOON_BOSS_TRIGGER_S = 1505.0
 MOON_BOSS_STANDOFF_S = 1564.0
@@ -411,6 +416,21 @@ WHIP_REACH = (0.7, 16.0)  # Distances from the aim at which the first and the la
 WHIP_FLARE = 0.6  # Below 1, the whips part early, so that they can be told from each other
 WHIP_CURL = 1.0  # Angle by which the end of a whip runs ahead of its claw
 WHIP_PAUSE = 2.0  # Between the last shot of a lash and the next lash
+# The pods of the last boss take turns. Each fires its own salvos, one after another, given as the places
+# (right, up) relative to the player at which the shots pass. The fifth pod lashes out with whips instead
+OVERMIND_POD_SALVOS: tuple[tuple[tuple[tuple[float, float], ...], ...], ...] = (
+    (((0.0, 0.0),),),  # A single shot
+    (((-2.4, 0.0), (2.4, 0.0)),),  # A pair on both sides, against dodging sideways
+    (((0.0, 0.0),), ((0.0, 0.0),), ((0.0, 0.0),)),  # Three in a row, which follow the player
+    (((0.0, -3.0), (0.0, 0.0), (0.0, 3.0)),),  # Upright, unlike the bursts of the core
+)
+OVERMIND_POD_SHOT_INTERVAL = 0.25  # Between the salvos of a turn
+OVERMIND_POD_TURN_PAUSE = 1.5  # Between the turns of two pods
+OVERMIND_POD_MIN_ROUND = 4.0  # The last pods left do not get their turns more often than this
+OVERMIND_WHIPS = 2  # Of the fifth pod, on opposite sides
+OVERMIND_WHIP_SHOTS = 4  # In each whip
+OVERMIND_WHIP_SHOT_INTERVAL = 0.12
+OVERMIND_WHIP_REACH = (0.7, 9.0)
 STRONGHOLD_ORBIT_HEIGHT = 15.0
 STRONGHOLD_WALL_HEIGHT = 21.0
 STRONGHOLD_VAULT_HEIGHT = 13.0
@@ -443,6 +463,8 @@ GUN_COLUMN_WAVE_GUNS = (2, 3, 4)  # Guns on each column of a wave
 GUN_COLUMN_OFFSETS = (-6.0, 5.5, -3.0, 7.0, 3.0, -7.0, 0.5)  # Repeating offsets from the flight path
 GUN_COLUMN_FIRST_ARC = 62.0  # Well beyond the boss
 GUN_COLUMN_SPACING_ARC = 26.0
+GUN_COLUMN_LATE_SPOTS = (1,)  # Those of each wave that stay below the floor until the squadron is close
+GUN_COLUMN_LATE_ARC = 52.0  # How close; a column takes 21 m of flight to rise, and its guns need time to be shot
 GUN_COLUMN_MIN_GAP_ARC = 14.0  # Between neighboring columns
 GUN_COLUMN_RETRACT_TIME = 1.8
 GUN_COLUMN_GUN_HP = 3
@@ -452,8 +474,10 @@ GUN_COLUMN_GUN_SPOTS = ((0, -1), (1, 1), (0, 1), (1, -1))
 # Third room: a deep shaft, whose wall carries upright rows of laser guns that never run out
 SHAFT_HEIGHT = 288.0
 SHAFT_LASER_ROWS = 6
-SHAFT_LASER_SPACING = 10.0
-SHAFT_LASER_HEIGHTS = (-60.0, 50.0)  # Range covered by each row, relative to the flight level
+# Between the levels, close enough for a sweep to leave no free height. Neighboring rows take turns to have a gun there
+SHAFT_LASER_SPACING = 4.4
+# Range covered by each row, relative to the flight level. It ends out of view, and the camera shows more of what is below
+SHAFT_LASER_HEIGHTS = (-44.0, 26.4)
 SHAFT_RAIL_DEPTH = 1.2  # How far the rails that carry the guns stand out from the wall
 SHAFT_LASER_BEARING = (0.95, 2.0)  # Angle ahead on the circular track between which a row fires
 SHAFT_LASER_INTERVAL = 3.4  # Between volleys
@@ -464,14 +488,51 @@ SHAFT_LASER_RADIUS = 1.3
 SHAFT_LASER_BEAM_SCALE = 0.4  # Thickness of the beam, relative to that of the lunar tower
 SHAFT_LASER_RESPAWN_TIME = 5.0
 SHAFT_LASER_EMERGE_TIME = 1.0
+# After some volleys, the guns of the same height, on every other row, sweep their level together, one level after another from the top down
+SHAFT_SWEEP_VOLLEYS = 4  # Before each sweep
+SHAFT_SWEEP_STEP = 0.4  # Between the levels; what is left of it after the beams is the time to change places
+SHAFT_SWEEP_CHARGE_TIME = 1.2
+SHAFT_SWEEP_FIRE_TIME = 0.25  # Shorter than the step, so that only one level fires at a time
+SHAFT_SWEEP_YAW = math.radians(65.0)  # To both sides; enough for three rows to cover the track between them
+SHAFT_SWEEP_REACH = 62.0  # Only one or two of the guns of a level reach any place on the track
+SHAFT_SWEEP_RADIUS = 1.3
 FALLING_GUN_GRAVITY = 20.0
 SENTRY_HP = 2
 SENTRY_RANGE = (9.0, 44.0)
 SENTRY_FIRE_INTERVAL = 2.4
+# While the second boss sweeps the room, they come out and fire past the pillar that shields the player
+SENTRY_SORTIE_AHEAD = 15.0
+SENTRY_SORTIE_OFFSETS = (7.0, -7.0, 9.0, -9.0, 11.0, -11.0)  # Places to try, to the right of the player
+SENTRY_SORTIE_SPEED = 30.0
+SENTRY_SORTIE_RANGE = 85.0  # They also come from a pillar this far ahead, the distance between two of them
+SENTRY_SORTIE_FIRE_INTERVAL = 1.1
+SENTRY_CLEARANCE = 1.2  # Kept from the pillars on the way
+# Sentries that wait on the floor of the first room, at the only towers where its boss sweeps the room
+AMBUSH_TOWER_IDS = (5, 9, 12)  # On the track, near its middle, and farther apart than the boss flies between its sweeps
+AMBUSH_SPOTS = ((6.5, -1.3), (6.5, 1.3), (9.0, 0.0))  # Behind the tower as the squadron sees it, and to the right
+AMBUSH_VIEW_ARC = 18.0  # Distance of the squadron from the tower for which that applies
+AMBUSH_LEAVE_ASIDE = 9.0  # How far they swerve to the side at first, to come out from behind the tower
+AMBUSH_REFILL_ARC = 190.0  # Others take the place of those that are gone while the squadron is this far away
+AMBUSH_SWING_TIME = 1.4  # From the floor to their stations behind the player
+AMBUSH_SWING_ASIDE = 13.0  # Distance at which those on the sides pass the player
+AMBUSH_STATIONS = ((-13.0, -7.5, 1.5), (-13.0, 7.5, 1.5), (-8.0, 0.0, -4.5))  # Ahead of the player, right, and up
+AMBUSH_MIN_HEIGHT = 1.8  # Above the floor, once in the air
+AMBUSH_FOLLOW_RATE = 1.5  # How quickly they follow the player to the side (1/s)
+AMBUSH_TAIL_TIME = 3.0  # Time behind the player
+AMBUSH_FIRE_DELAY = 0.1  # From the arrival behind the player to the first shot, soon after the sweep
+AMBUSH_FIRE_STAGGER = 0.35  # Between the shots of the three
+AMBUSH_FIRE_INTERVAL = 1.9
+AMBUSH_SHOT_SPEED = 12.0  # Relative to the player. Slow, as the shots come from behind and close by
+AMBUSH_WARNING_TIME = 0.5  # The lamps flicker before each shot
+AMBUSH_DODGE_SPEED = 30.0  # Sideways, past the towers
+AMBUSH_ESCAPE_SPEED = 15.0  # Relative to the player, whom they overtake in the end
+AMBUSH_ESCAPE_ARC = 95.0  # Distance ahead at which they are gone, around the bend
 SWEEP_CHARGE_TIME = 2.4  # Time to get behind a pillar before the boss sweeps the room
 SWEEP_FIRE_TIME = 0.9
 SWEEP_COVER_ARC = (9.0, 14.0)  # Distance to the sheltering pillar at which the boss starts charging
-SWEEP_COOLDOWNS = (7.0, 6.5, 6.0)
+SWEEP_MIN_SHADOW = 4.5  # Width of the shadow that the player can reach
+SWEEP_FREE_MARGIN = 1.0  # Kept from the pillars all along the way to it
+SWEEP_COOLDOWNS = (5.0, 6.5, 6.0)
 # After the sweep, the squadron waits until the player has steered clear of the pillar ahead
 SWEEP_PAUSE_TIMES = (0.7, 3.0)  # Shortest and longest wait
 SWEEP_PAUSE_LOOK_AHEAD = 20.0

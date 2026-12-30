@@ -14,8 +14,10 @@ from pyglet.graphics.shader import Shader, ShaderProgram
 from pyglet.math import Mat4, Vec3
 
 from dswarm.geometry import (
+    PLANET_PIT_SPOKES,
     PLANET_RADII,
     PLANET_SECTORS,
+    PLANET_SHAFT_RADIUS,
     PLANET_SPHERE_CENTER,
     PLANET_SPHERE_RADIUS,
     build_broken_sphere,
@@ -674,6 +676,118 @@ vec3 dawn(vec3 dir, float h)
 }
 """
 
+# Light of the channels of energy on the floor of the second stronghold room and on the ribs of its wall. Their paths are
+# those of FLOOR_CHANNELS in assets/stronghold/build_rooms.py, as (distance from the center, offset to the side)
+VAULT_LIGHT_GLSL = """
+uniform vec3 vault_light;  // Color of the channels, black = none
+uniform vec2 vault_range;  // Heights of the floor and of the top of the vault
+uniform float room_time;
+uniform float feed;  // 1 = the glowing parts of this model are channels, which surge
+
+const float BAY = 0.52359878;  // Angle between the channels
+const float CHANNEL_REACH = 3.2;
+const vec2 MAIN_EVEN[8] = vec2[8](vec2(15.2, 0.0), vec2(27.0, 0.0), vec2(29.2, 2.2), vec2(43.0, 2.2),
+    vec2(47.4, -2.2), vec2(60.0, -2.2), vec2(62.2, 0.0), vec2(86.0, 0.0));
+const vec2 MAIN_ODD[8] = vec2[8](vec2(15.2, 0.0), vec2(34.0, 0.0), vec2(36.4, -2.4), vec2(52.0, -2.4),
+    vec2(54.4, 0.0), vec2(62.0, 0.0), vec2(71.0, 0.0), vec2(86.0, 0.0));
+const vec2 SIDE_EVEN[8] = vec2[8](vec2(29.0, -2.0), vec2(39.0, -2.0), vec2(42.5, -5.5), vec2(54.0, -5.5),
+    vec2(65.0, 1.6), vec2(70.0, 1.6), vec2(73.0, 4.6), vec2(81.0, 4.6));
+const vec2 SIDE_ODD[8] = vec2[8](vec2(38.0, 1.4), vec2(47.0, 1.4), vec2(50.6, 5.0), vec2(61.0, 5.0),
+    vec2(58.0, -1.8), vec2(66.0, -1.8), vec2(69.4, -5.2), vec2(78.0, -5.2));
+
+vec2 nearest(vec2 p, vec2 a, vec2 b)
+{
+    vec2 ab = b - a;
+    return a + ab * clamp(dot(p - a, ab) / dot(ab, ab), 0.0, 1.0);
+}
+
+vec2 closer(vec2 p, vec2 a, vec2 b)
+{
+    return dot(p - a, p - a) < dot(p - b, p - b) ? a : b;
+}
+
+// Surges of energy run from the center over the floor and up the ribs. Those of neighboring channels alternate
+float surge(float way, float odd)
+{
+    return 0.30 + 1.25 * pow(0.5 + 0.5 * cos(6.2831853 * (way / 64.0 - room_time / 5.0 + 0.5 * odd)), 4.0);
+}
+
+float glow_from(vec3 to_light, vec3 n)
+{
+    float d2 = dot(to_light, to_light);
+    // The light wraps around, as the channels stand out a little and the air is hazy
+    float facing = max(0.45 + 0.55 * dot(n, to_light) / sqrt(d2 + 0.01), 0.0);
+    return facing / (1.0 + d2 / (CHANNEL_REACH * CHANNEL_REACH));
+}
+
+bool in_vault(vec3 place)
+{
+    return vault_light.r > 0.0 && place.y > vault_range.x - 1.5 && place.y < vault_range.y + 1.5;
+}
+
+// Turn a place into the bay around its closest channel: distance along it, height, and offset. w tells every other bay
+vec4 bay_place(vec3 place)
+{
+    float bay = floor(atan(place.z, -place.x) / BAY + 0.5);
+    float c = cos(bay * BAY);
+    float s = sin(bay * BAY);
+    vec2 p = vec2(-place.x, place.z);
+    return vec4(p.x * c + p.y * s, place.y - vault_range.x, p.y * c - p.x * s, mod(bay, 2.0));
+}
+
+// Length of the way that the energy has come at a place on a channel
+float channel_way(vec4 p)
+{
+    return p.x > 84.0 || p.y > 2.0 ? 86.0 + p.y + max(80.0 - p.x, 0.0) : p.x;
+}
+
+vec3 channel_light(vec3 place, vec3 normal)
+{
+    vec4 p = bay_place(place);
+    vec4 turned = bay_place(place + normal);
+    vec3 n = turned.xyz - p.xyz;
+    if (abs(turned.w - p.w) > 0.5) {  // The normal crosses over to the next bay
+        n = vec3(0.0, normal.y, 0.0);
+    }
+    bool odd = p.w > 0.5;
+    vec2 on_main = vec2(1e4);
+    vec2 on_side = vec2(1e4);
+    for (int i = 0; i < 7; i++) {
+        on_main = closer(p.xz, on_main, odd ? nearest(p.xz, MAIN_ODD[i], MAIN_ODD[i + 1])
+            : nearest(p.xz, MAIN_EVEN[i], MAIN_EVEN[i + 1]));
+        if (i != 3) {  // The gap between the two side channels
+            on_side = closer(p.xz, on_side, odd ? nearest(p.xz, SIDE_ODD[i], SIDE_ODD[i + 1])
+                : nearest(p.xz, SIDE_EVEN[i], SIDE_EVEN[i + 1]));
+        }
+    }
+    float sum = glow_from(vec3(on_main.x, 0.3, on_main.y) - p.xyz, n) * surge(on_main.x, p.w);
+    sum += 0.6 * glow_from(vec3(on_side.x, 0.3, on_side.y) - p.xyz, n) * surge(on_side.x, p.w);
+    // The rib stands upright up to the vault, and then bends over to the opening in the middle
+    float rise = clamp((p.y - 21.0) / 13.0, 0.0, 0.97);
+    vec3 on_rib = vec3(14.0 + 71.6 * sqrt(1.0 - rise * rise), max(p.y, 0.3), 0.0);
+    sum += 1.3 * glow_from(on_rib - p.xyz, n) * surge(channel_way(vec4(on_rib, 0.0)), p.w);
+    // Dark at the border to the next bay, whose channels take other paths, or a seam would show
+    float border = 1.0 - abs(p.z) / max(p.x * tan(BAY * 0.5), 0.001);
+    return vault_light * sum * smoothstep(0.0, 0.5, border);
+}
+"""
+
+# Light that shimmers like that in a pool of water above a reactor
+POOL_LIGHT_GLSL = """
+float pool_shimmer(vec3 place)
+{
+    // Webs of bright lines, which are where slowly swaying waves cross zero
+    vec3 p = place * 0.11 + vec3(0.0, -room_time * 0.22, 0.0);
+    float web = 0.0;
+    for (int i = 0; i < 2; i++) {
+        p += 0.9 * sin(p.yzx * 1.3 + vec3(0.0, 1.7, 3.1) + room_time * 0.31);
+        web += pow(1.0 - abs(sin(p.x + p.z) * cos(p.y - 0.6 * p.z)), 5.0);
+        p = p * 1.7 + 2.3;
+    }
+    return web;
+}
+"""
+
 SOLID_FRAGMENT_SHADER = (
     """#version 330 core
 in vec3 v_place;
@@ -712,6 +826,7 @@ uniform vec3 tint;
 uniform float lamp;  // Brightness of the glowing parts, 1 = normal
 uniform vec3 deep_light;  // Light that shines up from the bottom of a shaft, black = none
 uniform vec2 deep_range;  // Heights of the bottom and of the level that the light just reaches
+uniform float shimmer;  // Share of the light from below that moves like that under water
 uniform vec3 fog_color;
 uniform float fog_near;
 uniform float fog_far;
@@ -723,6 +838,8 @@ uniform float near_alpha;
 """
     + DAWN_GLSL
     + ROCK_SURFACE_GLSL
+    + VAULT_LIGHT_GLSL
+    + POOL_LIGHT_GLSL
     + """
 const float PI = 3.14159265;
 const float DEEP_HAZE = 0.09;  // Share of the light from below that the air scatters
@@ -817,12 +934,21 @@ void main()
     vec3 fresnel = f0 + (max(vec3(1.0 - roughness), f0) - f0) * pow(1.0 - clamp(dot(n, v), 0.0, 1.0), 5.0);
     lit += (color * (1.0 - metallic) * sky + fresnel * surroundings(reflect(-v, n), roughness)) * openness * openness
         * fill;
-    lit += color * v_surface.z * lamp;
+    float power = lamp;
+    if (in_vault(v_world_pos)) {
+        lit += mix(v_color, vec3(0.3), 0.3) * channel_light(v_world_pos, n) * openness;
+        if (feed > 0.5) {
+            vec4 spot = bay_place(v_world_pos);
+            power *= surge(channel_way(spot), spot.w);
+        }
+    }
+    lit += color * v_surface.z * power;
 
     // The light from below brushes along upright walls too. It is not tinted, or red walls would swallow the blue
     float deep = 1.0 - clamp((v_world_pos.y - deep_range.x) / max(deep_range.y - deep_range.x, 0.001), 0.0, 1.0);
     deep *= sqrt(deep);
-    lit += mix(v_color, vec3(0.3), 0.4) * deep_light * deep * (0.55 - 0.45 * n.y) * openness;
+    float ripple = deep > 0.0 && shimmer > 0.0 ? mix(1.0, 0.35 + 1.5 * pool_shimmer(v_world_pos), shimmer) : 1.0;
+    lit += mix(v_color, vec3(0.3), 0.4) * deep_light * deep * ripple * (0.55 - 0.45 * n.y) * openness;
 
     // Compress bright values, then encode for the display. The exposure keeps the markings saturated
     lit *= 0.6;
@@ -955,7 +1081,7 @@ GROUND_FRAGMENT_SHADER = (
     """#version 330 core
 in vec3 v_world_pos;
 in vec3 v_normal;
-in vec4 v_color;  // Alpha: 1 = built surface in this color, 0 = sand and grass
+in vec4 v_color;  // Alpha: 2 = the dark of the shaft, 1 = built surface in this color, 0 = sand and grass
 out vec4 frag_color;
 
 uniform vec3 camera_pos;
@@ -970,8 +1096,6 @@ uniform float orbit;  // 1 = seen from so high that only deserts, green plains, 
     + DAWN_GLSL
     + NOISE_GLSL
     + """
-const float FACET = 9.0;  // Size of the small facets in meters
-
 // The same as meadow_share() in geometry.py
 float meadow(vec2 p)
 {
@@ -992,44 +1116,61 @@ float sea_depth(vec2 p)
     return mix(near, far, smoothstep(2500.0, 7000.0, length(p)));
 }
 
-vec2 hash(vec2 p)
+// Smooth noise and its slope
+vec3 bumps(vec2 p)
 {
-    vec2 q = vec2(dot(p, vec2(127.1, 311.7)), dot(p, vec2(269.5, 183.3)));
-    return fract(sin(q) * 43758.5453);
+    vec2 i = floor(p);
+    vec2 f = p - i;
+    vec2 u = f * f * (3.0 - 2.0 * f);
+    float a = grain(i);
+    float b = grain(i + vec2(1, 0)) - a;
+    float c = grain(i + vec2(0, 1)) - a;
+    float d = grain(i + vec2(1, 1)) - a - b - c;
+    return vec3(a + b * u.x + c * u.y + d * u.x * u.y, 6.0 * f * (1.0 - f) * (vec2(b, c) + d * u.yx));
 }
 
 void main()
 {
-    // Find the triangle of a skewed grid that the point lies in. The grid is bent, so that no two facets look the same
+    if (v_color.a > 1.5) {
+        frag_color = vec4(0.0, 0.0, 0.0, 1.0);
+        return;
+    }
     vec2 p = v_world_pos.xz;
-    vec2 bent = p + 2.6 * vec2(sin(p.y * 0.19 + sin(p.x * 0.07) * 2.0), sin(p.x * 0.17 + sin(p.y * 0.09) * 2.0));
-    vec2 grid = vec2(bent.x - bent.y * 0.57735, bent.y * 1.1547) / FACET;
-    vec2 cell = floor(grid);
-    vec2 inside = grid - cell;
-    float half_cell = step(1.0, inside.x + inside.y);
-    vec2 middle = cell + mix(vec2(1.0 / 3.0), vec2(2.0 / 3.0), half_cell);
-    vec2 center = vec2(middle.x + middle.y * 0.5, middle.y * 0.866) * FACET;
-    vec2 random = hash(cell + half_cell * 0.37);
-    // Facets smaller than a few pixels would flicker
-    float detail = 1.0 - smoothstep(0.10, 0.45, max(length(dFdx(grid)), length(dFdy(grid))));
+    // Details smaller than a few pixels would flicker
+    float pixel = max(length(dFdx(p)), length(dFdy(p)));
+    float detail = 1.0 - smoothstep(1.5, 6.0, pixel);
+    float fine = 1.0 - smoothstep(0.4, 1.6, pixel);
+    vec3 patches = vec3(0.5, 0.0, 0.0);  // Some 13 m wide
+    vec3 clumps = vec3(0.5, 0.0, 0.0);  // Some 3 m wide
+    if (detail > 0.0) {
+        patches = mix(patches, bumps(mat2(0.8, 0.6, -0.6, 0.8) * p * 0.075), detail);
+        patches.yz = mat2(0.8, -0.6, 0.6, 0.8) * patches.yz;
+    }
+    if (fine > 0.0) {
+        clumps = mix(clumps, bumps(p * 0.33 + 17.0), fine);
+    }
 
-    float share = mix(meadow(p), meadow(center) + (random.x - 0.5) * 0.35, detail);
-    float grass = mix(smoothstep(-0.12, 0.12, share), step(0.0, share), detail);
-    float ragged = (layered_noise(p * 0.0045) - 0.5) * 0.30;
-    float region = smoothstep(-0.03, 0.03, layered_noise(p * 0.00028 + 11.0) - 0.46 + ragged);
-    grass = mix(grass, region, orbit);
+    // The grass thins out into the sand in ragged tongues and clumps
+    float share = meadow(p) + (patches.x - 0.5) * 0.9 + (clumps.x - 0.5) * 0.5;
+    float grass = smoothstep(-0.16, 0.16, share);
+    float ragged = 0.0;
+    if (orbit > 0.0) {
+        ragged = (layered_noise(p * 0.0045) - 0.5) * 0.30;
+        grass = mix(grass, smoothstep(-0.03, 0.03, layered_noise(p * 0.00028 + 11.0) - 0.46 + ragged), orbit);
+    }
     float depth = sea_depth(p);
     float edge = fwidth(depth) + 0.0004;
     float sea = smoothstep(-edge, edge, depth) * (1.0 - v_color.a);
     grass *= 1.0 - smoothstep(-0.012, -0.004, depth);  // Beach
-    vec3 sand_color = vec3(0.84, 0.74, 0.55) * (1.0 + (random.y - 0.5) * 0.10 * detail);
-    vec3 grass_color = mix(vec3(0.27, 0.40, 0.17), vec3(0.38, 0.45, 0.19), mix(0.5, random.y, detail));
+    float mottle = (patches.x - 0.5) * 0.6 + (clumps.x - 0.5) * 0.4;
+    vec3 sand_color = vec3(0.84, 0.74, 0.55) * (1.0 + mottle * 0.16);
+    vec3 grass_color = mix(vec3(0.27, 0.40, 0.17), vec3(0.38, 0.45, 0.19), clamp(0.5 + mottle * 1.3, 0.0, 1.0));
     vec3 base = mix(mix(sand_color, grass_color, grass), v_color.rgb, v_color.a);
 
     // Sand lies in low dunes across the wind, and grass is rougher
-    vec2 tilt = (random - 0.5) * mix(0.16, 0.24, grass);
-    tilt.x += sin(center.x * 0.16 + sin(center.y * 0.05) * 2.0) * 0.16 * (1.0 - grass);
-    vec3 n = normalize(v_normal + vec3(tilt.x, 0.0, tilt.y) * detail * (1.0 - v_color.a));
+    vec2 tilt = -(patches.yz * 0.10 + clumps.yz * mix(0.05, 0.16, grass));
+    tilt.x += sin(p.x * 0.16 + sin(p.y * 0.05) * 2.0 + patches.x * 2.4) * 0.16 * (1.0 - grass) * detail;
+    vec3 n = normalize(v_normal + vec3(tilt.x, 0.0, tilt.y) * (1.0 - v_color.a));
 
     // The gentle slopes of the plains would show up as a disk from orbit
     vec3 level = normalize(v_world_pos - planet_center);
@@ -1056,8 +1197,10 @@ void main()
     }
 
     // Clouds far below, and the bright air at the edge of the planet
-    float cloud = smoothstep(0.52, 0.68, layered_noise(p * vec2(0.00022, 0.00036) + 3.0) + ragged * 0.8) * orbit;
-    color = mix(color, vec3(0.42, 0.38, 0.48) + vec3(0.62, 0.42, 0.32) * sun, cloud * 0.85);
+    if (orbit > 0.0) {
+        float cloud = smoothstep(0.52, 0.68, layered_noise(p * vec2(0.00022, 0.00036) + 3.0) + ragged * 0.8) * orbit;
+        color = mix(color, vec3(0.42, 0.38, 0.48) + vec3(0.62, 0.42, 0.32) * sun, cloud * 0.85);
+    }
 
     float grazing = 1.0 - max(dot(to_camera, level), 0.0);
     float fog = clamp((length(view) - fog_near) / max(fog_far - fog_near, 0.001), 0.0, 1.0);
@@ -1380,6 +1523,13 @@ def _pack_flat_triangles(
     )
 
 
+PLANET_GUIDE_COLOR = (0.45, 0.68, 0.92)
+PLANET_SHAFT_RIM_COLOR = (1.0, 0.50, 0.16)
+PLANET_SHAFT_BOTTOM = -60.0  # Height of its black bottom, some 33 m below the mouth
+# Depth and visibility of the guide lines around the shaft. They end close to its mouth, or it would look very deep
+PLANET_SHAFT_RINGS = ((0.0, 0.70), (4.5, 0.28), (10.0, 0.0))
+
+
 def _planet_curve_rings() -> list[tuple[float, float]]:
     """Return the radius and the height of the rings that continue the ground around the curve of the planet."""
     rim = PLANET_RADII[-1]
@@ -1424,25 +1574,74 @@ def _append_planet_curve(
                 colors.extend((0.56, 0.47, 0.34, 0.0))
 
 
+def _append_planet_shaft(planet: PlanetSurface, positions: list[float], normals: list[float]) -> list[Vec3]:
+    """Sink a dark shaft into the pit in place of its floor, and return the corners of its mouth."""
+    mouth: list[Vec3] = []
+    for i in range(PLANET_SECTORS):
+        angle = math.tau * i / PLANET_SECTORS
+        x = planet.center_x + math.cos(angle) * PLANET_SHAFT_RADIUS
+        z = planet.center_z + math.sin(angle) * PLANET_SHAFT_RADIUS
+        mouth.append(Vec3(x, planet.height_at(x, z), z))
+    bottom = Vec3(planet.center_x, PLANET_SHAFT_BOTTOM, planet.center_z)
+    for i, a in enumerate(mouth):
+        b = mouth[(i + 1) % PLANET_SECTORS]
+        a_low, b_low = Vec3(a.x, bottom.y, a.z), Vec3(b.x, bottom.y, b.z)
+        inward = Vec3(bottom.x - a.x, 0.0, bottom.z - a.z).normalize()
+        for corner in (a, b_low, b, a, a_low, b_low):
+            positions.extend((corner.x, corner.y, corner.z))
+            normals.extend((inward.x, inward.y, inward.z))
+        for corner in (bottom, b_low, a_low):
+            positions.extend((corner.x, corner.y, corner.z))
+            normals.extend((0.0, 1.0, 0.0))
+    return mouth
+
+
+def _planet_shaft_lines(mouth: Sequence[Vec3]) -> tuple[list[float], list[float]]:
+    """Return guide lines of the shaft: a rim lit like the hatch of the stronghold, and lines that fade into the dark."""
+    positions: list[float] = []
+    colors: list[float] = []
+
+    def add(p: Vec3, q: Vec3, color: tuple[float, float, float], start: float, end: float) -> None:
+        positions.extend((p.x, p.y, p.z, q.x, q.y, q.z))
+        colors.extend((*color, start, *color, end))
+
+    level = sum(p.y for p in mouth) / len(mouth)
+    axis = Vec3(sum(p.x for p in mouth) / len(mouth), 0.0, sum(p.z for p in mouth) / len(mouth))
+    # Just inside the wall, which would hide them otherwise
+    wall = [axis + (Vec3(p.x, 0.0, p.z) - axis) * 0.99 for p in mouth]
+    for p, q in pairwise((*mouth, mouth[0])):
+        lift = Vec3(0.0, 0.1, 0.0)
+        add(p + lift, q + lift, PLANET_SHAFT_RIM_COLOR, 1.0, 1.0)
+    for depth, alpha in PLANET_SHAFT_RINGS[1:-1]:
+        down = Vec3(0.0, level - depth, 0.0)
+        for p, q in pairwise((*wall, wall[0])):
+            add(p + down, q + down, PLANET_GUIDE_COLOR, alpha, alpha)
+    for i in range(0, len(wall), len(wall) // PLANET_PIT_SPOKES):
+        for (d0, a0), (d1, a1) in pairwise(PLANET_SHAFT_RINGS):
+            top = mouth[i].y if d0 == 0.0 else level - d0
+            add(wall[i] + Vec3(0.0, top, 0.0), wall[i] + Vec3(0.0, level - d1, 0.0), PLANET_GUIDE_COLOR, a0, a1)
+    return positions, colors
+
+
 def build_planet_mesh(planet: PlanetSurface) -> FlatMeshData:
     """Convert a PlanetSurface into flat-shaded triangles and edge-highlight lines, and add the rest of the planet."""
     positions: list[float] = []
     normals: list[float] = []
     colors: list[float] = []
 
-    for tri in planet.triangles:
+    for tri in planet.triangles[PLANET_SECTORS:]:  # The first ones are the floor of the pit
         for v in (tri.a, tri.b, tri.c):
             positions.extend((v.x, v.y, v.z))
             normals.extend((tri.normal.x, tri.normal.y, tri.normal.z))
             colors.extend(tri.color)
     _append_planet_curve(planet, positions, normals, colors)
+    mouth = _append_planet_shaft(planet, positions, normals)
+    colors.extend((0.0, 0.0, 0.0, 2.0) * (len(positions) // 3 - len(colors) // 4))
 
-    edge_color = (0.45, 0.68, 0.92, 1.0)
-    edge_positions: list[float] = []
-    edge_colors: list[float] = []
-    for p, q in planet.edge_segments:
+    edge_positions, edge_colors = _planet_shaft_lines(mouth)
+    for p, q in planet.edge_segments[PLANET_SECTORS:]:  # The first ones are the mouth of the shaft
         edge_positions.extend((p.x, p.y, p.z, q.x, q.y, q.z))
-        edge_colors.extend(edge_color * 2)
+        edge_colors.extend((*PLANET_GUIDE_COLOR, 1.0) * 2)
 
     return FlatMeshData(
         positions=tuple(positions),
@@ -1930,6 +2129,7 @@ GUIDE_NET_PULLS = 40
 ROCK_NET_TURN = (0.2, 0.0)  # Around X and Y
 MOON_NET_STEPS = (2, 2)  # Cells of the lunar ground per cell of the guide lines above it, along and across
 MOON_NET_PULLS = 12
+MOON_NET_FADE = 80.0  # Width of the border in which the lines fade out
 MOON_NET_LIFT = 0.15  # Of the lines over the highest points of the ground
 
 
@@ -2104,6 +2304,40 @@ def _triangulate_moon_grid(
     return points, faces
 
 
+MOON_PLAIN_SLOPE = 300.0  # Over which the high edges of the lunar terrain run out into the plain
+MOON_PLAIN_STEPS = (45.0, 100.0, 160.0, 225.0, MOON_PLAIN_SLOPE, 700.0, 1400.0, 2500.0)
+
+
+def _surround_with_plain(points: list[Vec3], faces: list[tuple[int, int, int]], rows: int, cols: int) -> None:
+    """Add a coarse slope around the lunar terrain and a flat plain up to the horizon, so that it has no edge."""
+    stride = cols + 1
+    # Once around the terrain, sharing its vertices: down the left side, along the far end, and back
+    border = [r * stride for r in range(rows)]
+    border += [rows * stride + c for c in range(cols)]
+    border += [r * stride + cols for r in range(rows, 0, -1)]
+    border += list(range(cols, 0, -1))
+    first, last = points[0], points[rows * stride + cols]
+    middle = (first + last) * 0.5
+    half_x, half_z = abs(last.x - first.x) * 0.5, abs(last.z - first.z) * 0.5
+    edge = [points[i] for i in border]
+    inner = border
+    for step in MOON_PLAIN_STEPS:
+        t = min(1.0, step / MOON_PLAIN_SLOPE)
+        left = 1.0 - t * t * (3.0 - 2.0 * t)
+        outer = list(range(len(points), len(points) + len(border)))
+        points += [
+            Vec3(
+                middle.x + (p.x - middle.x) * (half_x + step) / half_x,
+                p.y * left,
+                middle.z + (p.z - middle.z) * (half_z + step) / half_z,
+            )
+            for p in edge
+        ]
+        for i in range(len(border)):
+            faces += [(inner[i - 1], inner[i], outer[i]), (inner[i - 1], outer[i], outer[i - 1])]
+        inner = outer
+
+
 def build_moon_floor_mesh(
     z_start: float = 90.0,
     z_end: float = -1800.0,
@@ -2112,7 +2346,7 @@ def build_moon_floor_mesh(
     rows: int = 280,
     ridges: Sequence[CraterRidge] = (),
 ) -> FlatMeshData:
-    """Build a continuous lunar terrain with smooth-shaded, adaptively refined crater walls."""
+    """Build a continuous lunar terrain with smooth-shaded, adaptively refined crater walls and a plain around it."""
     # Concentrate lateral vertex resolution near the flight corridor while spanning wide horizons
     xs: list[float] = []
     for c in range(cols + 1):
@@ -2140,6 +2374,7 @@ def build_moon_floor_mesh(
         grid.append(row_pts)
 
     points, faces = _triangulate_moon_grid(grid, ridges)
+    _surround_with_plain(points, faces, rows, cols)
     v_normals = _smooth_vertex_normals(points, faces)
     v_colors = [_moon_vertex_color(p, n, ridges) for p, n in zip(points, v_normals, strict=True)]
     order = [i for face in faces for i in face]
@@ -2156,7 +2391,11 @@ def build_moon_floor_mesh(
             lines.append((p, q))
         for start, end in lines:
             edge_positions.extend((*start, *end))
-            edge_colors.extend(_moon_edge_color(start, end, ridges) * 2)
+            red, green, blue, _ = _moon_edge_color(start, end, ridges)
+            for point in (start, end):
+                # Fade out toward the plain, which has no lines
+                inside = min(half_width - abs(point.x), z_start - point.z, point.z - z_end)
+                edge_colors.extend((red, green, blue, max(0.0, min(1.0, inside / MOON_NET_FADE))))
 
     return FlatMeshData(
         positions=tuple(value for i in order for value in points[i]),

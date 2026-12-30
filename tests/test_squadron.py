@@ -29,7 +29,7 @@ from dswarm.squadron import (
     repair_voxel_motion,
     wrap_around,
 )
-from dswarm.tuning import END_MARGIN_S, SCORE_POPUP_TIME, STAGE_ORDER
+from dswarm.tuning import END_MARGIN_S, MISSILE_CAPACITY, MISSILE_RESPAWN_BONUS, SCORE_POPUP_TIME, STAGE_ORDER
 from dswarm.world import GameWorld
 
 
@@ -375,6 +375,18 @@ def test_wingman_replaces_player_in_flight() -> None:
     world.update(0.11, InputState())
     world.damage_player("shot")
     assert world.player.hp == PLAYER_MAX_HP - ATTACK_DAMAGE
+
+
+def test_replacement_brings_ten_missiles_up_to_the_capacity() -> None:
+    for left, expected in ((0, MISSILE_RESPAWN_BONUS), (4, 4 + MISSILE_RESPAWN_BONUS), (17, MISSILE_CAPACITY)):
+        world = GameWorld(stage="space", squadron=SquadronState(hp=ATTACK_DAMAGE, wingmen=2))
+        world.enemies.clear()
+        world.damage_player("shot")
+        while world.respawn_timer > 0.0:
+            world.player.missiles_ready = left  # Apart from the usual reloading
+            world.player.missile_reload = 0.0
+            world.update(0.1, InputState())
+        assert world.player.missiles_ready == expected
 
 
 def test_clear_during_replacement_does_not_spend_another_wingman() -> None:

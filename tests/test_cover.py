@@ -23,6 +23,8 @@ from dswarm.cover import (
 from dswarm.entities import Projectile
 from dswarm.input import InputState
 from dswarm.tuning import (
+    AMBUSH_TOWER_IDS,
+    GUN_COLUMN_LATE_ARC,
     GUN_COLUMN_WAVE_GUNS,
     GUN_COLUMN_WAVES,
     PLAYER_RADIUS,
@@ -188,7 +190,8 @@ def test_every_room_sweep_leaves_a_shelter_within_reach_all_around_the_room() ->
             assert world.elapsed < 200.0
             # Sweep often, but move on to the next pillar in between
             world.stronghold_stage._sweep_timer = min(world.stronghold_stage._sweep_timer, 1.0)  # noqa: SLF001
-            world.enemies.clear()
+            if layer_idx > 0:  # The first boss only sweeps the room where sentries lie in ambush
+                world.enemies.clear()
             world.projectiles.clear()
             world.update(STEP, InputState(move_x=math.sin(world.elapsed * 0.9)))
             boss = world.active_boss
@@ -206,8 +209,13 @@ def test_every_room_sweep_leaves_a_shelter_within_reach_all_around_the_room() ->
                 world.projectiles.clear()
                 world.update(STEP, InputState())
             assert sheltered
+            assert len(sheltered) * 0.25 >= 2.5
+            # No pillar beside the player bars the way to the shadow
+            for step in range(-24, 25):
+                spot = world._frame.to_world(step * 0.5, world.player.v)  # noqa: SLF001
+                assert point_hits_cover(spot, PLAYER_RADIUS, world.cover_pillars) is None
             assert min(abs(u - start_u) for u in sheltered) < PLAYER_STRAFE_SPEED * (SWEEP_CHARGE_TIME - 0.5)
-        assert sweeps >= 5
+        assert sweeps >= (len(AMBUSH_TOWER_IDS) if layer_idx == 0 else 5)
 
 
 def test_second_room_starts_with_a_few_plain_columns_already_standing() -> None:
@@ -270,6 +278,68 @@ def test_gun_columns_rise_with_time_or_boss_damage() -> None:
         assert len(guns) == 3
         assert all(g.rise < 1.0 for g in guns)
         assert not any(world.weapons.is_turret_visible_to_player(t) for t in world.turrets)
+
+
+def test_one_column_of_each_wave_waits_below_the_floor_until_the_squadron_is_close() -> None:
+    world = _world_with_gun_columns()
+    radius = world.stronghold_layers[1].orbit_radius
+    columns = [p for p in world.cover_pillars if p.kind == "gun_column"]
+    late = [c for c in columns if c.is_waiting]
+    assert len(columns) == 3
+    assert len(late) == 1
+    guns = [t for t in world.turrets if t.host_pillar_id == late[0].pillar_id]
+    while late[0].is_waiting:
+        world.update(STEP, InputState())
+        assert late[0].rise < 0.1
+        assert not any(world.weapons.is_turret_visible_to_player(t) for t in guns)
+        assert world.elapsed < 60.0
+    assert all(c.rise == 1.0 for c in columns if c is not late[0])
+    assert math.isclose(arc_ahead(world.stronghold_angle, late[0], radius), GUN_COLUMN_LATE_ARC, abs_tol=1.0)
+    world.stronghold_stage._sweep_timer = 99.0  # noqa: SLF001
+    while late[0].rise < 1.0:
+        world.update(STEP, InputState())
+    assert arc_ahead(world.stronghold_angle, late[0], radius) > 28.0  # Time left to shoot its guns
+
+
+def test_columns_still_below_the_floor_vanish_unseen_with_the_boss() -> None:
+    world = _world_with_gun_columns()
+    late = next(p for p in world.cover_pillars if p.is_waiting)
+    boss = world.active_boss
+    assert boss is not None
+    world.damage.apply_damage_to_boss(boss, damage=boss.hp, from_wingman=False)
+    assert late not in world.old_pillars
+    assert not any((b.position - late.base).length() < 5.0 for b in world.bursts)
+
+
+def test_sentries_of_the_second_room_fire_at_the_sheltered_player_during_the_sweep() -> None:
+    world = _world_with_pillars_up(1)
+    world.invincible = True
+    boss = world.active_boss
+    assert boss is not None
+    sweeps = attacked = 0
+    seen: set[int] = set()
+    was_sweeping = has_fired = False
+    while world.elapsed < 60.0:
+        before = {e.enemy_id: e.position for e in world.enemies if e.active}
+        world.update(STEP, InputState())
+        boss.hp = boss.max_hp
+        is_sweeping = world.room_sweep is not None
+        new = {p.shot_id for p in world.projectiles if p.source == "sentry shot"} - seen
+        seen |= new
+        if is_sweeping and not was_sweeping:
+            sweeps += 1
+            has_fired = False
+        if is_sweeping and new and not has_fired:
+            attacked += 1
+            has_fired = True
+        was_sweeping = is_sweeping
+        for sentry in world.enemies:
+            if sentry.alive and sentry.active and sentry.sentry_state != "peeking":
+                assert point_hits_cover(sentry.position, 0.7, world.cover_pillars) is None
+                if sentry.enemy_id in before:
+                    assert (sentry.position - before[sentry.enemy_id]).length() < 1.5
+    assert sweeps >= 3
+    assert attacked >= sweeps - 1
 
 
 def test_notch_opens_to_the_front_and_is_solid_from_behind() -> None:

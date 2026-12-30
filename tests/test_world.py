@@ -42,6 +42,10 @@ from dswarm.tuning import (
     MOON_BOSS_STANDOFF_S,
     MOON_BOSS_TRIGGER_S,
     MOON_WAVE2_TRIGGER_S,
+    OVERMIND_POD_MIN_ROUND,
+    OVERMIND_POD_TURN_PAUSE,
+    OVERMIND_WHIP_SHOTS,
+    OVERMIND_WHIPS,
     PLAYER_MAX_PLANAR_OFFSET,
     PLAYER_RADIUS,
     SPACE_BOSS_AHEAD,
@@ -806,6 +810,25 @@ def test_asteroid_stage_second_pause_and_asteroid_shielded_chains() -> None:
     assert kill_world.player.kills == len(kill_chain)
     assert all(not e.alive for e in kill_chain)
     assert kill_world.player.hp == kill_world.player.max_hp
+
+
+def test_rocks_of_the_mass_driver_speed_up_only_in_a_long_fight() -> None:
+    world = GameWorld(stage="asteroid", seed=0)
+    world.invincible = True
+    world.player.s = ASTEROID_BOSS_TRIGGER_S + 1.0
+    speeds: dict[bool, dict[int, float]] = {False: {}, True: {}}
+    while world.active_boss is None or world.active_boss.approach_age < 130.0:
+        world.update(0.05, InputState())
+        assert world.active_boss is not None
+        age = world.active_boss.approach_age
+        for rock in world.boss_rocks:
+            relative = rock.velocity - world.player.forward * world.player.speed
+            speeds[rock.fast].setdefault(int(age // 10.0), relative.length())
+    slow, fast = speeds[False], speeds[True]
+    assert max(slow.values()) < min(slow.values()) * 1.1
+    assert all(abs(fast[span] - fast[2]) < 2.0 for span in range(2, 6))
+    assert fast[6] < fast[8] < fast[10]
+    assert abs(fast[12] - 2.0 * fast[2]) < 3.0
 
 
 def test_asteroid_stage_mining_boss_offscreen_entry_rocks_and_pyramid_barrier() -> None:
@@ -2082,11 +2105,13 @@ def test_moon_approach_passes_the_rooftop_then_levels_out_before_the_crater() ->
     guard = next(e for e in world.enemies if e.kind == "infantry")
     player = world.player
     assert math.isclose(guard.position.y, 12.16)
-    assert player.world_pos.y > guard.center.y + 40
+    assert 115 < player.world_pos.y < 125
     assert player.forward.y < 0
     for _ in range(74):
         previous = player.world_pos
         world.update(0.05, InputState())
+        # The camera keeps its distance, however fast the dive is
+        assert 24 < (world.camera.position - player.world_pos).length() < 30
         assert player.world_pos.y <= previous.y
         assert player.world_pos.z < previous.z
     assert abs(player.world_pos.z - guard.position.z) < 1
@@ -2094,7 +2119,8 @@ def test_moon_approach_passes_the_rooftop_then_levels_out_before_the_crater() ->
     for _ in range(26):
         world.update(0.05, InputState())
     assert player.s < world.crater_ridges[0].s
-    assert math.isclose(player.world_pos.y, 10.6)
+    # Its course is level by now, apart from what the slope of the first rim may already push the ship up
+    assert math.isclose(player.world_pos.y - player.offset_v, 10.6)
     assert player.forward == Vec3(0, 0, -1)
 
 
@@ -2102,7 +2128,7 @@ def test_rooftop_infantry_stands_fires_and_falls_to_one_laser() -> None:
     world = GameWorld(stage="moon")
     guard = next(e for e in world.enemies if e.kind == "infantry")
     start = guard.position
-    for _ in range(16):
+    for _ in range(36):
         world.update(0.05, InputState())
     assert guard.position == start
     assert sum(1 for p in world.projectiles if not p.friendly and p.damage == 0) >= 2
@@ -3122,6 +3148,66 @@ def test_second_stronghold_boss_lashes_out_with_a_whip_of_shots_from_each_claw()
         assert all(step > 0.0 for step in steps)
         turns.append(sum(steps))
     assert all(0.8 < turn < 2.6 for turn in turns)
+
+
+def _last_boss_pod_shots(dead: tuple[int, ...] = (), seconds: float = 10.0) -> list[tuple[int, float, Projectile]]:
+    """Return the pod, the time, and the shot for all pod shots of the last boss, some pods of which are destroyed."""
+    world = _stronghold_on_track(2)
+    world.invincible = True
+    boss = world.active_boss
+    assert boss is not None
+    boss.pod_turn, boss.pod_turn_timer, boss.pod_salvos_left = -1, 0.5, 0
+    for idx in dead:
+        boss.pods[idx].alive = False
+    world.projectiles.clear()
+    seen: set[int] = set()
+    shots = []
+    for frame in range(int(seconds * 60.0)):
+        boss.hp = boss.max_hp
+        for pod in boss.pods:
+            pod.hp = pod.max_hp
+        world.update(1.0 / 60.0, InputState())
+        for shot in world.projectiles:
+            if shot.source == "pod shot" and shot.shot_id not in seen:
+                seen.add(shot.shot_id)
+                shots.append((boss.pod_turn, frame / 60.0, shot))
+                distances = [(pod.position - shot.position).length() for pod in boss.pods]
+                assert distances.index(min(distances)) == boss.pod_turn
+    return shots
+
+
+def test_pods_of_the_last_stronghold_boss_take_turns_with_their_own_salvos() -> None:
+    shots = _last_boss_pod_shots()
+    turns = [(idx, list(group)) for idx, group in itertools.groupby(shots, key=lambda shot: shot[0])]
+    assert [idx for idx, _ in turns[:6]] == [0, 1, 2, 3, 4, 0]
+    whip_count = OVERMIND_WHIPS * OVERMIND_WHIP_SHOTS
+    assert [len(group) for _, group in turns[:5]] == [1, 2, 3, 3, whip_count]
+    assert whip_count < WHIP_CLAWS * WHIP_SHOTS / 3
+    # A turn begins only after the one before it is over
+    for (_, before), (_, after) in itertools.pairwise(turns):
+        assert after[0][1] - before[-1][1] == pytest.approx(OVERMIND_POD_TURN_PAUSE, abs=0.04)
+
+
+def test_turns_skip_destroyed_pods_of_the_last_stronghold_boss() -> None:
+    shots = _last_boss_pod_shots(dead=(0, 2, 3))
+    order = [idx for idx, _ in itertools.groupby(shots, key=lambda shot: shot[0])]
+    assert order[:4] == [1, 4, 1, 4]
+    # A pod left alone does not fire without a break
+    times = [time for _, time, _ in _last_boss_pod_shots(dead=(1, 2, 3, 4))]
+    assert all(b - a > OVERMIND_POD_MIN_ROUND - 0.04 for a, b in itertools.pairwise(times))
+    assert len(times) >= 2
+
+
+def test_pod_of_the_last_stronghold_boss_stops_firing_when_destroyed_in_its_turn() -> None:
+    world = _stronghold_on_track(2)
+    boss = world.active_boss
+    assert boss is not None
+    boss.pod_turn, boss.pod_salvos_left, boss.pod_turn_timer = 4, 3, 0.0
+    boss.pods[4].alive = False
+    world.projectiles.clear()
+    world.update(1.0 / 60.0, InputState())
+    assert boss.pod_salvos_left == 0
+    assert not any(shot.source == "pod shot" for shot in world.projectiles)
 
 
 def test_room_sweep_cuts_a_lash_of_the_second_stronghold_boss_short() -> None:

@@ -354,15 +354,16 @@ class SoundEffects:
         jet_rate: float = 0.0,
         boss_beam: bool = False,
         boss_beam_pan: float = 0.0,
-        hovering: bool = False,
+        hover: float = 0.0,
     ) -> None:
         """Play the sounds of a frame. What happens to enemies is heard only where there is air.
 
-        The roar is the strength of the entry into the atmosphere, from 0 to 1.
+        The roar is the strength of the entry into the atmosphere, and hover that of the engines over the ground, both
+        from 0 to 1.
         """
         thrust = min(1.0, max(0.0, (jet_rate - JET_DEADBAND) / (JET_FULL_RATE - JET_DEADBAND)))
-        if hovering:
-            thrust = min(1.0, self._jet + dt / HOVER_FADE_TIME)
+        if hover > 0.0:
+            thrust = max(thrust, min(hover, self._jet + dt / HOVER_FADE_TIME))
         self._set_jet(max(thrust, self._jet - dt / JET_RELEASE))
         if has_air and boss_beam and not self.muted:
             self._beam_pan = boss_beam_pan

@@ -305,15 +305,31 @@ def test_control_jets_are_silent_over_the_planet(stage: StageId) -> None:
 @pytest.mark.parametrize("stage", ["space", "asteroid", "moon", "fleet", "planet", "stronghold"])
 def test_engine_runs_only_after_entry_and_in_the_stronghold(stage: StageId) -> None:
     world = GameWorld(stage=stage)
-    assert world.hovering == (stage == "stronghold")
+    assert world.hover_power == (1.0 if stage == "stronghold" else 0.0)
     if stage == "planet":
         world.player.s = world.entry_end_s
-        assert world.hovering
+        world.update(FRAME, InputState())
+        assert world.hover_power == 1.0
     world.respawn_timer = 1.0
-    assert not world.hovering
+    assert world.hover_power == 0.0
     world.respawn_timer = 0.0
     world.mission_failed = True
-    assert not world.hovering
+    assert world.hover_power == 0.0
+
+
+def test_engines_fade_in_as_the_roar_of_the_entry_dies_away() -> None:
+    world = GameWorld(stage="planet")
+    world.invincible = True
+    powers = []
+    while world.player.s < world.entry_end_s:
+        world.update(1.0 / 30.0, InputState())
+        powers.append(world.hover_power)
+        if world.altitude < 3000.0:
+            assert max(world.hover_power, world.turbulence) > 0.3  # Never silent
+    assert powers[0] == 0.0
+    assert powers == sorted(powers)
+    assert sum(0.0 < power < 1.0 for power in powers) > 2 * 30
+    assert powers[-1] == 1.0
 
 
 def test_hover_is_steady_and_resumes_after_pause() -> None:
@@ -322,11 +338,11 @@ def test_hover_is_steady_and_resumes_after_pause() -> None:
     full = heard.jet
     heard.effects.hush()
     for _ in range(60):
-        heard.effects.update([], FRAME, has_air=False, hovering=True)
+        heard.effects.update([], FRAME, has_air=False, hover=1.0)
     assert heard.jet == pytest.approx(full)  # As loud as the jets in space at their loudest
     heard.effects.hush()
     assert heard.jet == 0.0
-    heard.effects.update([], FRAME, has_air=False, hovering=True)
+    heard.effects.update([], FRAME, has_air=False, hover=1.0)
     assert 0 < heard.jet < full
     heard.effects.update([], 0.5, has_air=False)
     assert heard.jet == 0.0

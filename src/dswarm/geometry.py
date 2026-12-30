@@ -4,16 +4,16 @@
 from __future__ import annotations
 
 import math
+import random
 from bisect import bisect_right
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Literal, TypeAlias
 
 from pyglet.math import Vec3
 
 from dswarm.rail import planet_course_s
 
 if TYPE_CHECKING:
-    import random
     from collections.abc import Sequence
 
     from dswarm.rail import RailPath
@@ -41,6 +41,9 @@ PLANET_RADII = (
     1450.0,
 )
 PLANET_SECTORS = 36
+PLANET_SHAFT_RADIUS = PLANET_RADII[1]  # Mouth of the shaft to the stronghold. It has a floor for rays, but looks open
+PLANET_PIT_RADIUS = 46.0  # Rim of the pit around it
+PLANET_PIT_SPOKES = 12  # Guide lines that run down the pit
 # The rest of the planet, only seen from afar. The plains bulge a little out of it, and it meets their outer edge
 PLANET_SPHERE_RADIUS = 100000.0
 PLANET_SPHERE_CENTER = Vec3(PLANET_CENTER_X, -37.0 - PLANET_SPHERE_RADIUS, PLANET_CENTER_Z)
@@ -68,6 +71,9 @@ class RayHit:
     is_obstacle: bool = False
 
 
+RockFace: TypeAlias = tuple[int, int, int]  # Indices of ROCK_VERTICES
+
+
 @dataclass(frozen=True, slots=True)
 class Obstacle:
     """Low-poly obstacle suspended in space or rising from the planet surface."""
@@ -83,6 +89,7 @@ class Obstacle:
     color: tuple[float, float, float, float]
     yaw: float = 0.0
     has_turret: bool = False
+    stake_face: RockFace | None = None  # Facet of a rock with its gravity stake
     pass_time: float | None = None  # Debris falls along with the craft, and passes it at this time of the entry
 
 
@@ -540,6 +547,10 @@ class PlanetSurface:
         dz = z - self.center_z
         return _planet_elevation(math.hypot(dx, dz), math.atan2(dz, dx))
 
+    def is_over_shaft(self, point: Vec3) -> bool:
+        """Return True over the mouth of the shaft, where the ground looks open."""
+        return math.hypot(point.x - self.center_x, point.z - self.center_z) < PLANET_SHAFT_RADIUS
+
     def surface_y(self, x: float, z: float) -> float:
         """Return the exact elevation of the facet under a point, much faster than a ray."""
         dx = x - self.center_x
@@ -599,7 +610,6 @@ class PlanetSurface:
                     cx = (center_pt.x + p11.x + p10.x) / 3.0
                     cz = (center_pt.z + p11.z + p10.z) / 3.0
                     self.triangles.append(TerrainTriangle(center_pt, p11, p10, n, c1, (cx, cz)))
-                    self.edge_segments.append((center_pt, p10))
                     self.edge_segments.append((p10, p11))
                 else:
                     n1 = compute_face_normal(p00, p01, p11)
@@ -624,7 +634,9 @@ class PlanetSurface:
                     self.triangles.append(TerrainTriangle(t1[0], t1[1], t1[2], n1, c1, (cx1, cz1)))
                     self.triangles.append(TerrainTriangle(t2[0], t2[1], t2[2], n2, c2, (cx2, cz2)))
 
-                    self.edge_segments.append((p00, p10))
+                    # Fewer lines in the pit, or they would crowd around the shaft
+                    if r_mid > PLANET_PIT_RADIUS or s_idx % (sectors // PLANET_PIT_SPOKES) == 0:
+                        self.edge_segments.append((p00, p10))
                     self.edge_segments.append((p10, p11))
 
     def raycast(
@@ -693,6 +705,7 @@ def build_prototype_obstacles(rail: RailPath) -> list[Obstacle]:
         (16.0, 4.6, 0.9, 2.7),
         (18.7, -4.1, 1.2, 3.3),
     ]
+    stake_rng = random.Random(5)  # noqa: S311
     for idx, (pass_time, u_ratio, v_ratio, radius) in enumerate(rock_specs):
         s = pass_time * DEBRIS_CLOSING_SPEED
         frame = rail.sample(s)
@@ -711,6 +724,7 @@ def build_prototype_obstacles(rail: RailPath) -> list[Obstacle]:
                 kind="rock",
                 color=(0.56, 0.47, 0.40, 1.0),
                 yaw=idx * 0.85,
+                stake_face=choose_stake_face(stake_rng),
                 pass_time=pass_time,
             )
         )
@@ -789,6 +803,54 @@ def build_prototype_obstacles(rail: RailPath) -> list[Obstacle]:
         )
 
     return obstacles
+
+
+TOWER_FIELD_RADIUS = 1440.0  # Not beyond the plains
+TOWER_FIELD_SPACING = 38.0  # Close to the shaft
+TOWER_FIELD_THINNING = 400.0  # Over this distance, their number falls to 1/e
+TOWER_FIELD_CLEARING = 80.0  # The fortress and its pylons stand within it
+# Only the real towers stand this far on both sides of the route, as the others would fade out before the player's eyes.
+# The lane narrows toward the shaft, which is still far away then
+TOWER_FIELD_LANE = (36.0, 180.0)
+TOWER_FIELD_LANE_GROWTH = 0.36  # Per distance from the shaft
+TOWER_FIELD_COAST = -450.0  # The sea lies to the left of it
+TOWER_FIELD_SHORE = 200.0  # Over this distance, they thin out toward the coast
+
+
+@dataclass(frozen=True, slots=True)
+class FieldTower:
+    """A tower around the shaft of the planet stage that is only scenery for the view from above."""
+
+    x: float
+    z: float
+    top: float
+    half_width: float
+
+
+def build_tower_field(route: Sequence[Vec3]) -> list[FieldTower]:
+    """Scatter towers all around the shaft, or those along the route would seem to be the only ones on the planet."""
+    rng = random.Random(8)  # noqa: S311
+    towers: list[FieldTower] = []
+    cells = math.ceil(TOWER_FIELD_RADIUS / TOWER_FIELD_SPACING)
+    for column in range(-cells, cells + 1):
+        for row in range(-cells, cells + 1):
+            dx = (column + rng.uniform(-0.36, 0.36)) * TOWER_FIELD_SPACING
+            dz = (row + rng.uniform(-0.36, 0.36)) * TOWER_FIELD_SPACING
+            share, height, half_width = rng.random(), rng.uniform(26.0, 54.0), rng.uniform(2.4, 3.4)
+            distance = math.hypot(dx, dz)
+            # They thin out steadily away from the shaft, without an edge
+            density = math.exp(-(distance - TOWER_FIELD_CLEARING) / TOWER_FIELD_THINNING)
+            density *= min(1.0, (PLANET_CENTER_X + dx - TOWER_FIELD_COAST) / TOWER_FIELD_SHORE)
+            if not TOWER_FIELD_CLEARING <= distance <= TOWER_FIELD_RADIUS or share > density:
+                continue
+            x, z = PLANET_CENTER_X + dx, PLANET_CENTER_Z + dz
+            narrow, wide = TOWER_FIELD_LANE
+            lane = max(narrow, min(wide, distance * TOWER_FIELD_LANE_GROWTH))
+            if any(math.hypot(x - p.x, z - p.z) < lane for p in route):
+                continue
+            ground = _planet_elevation(distance, math.atan2(dz, dx))
+            towers.append(FieldTower(x, z, ground + height, half_width))
+    return towers
 
 
 MOON_RIDGE_WALL_THRESHOLD = 1.2
@@ -1238,6 +1300,25 @@ def _facet_toward(direction: Vec3) -> tuple[int, int, int]:
 ROCK_PERCHES: tuple[tuple[int, int, int], ...] = tuple(_facet_toward(d) for d in _ROCK_PERCH_DIRECTIONS)
 
 
+def _facet_center(face: RockFace) -> Vec3:
+    a, b, c = (ROCK_VERTICES[i] for i in face)
+    return (a + b + c) * (1.0 / 3.0)
+
+
+# Facets for the gravity stakes, out of reach of the crabs on the perches
+STAKE_PERCH_CLEARANCE = 0.4  # On a rock of radius 1
+STAKE_FACES: tuple[RockFace, ...] = tuple(
+    face
+    for face in ROCK_FACES
+    if all((_facet_center(face) - _facet_center(p)).length() > STAKE_PERCH_CLEARANCE for p in ROCK_PERCHES)
+)
+
+
+def choose_stake_face(rng: random.Random) -> RockFace:
+    """Return a random facet of a rock for its gravity stake."""
+    return rng.choice(STAKE_FACES)
+
+
 def rotate_euler_xy(vec: Vec3, rot_x: float, rot_y: float) -> Vec3:
     """Apply Mat4.from_rotation(rot_y, Y) @ Mat4.from_rotation(rot_x, X) to vec."""
     cx, sx = math.cos(rot_x), math.sin(rot_x)
@@ -1286,7 +1367,14 @@ def compute_rock_surface_pose(
     perch_index: int,
 ) -> tuple[Vec3, Vec3, Vec3]:
     """Return (world_pos, outward_normal, face_tangent) at the centroid of a perch facet of a spinning rock."""
-    i0, i1, i2 = ROCK_PERCHES[perch_index % len(ROCK_PERCHES)]
+    return compute_rock_face_pose(meteor_pos, rot_x, rot_y, scale, ROCK_PERCHES[perch_index % len(ROCK_PERCHES)])
+
+
+def compute_rock_face_pose(
+    rock_pos: Vec3, rot_x: float, rot_y: float, scale: Vec3, face: RockFace
+) -> tuple[Vec3, Vec3, Vec3]:
+    """Return (world_pos, outward_normal, face_tangent) at the centroid of a facet of a spinning rock."""
+    i0, i1, i2 = face
     v0 = ROCK_VERTICES[i0]
     v1 = ROCK_VERTICES[i1]
     v2 = ROCK_VERTICES[i2]
@@ -1297,7 +1385,7 @@ def compute_rock_surface_pose(
     local_normal = compute_face_normal(s0, s1, s2)
     local_tangent = (s1 - s0).normalize()
 
-    world_pos = meteor_pos + rotate_euler_xy(local_pos, rot_x, rot_y)
+    world_pos = rock_pos + rotate_euler_xy(local_pos, rot_x, rot_y)
     world_normal = rotate_euler_xy(local_normal, rot_x, rot_y).normalize()
     world_tangent = rotate_euler_xy(local_tangent, rot_x, rot_y).normalize()
     return (world_pos, world_normal, world_tangent)

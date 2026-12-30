@@ -26,6 +26,8 @@ from pyglet.math import Vec3
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
+    from dswarm.geometry import FieldTower
+
 MODEL_MAGIC = b"DSWARM1\n"
 NORMAL_SCALE = 32767.0
 DISPLAY_GAMMA = 2.2
@@ -249,6 +251,25 @@ class BlockModel:
             self.palette,
             {"hull": (0, len(self.indices))},
         )
+
+
+def build_tower_field_model(towers: Sequence[FieldTower], detailed: SolidModel, foot: float) -> SolidModel:
+    """Join plain boxes into one model, in the colors of the detailed tower, which is too small to see from high above.
+
+    Two upright guide lines on each keep them as visible from afar as the detailed ones.
+    """
+    material = next(m for m in detailed.palette if m.name == "black")
+    body = BlockModel((material,))
+    lines: list[float] = []
+    for tower in towers:
+        width = tower.half_width * 2.0
+        center = (tower.x, (tower.top + foot) / 2.0, tower.z)
+        body.box(material.name, center, (width, tower.top - foot, width))
+        for side in (-tower.half_width, tower.half_width):
+            x, z = tower.x + side, tower.z + tower.half_width
+            lines.extend((x, foot, z, x, tower.top, z))
+    colors = detailed.line_colors[:3] * (len(lines) // 3)
+    return replace(body.build(), line_positions=tuple(lines), line_colors=colors)
 
 
 def build_infantry(worker: SolidModel, *, wreck: bool) -> SolidModel:

@@ -45,7 +45,7 @@
 | <img src="characters/repair_bot.png" width="200" alt="補修ロボット（非武装）"> | `repair_bot` | 補修ロボット（非武装） | 艦隊 | `repair_bot` |
 | <img src="characters/bomber.png" width="200" alt="爆撃機"> | `bomber` | 爆撃機 | 惑星降下 | `bomber` |
 | <img src="characters/howitzer.png" width="200" alt="自走砲"> | `howitzer` | 自走砲 | 惑星降下 | `howitzer` |
-| <img src="characters/hatch_drone.png" width="200" alt="柱の陰から撃つ小型機"> | `sentry` | 柱の陰から撃つ小型機 | 敵拠点 | `hatch_drone` |
+| <img src="characters/hatch_drone.png" width="200" alt="柱の裏で待ち伏せたり、柱の陰から撃ったりする小型機"> | `sentry` | 柱の裏で待ち伏せたり、柱の陰から撃ったりする小型機 | 敵拠点 | `hatch_drone` |
 
 コードには `choke` と `ambush`（どちらも `fighter` を使う）も残っているが、今はどのステージにも出ない。
 

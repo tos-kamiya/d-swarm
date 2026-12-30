@@ -31,6 +31,10 @@ from dswarm.tuning import (
     MISSILE_DAMAGE,
     MOON_TANK_RADIUS,
     SCORE_POPUP_TIME,
+    SHAFT_SWEEP_CHARGE_TIME,
+    SHAFT_SWEEP_FIRE_TIME,
+    SHAFT_SWEEP_STEP,
+    SHAFT_SWEEP_YAW,
     SPACE_BOSS_AHEAD,
     SPRINGER_HEIGHT,
     SPRINGER_HP,
@@ -60,7 +64,7 @@ from dswarm.tuning import (
 if TYPE_CHECKING:
     from typing import TypeAlias
 
-    from dswarm.geometry import RayHit
+    from dswarm.geometry import RayHit, RockFace
     from dswarm.wreck import HullMount
 
 
@@ -71,6 +75,7 @@ RoomShape = Literal["square", "dome", "shaft"]
 StrongholdPhase = Literal["orbit", "descent", "cleared"]
 ChargerState = Literal["rush", "hold", "lunge"]
 CrabState = Literal["perched", "leaping"]
+SentryState = Literal["peeking", "sortie", "returning", "parked", "swinging", "tailing", "escaping"]
 TrapState = Literal["folded", "inflating", "leaping"]
 EventKind = Literal[
     "laser",
@@ -393,6 +398,7 @@ class CrossingMeteor:
     scale: Vec3
     position: Vec3
     color: tuple[float, float, float, float]
+    stake_face: RockFace  # Facet with its gravity stake
     rot_x: float = 0.0
     rot_y: float = 0.0
     spin_x: float = 0.5
@@ -516,6 +522,9 @@ class DomeBoss:
     volley_count: int = 0
     whip_shots_left: int = 0  # Of each claw, in the current lash
     whip_aim: tuple[float, float] = (0.0, 0.0)  # Where the player was when the lash began
+    pod_turn: int = -1  # Index of the pod whose turn it is to fire, for the last stronghold boss
+    pod_turn_timer: float = 1.4  # Until the next salvo or the next turn
+    pod_salvos_left: int = 0  # In the current turn
     reserve_pods: list[BossPod] = field(default_factory=list)  # Brought up once all pods are destroyed
     core_exposure: float = 0.0  # How far the armor of the mortar fortress has sunk away from its core, 0 to 1
 
@@ -805,6 +814,9 @@ class Enemy:
     crab_leap_age: float = 0.0
     crab_visible_time: float = 0.0
     host_pillar_id: int = 0
+    # The ones in an ambush wait on the floor, get behind the player, and overtake in the end; s is their distance ahead
+    sentry_state: SentryState = "peeking"
+    ambush_slot: int = 0
     last_position: Vec3 | None = None  # In the previous step, while active
     velocity: Vec3 = field(default_factory=lambda: Vec3(0.0, 0.0, 0.0))  # Measured, for its wreck
 
@@ -812,6 +824,11 @@ class Enemy:
     def center(self) -> Vec3:
         """Return the point to aim at."""
         return self.position
+
+    @property
+    def is_visible(self) -> bool:
+        """Return True if it is to be drawn. One that still waits on the floor cannot be aimed at."""
+        return self.alive and (self.active or self.sentry_state == "parked")
 
     @property
     def squad_key(self) -> tuple[str, int, float] | None:
@@ -976,6 +993,7 @@ class RoomSweep:
     hit_player: bool = False
     beams: list[tuple[Vec3, Vec3]] = field(default_factory=list)
     wingmen_sent: bool = False  # Whether the wingmen have been told where to hide
+    ambush_tower_id: int = 0  # Tower whose sentries take off when the boss fires; 0 for none
 
     @property
     def is_firing(self) -> bool:
@@ -988,6 +1006,46 @@ class RoomSweep:
     @property
     def charge_progress(self) -> float:
         return min(1.0, self.age / SWEEP_CHARGE_TIME)
+
+
+@dataclass(slots=True)
+class ShaftSweep:
+    """Attack of the guns on the shaft wall: they sweep one level after another, from the top down."""
+
+    levels: list[tuple[StationTurret, ...]]  # From the top down
+    age: float = 0.0
+    hit_player: bool = False
+
+    @property
+    def is_done(self) -> bool:
+        last_start = (len(self.levels) - 1) * SHAFT_SWEEP_STEP
+        return self.age >= last_start + SHAFT_SWEEP_CHARGE_TIME + SHAFT_SWEEP_FIRE_TIME
+
+    def charge_progress(self, level: int) -> float:
+        """Return how far a level has charged, from 0 to 1."""
+        return max(0.0, min(1.0, (self.age - level * SHAFT_SWEEP_STEP) / SHAFT_SWEEP_CHARGE_TIME))
+
+    def time_to_fire(self, level: int) -> float:
+        """Return the seconds until a level fires, negative once it does."""
+        return level * SHAFT_SWEEP_STEP + SHAFT_SWEEP_CHARGE_TIME - self.age
+
+    def is_firing(self, level: int) -> bool:
+        return -SHAFT_SWEEP_FIRE_TIME < self.time_to_fire(level) <= 0.0
+
+    def yaw(self, level: int) -> float:
+        """Return how far the beams of a level are turned from straight inward. The levels take turns in direction."""
+        progress = max(0.0, min(1.0, -self.time_to_fire(level) / SHAFT_SWEEP_FIRE_TIME))
+        return (2.0 * progress - 1.0) * SHAFT_SWEEP_YAW * (1.0 if level % 2 == 0 else -1.0)
+
+
+@dataclass(frozen=True, slots=True)
+class ShaftBeam:
+    """Laser of a gun in a sweep of the shaft. While it charges, it only shows where it will start."""
+
+    gun_id: int
+    start: Vec3
+    end: Vec3
+    charge: float | None  # From 0 to 1, or None when it fires
 
 
 @dataclass(frozen=True, slots=True)
