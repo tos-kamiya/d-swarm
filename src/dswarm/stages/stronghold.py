@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import math
+import random
 from typing import TYPE_CHECKING
 
 from pyglet.math import Vec3
@@ -32,7 +33,7 @@ from dswarm.entities import (
     TowerLaserStrike,
     WorldEvent,
 )
-from dswarm.geometry import Obstacle, point_to_segment_distance
+from dswarm.geometry import Obstacle, choose_stake_face, point_to_segment_distance
 from dswarm.placement import build_dome_boss, build_shaft_lasers, build_tower_turrets
 from dswarm.poses import worn_tint
 from dswarm.rail import RailFrame
@@ -1043,6 +1044,7 @@ class StrongholdStage:
             (0.58, -1.6, -2.5, 1.9),
             (0.72, 3.2, 0.8, 2.1),
         )
+        stake_rng = random.Random(next_layer_idx)  # noqa: S311
         for idx, (frac, u_off, v_off, radius) in enumerate(rock_layouts):
             r_cur = shaft_r_at(frac)
             ang = start_angle - (horiz_arc * frac) / max(18.0, r_cur)
@@ -1062,6 +1064,7 @@ class StrongholdStage:
                     kind="rock",
                     color=(0.45, 0.30, 0.34, 1.0),
                     yaw=idx * 0.8,
+                    stake_face=choose_stake_face(stake_rng),
                 )
             )
 

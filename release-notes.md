@@ -25,6 +25,9 @@
   on to Stage 6. It used to look like the closed bottom of a pit.
 - Seen from above, Stage 5 now has hundreds of towers around its shaft, which
   thin out with the distance, and no longer only along your route.
+- The rocks that rush at you in Stage 2 and float in Stages 5 and 6 now carry the
+  small alien device that steers them by gravity: a low stake with a hazy orange
+  ring of light. It is only for show.
 - You now get 10 missiles back, up to the maximum of 20, when a wingman
   replaces your destroyed ship.
 - The crater rims of Stage 3 now vary more in height.

@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import math
+import random
 from dataclasses import replace
 from itertools import combinations, pairwise
 from typing import TYPE_CHECKING
@@ -29,6 +30,7 @@ from dswarm.entities import (
     Wingman,
 )
 from dswarm.geometry import (
+    choose_stake_face,
     closest_point_on_annular_sector_2d,
     compute_rock_surface_pose,
     moon_ridges_elevation,
@@ -173,7 +175,6 @@ from dswarm.tuning import (
 )
 
 if TYPE_CHECKING:
-    import random
     from collections.abc import Sequence
 
     from dswarm.cover import CoverPillar
@@ -380,6 +381,7 @@ def build_asteroid_meteors(rail: RailPath) -> list[CrossingMeteor]:
     """
     total = rail.total_length
     meteors: list[CrossingMeteor] = []
+    stake_rng = random.Random(2)  # noqa: S311
 
     # Opening foreshadowing pebbles: 2 small, well-spaced rocks drifting gently across the forward view
     # (trigger_offset_s, lead_s, start_u, start_v, vel_u, vel_v, vel_s, radius, color)
@@ -414,6 +416,7 @@ def build_asteroid_meteors(rail: RailPath) -> list[CrossingMeteor]:
                 scale=scale,
                 position=frame.to_world(su, sv),
                 color=color,
+                stake_face=choose_stake_face(stake_rng),
                 rot_x=idx * 0.9,
                 rot_y=idx * 1.3,
                 spin_x=0.28 + (idx % 3) * 0.08,
@@ -487,6 +490,7 @@ def build_asteroid_meteors(rail: RailPath) -> list[CrossingMeteor]:
                 scale=scale,
                 position=frame.to_world(su, sv),
                 color=color,
+                stake_face=choose_stake_face(stake_rng),
                 rot_x=offset_idx * 0.7,
                 rot_y=offset_idx * 1.1,
                 spin_x=0.22 + (offset_idx % 3) * 0.14,

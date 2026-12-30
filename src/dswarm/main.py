@@ -64,6 +64,7 @@ from dswarm.graphics import (
     create_unlit_fog_program,
     solid_environment,
 )
+from dswarm.gravity_stake import build_gravity_halo, build_gravity_stake, gravity_stake_matrix, halo_level
 from dswarm.input import InputManager
 from dswarm.menu import ITEMS, MAX_VOLUME, PauseMenu, step_volume
 from dswarm.models import (
@@ -224,6 +225,7 @@ PLANET_GRASS_ALTITUDE = 120.0  # Tufts stand along the route below it
 PLANET_FOG_MAX = 1.0
 PLANET_GUIDE_FAR = 480.0  # The guide lines on the ground are gone at this distance
 OBJECT_FOG_MAX = 0.90
+METEOR_NEAR_ALPHA = 0.26  # Opacity of what of a meteor is on the camera side of the player's plane
 LIGHT_DIR = (0.45, 0.82, 0.35)
 SUN_COLOR = (3.6, 3.35, 3.0)
 STAGE_TITLES: dict[StageId, str] = {
@@ -647,6 +649,8 @@ class _Scene:
     meteors: list[tuple[CrossingMeteor, Mat4]] = field(default_factory=list)
     boss_rocks: list[tuple[BossRock, Mat4]] = field(default_factory=list)
     boss_asteroid: Mat4 | None = None
+    rock_stakes: list[_SolidDraw] = field(default_factory=list)
+    meteor_stakes: list[_SolidDraw] = field(default_factory=list)  # Split at the player's plane like their rocks
 
 
 @dataclass(frozen=True, slots=True)
@@ -873,6 +877,11 @@ class GameWindow(pyglet.window.Window):
             gl.GL_TRIANGLES,
             position=("f", glow_positions),
             color=("f", glow_colors),
+        )
+        self._gravity_stake_gpu = _GpuModel(build_gravity_stake(), self._solid_program, self._unlit_program)
+        halo_positions, halo_colors = build_gravity_halo()
+        self._gravity_halo = self._unlit_program.vertex_list(
+            len(halo_positions) // 3, gl.GL_TRIANGLES, position=("f", halo_positions), color=("f", halo_colors)
         )
         flame_orb = build_sphere_mesh(radius=1.0, rings=5, segments=10)
         blast = build_sphere_mesh(radius=1.0, rings=12, segments=20)
@@ -3741,6 +3750,7 @@ class GameWindow(pyglet.window.Window):
 
         self._draw_flight_guides(scene)
         self._draw_near_halves(scene)
+        self._draw_gravity_halos(scene)
         self._draw_blasts()
         self._draw_player_sparks()
         for voxel_burst in self.world.voxel_bursts:
@@ -3842,6 +3852,7 @@ class GameWindow(pyglet.window.Window):
             for m in world.meteors
             if m.active and not m.passed
         ]
+        self._collect_gravity_stakes(scene)
         for enemy in world.enemies:
             if enemy.is_visible:
                 if isinstance(enemy, SpringTrap) and not (
@@ -3853,6 +3864,16 @@ class GameWindow(pyglet.window.Window):
                 draws = scene.moon_ground if enemy.kind in MOON_GROUND_SHAPES else scene.solids
                 draws.append(_SolidDraw(gpu, model, lamp=enemy_lamp_level(enemy, world.elapsed)))
         return scene
+
+    def _collect_gravity_stakes(self, scene: _Scene) -> None:
+        """Place the devices by which the aliens steer the rocks."""
+        for obs, _ in scene.rocks:
+            if obs.stake_face is not None:
+                model = gravity_stake_matrix(obs.position, 0.0, obs.yaw, obs.scale, obs.radius, obs.stake_face)
+                scene.rock_stakes.append(_SolidDraw(self._gravity_stake_gpu, model))
+        for m, _ in scene.meteors:
+            model = gravity_stake_matrix(m.position, m.rot_x, m.rot_y, m.scale, m.radius, m.stake_face)
+            scene.meteor_stakes.append(_SolidDraw(self._gravity_stake_gpu, model))
 
     def _collect_fleet(self, scene: _Scene) -> None:
         """Add the ships of the fleet stage, with their hatches and the pieces of the one that splits."""
@@ -4167,6 +4188,8 @@ class GameWindow(pyglet.window.Window):
             self._draw_roof_cover()
             self._draw_shaft_glow()
         self._draw_solids(scene.solids)
+        self._draw_solids(scene.rock_stakes)
+        self._draw_solids(scene.meteor_stakes, clip_mode=1.0)
         self._draw_tower_field()
         self._draw_solids(scene.fleet, fog_max=FLEET_FOG[0], fog_far=FLEET_FOG[1])
         self._draw_solids(scene.split_pieces, fog_max=1.0, fog_far=STATION_VIS_RANGE, clip_mode=1.0)
@@ -4435,6 +4458,34 @@ class GameWindow(pyglet.window.Window):
                 self._depth_line_vlist.set_attribute_data("color", col_buf)
                 self._depth_line_vlist.draw(gl.GL_LINES)
 
+    def _draw_gravity_halos(self, scene: _Scene) -> None:
+        """Draw the hazy rings of light around the gravity stakes."""
+        if not (scene.rock_stakes or scene.meteor_stakes):
+            return
+        gl.glEnable(gl.GL_BLEND)
+        gl.glBlendFunc(gl.GL_SRC_ALPHA, gl.GL_ONE)
+        gl.glDepthMask(gl.GL_FALSE)
+        with self._unlit_program:
+            self._unlit_program["fog_fade"] = 1.0
+            for stakes, clip_mode in (
+                (scene.rock_stakes, 0.0),
+                (scene.meteor_stakes, 1.0),
+                (scene.meteor_stakes, -1.0),
+            ):
+                self._configure_fog_uniforms(
+                    self._unlit_program, fog_on=self.fog_enabled, clip_mode=clip_mode, near_alpha=METEOR_NEAR_ALPHA
+                )
+                for index, stake in enumerate(stakes):
+                    self._unlit_program["model"] = stake.model
+                    level = halo_level(self.world.elapsed, index * 2.4)
+                    self._unlit_program["tint_color"] = (1.0, 1.0, 1.0, level)
+                    self._gravity_halo.draw(gl.GL_TRIANGLES)
+            self._configure_fog_uniforms(self._unlit_program, fog_on=False)
+            self._unlit_program["fog_fade"] = 0.0
+            self._unlit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
+        gl.glDepthMask(gl.GL_TRUE)
+        gl.glDisable(gl.GL_BLEND)
+
     def _draw_near_halves(self, scene: _Scene) -> None:
         """Draw the translucent halves of large things on the camera side of the player's plane."""
         if not (scene.meteors or scene.split_pieces or scene.covers):
@@ -4457,7 +4508,7 @@ class GameWindow(pyglet.window.Window):
                     fog_on=self.fog_enabled,
                     fog_max=OBJECT_FOG_MAX,
                     clip_mode=-1.0,
-                    near_alpha=0.26,
+                    near_alpha=METEOR_NEAR_ALPHA,
                 )
                 for meteor, model in scene.meteors:
                     self._rock_program["model"] = model
@@ -4474,6 +4525,7 @@ class GameWindow(pyglet.window.Window):
             scene.split_pieces, fog_max=1.0, fog_far=STATION_VIS_RANGE, clip_mode=-1.0, near_alpha=SPLIT_NEAR_ALPHA
         )
         self._draw_solids(scene.covers, fog_max=0.78, clip_mode=-1.0, near_alpha=0.20)
+        self._draw_solids(scene.meteor_stakes, clip_mode=-1.0, near_alpha=METEOR_NEAR_ALPHA)
 
         gl.glDisable(gl.GL_POLYGON_OFFSET_FILL)
 

@@ -60,7 +60,7 @@ from dswarm.tuning import (
 if TYPE_CHECKING:
     from typing import TypeAlias
 
-    from dswarm.geometry import RayHit
+    from dswarm.geometry import RayHit, RockFace
     from dswarm.wreck import HullMount
 
 
@@ -394,6 +394,7 @@ class CrossingMeteor:
     scale: Vec3
     position: Vec3
     color: tuple[float, float, float, float]
+    stake_face: RockFace  # Facet with its gravity stake
     rot_x: float = 0.0
     rot_y: float = 0.0
     spin_x: float = 0.5
