@@ -205,6 +205,9 @@ SHAFT_LAMP = 26.0  # Makes up for part of the shade
 SHAFT_GUIDE = 0.5  # Visibility of the guide lines on its wall, which would stand out in the dark
 SHAFT_LIGHT = (0.05, 0.62, 1.70)
 SHAFT_SHIMMER = 0.85
+# During the fight, the light on the walls is fainter than in the ending, so that its webs do not distract
+SHAFT_FIGHT_LIGHT = 0.45
+SHAFT_FIGHT_SHIMMER = 0.7
 SHAFT_LIGHT_TOP = 36.0  # Height that the light just reaches
 SHAFT_GLOW_COLOR = (0.04, 0.38, 0.80)
 # Height, brightness, and radius relative to the shaft. The lowest one reaches behind the wall, so that its rim is lit
@@ -2168,12 +2171,14 @@ class GameWindow(pyglet.window.Window):
         program["tint"] = (1.0, 1.0, 1.0)
         program["lamp"] = 1.0
         in_stronghold = self.world.stage == "stronghold"
-        program["deep_light"] = SHAFT_LIGHT if in_stronghold else (0.0, 0.0, 0.0)
+        in_ending = self.ending_time is not None
+        deep_strength = (1.0 if in_ending else SHAFT_FIGHT_LIGHT) if in_stronghold else 0.0
+        program["deep_light"] = tuple(c * deep_strength for c in SHAFT_LIGHT)
         program["deep_range"] = (
             (self.world.stronghold_layers[-1].floor_y, self._deep_light_top) if in_stronghold else (0, 1)
         )
         vault = self.world.stronghold_layers[1] if in_stronghold else None
-        program["shimmer"] = SHAFT_SHIMMER if in_stronghold else 0.0
+        program["shimmer"] = (SHAFT_SHIMMER if in_ending else SHAFT_FIGHT_SHIMMER) if in_stronghold else 0.0
         program["vault_light"] = VAULT_LIGHT if vault else (0.0, 0.0, 0.0)
         program["vault_range"] = (vault.floor_y, vault.ceiling_y) if vault else (0.0, 1.0)
         program["room_time"] = self.world.elapsed

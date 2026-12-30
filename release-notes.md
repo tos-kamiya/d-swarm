@@ -17,7 +17,8 @@
 - The second and third rooms of Stage 6 are now darker. In the second one, the
   orange energy channels light the room, with surges that run from the center
   over the floor and up the walls. In the third one, the blue light from the
-  bottom of the shaft now shimmers on the walls like that of a reactor pool.
+  bottom of the shaft now shimmers faintly on the walls like that of a reactor
+  pool.
 - The ground of Stage 5 no longer looks like a patchwork of triangles: the sand
   lies in smooth dunes, and the grass thins out into it. It also takes less
   time to draw.
