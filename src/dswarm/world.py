@@ -153,6 +153,8 @@ from dswarm.tuning import (
     LOCKON_FRAME_DIST,
     MAX_SCORE_POPUPS,
     METEOR_CONTACT_RADIUS,
+    MISSILE_CAPACITY,
+    MISSILE_RESPAWN_BONUS,
     MOON_BOSS_SWAY_AMP,
     MOON_BOSS_SWAY_SPEED,
     MOON_BOSS_TRIGGER_S,
@@ -716,6 +718,7 @@ class GameWorld:
             self.respawn_timer = 0.0 if self.respawn_timer <= dt + 1e-9 else self.respawn_timer - dt
             if self.respawn_timer == 0.0:
                 self.player.hp = self.player.max_hp
+                self.player.missiles_ready = min(MISSILE_CAPACITY, self.player.missiles_ready + MISSILE_RESPAWN_BONUS)
                 self.player.invuln_timer = RESPAWN_INVULN_TIME
             else:
                 inp = type(inp)()

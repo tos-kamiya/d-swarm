@@ -32,6 +32,7 @@ LASER_SIGHT_MAX_PAD = 2.6
 MISSILE_COOLDOWN = 0.55
 MISSILE_CAPACITY = 20
 MISSILE_RELOAD_TIME = 1.0  # Seconds until one more missile is ready
+MISSILE_RESPAWN_BONUS = 10  # Brought along by the wingman that replaces the ship
 MISSILE_SPEED = 82.0 / 3.0
 MISSILE_DAMAGE = 3
 MISSILE_HIT_MARGIN = 0.65  # Added to the radii of the missile and its target
