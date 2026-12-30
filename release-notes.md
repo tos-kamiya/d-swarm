@@ -14,6 +14,10 @@
 - The first two bosses of Stage 6 no longer start their room-wide laser where
   a pillar beside you blocks the way to shelter, or where the sheltered area
   is very narrow.
+- The second and third rooms of Stage 6 are now darker. In the second one, the
+  orange energy channels light the room, with surges that run from the center
+  over the floor and up the walls. In the third one, the blue light from the
+  bottom of the shaft now shimmers on the walls like that of a reactor pool.
 - You now get 10 missiles back, up to the maximum of 20, when a wingman
   replaces your destroyed ship.
 - The crater rims of Stage 3 now vary more in height.

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import math
 import random
+import re
 
 from pyglet.math import Mat4, Vec3, Vec4
 
@@ -41,6 +42,7 @@ from dswarm.graphics import (
     SOLID_VERTEX_SHADER,
     SPACE_ENVIRONMENT,
     STRONGHOLD_ENVIRONMENT,
+    VAULT_LIGHT_GLSL,
     build_basis_matrix,
     build_beam_cylinder_mesh,
     build_boss_asteroid_mesh,
@@ -339,6 +341,28 @@ def test_guide_lines_of_the_moon_run_above_its_ground() -> None:
     assert max(gaps) < 7.0
     assert sum(gap > 0.0 for gap in gaps) > 0.98 * len(gaps)
     assert sum(gaps) / len(gaps) < 1.5
+
+
+def test_vault_light_follows_the_channels_of_the_floor_model() -> None:
+    paths: dict[str, list[tuple[float, float]]] = {}
+    for name, body in re.findall(r"vec2 (\w+)\[8\] = vec2\[8\]\((.*?)\);", VAULT_LIGHT_GLSL, re.DOTALL):
+        paths[name] = [(float(x), float(y)) for x, y in re.findall(r"vec2\(([-\d.]+), ([-\d.]+)\)", body)]
+    assert len(paths) == 4
+    model = load_model("dome_floor")
+    lit = [i for i, slot in enumerate(model.slots) if model.palette[slot].glow > 0.0]
+    assert lit
+    found = set()
+    for i in lit:
+        x, _, z = model.positions[i * 3 : i * 3 + 3]
+        bay = math.floor(math.atan2(z, -x) / (math.tau / 12) + 0.5)
+        c, s = math.cos(bay * math.tau / 12), math.sin(bay * math.tau / 12)
+        along, aside = -x * c + z * s, z * c + x * s
+        suffix = "ODD" if bay % 2 else "EVEN"
+        corners = [(name, p) for name, path in paths.items() if name.endswith(suffix) for p in path]
+        name, corner = min(corners, key=lambda item: math.dist(item[1], (along, aside)))
+        assert math.dist(corner, (along, aside)) < 0.4
+        found.add(name)
+    assert found == set(paths)
 
 
 def test_solid_environment_matches_stage_and_planet_altitude() -> None:

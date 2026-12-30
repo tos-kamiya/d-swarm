@@ -191,14 +191,24 @@ ROOM_FOG_FAR = 320.0
 # The shaft of the stronghold is dark, but for a faint blue light from its bottom, like that of Cherenkov radiation
 SHAFT_FOG_COLOR = (0.002, 0.003, 0.007)
 SHAFT_DARK_HEIGHTS = (0.0, 38.0)  # The camera is all in the dark below the first one
-SHAFT_WALL_SHADE = 0.045
-SHAFT_LAMP = 9.0  # Makes up for part of the shade
+SHAFT_WALL_SHADE = 0.014
+SHAFT_LAMP = 26.0  # Makes up for part of the shade
 SHAFT_GUIDE = 0.5  # Visibility of the guide lines on its wall, which would stand out in the dark
-SHAFT_LIGHT = (0.03, 0.32, 0.80)
-SHAFT_LIGHT_TOP = 20.0  # Height that the light just reaches
+SHAFT_LIGHT = (0.05, 0.62, 1.70)
+SHAFT_SHIMMER = 0.85
+SHAFT_LIGHT_TOP = 36.0  # Height that the light just reaches
 SHAFT_GLOW_COLOR = (0.04, 0.38, 0.80)
 # Height, brightness, and radius relative to the shaft. The lowest one reaches behind the wall, so that its rim is lit
 SHAFT_GLOW_LAYERS = ((0.0, 0.28, 1.8), (14.0, 0.07, 1.0), (30.0, 0.05, 1.0), (50.0, 0.04, 1.0), (74.0, 0.03, 1.0))
+# The second room of the stronghold is lit by little but its channels of energy
+VAULT_FOG_COLOR = (0.016, 0.006, 0.006)
+VAULT_HEIGHTS = (84.0, 108.0)  # Of the camera: the light of the first room fades between them
+VAULT_SHADE = 0.06
+VAULT_LAMP = 15.0  # Makes up for the shade
+VAULT_COLUMN_SHADE = 0.40
+VAULT_LIGHT = (2.5, 0.60, 0.07)
+ROOM_FILL = 0.3  # On the walls of the dark rooms, whose sheen would give away a light at the camera
+DEEP_SUN = 0.55  # Strength of the light from above on ships and enemies in the second and third room
 PLANET_FOG_CLIMB = (6.0, 0.002)  # The view reaches further by these times the altitude and its square
 PLANET_ORBIT_ALTITUDES = (300.0, 1300.0)  # Between them, the view from orbit turns into that of the plains
 PLANET_GRASS_ALTITUDE = 120.0  # Tufts stand along the route below it
@@ -324,21 +334,14 @@ def _model_bounds(model: SolidModel, indices: Sequence[int]) -> tuple[Vec3, Vec3
 def _bounds_intersect_clip(matrix: Mat4, bounds: tuple[Vec3, Vec3]) -> bool:
     """Conservatively test whether a transformed box touches the OpenGL clip volume."""
     low, high = bounds
-    corners = [
-        matrix @ Vec4(x, y, z, 1.0)
-        for x in (low.x, high.x)
-        for y in (low.y, high.y)
-        for z in (low.z, high.z)
-    ]
+    corners = [matrix @ Vec4(x, y, z, 1.0) for x in (low.x, high.x) for y in (low.y, high.y) for z in (low.z, high.z)]
     for axis in ("x", "y", "z"):
         values = [getattr(corner, axis) for corner in corners]
         outside_low = all(
-            value < -corner.w - 0.02 * max(1.0, abs(corner.w))
-            for value, corner in zip(values, corners, strict=True)
+            value < -corner.w - 0.02 * max(1.0, abs(corner.w)) for value, corner in zip(values, corners, strict=True)
         )
         outside_high = all(
-            value > corner.w + 0.02 * max(1.0, abs(corner.w))
-            for value, corner in zip(values, corners, strict=True)
+            value > corner.w + 0.02 * max(1.0, abs(corner.w)) for value, corner in zip(values, corners, strict=True)
         )
         if outside_low:
             return False
@@ -612,6 +615,8 @@ class _SolidDraw:
     tint: tuple[float, float, float] = (1.0, 1.0, 1.0)
     lamp: float = 1.0
     guide: float = 1.0  # Visibility of its guide lines
+    fill: float = 1.0  # Strength of all light on it but that from above and its own
+    feed: bool = False  # Its glowing parts are the channels of energy of the second stronghold room
 
 
 @dataclass(slots=True)
@@ -1103,7 +1108,11 @@ class GameWindow(pyglet.window.Window):
         ceiling = Mat4.from_translation(Vec3(0.0, layer.ceiling_y, 0.0))
         up = Vec3(0.0, 1.0, 0.0)
         if layer.shape == "dome":
-            draws = [_SolidDraw(self._load_solid(name), floor, tint=tint) for name in ("dome_wall", "dome_floor")]
+            tint = (r * VAULT_SHADE, g * VAULT_SHADE, b * VAULT_SHADE)
+            draws = [
+                _SolidDraw(self._load_solid(name), floor, tint=tint, lamp=VAULT_LAMP, fill=ROOM_FILL, feed=True)
+                for name in ("dome_wall", "dome_floor")
+            ]
             work_gpus = {name: self._load_solid(name) for name in {station.model for station in WORKSTATIONS}}
             for station in WORKSTATIONS:
                 spot = Mat4.from_translation(Vec3(station.x, 0.0, station.z)) @ Mat4.from_rotation(station.yaw, up)
@@ -1113,10 +1122,12 @@ class GameWindow(pyglet.window.Window):
             band_gpu = self._load_solid("shaft_wall")
             bands = round(layer.room_height / SHAFT_BAND_HEIGHT)
             shade = (r * SHAFT_WALL_SHADE, g * SHAFT_WALL_SHADE, b * SHAFT_WALL_SHADE)
-            draws = [_SolidDraw(self._load_solid("shaft_ceiling"), ceiling, tint=shade)]
+            draws = [_SolidDraw(self._load_solid("shaft_ceiling"), ceiling, tint=shade, fill=ROOM_FILL)]
             for band in range(bands):
                 model = floor @ Mat4.from_translation(up * (band * SHAFT_BAND_HEIGHT))
-                draws.append(_SolidDraw(band_gpu, model, tint=shade, lamp=SHAFT_LAMP, guide=SHAFT_GUIDE))
+                draws.append(
+                    _SolidDraw(band_gpu, model, tint=shade, lamp=SHAFT_LAMP, guide=SHAFT_GUIDE, fill=ROOM_FILL)
+                )
             return draws
         wall_gpu = self._load_solid("hall_wall")
         out = Mat4.from_translation(Vec3(0.0, 0.0, layer.dome_radius))
@@ -1549,12 +1560,14 @@ class GameWindow(pyglet.window.Window):
     def _cover_draw(self, pillar: CoverPillar) -> _SolidDraw:
         """Return the model of a stronghold tower or pillar where it stands."""
         gpu = self._cover_gpus[pillar.kind]
+        shade = 1.0 if pillar.kind == "tower" else VAULT_COLUMN_SHADE
+        tint, lamp = (shade, shade, shade), 1.0 / shade
         if pillar.kind == "gun_column":
             back = pillar.facing * -1.0
             up = Vec3(0.0, 1.0, 0.0)
             foot = Vec3(pillar.base.x, pillar.slide_y, pillar.base.z)
-            return _SolidDraw(gpu, build_basis_matrix(foot, back.cross(up), up, back))
-        return _SolidDraw(gpu, Mat4.from_translation(pillar.base))
+            return _SolidDraw(gpu, build_basis_matrix(foot, back.cross(up), up, back), tint=tint, lamp=lamp)
+        return _SolidDraw(gpu, Mat4.from_translation(pillar.base), tint=tint, lamp=lamp)
 
     def _stronghold_boss_draw(self, boss: DomeBoss) -> _SolidDraw:
         """Return the boss with its shells between the pods and its eye on the player. The lamps tell what it is up to."""
@@ -1783,10 +1796,12 @@ class GameWindow(pyglet.window.Window):
         if self.world.stage == "stronghold":
             low, high = SHAFT_DARK_HEIGHTS
             t = max(0.0, min(1.0, (self.world.camera.position.y - low) / (high - low)))
+            hall = 1.0 - self._stronghold_depth
+            room = [a + (c - a) * hall for a, c in zip(VAULT_FOG_COLOR, STRONGHOLD_FOG_COLOR, strict=True)]
             # All black above the roof, as the stage goes on from the shaft in which the last one ended
             roof = self.world.stronghold_layers[0].ceiling_y + HALL_ROOF_THICKNESS
             inside = max(0.0, min(1.0, (roof - self.world.camera.position.y) / HALL_ENTRY_DEPTH))
-            r, g, b = ((a + (c - a) * t) * inside for a, c in zip(SHAFT_FOG_COLOR, STRONGHOLD_FOG_COLOR, strict=True))
+            r, g, b = ((a + (c - a) * t) * inside for a, c in zip(SHAFT_FOG_COLOR, room, strict=True))
             return (r, g, b)
         if self.world.stage != "planet":
             return FOG_COLOR
@@ -1804,6 +1819,14 @@ class GameWindow(pyglet.window.Window):
 
         underground = max(0.0, min(1.0, (PLANET_UNDERGROUND_ALTITUDE - alt) / 22.0))
         return mix(mix(FOG_COLOR, PLANET_ATMO_FOG_COLOR, self._planet_air), STRONGHOLD_FOG_COLOR, underground)
+
+    @property
+    def _stronghold_depth(self) -> float:
+        """Return how far the camera has left the lit first room of the stronghold: 0 inside it, 1 in the dark ones."""
+        if self.world.stage != "stronghold":
+            return 0.0
+        low, high = VAULT_HEIGHTS
+        return max(0.0, min(1.0, (high - self.world.camera.position.y) / (high - low)))
 
     @property
     def _light_dir(self) -> tuple[float, float, float]:
@@ -2099,7 +2122,8 @@ class GameWindow(pyglet.window.Window):
             day = self._planet_sunlight
             r, g, b = (low + (high - low) * day for low, high in zip(DAWN_TWILIGHT_COLOR, DAWN_SUN_COLOR, strict=True))
             sun_color = (r, g, b)
-        program["sun_color"] = sun_color
+        strength = 1.0 + (DEEP_SUN - 1.0) * self._stronghold_depth
+        program["sun_color"] = tuple(c * strength for c in sun_color)
         env = self._current_solid_environment() if environment is None else environment
         program["back_light"] = env.back_light
         program["sky_low"] = env.sky_low
@@ -2121,6 +2145,12 @@ class GameWindow(pyglet.window.Window):
         program["deep_range"] = (
             (self.world.stronghold_layers[-1].floor_y, self._deep_light_top) if in_stronghold else (0, 1)
         )
+        vault = self.world.stronghold_layers[1] if in_stronghold else None
+        program["shimmer"] = SHAFT_SHIMMER if in_stronghold else 0.0
+        program["vault_light"] = VAULT_LIGHT if vault else (0.0, 0.0, 0.0)
+        program["vault_range"] = (vault.floor_y, vault.ceiling_y) if vault else (0.0, 1.0)
+        program["room_time"] = self.world.elapsed
+        program["feed"] = 0.0
         use_dawn_fog = self.world.stage == "planet" and environment is None
         program["dawn_fog"] = 1.0 if use_dawn_fog else 0.0
         if use_dawn_fog:
@@ -2152,6 +2182,8 @@ class GameWindow(pyglet.window.Window):
                 self._solid_program["model"] = draw.model
                 self._solid_program["tint"] = draw.tint
                 self._solid_program["lamp"] = draw.lamp
+                self._solid_program["fill"] = draw.fill
+                self._solid_program["feed"] = 1.0 if draw.feed else 0.0
                 draw.gpu.triangles.draw(gl.GL_TRIANGLES)
 
     def _draw_blasts(self) -> None:
@@ -2782,9 +2814,7 @@ class GameWindow(pyglet.window.Window):
         for offset in range(0, len(hull_indices), 3):
             triangle = hull_indices[offset : offset + 3]
             center_z = sum(model.positions[index * 3 + 2] for index in triangle) / 3
-            slice_index = min(
-                CARRIER_HULL_SLICES - 1, int(CARRIER_HULL_SLICES * (center_z - minimum_z) / hull_span)
-            )
+            slice_index = min(CARRIER_HULL_SLICES - 1, int(CARRIER_HULL_SLICES * (center_z - minimum_z) / hull_span))
             groups.setdefault(f"hull_{slice_index:02}", []).extend(triangle)
         for name, (start, count) in model.parts.items():
             if name != "hull":
@@ -3050,9 +3080,7 @@ class GameWindow(pyglet.window.Window):
             )
             self._movie_blit_program = pyglet.graphics.shader.ShaderProgram(vertex, fragment)
             positions = (-1.0, -1.0, 1.0, -1.0, 1.0, 1.0, -1.0, -1.0, 1.0, 1.0, -1.0, 1.0)
-            self._movie_blit_quad = self._movie_blit_program.vertex_list(
-                6, gl.GL_TRIANGLES, position=("f", positions)
-            )
+            self._movie_blit_quad = self._movie_blit_program.vertex_list(6, gl.GL_TRIANGLES, position=("f", positions))
         program = self._movie_blit_program
         quad = self._movie_blit_quad
         assert program is not None and quad is not None

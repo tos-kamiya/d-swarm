@@ -674,6 +674,118 @@ vec3 dawn(vec3 dir, float h)
 }
 """
 
+# Light of the channels of energy on the floor of the second stronghold room and on the ribs of its wall. Their paths are
+# those of FLOOR_CHANNELS in assets/stronghold/build_rooms.py, as (distance from the center, offset to the side)
+VAULT_LIGHT_GLSL = """
+uniform vec3 vault_light;  // Color of the channels, black = none
+uniform vec2 vault_range;  // Heights of the floor and of the top of the vault
+uniform float room_time;
+uniform float feed;  // 1 = the glowing parts of this model are channels, which surge
+
+const float BAY = 0.52359878;  // Angle between the channels
+const float CHANNEL_REACH = 3.2;
+const vec2 MAIN_EVEN[8] = vec2[8](vec2(15.2, 0.0), vec2(27.0, 0.0), vec2(29.2, 2.2), vec2(43.0, 2.2),
+    vec2(47.4, -2.2), vec2(60.0, -2.2), vec2(62.2, 0.0), vec2(86.0, 0.0));
+const vec2 MAIN_ODD[8] = vec2[8](vec2(15.2, 0.0), vec2(34.0, 0.0), vec2(36.4, -2.4), vec2(52.0, -2.4),
+    vec2(54.4, 0.0), vec2(62.0, 0.0), vec2(71.0, 0.0), vec2(86.0, 0.0));
+const vec2 SIDE_EVEN[8] = vec2[8](vec2(29.0, -2.0), vec2(39.0, -2.0), vec2(42.5, -5.5), vec2(54.0, -5.5),
+    vec2(65.0, 1.6), vec2(70.0, 1.6), vec2(73.0, 4.6), vec2(81.0, 4.6));
+const vec2 SIDE_ODD[8] = vec2[8](vec2(38.0, 1.4), vec2(47.0, 1.4), vec2(50.6, 5.0), vec2(61.0, 5.0),
+    vec2(58.0, -1.8), vec2(66.0, -1.8), vec2(69.4, -5.2), vec2(78.0, -5.2));
+
+vec2 nearest(vec2 p, vec2 a, vec2 b)
+{
+    vec2 ab = b - a;
+    return a + ab * clamp(dot(p - a, ab) / dot(ab, ab), 0.0, 1.0);
+}
+
+vec2 closer(vec2 p, vec2 a, vec2 b)
+{
+    return dot(p - a, p - a) < dot(p - b, p - b) ? a : b;
+}
+
+// Surges of energy run from the center over the floor and up the ribs. Those of neighboring channels alternate
+float surge(float way, float odd)
+{
+    return 0.30 + 1.25 * pow(0.5 + 0.5 * cos(6.2831853 * (way / 64.0 - room_time / 5.0 + 0.5 * odd)), 4.0);
+}
+
+float glow_from(vec3 to_light, vec3 n)
+{
+    float d2 = dot(to_light, to_light);
+    // The light wraps around, as the channels stand out a little and the air is hazy
+    float facing = max(0.45 + 0.55 * dot(n, to_light) / sqrt(d2 + 0.01), 0.0);
+    return facing / (1.0 + d2 / (CHANNEL_REACH * CHANNEL_REACH));
+}
+
+bool in_vault(vec3 place)
+{
+    return vault_light.r > 0.0 && place.y > vault_range.x - 1.5 && place.y < vault_range.y + 1.5;
+}
+
+// Turn a place into the bay around its closest channel: distance along it, height, and offset. w tells every other bay
+vec4 bay_place(vec3 place)
+{
+    float bay = floor(atan(place.z, -place.x) / BAY + 0.5);
+    float c = cos(bay * BAY);
+    float s = sin(bay * BAY);
+    vec2 p = vec2(-place.x, place.z);
+    return vec4(p.x * c + p.y * s, place.y - vault_range.x, p.y * c - p.x * s, mod(bay, 2.0));
+}
+
+// Length of the way that the energy has come at a place on a channel
+float channel_way(vec4 p)
+{
+    return p.x > 84.0 || p.y > 2.0 ? 86.0 + p.y + max(80.0 - p.x, 0.0) : p.x;
+}
+
+vec3 channel_light(vec3 place, vec3 normal)
+{
+    vec4 p = bay_place(place);
+    vec4 turned = bay_place(place + normal);
+    vec3 n = turned.xyz - p.xyz;
+    if (abs(turned.w - p.w) > 0.5) {  // The normal crosses over to the next bay
+        n = vec3(0.0, normal.y, 0.0);
+    }
+    bool odd = p.w > 0.5;
+    vec2 on_main = vec2(1e4);
+    vec2 on_side = vec2(1e4);
+    for (int i = 0; i < 7; i++) {
+        on_main = closer(p.xz, on_main, odd ? nearest(p.xz, MAIN_ODD[i], MAIN_ODD[i + 1])
+            : nearest(p.xz, MAIN_EVEN[i], MAIN_EVEN[i + 1]));
+        if (i != 3) {  // The gap between the two side channels
+            on_side = closer(p.xz, on_side, odd ? nearest(p.xz, SIDE_ODD[i], SIDE_ODD[i + 1])
+                : nearest(p.xz, SIDE_EVEN[i], SIDE_EVEN[i + 1]));
+        }
+    }
+    float sum = glow_from(vec3(on_main.x, 0.3, on_main.y) - p.xyz, n) * surge(on_main.x, p.w);
+    sum += 0.6 * glow_from(vec3(on_side.x, 0.3, on_side.y) - p.xyz, n) * surge(on_side.x, p.w);
+    // The rib stands upright up to the vault, and then bends over to the opening in the middle
+    float rise = clamp((p.y - 21.0) / 13.0, 0.0, 0.97);
+    vec3 on_rib = vec3(14.0 + 71.6 * sqrt(1.0 - rise * rise), max(p.y, 0.3), 0.0);
+    sum += 1.3 * glow_from(on_rib - p.xyz, n) * surge(channel_way(vec4(on_rib, 0.0)), p.w);
+    // Dark at the border to the next bay, whose channels take other paths, or a seam would show
+    float border = 1.0 - abs(p.z) / max(p.x * tan(BAY * 0.5), 0.001);
+    return vault_light * sum * smoothstep(0.0, 0.5, border);
+}
+"""
+
+# Light that shimmers like that in a pool of water above a reactor
+POOL_LIGHT_GLSL = """
+float pool_shimmer(vec3 place)
+{
+    // Webs of bright lines, which are where slowly swaying waves cross zero
+    vec3 p = place * 0.11 + vec3(0.0, -room_time * 0.22, 0.0);
+    float web = 0.0;
+    for (int i = 0; i < 2; i++) {
+        p += 0.9 * sin(p.yzx * 1.3 + vec3(0.0, 1.7, 3.1) + room_time * 0.31);
+        web += pow(1.0 - abs(sin(p.x + p.z) * cos(p.y - 0.6 * p.z)), 5.0);
+        p = p * 1.7 + 2.3;
+    }
+    return web;
+}
+"""
+
 SOLID_FRAGMENT_SHADER = (
     """#version 330 core
 in vec3 v_place;
@@ -712,6 +824,7 @@ uniform vec3 tint;
 uniform float lamp;  // Brightness of the glowing parts, 1 = normal
 uniform vec3 deep_light;  // Light that shines up from the bottom of a shaft, black = none
 uniform vec2 deep_range;  // Heights of the bottom and of the level that the light just reaches
+uniform float shimmer;  // Share of the light from below that moves like that under water
 uniform vec3 fog_color;
 uniform float fog_near;
 uniform float fog_far;
@@ -723,6 +836,8 @@ uniform float near_alpha;
 """
     + DAWN_GLSL
     + ROCK_SURFACE_GLSL
+    + VAULT_LIGHT_GLSL
+    + POOL_LIGHT_GLSL
     + """
 const float PI = 3.14159265;
 const float DEEP_HAZE = 0.09;  // Share of the light from below that the air scatters
@@ -817,12 +932,21 @@ void main()
     vec3 fresnel = f0 + (max(vec3(1.0 - roughness), f0) - f0) * pow(1.0 - clamp(dot(n, v), 0.0, 1.0), 5.0);
     lit += (color * (1.0 - metallic) * sky + fresnel * surroundings(reflect(-v, n), roughness)) * openness * openness
         * fill;
-    lit += color * v_surface.z * lamp;
+    float power = lamp;
+    if (in_vault(v_world_pos)) {
+        lit += mix(v_color, vec3(0.3), 0.3) * channel_light(v_world_pos, n) * openness;
+        if (feed > 0.5) {
+            vec4 spot = bay_place(v_world_pos);
+            power *= surge(channel_way(spot), spot.w);
+        }
+    }
+    lit += color * v_surface.z * power;
 
     // The light from below brushes along upright walls too. It is not tinted, or red walls would swallow the blue
     float deep = 1.0 - clamp((v_world_pos.y - deep_range.x) / max(deep_range.y - deep_range.x, 0.001), 0.0, 1.0);
     deep *= sqrt(deep);
-    lit += mix(v_color, vec3(0.3), 0.4) * deep_light * deep * (0.55 - 0.45 * n.y) * openness;
+    float ripple = deep > 0.0 && shimmer > 0.0 ? mix(1.0, 0.35 + 1.5 * pool_shimmer(v_world_pos), shimmer) : 1.0;
+    lit += mix(v_color, vec3(0.3), 0.4) * deep_light * deep * ripple * (0.55 - 0.45 * n.y) * openness;
 
     // Compress bright values, then encode for the display. The exposure keeps the markings saturated
     lit *= 0.6;
