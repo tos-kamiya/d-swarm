@@ -616,10 +616,11 @@ OpenGL 描画とシミュレーションを分離し、ヘッドレスでの単�
 hatch run simulate-player                                    # 全ステージを単独で計測
 hatch run simulate-player stage --stage planet stronghold --runs 6
 hatch run simulate-player campaign --skill average expert    # HP と僚機を引き継ぐ通しプレイ
+hatch run simulate-player campaign --runs 20 --csv FILE      # 通しプレイのステージ別の記録も CSV に保存
 ```
 
 - **`stage`**: 死なない設定で最後まで遊ばせ、被ダメージの合計と原因別の内訳を出す。`survive` は合計が100未満だった割合、`repair` は40以上だった割合。
-- **`campaign`**: 失敗するまで順に遊ばせ、各ステージのクリア時 HP と残り僚機数を出す。
+- **`campaign`**: 失敗するまで順に遊ばせ、各ステージのクリア時 HP と残り僚機数を出す。`--csv` を付けると、ステージ別の記録を新しいファイルに保存する。列の意味は[難易度の計測記録](difficulty.md)の「CSV の仕様」を参照。
 - 同じ乱数の種なら結果は再現する。模擬プレイヤーは人間より単純なので、値は絶対的な難易度ではなく、変更前後やステージ間の比較に使う。
 
 ---

@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import csv
 import math
 import random
 from collections import Counter, deque
@@ -26,7 +27,8 @@ from dswarm.tuning import (
 from dswarm.world import GameWorld
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Iterable, Iterator
+    from typing import TextIO
 
     from pyglet.math import Vec3
 
@@ -34,6 +36,24 @@ if TYPE_CHECKING:
     from dswarm.squadron import SquadronState
 
 ThreatKey: TypeAlias = int | tuple[str, int]  # Never a memory address, or the play would not be repeatable
+
+# Columns of the records of campaigns, which docs/difficulty.md describes
+CAMPAIGN_COLUMNS = (
+    "skill",
+    "seed",
+    "stage",
+    "outcome",
+    "seconds",
+    "hp_at_start",
+    "hp_at_end",
+    "wingmen_start",
+    "wingmen_end",
+    "respawns",
+    "repairs",
+    "stage_score",
+    "hp_before_repair",
+    "squadron_bonus",
+)
 
 TIME_STEP = 1.0 / 30.0
 STAGE_TIME_LIMIT = 420.0
@@ -445,7 +465,16 @@ class StageResult:
     damage_by_source: dict[str, int]
     collision_damage: int
     attack_damage: int
-    squadron: SquadronState
+    squadron: SquadronState  # At the end, after a repair
+    is_lost: bool  # Shot down without a wingman left. Neither this nor cleared: out of time
+    hp_at_start: int
+    wingmen_at_start: int
+    squadron_bonus: int  # Included in the score
+
+    @property
+    def respawns(self) -> int:
+        """Return how many wingmen have replaced the destroyed ship."""
+        return self.wingmen_at_start - self.wingmen_left - int(self.repaired)
 
     @property
     def total_damage(self) -> int:
@@ -464,6 +493,7 @@ def simulate_stage(
     """Play one stage from its start until it is cleared and debriefed, failed, or out of time."""
     world = GameWorld(stage=stage, squadron=squadron, seed=seed)
     world.invincible = invincible
+    hp_at_start, wingmen_at_start = world.player.hp, world.wingmen_left
     pilot = SimulatedPilot(skill, random.Random(f"{stage}-{skill.name}-{seed}"))  # noqa: S311
     clear_time = time_limit
     while world.elapsed < time_limit and not world.mission_failed:
@@ -493,6 +523,10 @@ def simulate_stage(
         collision_damage=by_cause["collision"],
         attack_damage=by_cause["attack"],
         squadron=world.squadron_after_stage(),
+        is_lost=world.mission_failed,
+        hp_at_start=hp_at_start,
+        wingmen_at_start=wingmen_at_start,
+        squadron_bonus=world.squadron_bonus,
     )
 
 
@@ -507,3 +541,29 @@ def simulate_campaign(skill: PilotSkill, seed: int) -> list[StageResult]:
             break
         squadron = result.squadron
     return results
+
+
+def write_campaigns(file: TextIO, campaigns: Iterable[list[StageResult]]) -> None:
+    """Write a table with a row for each stage of the campaigns, by skill and seed."""
+    writer = csv.writer(file, lineterminator="\n")
+    writer.writerow(CAMPAIGN_COLUMNS)
+    for campaign in sorted(campaigns, key=lambda results: (results[0].skill, results[0].seed)):
+        for r in campaign:
+            writer.writerow(
+                (
+                    r.skill,
+                    r.seed,
+                    r.stage,
+                    "clear" if r.cleared else "lost" if r.is_lost else "timeout",
+                    round(r.time, 2),
+                    r.hp_at_start,
+                    r.squadron.hp,
+                    r.wingmen_at_start,
+                    r.wingmen_left,
+                    r.respawns,
+                    int(r.repaired),
+                    r.score,
+                    r.hp_at_clear,
+                    r.squadron_bonus,
+                )
+            )

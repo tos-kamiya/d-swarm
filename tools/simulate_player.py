@@ -7,6 +7,7 @@
 stage:    play single stages with a fresh squadron. The player cannot die, so the full damage of a run is measured;
           "survive" is the share of runs that stayed below 100 damage.
 campaign: play all stages in order with HP and wingmen carried over, stopping at the first failure.
+          --csv FILE also saves every stage of every run, in the format described in docs/difficulty.md.
 """
 
 from __future__ import annotations
@@ -16,10 +17,11 @@ import os
 import sys
 from collections import Counter
 from concurrent.futures import ProcessPoolExecutor
+from pathlib import Path
 from statistics import mean
 from typing import TYPE_CHECKING
 
-from dswarm.simulation import SKILLS, StageResult, simulate_campaign, simulate_stage
+from dswarm.simulation import SKILLS, StageResult, simulate_campaign, simulate_stage, write_campaigns
 from dswarm.squadron import PLAYER_MAX_HP, REPAIR_HP_LOSS
 from dswarm.tuning import STAGE_ORDER
 
@@ -63,9 +65,12 @@ def _write_stages(pool: ProcessPoolExecutor, stages: Sequence[StageId], skills: 
             )
 
 
-def _write_campaigns(pool: ProcessPoolExecutor, skills: Sequence[str], runs: int) -> None:
+def _write_campaigns(pool: ProcessPoolExecutor, skills: Sequence[str], runs: int, csv_path: Path | None) -> None:
     jobs = [(skill, seed) for skill in skills for seed in range(runs)]
     campaigns = list(pool.map(_run_campaign, jobs))
+    if csv_path is not None:
+        with csv_path.open("x", encoding="utf-8", newline="") as file:
+            write_campaigns(file, campaigns)
     for skill in skills:
         group = [c for (s, _), c in zip(jobs, campaigns, strict=True) if s == skill]
         finished = [c for c in group if len(c) == len(STAGE_ORDER) and c[-1].cleared]
@@ -88,12 +93,20 @@ def main() -> None:
     parser.add_argument("--skill", nargs="+", choices=tuple(SKILLS), default=list(SKILLS))
     parser.add_argument("--runs", type=int, default=6, help="runs per stage and skill (default: 6)")
     parser.add_argument("--jobs", type=int, default=max(1, (os.cpu_count() or 2) // 2), help="parallel processes")
+    parser.add_argument("--csv", type=Path, metavar="FILE", help="new file for the records of a campaign by stage")
     args = parser.parse_args()
+    if args.csv is not None:  # Found out before the long simulation, not after it
+        if args.mode != "campaign":
+            parser.error("--csv needs the campaign mode")
+        if args.csv.exists():
+            parser.error(f"{args.csv} already exists")
+        if not args.csv.parent.is_dir():
+            parser.error(f"there is no folder {args.csv.parent}")
     with ProcessPoolExecutor(max_workers=args.jobs) as pool:
         if args.mode == "stage":
             _write_stages(pool, args.stage, args.skill, args.runs)
         else:
-            _write_campaigns(pool, args.skill, args.runs)
+            _write_campaigns(pool, args.skill, args.runs, args.csv)
 
 
 if __name__ == "__main__":

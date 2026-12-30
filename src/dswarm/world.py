@@ -352,6 +352,7 @@ class GameWorld:
         self.bursts: list[BurstEffect] = []
         self.wrecks: list[Wreck] = []
         self.score_popups: list[ScorePopup] = []
+        self.squadron_bonus = 0  # Share of the stage score won for squadrons shot down whole
         self.events: list[WorldEvent] = []  # Of the last frame, for the sounds
         self.boss_rocks: list[BossRock] = []
         self.tower_strikes: list[TowerLaserStrike] = []
@@ -1879,6 +1880,8 @@ class GameWorld:
     def add_score(self, points: int, position: Vec3, *, from_wingman: bool, is_bonus: bool = False) -> None:
         """Add the points of a target destroyed at the position, and show those that the player has earned."""
         self.player.score += points
+        if is_bonus:
+            self.squadron_bonus += points
         if from_wingman:
             return
         camera = self.camera
