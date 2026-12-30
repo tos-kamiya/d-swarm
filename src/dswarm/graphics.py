@@ -1094,8 +1094,6 @@ uniform float orbit;  // 1 = seen from so high that only deserts, green plains, 
     + DAWN_GLSL
     + NOISE_GLSL
     + """
-const float FACET = 9.0;  // Size of the small facets in meters
-
 // The same as meadow_share() in geometry.py
 float meadow(vec2 p)
 {
@@ -1116,44 +1114,57 @@ float sea_depth(vec2 p)
     return mix(near, far, smoothstep(2500.0, 7000.0, length(p)));
 }
 
-vec2 hash(vec2 p)
+// Smooth noise and its slope
+vec3 bumps(vec2 p)
 {
-    vec2 q = vec2(dot(p, vec2(127.1, 311.7)), dot(p, vec2(269.5, 183.3)));
-    return fract(sin(q) * 43758.5453);
+    vec2 i = floor(p);
+    vec2 f = p - i;
+    vec2 u = f * f * (3.0 - 2.0 * f);
+    float a = grain(i);
+    float b = grain(i + vec2(1, 0)) - a;
+    float c = grain(i + vec2(0, 1)) - a;
+    float d = grain(i + vec2(1, 1)) - a - b - c;
+    return vec3(a + b * u.x + c * u.y + d * u.x * u.y, 6.0 * f * (1.0 - f) * (vec2(b, c) + d * u.yx));
 }
 
 void main()
 {
-    // Find the triangle of a skewed grid that the point lies in. The grid is bent, so that no two facets look the same
     vec2 p = v_world_pos.xz;
-    vec2 bent = p + 2.6 * vec2(sin(p.y * 0.19 + sin(p.x * 0.07) * 2.0), sin(p.x * 0.17 + sin(p.y * 0.09) * 2.0));
-    vec2 grid = vec2(bent.x - bent.y * 0.57735, bent.y * 1.1547) / FACET;
-    vec2 cell = floor(grid);
-    vec2 inside = grid - cell;
-    float half_cell = step(1.0, inside.x + inside.y);
-    vec2 middle = cell + mix(vec2(1.0 / 3.0), vec2(2.0 / 3.0), half_cell);
-    vec2 center = vec2(middle.x + middle.y * 0.5, middle.y * 0.866) * FACET;
-    vec2 random = hash(cell + half_cell * 0.37);
-    // Facets smaller than a few pixels would flicker
-    float detail = 1.0 - smoothstep(0.10, 0.45, max(length(dFdx(grid)), length(dFdy(grid))));
+    // Details smaller than a few pixels would flicker
+    float pixel = max(length(dFdx(p)), length(dFdy(p)));
+    float detail = 1.0 - smoothstep(1.5, 6.0, pixel);
+    float fine = 1.0 - smoothstep(0.4, 1.6, pixel);
+    vec3 patches = vec3(0.5, 0.0, 0.0);  // Some 13 m wide
+    vec3 clumps = vec3(0.5, 0.0, 0.0);  // Some 3 m wide
+    if (detail > 0.0) {
+        patches = mix(patches, bumps(mat2(0.8, 0.6, -0.6, 0.8) * p * 0.075), detail);
+        patches.yz = mat2(0.8, -0.6, 0.6, 0.8) * patches.yz;
+    }
+    if (fine > 0.0) {
+        clumps = mix(clumps, bumps(p * 0.33 + 17.0), fine);
+    }
 
-    float share = mix(meadow(p), meadow(center) + (random.x - 0.5) * 0.35, detail);
-    float grass = mix(smoothstep(-0.12, 0.12, share), step(0.0, share), detail);
-    float ragged = (layered_noise(p * 0.0045) - 0.5) * 0.30;
-    float region = smoothstep(-0.03, 0.03, layered_noise(p * 0.00028 + 11.0) - 0.46 + ragged);
-    grass = mix(grass, region, orbit);
+    // The grass thins out into the sand in ragged tongues and clumps
+    float share = meadow(p) + (patches.x - 0.5) * 0.9 + (clumps.x - 0.5) * 0.5;
+    float grass = smoothstep(-0.16, 0.16, share);
+    float ragged = 0.0;
+    if (orbit > 0.0) {
+        ragged = (layered_noise(p * 0.0045) - 0.5) * 0.30;
+        grass = mix(grass, smoothstep(-0.03, 0.03, layered_noise(p * 0.00028 + 11.0) - 0.46 + ragged), orbit);
+    }
     float depth = sea_depth(p);
     float edge = fwidth(depth) + 0.0004;
     float sea = smoothstep(-edge, edge, depth) * (1.0 - v_color.a);
     grass *= 1.0 - smoothstep(-0.012, -0.004, depth);  // Beach
-    vec3 sand_color = vec3(0.84, 0.74, 0.55) * (1.0 + (random.y - 0.5) * 0.10 * detail);
-    vec3 grass_color = mix(vec3(0.27, 0.40, 0.17), vec3(0.38, 0.45, 0.19), mix(0.5, random.y, detail));
+    float mottle = (patches.x - 0.5) * 0.6 + (clumps.x - 0.5) * 0.4;
+    vec3 sand_color = vec3(0.84, 0.74, 0.55) * (1.0 + mottle * 0.16);
+    vec3 grass_color = mix(vec3(0.27, 0.40, 0.17), vec3(0.38, 0.45, 0.19), clamp(0.5 + mottle * 1.3, 0.0, 1.0));
     vec3 base = mix(mix(sand_color, grass_color, grass), v_color.rgb, v_color.a);
 
     // Sand lies in low dunes across the wind, and grass is rougher
-    vec2 tilt = (random - 0.5) * mix(0.16, 0.24, grass);
-    tilt.x += sin(center.x * 0.16 + sin(center.y * 0.05) * 2.0) * 0.16 * (1.0 - grass);
-    vec3 n = normalize(v_normal + vec3(tilt.x, 0.0, tilt.y) * detail * (1.0 - v_color.a));
+    vec2 tilt = -(patches.yz * 0.10 + clumps.yz * mix(0.05, 0.16, grass));
+    tilt.x += sin(p.x * 0.16 + sin(p.y * 0.05) * 2.0 + patches.x * 2.4) * 0.16 * (1.0 - grass) * detail;
+    vec3 n = normalize(v_normal + vec3(tilt.x, 0.0, tilt.y) * (1.0 - v_color.a));
 
     // The gentle slopes of the plains would show up as a disk from orbit
     vec3 level = normalize(v_world_pos - planet_center);
@@ -1180,8 +1191,10 @@ void main()
     }
 
     // Clouds far below, and the bright air at the edge of the planet
-    float cloud = smoothstep(0.52, 0.68, layered_noise(p * vec2(0.00022, 0.00036) + 3.0) + ragged * 0.8) * orbit;
-    color = mix(color, vec3(0.42, 0.38, 0.48) + vec3(0.62, 0.42, 0.32) * sun, cloud * 0.85);
+    if (orbit > 0.0) {
+        float cloud = smoothstep(0.52, 0.68, layered_noise(p * vec2(0.00022, 0.00036) + 3.0) + ragged * 0.8) * orbit;
+        color = mix(color, vec3(0.42, 0.38, 0.48) + vec3(0.62, 0.42, 0.32) * sun, cloud * 0.85);
+    }
 
     float grazing = 1.0 - max(dot(to_camera, level), 0.0);
     float fog = clamp((length(view) - fog_near) / max(fog_far - fog_near, 0.001), 0.0, 1.0);

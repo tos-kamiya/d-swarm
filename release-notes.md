@@ -18,6 +18,9 @@
   orange energy channels light the room, with surges that run from the center
   over the floor and up the walls. In the third one, the blue light from the
   bottom of the shaft now shimmers on the walls like that of a reactor pool.
+- The ground of Stage 5 no longer looks like a patchwork of triangles: the sand
+  lies in smooth dunes, and the grass thins out into it. It also takes less
+  time to draw.
 - You now get 10 missiles back, up to the maximum of 20, when a wingman
   replaces your destroyed ship.
 - The crater rims of Stage 3 now vary more in height.
