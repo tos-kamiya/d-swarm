@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import math
+import random
 from bisect import bisect_right
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal
@@ -13,7 +14,6 @@ from pyglet.math import Vec3
 from dswarm.rail import planet_course_s
 
 if TYPE_CHECKING:
-    import random
     from collections.abc import Sequence
 
     from dswarm.rail import RailPath
@@ -797,6 +797,54 @@ def build_prototype_obstacles(rail: RailPath) -> list[Obstacle]:
         )
 
     return obstacles
+
+
+TOWER_FIELD_RADIUS = 1440.0  # Not beyond the plains
+TOWER_FIELD_SPACING = 38.0  # Close to the shaft
+TOWER_FIELD_THINNING = 400.0  # Over this distance, their number falls to 1/e
+TOWER_FIELD_CLEARING = 80.0  # The fortress and its pylons stand within it
+# Only the real towers stand this far on both sides of the route, as the others would fade out before the player's eyes.
+# The lane narrows toward the shaft, which is still far away then
+TOWER_FIELD_LANE = (36.0, 180.0)
+TOWER_FIELD_LANE_GROWTH = 0.36  # Per distance from the shaft
+TOWER_FIELD_COAST = -450.0  # The sea lies to the left of it
+TOWER_FIELD_SHORE = 200.0  # Over this distance, they thin out toward the coast
+
+
+@dataclass(frozen=True, slots=True)
+class FieldTower:
+    """A tower around the shaft of the planet stage that is only scenery for the view from above."""
+
+    x: float
+    z: float
+    top: float
+    half_width: float
+
+
+def build_tower_field(route: Sequence[Vec3]) -> list[FieldTower]:
+    """Scatter towers all around the shaft, or those along the route would seem to be the only ones on the planet."""
+    rng = random.Random(8)  # noqa: S311
+    towers: list[FieldTower] = []
+    cells = math.ceil(TOWER_FIELD_RADIUS / TOWER_FIELD_SPACING)
+    for column in range(-cells, cells + 1):
+        for row in range(-cells, cells + 1):
+            dx = (column + rng.uniform(-0.36, 0.36)) * TOWER_FIELD_SPACING
+            dz = (row + rng.uniform(-0.36, 0.36)) * TOWER_FIELD_SPACING
+            share, height, half_width = rng.random(), rng.uniform(26.0, 54.0), rng.uniform(2.4, 3.4)
+            distance = math.hypot(dx, dz)
+            # They thin out steadily away from the shaft, without an edge
+            density = math.exp(-(distance - TOWER_FIELD_CLEARING) / TOWER_FIELD_THINNING)
+            density *= min(1.0, (PLANET_CENTER_X + dx - TOWER_FIELD_COAST) / TOWER_FIELD_SHORE)
+            if not TOWER_FIELD_CLEARING <= distance <= TOWER_FIELD_RADIUS or share > density:
+                continue
+            x, z = PLANET_CENTER_X + dx, PLANET_CENTER_Z + dz
+            narrow, wide = TOWER_FIELD_LANE
+            lane = max(narrow, min(wide, distance * TOWER_FIELD_LANE_GROWTH))
+            if any(math.hypot(x - p.x, z - p.z) < lane for p in route):
+                continue
+            ground = _planet_elevation(distance, math.atan2(dz, dx))
+            towers.append(FieldTower(x, z, ground + height, half_width))
+    return towers
 
 
 MOON_RIDGE_WALL_THRESHOLD = 1.2

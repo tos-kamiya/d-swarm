@@ -4,16 +4,26 @@
 from __future__ import annotations
 
 import math
+from itertools import pairwise
 
 from dswarm.cover import COLUMN_RADIUS, GUN_COLUMN_NOTCHES, GUN_COLUMN_RADIUS
 from dswarm.geometry import (
+    PLANET_CENTER_Z,
     WARSHIP_FACETS,
     WARSHIP_PLATES,
     PlanetSurface,
     build_prototype_obstacles,
+    build_tower_field,
     warship_hull_radius,
 )
-from dswarm.models import SolidModel, build_model_voxels, build_pillar_rows, load_model, parse_model
+from dswarm.models import (
+    SolidModel,
+    build_model_voxels,
+    build_pillar_rows,
+    build_tower_field_model,
+    load_model,
+    parse_model,
+)
 from dswarm.rail import build_prototype_rail
 from dswarm.tuning import STATION_RADIUS, STATION_SEGMENT_LENGTH, STRONGHOLD_VAULT_HEIGHT, STRONGHOLD_WALL_HEIGHT
 from dswarm.world import GameWorld
@@ -337,3 +347,28 @@ def test_recovery_hatches_span_the_inner_runways() -> None:
             assert math.isclose(max(lateral), 3, abs_tol=0.001)
             assert math.isclose(max(radial), 14.45, abs_tol=0.01)
             assert all(math.isclose(z, 12.5, abs_tol=0.5) for _, _, z in points)
+
+
+def test_tower_field_surrounds_the_shaft_but_leaves_the_route_free() -> None:
+    route = [f.position for f in build_prototype_rail().sample_frames if f.position.y < 120.0]
+    towers = build_tower_field(route)
+    assert 300 < len(towers) < 700
+    # Fewer and fewer of them stand on the same area away from the shaft
+    rings = [0] * 4
+    for t in towers:
+        rings[min(3, int(math.hypot(t.x, t.z - PLANET_CENTER_Z) / 360.0))] += 1
+    densities = [count / (2 * i + 1) for i, count in enumerate(rings)]
+    assert all(outer < inner * 0.6 for inner, outer in pairwise(densities))
+    # All around the shaft, though the sea cuts it short on the left
+    for turn in range(8):
+        sector = [t for t in towers if int(math.atan2(t.z - PLANET_CENTER_Z, t.x) % math.tau / (math.tau / 8)) == turn]
+        assert len(sector) > 15
+    assert all(math.hypot(t.x - p.x, t.z - p.z) >= 30.0 for t in towers for p in route)
+    # Those that the squadron comes near while they fade out are all real
+    plains = [p for p in route if p.z > PLANET_CENTER_Z + 500.0]
+    assert all(math.hypot(t.x - p.x, t.z - p.z) >= 170.0 for t in towers for p in plains)
+
+    model = build_tower_field_model(towers, load_model("energy_tower"), -65.0)
+    assert len(model.indices) // 3 == len(towers) * 12
+    planet = PlanetSurface()
+    assert all(-65.0 < planet.height_at(t.x, t.z) < t.top - 15.0 for t in towers)

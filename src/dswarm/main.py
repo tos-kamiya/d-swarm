@@ -18,7 +18,7 @@ from wakepy import keep
 from dswarm import __version__, ending, opening
 from dswarm.entities import SpringTrap
 from dswarm.factory import CRANES, TRANSPORTERS, WORKSTATIONS
-from dswarm.geometry import PLANET_SPHERE_CENTER, PLANET_SPHERE_RADIUS
+from dswarm.geometry import PLANET_SPHERE_CENTER, PLANET_SPHERE_RADIUS, build_tower_field
 from dswarm.graphics import (
     OCTAHEDRON_EDGES,
     OCTAHEDRON_FACES,
@@ -66,7 +66,14 @@ from dswarm.graphics import (
 )
 from dswarm.input import InputManager
 from dswarm.menu import ITEMS, MAX_VOLUME, PauseMenu, step_volume
-from dswarm.models import SolidModel, build_model_voxels, build_pillar_rows, load_model, pick_triangles
+from dswarm.models import (
+    SolidModel,
+    build_model_voxels,
+    build_pillar_rows,
+    build_tower_field_model,
+    load_model,
+    pick_triangles,
+)
 from dswarm.moon_city import build_moon_city
 from dswarm.placement import compute_barrier_basis, compute_station_hatch_frame
 from dswarm.planet import ENTRY_SPEED, ballistic_position
@@ -211,6 +218,8 @@ ROOM_FILL = 0.3  # On the walls of the dark rooms, whose sheen would give away a
 DEEP_SUN = 0.55  # Strength of the light from above on ships and enemies in the second and third room
 PLANET_FOG_CLIMB = (6.0, 0.002)  # The view reaches further by these times the altitude and its square
 PLANET_ORBIT_ALTITUDES = (300.0, 1300.0)  # Between them, the view from orbit turns into that of the plains
+TOWER_FIELD_ALTITUDES = (110.0, 330.0)  # Of the camera: the towers all around the shaft fade out between them
+TOWER_FIELD_FOOT = -65.0  # Below the ground everywhere
 PLANET_GRASS_ALTITUDE = 120.0  # Tufts stand along the route below it
 PLANET_FOG_MAX = 1.0
 PLANET_GUIDE_FAR = 480.0  # The guide lines on the ground are gone at this distance
@@ -744,6 +753,7 @@ class GameWindow(pyglet.window.Window):
         )
         self._room_draws: list[_SolidDraw] = []
         self._energy_tower_draws: list[_SolidDraw] = []
+        self._tower_field_gpu: _GpuModel | None = None
         self._fleet_ship_gpus: dict[str, _GpuModel] = {}
         self._station_split_slice_gpus: tuple[_GpuModel, ...] = ()
         self._repair_pillars_gpu: _GpuModel | None = None
@@ -1164,6 +1174,7 @@ class GameWindow(pyglet.window.Window):
         self._planet_gpu = None
         self._grass_gpu = None
         self._energy_tower_draws = []
+        self._tower_field_gpu = None
         self._fleet_ship_gpus = {}
         self._station_split_slice_gpus = ()
         self._repair_pillars_gpu = None
@@ -1179,6 +1190,10 @@ class GameWindow(pyglet.window.Window):
             route = [f.position for f in frames if f.position.y < PLANET_GRASS_ALTITUDE]
             self._grass_gpu = _GpuMesh(build_grass_mesh(planet, route), self._lit_program, self._unlit_program)
             self._energy_tower_draws = self._build_energy_towers()
+            field_model = build_tower_field_model(
+                build_tower_field(route), load_model("energy_tower"), TOWER_FIELD_FOOT
+            )
+            self._tower_field_gpu = _GpuModel(field_model, self._solid_program, self._unlit_program)
         elif stage == "moon":
             self._rebuild_moon_terrain_mesh()
         elif stage == "stronghold":
@@ -4004,6 +4019,25 @@ class GameWindow(pyglet.window.Window):
                 draws.append(self._generator_draw(pod, boss))
         return draws
 
+    @property
+    def _tower_field_opacity(self) -> float:
+        low, high = TOWER_FIELD_ALTITUDES
+        return max(0.0, min(1.0, (self.world.camera.position.y - low) / (high - low)))
+
+    def _draw_tower_field(self) -> None:
+        """Draw the towers all around the shaft while the squadron is high above them."""
+        opacity = self._tower_field_opacity
+        if self._tower_field_gpu is None or opacity <= 0.0:
+            return
+        gl.glEnable(gl.GL_BLEND)
+        gl.glBlendFunc(gl.GL_SRC_ALPHA, gl.GL_ONE_MINUS_SRC_ALPHA)
+        with self._solid_program:
+            self._configure_solid_program()
+            self._solid_program["model"] = Mat4()
+            self._solid_program["opacity"] = opacity
+            self._tower_field_gpu.triangles.draw(gl.GL_TRIANGLES)
+        gl.glDisable(gl.GL_BLEND)
+
     def _draw_planet_ground(self) -> None:
         """Draw the planet, whose ground has its own shader."""
         if self._planet_gpu is None:
@@ -4133,6 +4167,7 @@ class GameWindow(pyglet.window.Window):
             self._draw_roof_cover()
             self._draw_shaft_glow()
         self._draw_solids(scene.solids)
+        self._draw_tower_field()
         self._draw_solids(scene.fleet, fog_max=FLEET_FOG[0], fog_far=FLEET_FOG[1])
         self._draw_solids(scene.split_pieces, fog_max=1.0, fog_far=STATION_VIS_RANGE, clip_mode=1.0)
         self._draw_solids(scene.covers, fog_max=0.78, fog_far=200.0, clip_mode=1.0)
@@ -4228,6 +4263,8 @@ class GameWindow(pyglet.window.Window):
                 )
 
             self._draw_solid_guides(scene.solids)
+            if self._tower_field_gpu is not None and self._tower_field_opacity > 0.0:
+                self._draw_solid_guides([_SolidDraw(self._tower_field_gpu, Mat4(), guide=self._tower_field_opacity)])
 
     def _draw_flight_guides(self, scene: _Scene) -> None:
         """Draw what helps to fly and aim, along with the effects of the bosses."""
