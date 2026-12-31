@@ -19,6 +19,7 @@ from dswarm import __version__, ending, opening
 from dswarm.allies import ENGINE_COLOR, AlliedView, Flash, Streak, allied_view, build_light_triangles
 from dswarm.entities import SpringTrap
 from dswarm.factory import CRANES, TRANSPORTERS, WORKSTATIONS
+from dswarm.far_fleet import build_far_group_mesh, far_fleet_view
 from dswarm.geometry import PLANET_SPHERE_CENTER, PLANET_SPHERE_RADIUS, build_tower_field
 from dswarm.graphics import (
     BACKDROP_MAP_SIZE,
@@ -172,7 +173,8 @@ Movie = Literal["opening", "ending"]
 
 FOG_COLOR = (0.02, 0.04, 0.08)
 BELT_FOG_COLOR = (0.030, 0.036, 0.062)  # Dust of the asteroid belt
-FLEET_FOG_COLOR = (0.070, 0.100, 0.140)  # Blue-gray haze around the alien fleet
+BELT_DUST = 0.6  # Strength of the dust, 1 = as bright as the rocks
+FLEET_FOG_COLOR = (0.040, 0.050, 0.064)  # Gray haze with a touch of blue around the alien fleet
 FLEET_STARLIGHT = 0.6  # Share of the light of the stars that gets through the haze
 PLANET_ATMO_FOG_COLOR = (0.27, 0.22, 0.36)  # Haze before sunrise
 PLANET_AIR_ALTITUDES = (150.0, 2800.0)  # Inside the atmosphere below the first, and in orbit above the second
@@ -670,7 +672,8 @@ class _Scene:
     boss_asteroid: Mat4 | None = None
     rock_stakes: list[_SolidDraw] = field(default_factory=list)
     meteor_stakes: list[_SolidDraw] = field(default_factory=list)  # Split at the player's plane like their rocks
-    allies: AlliedView | None = None  # The other squadrons of the planet stage
+    far_lights: AlliedView | None = None  # The other squadrons over the planet, or the craft of the far fleet
+    far_groups: tuple[tuple[Mat4, float], ...] = ()  # Far formations of the alien fleet, and their opacity
 
 
 @dataclass(frozen=True, slots=True)
@@ -957,6 +960,7 @@ class GameWindow(pyglet.window.Window):
             color=("f", (1.0, 1.0, 1.0, 0.0) * (MAX_DEPTH_DASHES * 2)),
         )
 
+        self._far_group_vlist = self._upload(build_far_group_mesh(), gl.GL_TRIANGLES)
         stars = build_starfield_mesh()
         self._stars_vlist = self._upload(stars, gl.GL_POINTS)
 
@@ -1923,7 +1927,7 @@ class GameWindow(pyglet.window.Window):
             self._sky_vlist.draw(gl.GL_TRIANGLES)
 
     def _draw_backdrop(self) -> None:
-        """Draw the dust of the asteroid belt, or the haze around the alien fleet with the far ships in it."""
+        """Draw the dust of the asteroid belt, or the haze around the alien fleet."""
         gl.glDisable(gl.GL_DEPTH_TEST)
         gl.glDisable(gl.GL_CULL_FACE)
         r, g, b = self._current_fog_color()
@@ -1931,7 +1935,7 @@ class GameWindow(pyglet.window.Window):
         with self._backdrop_program:
             self._backdrop_program["base_color"] = (min(1.0, r + flash), g, b)
             self._backdrop_program["noise_map"] = BACKDROP_UNIT
-            self._backdrop_program["belt"] = 1.0 if self.world.stage == "asteroid" else 0.0
+            self._backdrop_program["belt"] = BELT_DUST if self.world.stage == "asteroid" else 0.0
             self._backdrop_program["fleet"] = 1.0 if self.world.stage == "fleet" else 0.0
             self._backdrop_vlist.draw(gl.GL_TRIANGLES)
 
@@ -3881,7 +3885,8 @@ class GameWindow(pyglet.window.Window):
         self._draw_models(scene)
         if self.edges_enabled:
             self._draw_guide_lines(scene)
-        self._draw_allied_lights(scene)
+        self._draw_far_fleet(scene)
+        self._draw_distant_lights(scene)
 
         self._draw_flight_guides(scene)
         self._draw_near_halves(scene)
@@ -3991,7 +3996,10 @@ class GameWindow(pyglet.window.Window):
         ]
         self._collect_gravity_stakes(scene)
         if world.stage == "planet":
-            scene.allies = allied_view(world.elapsed, world.player.s - world.entry_end_s, world.camera.position)
+            scene.far_lights = allied_view(world.elapsed, world.player.s - world.entry_end_s, world.camera.position)
+        elif world.stage == "fleet":
+            far_fleet = far_fleet_view(world.elapsed, world.camera.position, world.player.forward)
+            scene.far_groups, scene.far_lights = far_fleet.groups, far_fleet.lights
         for enemy in world.enemies:
             if enemy.is_visible:
                 if isinstance(enemy, SpringTrap) and not (
@@ -4014,9 +4022,24 @@ class GameWindow(pyglet.window.Window):
             model = gravity_stake_matrix(m.position, m.rot_x, m.rot_y, m.scale, m.radius, m.stake_face)
             scene.meteor_stakes.append(_SolidDraw(self._gravity_stake_gpu, model))
 
-    def _draw_allied_lights(self, scene: _Scene) -> None:
-        """Draw the engines, the lasers, and the explosions of the other squadrons."""
-        if scene.allies is None:
+    def _draw_far_fleet(self, scene: _Scene) -> None:
+        """Draw the far ships of the alien fleet, which are too small to need any shading."""
+        if not scene.far_groups:
+            return
+        gl.glEnable(gl.GL_BLEND)
+        gl.glBlendFunc(gl.GL_SRC_ALPHA, gl.GL_ONE_MINUS_SRC_ALPHA)
+        with self._unlit_program:
+            self._configure_fog_uniforms(self._unlit_program, fog_on=False)
+            for model, opacity in scene.far_groups:
+                self._unlit_program["tint_color"] = (1.0, 1.0, 1.0, opacity)
+                self._unlit_program["model"] = model
+                self._far_group_vlist.draw(gl.GL_TRIANGLES)
+            self._unlit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
+        gl.glDisable(gl.GL_BLEND)
+
+    def _draw_distant_lights(self, scene: _Scene) -> None:
+        """Draw the lights of the other squadrons on the planet, or of the craft of the far fleet."""
+        if scene.far_lights is None:
             return
         gl.glEnable(gl.GL_BLEND)
         gl.glBlendFunc(gl.GL_SRC_ALPHA, gl.GL_ONE)
@@ -4024,7 +4047,7 @@ class GameWindow(pyglet.window.Window):
         gl.glDisable(gl.GL_CULL_FACE)
         with self._unlit_program:
             self._configure_fog_uniforms(self._unlit_program, fog_on=False)
-            self._draw_far_lights(scene.allies.streaks, scene.allies.flashes)
+            self._draw_far_lights(scene.far_lights.streaks, scene.far_lights.flashes)
         gl.glEnable(gl.GL_CULL_FACE)
         gl.glDepthMask(gl.GL_TRUE)
         gl.glDisable(gl.GL_BLEND)

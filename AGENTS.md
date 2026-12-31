@@ -26,6 +26,7 @@ Guidelines for coding agents working on `dswarm`.
 - `src/dswarm/placement.py` — Builders of the ships, enemies, guns, and bosses that wait in each stage.
 - `src/dswarm/squadron.py` — HP, damage, wingman repair, and stage carry-over rules.
 - `src/dswarm/allies.py` — The squadrons that already fight on the ground of the planet stage: where their ships and the lights of their fights are at any instant (scenery without collisions).
+- `src/dswarm/far_fleet.py` — The rest of the alien fleet, far around the fleet stage: where the lights of its ships and small craft are at any instant (scenery without collisions).
 - `src/dswarm/planet.py` / `src/dswarm/cover.py` — Entry turbulence and ballistics / stronghold pillars and line of sight.
 - `src/dswarm/wreck.py` — How enemies come apart when shot down: the sequences of each shape and the motion of the pieces (`*_wreck.model`).
 - `src/dswarm/gravity_stake.py` — The small alien device on floating rocks: its model, ring of light, and place on a rock (scenery without collisions).
