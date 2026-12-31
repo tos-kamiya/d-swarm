@@ -505,7 +505,6 @@ def build_carrier():
                 s = s0 + (k + 0.5) * (s1 - s0) / count
                 for t in (-3.15, 3.15):
                     slab("lamp", f, (t - 0.12, t + 0.12), (s - 0.55, s + 0.55), (0.0, 0.10))
-                slab("armor", f, (-0.12, 0.12), (s - 0.8, s + 0.8), (0.0, 0.08))
         # Blast shields folded into the plates beside the decks
         for f in range(WARSHIP_FACETS):
             if f not in decks and (i + f) % 3 == 0:
@@ -513,7 +512,8 @@ def build_carrier():
                 slab("armor", f, (-2.2, 2.2), (s0 + 1.9, s0 + 3.1), (0.0, 0.30), 0.12)
     joints([f for f in range(WARSHIP_FACETS) if f not in decks])
     rim("armor")
-    disc("black", (0, 0, 0), 15.0, 2.6, 3.0)
+    # Back wall of the hangars, wide enough to close the gaps of the rim too
+    disc("black", (0, 0, 0), 16.4, 2.6, 3.0)
     for k in range(6):
         middle = k * 60 + 15
         # Mouth with its lit runway, between two armored jambs

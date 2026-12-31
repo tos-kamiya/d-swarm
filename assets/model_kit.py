@@ -230,7 +230,7 @@ def add_pipe(points, radius):
 
 
 def place(build, position, scale=1.0, turn=None):
-    """Add another model at some position, for previews only."""
+    """Add another model at some position."""
     known, first = set(STATE.collection.objects), len(LINES)
     build()
     move = Matrix.Translation(position) @ (turn or Matrix()) @ Matrix.Scale(scale, 4)

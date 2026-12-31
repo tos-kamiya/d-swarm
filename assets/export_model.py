@@ -21,6 +21,8 @@ from mathutils import Vector
 from mathutils.bvhtree import BVHTree
 
 AO_RAYS = 32
+# Distance between the points at which large triangles are checked for being seen, and the most steps along an edge
+GRID_SPACING, MAX_GRID_STEPS = 1.0, 24
 AO_DISTANCE = (
     0.45  # Surfaces further away than this do not darken a spot, unless a model is exported with another reach
 )
@@ -39,24 +41,26 @@ def toward_plus_z(v):
 
 
 def collect_triangles(collection, part_of):
-    """Return (part, material, corners, face_normal, corner_normals) of all triangles with modifiers applied."""
+    """Return (part, material, corners, face_normal, corner_normals) of all triangles, with modifiers and placement applied."""
     depsgraph = bpy.context.evaluated_depsgraph_get()
     triangles = []
     for obj in collection.objects:
         mesh = obj.evaluated_get(depsgraph).to_mesh()
+        place = obj.matrix_world
+        turn = place.to_3x3().inverted().transposed()
         mesh.calc_loop_triangles()
         face_lists = {}
         for tri in mesh.loop_triangles:
             if tri.area > 1e-9 and mesh.materials[tri.material_index].name in SMOOTH_MATERIALS:
-                entry = (tri.normal.copy(), tri.area)
+                entry = ((turn @ tri.normal).normalized(), tri.area)
                 for v in tri.vertices:
                     face_lists.setdefault(v, []).append(entry)
         for tri in mesh.loop_triangles:
             if tri.area > 1e-9:
-                corners = [mesh.vertices[v].co.copy() for v in tri.vertices]
+                corners = [place @ mesh.vertices[v].co for v in tri.vertices]
                 part = part_of(obj.name, sum(c.x for c in corners))
                 material = mesh.materials[tri.material_index].name
-                face_normal = tri.normal.copy()
+                face_normal = (turn @ tri.normal).normalized()
                 if material in SMOOTH_MATERIALS:
                     corner_normals = []
                     for v in tri.vertices:
@@ -89,6 +93,23 @@ def bake_openness(tree, point, normal, reach):
         elif hit[3] < reach:
             blocked += 1 - hit[3] / reach
     return 1 - blocked / AO_RAYS, escaped
+
+
+def is_seen_inside(tree, corners, normal, reach):
+    """Return whether any ray leaves the model from the center of a triangle or, if it is large, from a grid on it.
+
+    A wall behind an opening may show only its middle, while its corners and its center are covered.
+    """
+    a, b, c = corners
+    if bake_openness(tree, (a + b + c) / 3, normal, reach)[1]:
+        return True
+    longest = max((b - a).length, (c - b).length, (a - c).length)
+    steps = min(MAX_GRID_STEPS, math.ceil(longest / GRID_SPACING))
+    return any(
+        bake_openness(tree, a + (b - a) * (i / steps) + (c - a) * (j / steps), normal, reach)[1]
+        for i in range(1, steps)
+        for j in range(1, steps - i)
+    )
 
 
 def export_model(
@@ -125,7 +146,7 @@ def export_model(
                 baked[key] = bake_openness(tree, corner.lerp(center, 0.06), normal, reach)
             openness.append(baked[key][0])
             visible = visible or baked[key][1]
-        if is_room or part.startswith(tuple(keep)) or visible or bake_openness(tree, center, normal, reach)[1]:
+        if is_room or part.startswith(tuple(keep)) or visible or is_seen_inside(tree, corners, normal, reach):
             parts.setdefault(part, []).append((slots.index(material), corners, corner_normals, openness))
 
     positions, normals = array("f"), array("h")
