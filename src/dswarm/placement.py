@@ -110,6 +110,7 @@ from dswarm.tuning import (
     PYRAMID_LOCAL_VERTS,
     REPAIR_BOT_DROP,
     REPAIR_BOT_RADIUS,
+    REPAIR_BUSY_BOTS,
     REPAIR_PILLAR_FIRST_ROW,
     REPAIR_PILLAR_ROW_LEADS,
     REPAIR_PILLAR_ROW_SLOTS,
@@ -1498,6 +1499,7 @@ def build_station_enemies(
                     host_cylinder_id=ship.cylinder_id,
                     host_base_angle=pillar.base_angle,
                     spiral_radius_u=(ship.radius + pillar.tip_radius) * 0.5 - REPAIR_BOT_DROP,
+                    is_busy=w_idx in REPAIR_BUSY_BOTS,
                 )
             )
 

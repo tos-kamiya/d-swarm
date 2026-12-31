@@ -41,6 +41,9 @@ from dswarm.tuning import (
     MOON_ENEMY_PULLUP_AHEAD,
     MOON_ENEMY_TERRAIN_CLEARANCE,
     REPAIR_BOT_ACTIVE_AHEAD,
+    REPAIR_BUSY_MOVE_SHARE,
+    REPAIR_BUSY_SPOTS,
+    REPAIR_BUSY_STEP_TIME,
     REPAIR_PILLAR_RADIUS,
     SPIRAL_EXPAND_TIME,
     STATION_CHAIN_CLEARANCE,
@@ -51,6 +54,17 @@ if TYPE_CHECKING:
     from pyglet.math import Vec3
 
     from dswarm.world import GameWorld
+
+
+def repair_bot_shift(bot: Enemy, elapsed: float) -> float:
+    """Return how far a repair robot is from the middle of its beat on the pillar, outward from the hull."""
+    if not bot.is_busy:
+        return math.sin(elapsed * 0.9 + bot.phase) * 1.2
+    step, progress = divmod(elapsed / REPAIR_BUSY_STEP_TIME + bot.phase, 1.0)
+    count = len(REPAIR_BUSY_SPOTS)
+    start, end = REPAIR_BUSY_SPOTS[int(step) % count], REPAIR_BUSY_SPOTS[(int(step) + 1) % count]
+    t = min(1.0, progress / REPAIR_BUSY_MOVE_SHARE)
+    return start + (end - start) * t * t * (3.0 - 2.0 * t)
 
 
 class EnemyMotion:
@@ -492,7 +506,7 @@ class EnemyMotion:
             enemy.active = False
 
     def _update_repair_bot(self, enemy: Enemy) -> None:
-        """Carry an unarmed repair robot around with its pillar while it creeps up and down the shaft."""
+        """Carry an unarmed repair robot around with its pillar while it works its way up and down the shaft."""
         world = self.world
         cyl = world.station_cyl_by_id.get(enemy.host_cylinder_id)
         ahead = enemy.base_s - world.player.s
@@ -503,7 +517,7 @@ class EnemyMotion:
         enemy.active = ahead <= REPAIR_BOT_ACTIVE_AHEAD
         angle = enemy.host_base_angle + cyl.angle
         outward = cyl.right * math.cos(angle) + cyl.up * math.sin(angle)
-        height = enemy.spiral_radius_u + math.sin(world.elapsed * 0.9 + enemy.phase) * 1.2
+        height = enemy.spiral_radius_u + repair_bot_shift(enemy, world.elapsed)
         # Cling to the side of the pillar that faces the approaching player
         enemy.surface_normal = cyl.axis_dir * -1.0
         enemy.position = (

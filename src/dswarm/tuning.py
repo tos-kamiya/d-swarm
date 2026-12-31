@@ -299,6 +299,12 @@ REPAIR_STUB_TIP_RADII = (26.0, 23.0, 25.0, 28.0, 24.0, 27.0)  # Short pillars be
 REPAIR_BOT_DROP = 3.4  # Robots work this far below the midpoint of a pillar's exposed length
 REPAIR_BOT_RADIUS = 1.1
 REPAIR_BOT_ACTIVE_AHEAD = 130.0
+# Robots in a hurry, counted from the front of the ship: near the front, the middle, and the rear, on pillars that
+# stay in view for long. The others creep.
+REPAIR_BUSY_BOTS = (5, 15, 24)
+REPAIR_BUSY_SPOTS = (-1.6, 0.9, -0.5, 2.0, 0.2, 1.5)  # Heights on the pillar at which they stop to work, in turn
+REPAIR_BUSY_STEP_TIME = 1.2  # Seconds from one spot to the next one, with the work there
+REPAIR_BUSY_MOVE_SHARE = 0.6  # Part of that time spent on the way
 
 # Moon crater-cover & distant laser tower parameters
 MOON_TOWER_EMITTER_HEIGHT = 45.6

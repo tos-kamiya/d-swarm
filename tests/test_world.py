@@ -13,6 +13,7 @@ import pytest
 from pyglet.math import Mat4, Vec3
 
 from dswarm.cover import arc_ahead, point_hits_cover
+from dswarm.enemies import repair_bot_shift
 from dswarm.entities import Missile, MoonTank, Projectile, RoomSweep, SpringTrap, StageId
 from dswarm.geometry import compute_rock_surface_pose, moon_terrain_height
 from dswarm.input import InputState
@@ -1496,6 +1497,24 @@ def test_fleet_stage_repair_ship_is_unarmed_and_sweeps_pillars_across_lanes() ->
     assert saw_bot
     # Wingmen slip between the pillars
     assert wing_clearance > 1.5
+
+
+def test_fleet_stage_three_repair_bots_hurry_along_their_pillars() -> None:
+    world = GameWorld(stage="fleet")
+    ship = world.station_cylinders[1]
+    bots = [e for e in world.enemies if e.kind == "repair_bot"]
+    assert sum(bot.is_busy for bot in bots) == 3
+
+    step = 1.0 / 60.0
+    paths = [[repair_bot_shift(bot, i * step) for i in range(1200)] for bot in bots]
+    travelled = [sum(abs(b - a) for a, b in itertools.pairwise(path)) for path in paths]
+    slowest_busy = min(way for way, bot in zip(travelled, bots, strict=True) if bot.is_busy)
+    assert slowest_busy > 1.5 * max(way for way, bot in zip(travelled, bots, strict=True) if not bot.is_busy)
+    pillars = [p for p in world.repair_pillars if p.has_worker]
+    for bot, pillar, path in zip(bots, pillars, paths, strict=True):
+        assert max(abs(b - a) for a, b in itertools.pairwise(path)) < 0.15  # No jumps
+        assert ship.radius + 2.0 < bot.spiral_radius_u + min(path)
+        assert bot.spiral_radius_u + max(path) < pillar.tip_radius - 2.0
 
 
 def test_fleet_stage_repair_bot_is_harmless_but_destructible() -> None:

@@ -814,6 +814,7 @@ class Enemy:
     crab_leap_age: float = 0.0
     crab_visible_time: float = 0.0
     host_pillar_id: int = 0
+    is_busy: bool = False  # A repair robot that hurries from one spot of its pillar to the next
     # The ones in an ambush wait on the floor, get behind the player, and overtake in the end; s is their distance ahead
     sentry_state: SentryState = "peeking"
     ambush_slot: int = 0
