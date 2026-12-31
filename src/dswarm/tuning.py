@@ -195,17 +195,28 @@ STATION_SPLIT_PHASE = STATION_SPLIT_FIRST_FACET * 2.0 * math.pi / WARSHIP_FACETS
 STATION_SPLIT_HALF_ARC = math.pi / STATION_SPLIT_SLICE_COUNT
 STATION_SPLIT_INNER_RADIUS = 0.0  # Solid 90-degree axial pie-wedges (firewood-style 4-way split)
 STATION_SPLIT_TRIGGER_AHEAD = 115.0  # Distance ahead of Drum 2 front cap where the 4-way axial split cracks open
-STATION_SPLIT_RADIAL_BURST = (
-    6.4  # Smooth opening amplitude so the canyon and 4-way gaps are wide enough for firing lines
-)
-STATION_SPLIT_RADIAL_TAU = 2.6  # Ease-out time constant for initial opening (seconds)
-STATION_SPLIT_RADIAL_SPEED = 0.80  # Continued gentle steady separation speed (u/s) as pieces drift apart bit by bit
-STATION_SPLIT_ENTRY_TIME = STATION_SPLIT_TRIGGER_AHEAD / BASE_SPEED  # Expected arrival time at s_start (~4.79s)
-STATION_SPLIT_PERP_TAU = 1.8  # Lateral alignment time constant so parallel walls frame the gap on entry
-STATION_SPLIT_CENTER_TIME = (
-    10.2  # Time for cluster center to settle on the corridor (player passes through the 4-way center)
-)
-STATION_SPLIT_CANYON_OFFSET = 6.2  # Lateral offset off (0, 0) so the player steers into the wide parallel gap
+STATION_SPLIT_OPEN_DIST = 100.0  # Flown from there until the roads of the crossing are open, just before the entry
+STATION_SPLIT_ROAD_HALF_WIDTH = 3.5  # Narrow enough to hide from one road in the other
+STATION_SPLIT_DISPLACEMENT = STATION_SPLIT_ROAD_HALF_WIDTH * math.sqrt(2.0)  # Of each piece away from the center
+STATION_SPLIT_SLOW_AHEAD = 70.0  # Distance ahead of the split ship where the slowdown for the crossing begins
+# Guns at the far end of the four arms of the crossing. The two roads take turns to be swept from both of their ends,
+# and hide the squadron from each other
+CROSSFIRE_GUN_OFFSET = 146.0  # From the bow
+CROSSFIRE_GUN_RADIAL = 13.5  # From the edge of the wedge, along its cut face
+CROSSFIRE_GUN_HP = 12
+CROSSFIRE_GUN_GROUP = 3  # Cut group of the first road, followed by that of the second one
+CROSSFIRE_GUN_HEIGHT = 1.2  # Hit-sphere center above the cut face
+CROSSFIRE_MUZZLE_HEIGHT = 2.8  # Above the cut face, so close to the middle of the road
+CROSSFIRE_START_AHEAD = 8.0  # Distance ahead of the bow at which the first warning begins
+CROSSFIRE_END_AHEAD = 16.0  # Distance ahead of the guns at which they stop
+CROSSFIRE_WARN_TIME = 1.6
+CROSSFIRE_FIRE_TIME = 0.9
+CROSSFIRE_CYCLE_TIME = 2.8  # From one warning to the next one, on the other road
+CROSSFIRE_BEAM_REACH = 30.0  # Beyond the point aimed at
+CROSSFIRE_BEAM_RADIUS = 0.85
+CROSSFIRE_CORE_RADIUS = 0.34
+CROSSING_WINGMAN_RADIUS = 28.0  # The wingmen pass the crossing outside of the ship, this far from its axis
+CROSSING_WINGMAN_RAMP = (70.0, 12.0)  # Distances ahead of the bow, and in turn past the stern, between which they move
 STATION_SMALL_TURRET_HEIGHT = 0.42  # Hit-sphere center offset above the flat cut face for small pillbox turrets
 PARKED_DRONE_SPACING = 4.0  # Between the fighters of a row on a cut face, along the ship
 # Rows of fighters parked on the cut faces: slice relative to the seam, side, distance of the first from the bow, radius
@@ -226,9 +237,9 @@ FLEET_GUN_SQUADRON_RANGE = 190.0  # Ships whose axis passes this close to any fi
 FLEET_FORMATION_SIZE = 5  # The first warship waits at the center of a 5x5 grid of identical hulls
 FLEET_FORMATION_PITCH = 135.0  # Axis spacing: ~99 m between hulls, so only the closest ships loom at close range
 # Stage 4 Wave 2: slow rail progress while passing the carriers and escort so mini-fighters stay in view longer
-FLEET_WAVE2_SPEED = BASE_SPEED * 0.5  # Half rail speed while passing Wave 2 (12 u/s)
+FLEET_SLOW_SPEED = BASE_SPEED * 0.5  # Half rail speed while passing Wave 2 and the crossing (12 u/s)
 FLEET_WAVE2_SLOW_AHEAD = 116.0  # Distance ahead of Wave 2 Ship 1 where the slowdown begins
-FLEET_WAVE2_RAMP_DIST = 36.0  # Distance over which rail speed eases down into and back out of Wave 2
+FLEET_SLOW_RAMP_DIST = 36.0  # Distance over which rail speed eases down into and back out of them
 # Stage 4 finale: once the squadron is partway along the last two ships, they match its speed until the boss dies
 FLEET_BOSS_HOLD_OFFSET = 45.0  # Distance past the front caps at which both ships start keeping pace
 FLEET_BOSS_BRAKE_RATE = 1.2  # Closing speed per meter left to the hold point (1/s), for a smooth match
@@ -568,7 +579,7 @@ MANUAL_AIM_DEADBAND = 0.05
 
 LAUNCHED_BEACON_TINT = (1.9, 0.75, 0.38)
 WORN_TINT = (1.35, 0.70, 0.60)  # Of boss parts that are about to break
-TOUGH_TURRET_TINT = (1.25, 0.78, 0.66)
+CROSSFIRE_GUN_TINT = (1.25, 0.78, 0.66)
 WRECK_BLAST_TIME = 0.75  # Of the further explosions of large wrecks
 WRECK_BLAST_COLOR = (1.0, 0.62, 0.25, 1.0)
 BLAST_MIN_DURATION = 0.28  # Shorter bursts are hits

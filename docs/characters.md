@@ -57,7 +57,7 @@ These are data classes separate from `Enemy`, without a `kind`. The internal nam
 | :-: | :-- | :-- | :-- | :-- |
 | <img src="characters/turret.png" width="200" alt="Gun turret (single barrel)"> | `StationTurret` | Gun turret (single barrel) | Fleet, Planet, Stronghold | `turret` |
 | <img src="characters/small_turret.png" width="200" alt="Small turret (on the inner walls of the split ship)"> | `StationTurret`<br>`is_cut_turret` | Small turret (on the inner walls of the split ship) | Fleet | `small_turret` |
-| <img src="characters/tough_turret.png" width="200" alt="Tough small turret (with a reddish tint)"> | `StationTurret`<br>`is_cut_turret`, `max_hp` of 2 or more | Tough small turret (with a reddish tint) | Fleet | `small_turret` |
+| <img src="characters/crossfire_turret.png" width="200" alt="Heavy turret that sweeps the roads through the split ship (with a reddish tint)"> | `StationTurret`<br>`is_crossfire` | Heavy turret that sweeps the roads through the split ship (with a reddish tint) | Fleet | `heavy_turret` |
 | <img src="characters/heavy_turret.png" width="200" alt="Heavy turret (three barrels)"> | `StationTurret`<br>`is_heavy` | Heavy turret (three barrels) | Fleet | `heavy_turret` |
 | <img src="characters/beacon.png" width="200" alt="Beacon (with an orange tint if launched by the boss)"> | `Beacon` | Beacon (with an orange tint if launched by the boss) | Space | `beacon` |
 

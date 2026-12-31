@@ -1064,6 +1064,8 @@ class GameWorld:
             sin_a = math.sin(wm.angle_rad)
             wm.base_u = self.ring_center_u + cos_a * self.ring_radius
             wm.base_v = self.ring_center_v + sin_a * self.ring_radius
+            if self.stage == "fleet":
+                wm.base_u, wm.base_v = self.fleet_stage.crossing_wingman_place(wm.base_u, wm.base_v)
 
             # Organic 2D planar patrol weave around each wingman's base point (strictly in the circle plane)
             phase = wm.slot_index * 1.35
@@ -1760,10 +1762,8 @@ class GameWorld:
             cyl.split_triggered = False
             cyl.split_age = 0.0
             cyl.split_base_angle = 0.0
-            cyl.split_seam_angle = 0.0
             cyl.split_seam_index = 0
-            cyl.split_entry_du = 0.0
-            cyl.split_entry_dv = 0.0
+            cyl.split_turn = 0.0
         for piece in self.station_split_pieces:
             p_cyl = self.station_cyl_by_id.get(piece.cylinder_id)
             if p_cyl is not None:

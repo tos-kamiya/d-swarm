@@ -107,6 +107,8 @@ from dswarm.tuning import (
     AIM_AHEAD_DIST,
     AMBUSH_WARNING_TIME,
     BALLISTIC_EXTRA_TTL,
+    CROSSFIRE_BEAM_RADIUS,
+    CROSSFIRE_CORE_RADIUS,
     FLEET_GUN_BEAM_RADIUS,
     LAUNCHED_BEACON_TINT,
     LOCKON_RADIUS,
@@ -121,6 +123,7 @@ from dswarm.tuning import (
     SIEGE_BOSS_CORE_HEIGHT,
     STAGE_ORDER,
     STATION_RADIUS,
+    STATION_SPLIT_ROAD_HALF_WIDTH,
     STATION_SPLIT_SLICE_COUNT,
     STATION_VIS_RANGE,
     STRONGHOLD_BOSS_SHAPES,
@@ -2710,6 +2713,39 @@ class GameWindow(pyglet.window.Window):
         gl.glLineWidth(1.2)
         gl.glDepthMask(gl.GL_TRUE)
 
+    def _draw_crossfire(self) -> None:
+        """Draw the beams along a road of the crossing, and that road at the plane of the player."""
+        world = self.world
+        road, charge = world.fleet_stage.crossfire_road, world.fleet_stage.crossfire_charge
+        gl.glDepthMask(gl.GL_FALSE)
+        for gun_beam in world.fleet_stage.crossfire_beams():
+            beam = _Beam(
+                gun_beam.start, gun_beam.end, CROSSFIRE_BEAM_RADIUS, CROSSFIRE_CORE_RADIUS, charge=gun_beam.charge
+            )
+            self._draw_far_beam(beam)
+            self._draw_near_beam(beam)
+        self._configure_fog_uniforms(self._unlit_program, fog_on=False)
+        self._unlit_program["model"] = Mat4()
+        frame = world.rail.sample(world.player.s)
+        strength = 1.0 if charge is None else 0.25 + 0.6 * charge
+        half, length = STATION_SPLIT_ROAD_HALF_WIDTH, STATION_RADIUS
+        corners = [(-length, -half), (length, -half), (length, half), (-length, half)]
+        places = [frame.to_world(*(corner if road == 0 else corner[::-1])) for corner in corners]
+        self._unlit_program["tint_color"] = (1.0, 0.16, 0.12, 0.30 * strength)
+        gl.glDisable(gl.GL_CULL_FACE)
+        for triangle in ((0, 1, 2), (0, 2, 3)):
+            points = [places[i] for i in triangle]
+            self._barrier_face_vlist.set_attribute_data("position", [c for p in points for c in (p.x, p.y, p.z)])
+            self._barrier_face_vlist.draw(gl.GL_TRIANGLES)
+        gl.glLineWidth(2.8)
+        for along, side in itertools.product((-1.0, 1.0), repeat=2):
+            near, far = (along * half, side * half), (along * length, side * half)
+            if road == 1:
+                near, far = near[::-1], far[::-1]
+            self._draw_line(frame.to_world(*near), frame.to_world(*far), (1.0, 0.30, 0.20, strength))
+        gl.glLineWidth(1.2)
+        gl.glDepthMask(gl.GL_TRUE)
+
     def _draw_moon_blade(self, blade: TowerBladeLaser) -> None:
         """Draw the continuously firing laser blade that sweeps across the player and the wingmen."""
         p = self.world.player
@@ -4111,11 +4147,18 @@ class GameWindow(pyglet.window.Window):
         ships = self.world.fleet_stage.visible_station_cylinders() if self._fleet_ship_gpus else []
         ship_by_id = {c.cylinder_id: c for c in ships}
         alive = [t for t in self.world.turrets if t.alive]
-        charging = {beam.gun_id: beam.charge for beam in self.world.stronghold_stage.shaft_sweep_beams()}
+        beams = [*self.world.stronghold_stage.shaft_sweep_beams(), *self.world.fleet_stage.crossfire_beams()]
+        charging = {beam.gun_id: beam.charge for beam in beams}
+
+        def turret_draw(turret: StationTurret) -> _SolidDraw:
+            draw = self._turret_draw(turret)
+            if turret.turret_id not in charging:
+                return draw
+            charge = charging[turret.turret_id]
+            return replace(draw, lamp=1.0 + 4.0 * (1.0 if charge is None else charge))
+
         draws = [
-            replace(self._turret_draw(t), lamp=1.0 + 4.0 * (charging[t.turret_id] or 1.0))
-            if t.turret_id in charging
-            else self._turret_draw(t)
+            turret_draw(t)
             for t in alive
             if not t.is_heavy and not t.is_cut_turret and (t.cylinder_id == 0 or t.cylinder_id in ship_by_id)
         ]
@@ -4132,10 +4175,10 @@ class GameWindow(pyglet.window.Window):
         )
         # The guns on the cut faces come into view only when the ship splits
         draws.extend(
-            self._turret_draw(t)
+            turret_draw(t)
             for t in alive
             if t.cylinder_id in ship_by_id
-            and (t.is_heavy or (t.is_cut_turret and ship_by_id[t.cylinder_id].split_triggered))
+            and (ship_by_id[t.cylinder_id].split_triggered if t.is_cut_turret else t.is_heavy)
         )
         return draws
 
@@ -4520,6 +4563,8 @@ class GameWindow(pyglet.window.Window):
             self._draw_boss_barrier()
             if self.world.shaft_sweep is not None:
                 self._draw_shaft_sweep()
+            if self.world.fleet_stage.crossfire_road is not None:
+                self._draw_crossfire()
             if self.world.tower_strikes or self.world.moon_blade_laser is not None or self.world.fleet_gun_beams:
                 self._draw_boss_beams()
             if self.shadow_enabled and self.world.stage in ("planet", "fleet", "moon", "stronghold"):

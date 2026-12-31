@@ -471,7 +471,7 @@ def test_the_units_on_the_fleet_ships_earn_the_bonus_by_row_hatch_and_cut_face()
     assert all(e.squad_key is None for e in replaced)
 
     faces = Counter(t.squad_key for t in world.turrets if t.squad_key)
-    assert sorted(faces.values()) == [4, 4, 4, 5]
+    assert sorted(faces.values()) == [2, 2, 4, 5]
     guns = [t for t in world.turrets if t.cut_group == 1]
     for gun in guns:
         assert not any(popup.is_bonus for popup in world.score_popups)

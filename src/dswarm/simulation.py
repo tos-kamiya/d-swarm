@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, TypeAlias
 
 from dswarm.input import InputState
+from dswarm.placement import closest_point_to_split_piece
 from dswarm.planet import ballistic_position
 from dswarm.tuning import (
     AIM_STICK_DEFLECT_X,
@@ -23,6 +24,7 @@ from dswarm.tuning import (
     SHAFT_SWEEP_FIRE_TIME,
     SHAFT_SWEEP_RADIUS,
     STAGE_ORDER,
+    STATION_SPLIT_ROAD_HALF_WIDTH,
 )
 from dswarm.world import GameWorld
 
@@ -59,6 +61,7 @@ TIME_STEP = 1.0 / 30.0
 STAGE_TIME_LIMIT = 420.0
 LOOK_AHEAD_TIMES = (0.15, 0.3, 0.45, 0.6, 0.8, 1.0, 1.25)
 RIDGE_CLIMB_DISTANCE = 32.0
+CROSSING_HIDING_DEPTH = 5.6  # From the middle of the crossing
 TRIGGER_HOLD_TIME = 0.9  # The trigger is released now and then, which launches missiles
 TRIGGER_RELEASE_TIME = 0.1
 
@@ -324,6 +327,10 @@ class SimulatedPilot:
         p = world.player
         if world.room_sweep is not None:
             return self._seek_cover(world)
+        crossing = world.fleet_stage.crossing
+        road = world.fleet_stage.crossfire_road
+        if crossing is not None and road is not None and self._notices(("crossfire", world.fleet_stage.crossfire_turn)):
+            return self._leave_road(world, road)
         threats = [
             t
             for t in find_threats(world, self._enemy_motion)
@@ -352,6 +359,11 @@ class SimulatedPilot:
                 u = max(-frame_u, min(frame_u, u))
                 v = max(-frame_v, min(frame_v, v))
                 cost += home_weight * math.hypot(u, v - home_v)
+                if crossing is not None:
+                    cost += sum(
+                        closest_point_to_split_piece(piece, u, v)[0] < PLAYER_RADIUS + 0.5 * self.skill.danger_margin
+                        for piece in world.station_split_pieces
+                    )
                 for threat in threats:
                     if not (threat.time - 0.12 <= time <= threat.time + threat.duration + 0.12):
                         continue
@@ -391,6 +403,22 @@ class SimulatedPilot:
         if best is None:
             return (0.0, 0.0)
         return (max(-1.0, min(1.0, (best - p.u) * 0.5)), 0.0)
+
+    def _leave_road(self, world: GameWorld, road: int) -> tuple[float, float]:
+        """Move out of the road of the crossing that is about to be swept, around the corner into the other one."""
+        # Where the moves already decided on lead to
+        shift_u, shift_v = self._pending_shift(world.elapsed, self.skill.reaction_time)
+        frame_u, frame_v = self._corridor(world)
+        u = max(-frame_u, min(frame_u, world.player.u + shift_u * PLAYER_STRAFE_SPEED))
+        v = max(-frame_v, min(frame_v, world.player.v + shift_v * PLAYER_STRAFE_SPEED))
+        depth, across = (v, u) if road == 0 else (u, v)
+        reach = PLAYER_STRAFE_SPEED * max(TIME_STEP, self.skill.decision_interval)
+        goal = math.copysign(CROSSING_HIDING_DEPTH, depth)
+        # The corner is in the way until the player is back in the middle
+        inside = abs(across) < STATION_SPLIT_ROAD_HALF_WIDTH - PLAYER_RADIUS
+        ahead = max(-1.0, min(1.0, (goal - depth) / reach)) if inside else 0.0
+        aside = max(-1.0, min(1.0, -across / reach))
+        return (aside, ahead) if road == 0 else (ahead, aside)
 
     def _targets(self, world: GameWorld) -> Iterator[tuple[object, Vec3]]:
         for enemy in world.enemies:

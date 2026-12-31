@@ -11,10 +11,10 @@ from pyglet.math import Mat4, Vec3
 
 from dswarm.entities import SpringTrap
 from dswarm.tuning import (
+    CROSSFIRE_GUN_TINT,
     FLEET_BOSS_MODEL_SCALE,
     FLEET_BOSS_MOUNT_HEIGHT,
     STATION_TURRET_HEIGHT,
-    TOUGH_TURRET_TINT,
     WORN_TINT,
 )
 from dswarm.wreck import (
@@ -66,10 +66,10 @@ def turret_placement(turret: StationTurret) -> tuple[str, Vec3, Mat4, tuple[floa
     """Return the shape of a gun, where its model stands, how it is turned and scaled, and its tint."""
     plain = (1.0, 1.0, 1.0)
     if turret.is_heavy:
-        return "heavy_turret", turret.pillar_base, mounted_orientation(turret.normal), plain
+        tint = CROSSFIRE_GUN_TINT if turret.is_crossfire else plain
+        return "heavy_turret", turret.pillar_base, mounted_orientation(turret.normal), tint
     if turret.is_cut_turret:
-        tint = TOUGH_TURRET_TINT if turret.max_hp > 1 else plain
-        return "small_turret", turret.pillar_base, mounted_orientation(turret.normal), tint
+        return "small_turret", turret.pillar_base, mounted_orientation(turret.normal), plain
     scale = 1.25 if turret.cylinder_id != 0 or turret.host_pillar_id != 0 else 1.65
     foot = turret.position - turret.normal * STATION_TURRET_HEIGHT
     return "turret", foot, mounted_orientation(turret.normal, scale), plain

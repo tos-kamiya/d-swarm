@@ -47,9 +47,9 @@ from dswarm.simulation import SKILLS, SimulatedPilot
 from dswarm.tuning import (
     ASTEROID_BOSS_DRIVER_OFFSET,
     ASTEROID_BOSS_ROBOT_OFFSET,
+    CROSSFIRE_GUN_TINT,
     SIEGE_BOSS_CORE_HEIGHT,
     STAGE_ORDER,
-    TOUGH_TURRET_TINT,
 )
 from dswarm.world import GameWorld
 from dswarm.wreck import generator_orientation
@@ -335,7 +335,7 @@ def _capture_catalog(out: Path) -> None:
     for name in CATALOG_MODELS:
         catalog.save(name, [(name, Mat4())])
     catalog.save("bomber", [("bomber", Mat4())], view=LOW_VIEW)
-    catalog.save("tough_turret", [("small_turret", Mat4())], tint=TOUGH_TURRET_TINT)
+    catalog.save("crossfire_turret", [("heavy_turret", Mat4())], tint=CROSSFIRE_GUN_TINT)
     catalog.save(
         "split_ship",
         [

@@ -11,10 +11,9 @@ from typing import TYPE_CHECKING
 
 from pyglet.math import Mat4, Vec3
 
-from dswarm.entities import BurstEffect, FleetGunBeam, Projectile
+from dswarm.entities import BurstEffect, FleetGunBeam, Projectile, ShaftBeam, WorldEvent
 from dswarm.geometry import WARSHIP_CORE_RATIO, ray_annular_sector_prism_intersect, ray_cylinder_intersect
 from dswarm.placement import (
-    angle_diff_abs,
     compute_hatch_drone_pose,
     fleet_boss_base_angle,
     fleet_cruise_speed,
@@ -24,6 +23,18 @@ from dswarm.poses import leech_placement
 from dswarm.tuning import (
     BASE_SPEED,
     CRAB_LEAP_CLOSING_SPEED,
+    CROSSFIRE_BEAM_REACH,
+    CROSSFIRE_CYCLE_TIME,
+    CROSSFIRE_END_AHEAD,
+    CROSSFIRE_FIRE_TIME,
+    CROSSFIRE_GUN_GROUP,
+    CROSSFIRE_GUN_HEIGHT,
+    CROSSFIRE_GUN_OFFSET,
+    CROSSFIRE_MUZZLE_HEIGHT,
+    CROSSFIRE_START_AHEAD,
+    CROSSFIRE_WARN_TIME,
+    CROSSING_WINGMAN_RADIUS,
+    CROSSING_WINGMAN_RAMP,
     END_MARGIN_S,
     ENEMY_DESPAWN_BEHIND,
     ENEMY_SHOT_SPEED,
@@ -59,14 +70,9 @@ from dswarm.tuning import (
     STATION_HEAVY_TURRET_SPREAD_RAD,
     STATION_PERCHED_DRONE_TAKEOFF_AHEAD,
     STATION_SMALL_TURRET_HEIGHT,
-    STATION_SPLIT_CANYON_OFFSET,
-    STATION_SPLIT_CENTER_TIME,
-    STATION_SPLIT_ENTRY_TIME,
-    STATION_SPLIT_PERP_TAU,
+    STATION_SPLIT_DISPLACEMENT,
+    STATION_SPLIT_OPEN_DIST,
     STATION_SPLIT_PHASE,
-    STATION_SPLIT_RADIAL_BURST,
-    STATION_SPLIT_RADIAL_SPEED,
-    STATION_SPLIT_RADIAL_TAU,
     STATION_SPLIT_SLICE_COUNT,
     STATION_SPLIT_TRIGGER_AHEAD,
     STATION_TURRET_HEIGHT,
@@ -95,6 +101,8 @@ class FleetStage:
         self.world = world
         self._station_split_by_id: dict[int, StationSplitPiece] = {p.piece_id: p for p in world.station_split_pieces}
         self._station_hatch_by_id: dict[int, StationHatch] = {h.hatch_id: h for h in world.station_hatches}
+        self.crossfire_age = -1.0  # Time since the guns of the crossing began, below 0 before and after
+        self._crossfire_aims: dict[int, tuple[float, float]] = {}  # Where each gun has last seen the player
 
     def visible_station_cylinders(self, camera_s: float | None = None) -> list[StationCylinder]:
         """Return station cylinder segments currently within the camera's forward visibility window."""
@@ -164,55 +172,20 @@ class FleetStage:
         return False
 
     def _update_station_split_pieces(self, dt: float) -> None:
-        """Crack Wave 3 Drum 2 gradually like firewood: enter the parallel trench, then pass through the 4-way center."""
+        """Crack Wave 3 Drum 2 like firewood on approach, into a crossing of two roads around the flight path."""
         world = self.world
         if not world.station_split_pieces:
             return
         sector_step = (2.0 * math.pi) / STATION_SPLIT_SLICE_COUNT
-        perp_norm = 1.0 - math.exp(-STATION_SPLIT_ENTRY_TIME / STATION_SPLIT_PERP_TAU)
 
         for cyl in world.station_cylinders:
             if not cyl.is_splittable:
                 continue
             cyl_pieces = [p for p in world.station_split_pieces if p.cylinder_id == cyl.cylinder_id]
+            trigger_s = cyl.s_start - STATION_SPLIT_TRIGGER_AHEAD
             if not cyl.split_triggered:
-                if cyl.s_start - STATION_SPLIT_TRIGGER_AHEAD <= world.player.s <= cyl.s_end:
-                    cyl.split_triggered = True
-                    cyl.split_age = 0.0
-                    cyl.split_base_angle = cyl.angle
-                    face_angle = math.atan2(-cyl.center_v, -cyl.center_u)
-                    seam_base = cyl.split_base_angle + STATION_SPLIT_PHASE
-                    best_k = min(
-                        range(STATION_SPLIT_SLICE_COUNT),
-                        key=lambda k: angle_diff_abs(seam_base + k * sector_step, face_angle),
-                    )
-                    seam_ang = seam_base + best_k * sector_step
-                    cyl.split_seam_angle = seam_ang
-                    cyl.split_seam_index = best_k
-                    sux = math.cos(seam_ang)
-                    suy = math.sin(seam_ang)
-                    pux = -suy
-                    puy = sux
-                    goal_u = pux * STATION_SPLIT_CANYON_OFFSET
-                    goal_v = puy * STATION_SPLIT_CANYON_OFFSET
-                    du0 = goal_u - cyl.center_u
-                    dv0 = goal_v - cyl.center_v
-                    # Store (seam_distance, perp_distance) from initial cylinder center to the 4-way center goal
-                    cyl.split_entry_du = du0 * sux + dv0 * suy
-                    cyl.split_entry_dv = du0 * pux + dv0 * puy
-
-                    for piece in cyl_pieces:
-                        piece.vel_u = 0.0
-                        piece.vel_v = 0.0
-                        piece.roll_rate = 0.0
-                        piece.split_active = True
-                        piece.split_age = 0.0
-                        seam_angle = seam_base + piece.slice_index * sector_step
-                        seam_radial = cyl.right * math.cos(seam_angle) + cyl.up * math.sin(seam_angle)
-                        spark_pos = cyl.axis_origin + seam_radial * (cyl.radius * 0.65) + cyl.axis_dir * 4.0
-                        world.bursts.append(
-                            BurstEffect(position=spark_pos, duration=0.42, color=(1.0, 0.72, 0.28, 1.0))
-                        )
+                if trigger_s <= world.player.s <= cyl.s_end:
+                    self._start_split(cyl, cyl_pieces)
                 else:
                     for piece in cyl_pieces:
                         piece.center_u = cyl.center_u
@@ -222,33 +195,156 @@ class FleetStage:
                     continue
 
             cyl.split_age += dt
-            cyl.angle = cyl.split_base_angle
-            t = cyl.split_age
-            # Smoothly open a wide firing-friendly trench before entry, then keep separating bit by bit
-            r_disp = (
-                STATION_SPLIT_RADIAL_BURST * (1.0 - math.exp(-t / STATION_SPLIT_RADIAL_TAU))
-                + STATION_SPLIT_RADIAL_SPEED * t
-            )
-
-            # Align laterally into the canyon mouth by entry, then glide the cluster center onto the corridor
-            f_perp = min(1.0, (1.0 - math.exp(-t / STATION_SPLIT_PERP_TAU)) / perp_norm)
-            u_prog = min(1.0, t / STATION_SPLIT_CENTER_TIME)
-            f_seam = 1.0 - (1.0 - u_prog) ** 1.45
-            sux = math.cos(cyl.split_seam_angle)
-            suy = math.sin(cyl.split_seam_angle)
-            pux = -suy
-            puy = sux
-            clu = cyl.center_u + sux * (cyl.split_entry_du * f_seam) + pux * (cyl.split_entry_dv * f_perp)
-            clv = cyl.center_v + suy * (cyl.split_entry_du * f_seam) + puy * (cyl.split_entry_dv * f_perp)
-
+            # By the distance flown, so that it is open on entry at any speed
+            progress = min(1.0, max(0.0, (world.player.s - trigger_s) / STATION_SPLIT_OPEN_DIST))
+            opening = progress * progress * (3.0 - 2.0 * progress)
+            cyl.angle = cyl.split_base_angle + cyl.split_turn * progress * (2.0 - progress)
+            center_u = cyl.center_u * (1.0 - opening)
+            center_v = cyl.center_v * (1.0 - opening)
             start_frame = world.rail.sample(cyl.s_start)
             for piece in cyl_pieces:
-                mid = cyl.split_base_angle + STATION_SPLIT_PHASE + (piece.slice_index + 0.5) * sector_step
                 piece.split_age = cyl.split_age
-                piece.angle = mid
-                piece.center_u = clu + math.cos(mid) * r_disp
-                piece.center_v = clv + math.sin(mid) * r_disp
+                piece.angle = cyl.angle + STATION_SPLIT_PHASE + (piece.slice_index + 0.5) * sector_step
+                piece.center_u = center_u + math.cos(piece.angle) * STATION_SPLIT_DISPLACEMENT * opening
+                piece.center_v = center_v + math.sin(piece.angle) * STATION_SPLIT_DISPLACEMENT * opening
                 piece.axis_origin = start_frame.to_world(piece.center_u, piece.center_v)
+
+    def _start_split(self, cyl: StationCylinder, pieces: list[StationSplitPiece]) -> None:
+        """Let the ship crack, and choose how far it still turns until its roads run across and upright."""
+        cyl.split_triggered = True
+        cyl.split_age = 0.0
+        cyl.split_base_angle = cyl.angle
+        sector_step = (2.0 * math.pi) / STATION_SPLIT_SLICE_COUNT
+        seam_base = cyl.split_base_angle + STATION_SPLIT_PHASE
+        spin_sign = 1.0 if cyl.spin_rate >= 0.0 else -1.0
+        cyl.split_turn = spin_sign * ((-seam_base * spin_sign) % sector_step)
+        # The seam that ends up on the right, from which the cut faces are counted
+        cyl.split_seam_index = round(-(seam_base + cyl.split_turn) / sector_step) % STATION_SPLIT_SLICE_COUNT
+        for piece in pieces:
+            piece.split_active = True
+            piece.split_age = 0.0
+            seam_angle = seam_base + piece.slice_index * sector_step
+            seam_radial = cyl.right * math.cos(seam_angle) + cyl.up * math.sin(seam_angle)
+            spark_pos = cyl.axis_origin + seam_radial * (cyl.radius * 0.65) + cyl.axis_dir * 4.0
+            self.world.bursts.append(BurstEffect(position=spark_pos, duration=0.42, color=(1.0, 0.72, 0.28, 1.0)))
+
+    @property
+    def crossing(self) -> StationCylinder | None:
+        """Return the ship that has split into a crossing while the squadron is about to enter it or inside."""
+        s = self.world.player.s
+        for cyl in self.world.station_cylinders:
+            if cyl.is_splittable and cyl.split_triggered and cyl.s_start - CROSSFIRE_START_AHEAD <= s <= cyl.s_end:
+                return cyl
+        return None
+
+    @property
+    def crossfire_turn(self) -> int:
+        """Return the number of the current sweep. Even ones go along the road across, odd ones along the upright one."""
+        return int(self.crossfire_age / CROSSFIRE_CYCLE_TIME)
+
+    @property
+    def crossfire_road(self) -> int | None:
+        """Return the road that is about to be swept or just being swept: 0 across, 1 upright."""
+        if self.crossfire_age < 0.0 or self._crossfire_time >= CROSSFIRE_WARN_TIME + CROSSFIRE_FIRE_TIME:
+            return None
+        road = self.crossfire_turn % 2
+        return road if self._crossfire_guns(road) else None
+
+    @property
+    def crossfire_charge(self) -> float | None:
+        """Return how far the warning has gone, from 0 to 1, or None while the guns fire."""
+        return self._crossfire_time / CROSSFIRE_WARN_TIME if self._crossfire_time < CROSSFIRE_WARN_TIME else None
+
+    @property
+    def _crossfire_time(self) -> float:
+        return self.crossfire_age % CROSSFIRE_CYCLE_TIME
+
+    def _crossfire_guns(self, road: int) -> list[StationTurret]:
+        group = CROSSFIRE_GUN_GROUP + road
+        return [t for t in self.world.turrets if t.is_crossfire and t.alive and t.cut_group == group]
+
+    def _update_crossfire(self, dt: float) -> None:
+        """Sweep the two roads of the crossing in turn. Whoever the guns of a road can see is hit."""
+        world = self.world
+        ship = self.crossing
+        if ship is None or world.player.s > ship.s_start + CROSSFIRE_GUN_OFFSET - CROSSFIRE_END_AHEAD:
+            self.crossfire_age = -1.0
+            self._crossfire_aims.clear()
+            return
+        before = self.crossfire_turn if self.crossfire_age >= 0.0 else -1
+        self.crossfire_age = max(0.0, self.crossfire_age) + dt
+        road = self.crossfire_road
+        if self.crossfire_turn != before:
+            self._crossfire_aims.clear()
+            if road is not None:
+                world.events.append(WorldEvent("alarm"))
+        if road is None:
+            return
+        for gun in self._crossfire_guns(road):
+            if self._crossfire_reach(gun, world.player.world_pos) is None:
+                self._crossfire_aims[gun.turret_id] = (world.player.u, world.player.v)
+                if self.crossfire_charge is None:
+                    world.damage_player("crossfire")
+
+    def _crossfire_reach(self, gun: StationTurret, target: Vec3) -> float | None:
+        """Return how far the beam of a gun gets on its way to a point, or None if nothing is in its way."""
+        muzzle = gun.pillar_base + gun.normal * CROSSFIRE_MUZZLE_HEIGHT
+        way = target - muzzle
+        dist = way.length()
+        direction = way * (1.0 / dist)
+        reach: float | None = None
+        for piece in self.world.station_split_pieces:
+            hit = ray_annular_sector_prism_intersect(
+                muzzle,
+                direction,
+                piece.axis_origin,
+                piece.axis_dir,
+                piece.right,
+                piece.up,
+                piece.angle,
+                piece.inner_radius,
+                piece.outer_radius * WARSHIP_CORE_RATIO,
+                piece.half_arc,
+                piece.length,
+            )
+            if hit is not None and hit.distance < (dist if reach is None else reach):
+                reach = hit.distance
+        return reach
+
+    def crossfire_beams(self) -> list[ShaftBeam]:
+        """Return the beams along the road. They stay on the place where the player went out of sight."""
+        road = self.crossfire_road
+        if road is None:
+            return []
+        frame = self.world.rail.sample(self.world.player.s)
+        beams: list[ShaftBeam] = []
+        for gun in self._crossfire_guns(road):
+            muzzle = gun.pillar_base + gun.normal * CROSSFIRE_MUZZLE_HEIGHT
+            direction = (frame.to_world(*self._crossfire_aims.get(gun.turret_id, (0.0, 0.0))) - muzzle).normalize()
+            length = (frame.position - muzzle).length() + CROSSFIRE_BEAM_REACH
+            reach = self._crossfire_reach(gun, muzzle + direction * length)
+            end = muzzle + direction * (length if reach is None else reach)
+            beams.append(ShaftBeam(gun.turret_id, muzzle, end, self.crossfire_charge))
+        return beams
+
+    def is_hidden_in_crossing(self, u: float, v: float, road: int) -> bool:
+        """Return True if the guns of a road cannot see a place in the plane of the player."""
+        target = self.world.rail.sample(self.world.player.s).to_world(u, v)
+        return all(self._crossfire_reach(gun, target) is not None for gun in self._crossfire_guns(road))
+
+    def crossing_wingman_place(self, u: float, v: float) -> tuple[float, float]:
+        """Take the place of a wingman out of the hull of the split ship while the squadron passes the crossing."""
+        s = self.world.player.s
+        far, near = CROSSING_WINGMAN_RAMP
+        dist = math.hypot(u, v)
+        for cyl in self.world.station_cylinders:
+            if not cyl.is_splittable or dist >= CROSSING_WINGMAN_RADIUS or dist < 1e-6:  # noqa: PLR2004
+                continue
+            gap = max(cyl.s_start - s, s - cyl.s_end)
+            t = min(1.0, max(0.0, (far - gap) / (far - near)))
+            scale = 1.0 + (CROSSING_WINGMAN_RADIUS / dist - 1.0) * t * t * (3.0 - 2.0 * t)
+            return u * scale, v * scale
+        return u, v
 
     def _cut_face_spot(
         self, cyl: StationCylinder, unit: StationTurret | Enemy, s: float
@@ -308,7 +404,9 @@ class FleetStage:
                     turret.split_piece_id, base_pos, normal = spot
                     turret.pillar_base = base_pos
                     turret.normal = normal
-                    turret.position = base_pos + normal * STATION_SMALL_TURRET_HEIGHT
+                    turret.position = base_pos + normal * (
+                        CROSSFIRE_GUN_HEIGHT if turret.is_crossfire else STATION_SMALL_TURRET_HEIGHT
+                    )
                 else:
                     split_piece = (
                         self._station_split_by_id.get(turret.split_piece_id) if turret.split_piece_id > 0 else None
@@ -339,7 +437,7 @@ class FleetStage:
             else:
                 normal = turret.normal
 
-            if not turret.alive:
+            if not turret.alive or turret.is_crossfire:
                 continue
 
             ahead = turret.s - world.player.s
@@ -410,14 +508,13 @@ class FleetStage:
                                 radius=0.45,
                             )
                         )
-                if turret.is_heavy:
+                if turret.is_heavy or turret.is_cut_turret:
                     turret.fire_timer = 2.35
-                elif turret.is_cut_turret:
-                    turret.fire_timer = 1.75 if turret.cut_group == 4 else 2.35  # noqa: PLR2004
                 else:
                     turret.fire_timer = 2.15
 
         self._update_station_hatches(dt)
+        self._update_crossfire(dt)
 
     def update_fleet_guns(self, dt: float) -> None:
         """Fire the first warship's anti-ship salvo from inside the fog and advance the passing beams."""

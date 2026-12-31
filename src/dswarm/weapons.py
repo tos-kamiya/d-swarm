@@ -298,7 +298,8 @@ class Weapons:
         dist = to_player.length()
         if dist < 1e-4:  # noqa: PLR2004
             return True
-        if turret.normal.dot(to_player * (1.0 / dist)) <= 0.02:  # noqa: PLR2004
+        # The guns of the crossfire stand upright beside the line of sight, which only the hull can block
+        if not turret.is_crossfire and turret.normal.dot(to_player * (1.0 / dist)) <= 0.02:  # noqa: PLR2004
             return False
         # Verify the solid cylinder or split hull slabs do not block the ray from player to turret
         ray_dir = (turret.position - world.player.world_pos) * (1.0 / dist)

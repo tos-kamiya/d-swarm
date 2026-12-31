@@ -62,6 +62,10 @@ from dswarm.tuning import (
     CHARGER_HOLD_DURATION,
     CHARGER_RUSH_CLOSE_SPEED,
     CRAB_RADIUS,
+    CROSSFIRE_GUN_GROUP,
+    CROSSFIRE_GUN_HP,
+    CROSSFIRE_GUN_OFFSET,
+    CROSSFIRE_GUN_RADIAL,
     ENEMY_DESPAWN_BEHIND,
     ENEMY_FORMATIONS,
     FLEET_BOSS_FIRST_FACING_DELAY,
@@ -75,9 +79,9 @@ from dswarm.tuning import (
     FLEET_ESCORT_ROW_FOOTPRINT,
     FLEET_FORMATION_PITCH,
     FLEET_FORMATION_SIZE,
-    FLEET_WAVE2_RAMP_DIST,
+    FLEET_SLOW_RAMP_DIST,
+    FLEET_SLOW_SPEED,
     FLEET_WAVE2_SLOW_AHEAD,
-    FLEET_WAVE2_SPEED,
     HOWITZER_HP,
     HOWITZER_RANGE,
     METEOR_CHAIN_DIAG_STEP,
@@ -164,6 +168,7 @@ from dswarm.tuning import (
     STATION_SPIN_RATE,
     STATION_SPLIT_PHASE,
     STATION_SPLIT_SLICE_COUNT,
+    STATION_SPLIT_SLOW_AHEAD,
     STATION_TURRET_HEIGHT,
     STATION_UPPER_CENTER_U,
     STATION_UPPER_CENTER_V,
@@ -876,30 +881,23 @@ def station_hull_radius_at(s_local: float, hull_angle: float, length: float = ST
     return warship_hull_radius(s_local, hull_angle, STATION_RADIUS, length)
 
 
-def _fleet_wave2_slow_zone(cylinders: Sequence[StationCylinder]) -> tuple[float, float] | None:
-    """Return (slow_start_s, slow_end_s) of the Wave 2 half-speed zone, or None if Wave 2 is absent."""
+def _fleet_slow_zones(cylinders: Sequence[StationCylinder]) -> list[tuple[float, float]]:
+    """Return (start_s, end_s) of the half-speed zones, at Wave 2 and at the ship that splits, in order."""
+    zones: list[tuple[float, float]] = []
     wave2 = [c for c in cylinders if c.wave_index == 2]  # noqa: PLR2004
-    if not wave2:
-        return None
-    return wave2[0].s_start - FLEET_WAVE2_SLOW_AHEAD, max(c.s_end for c in wave2)
+    if wave2:
+        zones.append((wave2[0].s_start - FLEET_WAVE2_SLOW_AHEAD, max(c.s_end for c in wave2)))
+    zones.extend((c.s_start - STATION_SPLIT_SLOW_AHEAD, c.s_end) for c in cylinders if c.is_splittable)
+    return zones
 
 
 def fleet_cruise_speed(s: float, cylinders: Sequence[StationCylinder]) -> float:
-    """Return the rail speed at position s before the finale boss hold, slowing through Wave 2."""
-    zone = _fleet_wave2_slow_zone(cylinders)
-    if zone is None:
-        return BASE_SPEED
-    slow_start, slow_end = zone
-    ramp = FLEET_WAVE2_RAMP_DIST
-    if s <= slow_start or s >= slow_end + ramp:
-        return BASE_SPEED
-    if s < slow_start + ramp:
-        frac = (s - slow_start) / ramp
-        return BASE_SPEED + (FLEET_WAVE2_SPEED - BASE_SPEED) * frac
-    if s <= slow_end:
-        return FLEET_WAVE2_SPEED
-    frac = (s - slow_end) / ramp
-    return FLEET_WAVE2_SPEED + (BASE_SPEED - FLEET_WAVE2_SPEED) * frac
+    """Return the rail speed at position s before the finale boss hold, slowing through Wave 2 and the crossing."""
+    for slow_start, slow_end in _fleet_slow_zones(cylinders):
+        if slow_start < s < slow_end + FLEET_SLOW_RAMP_DIST:
+            frac = min(1.0, (s - slow_start) / FLEET_SLOW_RAMP_DIST, 1.0 - (s - slow_end) / FLEET_SLOW_RAMP_DIST)
+            return BASE_SPEED + (FLEET_SLOW_SPEED - BASE_SPEED) * frac
+    return BASE_SPEED
 
 
 def _segment_travel_time(a: float, b: float, seg_start: float, seg_end: float, v0: float, v1: float) -> float:
@@ -920,18 +918,18 @@ def fleet_arrival_time(s: float, cylinders: Sequence[StationCylinder]) -> float:
     """Return the expected stage time to reach rail position s from START_S under fleet_cruise_speed."""
     if s <= START_S:
         return 0.0
-    zone = _fleet_wave2_slow_zone(cylinders)
-    if zone is None:
-        return (s - START_S) / BASE_SPEED
-    slow_start, slow_end = zone
-    ramp = FLEET_WAVE2_RAMP_DIST
-    segments = (
-        (START_S, slow_start, BASE_SPEED, BASE_SPEED),
-        (slow_start, slow_start + ramp, BASE_SPEED, FLEET_WAVE2_SPEED),
-        (slow_start + ramp, slow_end, FLEET_WAVE2_SPEED, FLEET_WAVE2_SPEED),
-        (slow_end, slow_end + ramp, FLEET_WAVE2_SPEED, BASE_SPEED),
-        (slow_end + ramp, max(s, slow_end + ramp), BASE_SPEED, BASE_SPEED),
-    )
+    ramp = FLEET_SLOW_RAMP_DIST
+    segments: list[tuple[float, float, float, float]] = []
+    begin = START_S
+    for slow_start, slow_end in _fleet_slow_zones(cylinders):
+        segments += [
+            (begin, slow_start, BASE_SPEED, BASE_SPEED),
+            (slow_start, slow_start + ramp, BASE_SPEED, FLEET_SLOW_SPEED),
+            (slow_start + ramp, slow_end, FLEET_SLOW_SPEED, FLEET_SLOW_SPEED),
+            (slow_end, slow_end + ramp, FLEET_SLOW_SPEED, BASE_SPEED),
+        ]
+        begin = slow_end + ramp
+    segments.append((begin, max(s, begin), BASE_SPEED, BASE_SPEED))
     return sum(_segment_travel_time(START_S, s, a, b, v0, v1) for a, b, v0, v1 in segments)
 
 
@@ -1074,53 +1072,18 @@ def build_station_turrets(
             )
             next_id += 1
 
-    # Wave 3 Drum 2 (splittable): 4 geometric groups of compact small turrets mounted on 4 distinct cut faces
-    # (group_id, rel_slice, cut_side, hp, base_fire_delay, points: tuple of (s_offset, cut_radial))
-    cut_group_specs: tuple[
-        tuple[int, int, int, int, float, tuple[tuple[float, float], ...]],
-        ...,
-    ] = (
-        # Group 1 (easiest): 5-turret straight longitudinal column along flight direction s on upper-right wall
-        (
-            1,
-            0,
-            -1,
-            1,
-            1.65,
-            ((22.0, 7.0), (28.0, 7.0), (34.0, 7.0), (40.0, 7.0), (46.0, 7.0)),
-        ),
-        # Group 2: 4-turret transverse row across the opposite lower-left cut wall at shared depth s
-        (
-            2,
-            3,
-            1,
-            1,
-            1.55,
-            ((64.0, 2.4), (64.0, 5.4), (64.0, 8.4), (64.0, 11.4)),
-        ),
-        # Group 3: 4-turret diagonal line stepping uniformly in both s and radial depth on a 3rd cut face
-        (
-            3,
-            1,
-            -1,
-            1,
-            1.45,
-            ((82.0, 2.0), (88.5, 4.6), (95.0, 7.2), (101.5, 9.8)),
-        ),
-        # Group 4 (hardest): 4 tougher turrets at the 4 vertices of a square on a 4th cut face
-        (
-            4,
-            2,
-            1,
-            2,
-            1.20,
-            ((116.0, 2.2), (116.0, 9.2), (132.0, 2.2), (132.0, 9.2)),
-        ),
+    # Wave 3 Drum 2 (splittable): 2 rows of compact small turrets on different cut faces, few enough to leave the stage to
+    # the guns of the crossfire: (rel_slice, cut_side, base_fire_delay, points: tuple of (s_offset, cut_radial))
+    cut_group_specs: tuple[tuple[int, int, float, tuple[tuple[float, float], ...]], ...] = (
+        # Straight longitudinal column along flight direction s
+        (0, -1, 1.65, ((22.0, 7.0), (28.0, 7.0), (34.0, 7.0), (40.0, 7.0), (46.0, 7.0))),
+        # Diagonal line stepping uniformly in both s and radial depth
+        (1, -1, 1.45, ((82.0, 2.0), (88.5, 4.6), (95.0, 7.2), (101.5, 9.8))),
     )
     for cyl in cylinders:
         if not cyl.is_splittable:
             continue
-        for group_id, rel_slice, cut_side, hp, base_fire, pts in cut_group_specs:
+        for group_id, (rel_slice, cut_side, base_fire, pts) in enumerate(cut_group_specs, start=1):
             for p_idx, (s_off, cut_r) in enumerate(pts):
                 axis_pt = cyl.axis_origin + cyl.axis_dir * s_off
                 turrets.append(
@@ -1132,8 +1095,8 @@ def build_station_turrets(
                         position=axis_pt,
                         normal=cyl.up,
                         radius=STATION_SMALL_TURRET_RADIUS,
-                        hp=hp,
-                        max_hp=hp,
+                        hp=1,
+                        max_hp=1,
                         fire_timer=base_fire + p_idx * 0.28,
                         pillar_base=axis_pt,
                         is_cut_turret=True,
@@ -1144,6 +1107,30 @@ def build_station_turrets(
                     )
                 )
                 next_id += 1
+        for arm in range(STATION_SPLIT_SLICE_COUNT):
+            axis_pt = cyl.axis_origin + cyl.axis_dir * CROSSFIRE_GUN_OFFSET
+            turrets.append(
+                StationTurret(
+                    turret_id=next_id,
+                    cylinder_id=cyl.cylinder_id,
+                    s=cyl.s_start + CROSSFIRE_GUN_OFFSET,
+                    base_angle=0.0,
+                    position=axis_pt,
+                    normal=cyl.up,
+                    radius=1.95,
+                    hp=CROSSFIRE_GUN_HP,
+                    max_hp=CROSSFIRE_GUN_HP,
+                    is_heavy=True,
+                    pillar_base=axis_pt,
+                    is_cut_turret=True,
+                    is_crossfire=True,
+                    cut_group=CROSSFIRE_GUN_GROUP + arm % 2,
+                    cut_rel_slice=arm,
+                    cut_side=-1,
+                    cut_radial=CROSSFIRE_GUN_RADIAL,
+                )
+            )
+            next_id += 1
 
     for cyl in cylinders:
         if cyl.is_repair_ship:

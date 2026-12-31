@@ -6,6 +6,7 @@ from __future__ import annotations
 import itertools
 import math
 from collections import Counter
+from typing import TYPE_CHECKING
 from unittest.mock import patch
 
 import pytest
@@ -32,8 +33,10 @@ from dswarm.tuning import (
     BASE_SPEED,
     CHAIN_SPACING_T,
     CHARGER_HOLD_DIST,
+    CROSSFIRE_GUN_GROUP,
+    CROSSFIRE_START_AHEAD,
     FLEET_GUN_BEAM_RADIUS,
-    FLEET_WAVE2_SPEED,
+    FLEET_SLOW_SPEED,
     LOCKON_FRAME_DIST,
     LOCKON_MAX_DIST,
     LOCKON_RADIUS,
@@ -61,6 +64,7 @@ from dswarm.tuning import (
     STAGE_ORDER,
     STATION_HULL_CLEARANCE,
     STATION_RADIUS,
+    STATION_SPLIT_ROAD_HALF_WIDTH,
     STATION_TURRET_HEIGHT,
     STRONGHOLD_CORRIDOR_U_HALF,
     STRONGHOLD_OCULUS_RADIUS,
@@ -72,6 +76,9 @@ from dswarm.tuning import (
 )
 from dswarm.weapons import compute_lockon_frame, is_inside_lockon_cone, is_inside_lockon_cylinder
 from dswarm.world import GameWorld, compute_outward_ship_frame
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 
 def test_world_descends_toward_planet() -> None:
@@ -1535,7 +1542,7 @@ def test_fleet_stage_wave2_slows_rail_speed_and_matches_arrival_time() -> None:
         if world.player.s < cyl4.s_start - 130.0:
             saw_full_before = saw_full_before or math.isclose(world.player.speed, BASE_SPEED)
         elif cyl4.s_start <= world.player.s <= cyl6.s_end:
-            assert math.isclose(world.player.speed, FLEET_WAVE2_SPEED, abs_tol=1e-3)
+            assert math.isclose(world.player.speed, FLEET_SLOW_SPEED, abs_tol=1e-3)
             saw_half_in_wave2 = True
         elif world.player.s > cyl6.s_end + 50.0:
             saw_full_after = saw_full_after or math.isclose(world.player.speed, BASE_SPEED)
@@ -1730,58 +1737,39 @@ def test_fleet_stage_wave3_drum1_chargers_and_drum2_four_way_axial_split() -> No
         math.isclose(p.center_u, split_cyl.center_u) and math.isclose(p.center_v, split_cyl.center_v) for p in pieces
     )
 
-    # Approach Wave 3 Drum 2 without dodging: drum cracks gradually like firewood, obstructs (0, 0),
-    # opens a parallel-walled trench on entry, then settles around the corridor so the player exits through the 4-way center
+    # On approach, the drum cracks like firewood, and its pieces take their places around the flight path before the entry
     split_world.player.s = split_cyl.s_start - 120.0
-    split_world.player.invuln_timer = 0.0
-    initial_hp = split_world.player.hp
-    ever_pushed = False
-    ever_damaged = False
-    saw_parallel_canyon = False
-    saw_four_way_center = False
-    for _ in range(250):
-        prev_hp = split_world.player.hp
+    split_world.turrets = []
+    split_world.enemies = []
+    split_world.projectiles.clear()
+    while split_world.player.s < split_cyl.s_start:
         split_world.update(0.05, InputState())
-        if split_cyl.s_start <= split_world.player.s <= split_cyl.s_end:
-            if math.hypot(split_world.player.u, split_world.player.v) > 0.25:
-                ever_pushed = True
-            if split_world.player.hp < prev_hp or split_world.player.hp != initial_hp:
-                ever_damaged = True
-            perp_u = -math.sin(split_cyl.split_seam_angle)
-            perp_v = math.cos(split_cyl.split_seam_angle)
-            from dswarm.tuning import STATION_SPLIT_CANYON_OFFSET  # noqa: PLC0415
+    for u, v in ((0.0, 0.0), (6.0, 0.0), (-6.0, 0.0), (0.0, 6.0), (0.0, -6.0)):
+        wall_dist = min(closest_point_to_split_piece(p, u, v)[0] for p in pieces)
+        middle = STATION_SPLIT_ROAD_HALF_WIDTH * (math.sqrt(2.0) if u == v == 0.0 else 1.0)
+        assert math.isclose(wall_dist, middle, abs_tol=0.02)
+    assert all(closest_point_to_split_piece(p, 0.0, 0.0)[0] > PLAYER_RADIUS for p in pieces)
 
-            canyon_u = perp_u * STATION_SPLIT_CANYON_OFFSET
-            canyon_v = perp_v * STATION_SPLIT_CANYON_OFFSET
+    # The squadron passes at half speed, unhurt in the middle, and its wingmen stay outside of the hull
+    while split_world.player.s < split_cyl.s_end:
+        split_world.update(0.05, InputState())
+        assert split_world.player.speed <= FLEET_SLOW_SPEED + 1e-6
+        for wm in split_world.wingmen:
+            assert min(closest_point_to_split_piece(p, wm.u, wm.v)[0] for p in pieces) > 0.0
+    assert not split_world.damage_log
 
-            wall_checks = sorted(
-                (d, nu, nv)
-                for d, _qu, _qv, nu, nv in (closest_point_to_split_piece(p, canyon_u, canyon_v) for p in pieces)
-            )
-            d0, nu0, nv0 = wall_checks[0]
-            d1, nu1, nv1 = wall_checks[1]
-            if (
-                d0 > 4.0
-                and math.isclose(d0, d1, abs_tol=0.15)
-                and math.isclose(nu0 * nu1 + nv0 * nv1, -1.0, abs_tol=1e-4)
-            ):
-                saw_parallel_canyon = True
-            all_dists = [d for d, _nu, _nv in wall_checks]
-            if min(all_dists) > 10.0 and (max(all_dists) - min(all_dists)) < 0.75:
-                saw_four_way_center = True
-        if split_world.player.s > split_cyl.s_end + 4.0:
-            break
+    # Whoever leaves the roads runs into a wall
+    split_world.player.s = split_cyl.s_start + 20.0
+    for _ in range(10):
+        split_world.update(0.05, InputState(move_x=0.7, move_y=0.7))
+    assert {e.source for e in split_world.damage_log} == {"hull"}
 
     assert split_cyl.split_triggered is True
-    assert saw_parallel_canyon is True
-    assert saw_four_way_center is True
     assert all(math.isclose(p.roll_rate, 0.0) for p in pieces)
     # All 4 pieces separated distinctly from the original cylinder axis and from each other
     assert all(math.hypot(p.center_u - split_cyl.center_u, p.center_v - split_cyl.center_v) > 3.0 for p in pieces)
     distinct_centers = {(round(p.center_u, 1), round(p.center_v, 1)) for p in pieces}
     assert len(distinct_centers) == 4
-    assert ever_pushed is True
-    assert ever_damaged is True
 
     # Respawning resets the split drum and all 4 pieces cleanly back to their assembled state
     split_world._respawn_stage_entities()  # noqa: SLF001
@@ -1797,49 +1785,25 @@ def test_fleet_stage_wave3_drum1_chargers_and_drum2_four_way_axial_split() -> No
 def test_fleet_stage_wave3_drum2_cut_face_small_turret_formations() -> None:
     world = GameWorld(stage="fleet")
     cyl8 = world.station_cylinders[7]
-    cut_turrets = [t for t in world.turrets if t.is_cut_turret and t.cylinder_id == cyl8.cylinder_id]
-    assert len(cut_turrets) == 17
-
-    by_group: dict[int, list[object]] = {}
-    for t in cut_turrets:
-        by_group.setdefault(t.cut_group, []).append(t)
-    assert set(by_group) == {1, 2, 3, 4}
-
+    cut_turrets = [t for t in world.turrets if t.is_cut_turret and not t.is_crossfire]
+    assert len(cut_turrets) == 9
     g1 = [t for t in cut_turrets if t.cut_group == 1]
     g2 = [t for t in cut_turrets if t.cut_group == 2]
-    g3 = [t for t in cut_turrets if t.cut_group == 3]
-    g4 = [t for t in cut_turrets if t.cut_group == 4]
+    assert all(t.hp == 1 for t in cut_turrets)
 
     # Each group sits on a distinct cut face (different (cut_rel_slice, cut_side) pair)
-    group_faces = [{(t.cut_rel_slice, t.cut_side) for t in grp} for grp in (g1, g2, g3, g4)]
+    group_faces = [{(t.cut_rel_slice, t.cut_side) for t in grp} for grp in (g1, g2)]
     assert all(len(f) == 1 for f in group_faces)
-    assert len({next(iter(f)) for f in group_faces}) == 4
+    assert group_faces[0] != group_faces[1]
 
-    # Group 1: longitudinal column along flight direction s (constant cut_radial, 1 HP)
+    # Group 1: longitudinal column along flight direction s (constant cut_radial)
     assert len(g1) == 5
-    assert all(t.hp == 1 for t in g1)
-    assert len({round(t.cut_radial, 3) for t in g1}) == 1
-    assert [t.s for t in g1] == sorted(t.s for t in g1)
-    assert len({round(t.s, 3) for t in g1}) == 5
+    assert len({t.cut_radial for t in g1}) == 1
+    assert all(t0.s < t1.s for t0, t1 in itertools.pairwise(g1))
 
-    # Group 2: transverse row across the cut face (shared s, evenly spaced cut_radial, 1 HP)
+    # Group 2: diagonal line (both s and cut_radial strictly increasing together)
     assert len(g2) == 4
-    assert all(t.hp == 1 for t in g2)
-    assert len({round(t.s, 3) for t in g2}) == 1
-    assert [t.cut_radial for t in g2] == sorted(t.cut_radial for t in g2)
-    assert len({round(t.cut_radial, 3) for t in g2}) == 4
-
-    # Group 3: diagonal line (both s and cut_radial strictly increasing together, 1 HP)
-    assert len(g3) == 4
-    assert all(t.hp == 1 for t in g3)
-    assert all(g3[i].s < g3[i + 1].s and g3[i].cut_radial < g3[i + 1].cut_radial for i in range(3))
-
-    # Group 4: harder 4-corner square (2 distinct s x 2 distinct cut_radial, 2 HP)
-    assert len(g4) == 4
-    assert all(t.hp == 2 for t in g4)
-    assert len({round(t.s, 3) for t in g4}) == 2
-    assert len({round(t.cut_radial, 3) for t in g4}) == 2
-    assert len({(round(t.s, 3), round(t.cut_radial, 3)) for t in g4}) == 4
+    assert all(t0.s < t1.s and t0.cut_radial < t1.cut_radial for t0, t1 in itertools.pairwise(g2))
 
     # Concealed inside the closed cylinder before split
     world.player.s = cyl8.s_start - 140.0
@@ -1847,32 +1811,111 @@ def test_fleet_stage_wave3_drum2_cut_face_small_turret_formations() -> None:
     assert cyl8.split_triggered is False
     assert all(world.weapons.is_turret_visible_to_player(t) is False for t in cut_turrets)
 
-    # After splitting, steer down the canyon into the 4-way center: every group becomes visible & laser-hittable
-    from dswarm.tuning import STATION_SPLIT_CANYON_OFFSET  # noqa: PLC0415
-
+    # After splitting, every group becomes visible & laser-hittable from some place in the crossing
     world.player.s = cyl8.s_start - 120.0
+    world.invincible = True
     seen_visible_groups: set[int] = set()
     seen_laser_groups: set[int] = set()
-    for _ in range(250):
+    places = ((0.0, 0.0), (5.0, 0.0), (0.0, 5.0), (-5.0, 0.0), (0.0, -5.0))
+    for step in range(400):
         world.update(0.05, InputState())
-        if cyl8.split_triggered:
-            # Position player smoothly on the canyon/4-way center to inspect unobstructed visibility & laser sight
-            pux = -math.sin(cyl8.split_seam_angle)
-            puy = math.cos(cyl8.split_seam_angle)
-            world.player.u = pux * STATION_SPLIT_CANYON_OFFSET
-            world.player.v = puy * STATION_SPLIT_CANYON_OFFSET
-            world.player.offset_u = world.player.u - world.player.base_u
-            world.player.offset_v = world.player.v - world.player.base_v
-            world.update_player_frame(world.rail.sample(world.player.s))
-            for t in cut_turrets:
-                if 10.0 <= t.s - world.player.s <= 85.0 and world.weapons.is_turret_visible_to_player(t):
-                    seen_visible_groups.add(t.cut_group)
-                    aim_dir = (t.position - world.player.world_pos).normalize()
-                    hit = world.weapons._find_laser_sight_target(world.player.world_pos + aim_dir * 1.4, aim_dir)  # noqa: SLF001
-                    if hit is not None and hit[0] == "turret" and hit[1] == t.turret_id:
-                        seen_laser_groups.add(t.cut_group)
-    assert seen_visible_groups == {1, 2, 3, 4}
-    assert seen_laser_groups == {1, 2, 3, 4}
+        if world.player.s < cyl8.s_start:
+            continue
+        world.player.u, world.player.v = places[step % len(places)]
+        world.player.offset_u = world.player.u - world.player.base_u
+        world.player.offset_v = world.player.v - world.player.base_v
+        world.update_player_frame(world.rail.sample(world.player.s))
+        for t in cut_turrets:
+            if 10.0 <= t.s - world.player.s <= 85.0 and world.weapons.is_turret_visible_to_player(t):
+                seen_visible_groups.add(t.cut_group)
+                aim_dir = (t.position - world.player.world_pos).normalize()
+                hit = world.weapons._find_laser_sight_target(world.player.world_pos + aim_dir * 1.4, aim_dir)  # noqa: SLF001
+                if hit is not None and hit[0] == "turret" and hit[1] == t.turret_id:
+                    seen_laser_groups.add(t.cut_group)
+    assert seen_visible_groups == {1, 2}
+    assert seen_laser_groups == {1, 2}
+
+
+def _world_in_the_crossing() -> GameWorld:
+    """Return the fleet stage as the squadron enters the split ship, with nothing but the guns of the crossfire."""
+    world = GameWorld(stage="fleet")
+    ship = next(c for c in world.station_cylinders if c.is_splittable)
+    world.enemies = []
+    world.turrets = [t for t in world.turrets if t.is_crossfire]
+    world.player.s = ship.s_start - 120.0
+    while world.player.s < ship.s_start - CROSSFIRE_START_AHEAD:
+        world.update(1.0 / 60.0, InputState())
+    return world
+
+
+def _move_player(world: GameWorld, u: float, v: float) -> None:
+    world.player.offset_u = u - world.player.base_u
+    world.player.offset_v = v - world.player.base_v
+
+
+def test_the_guns_of_the_crossing_sweep_its_roads_in_turn_and_hit_whoever_they_see() -> None:
+    def hit_turns(hide_from: Callable[[int], tuple[float, float]]) -> tuple[set[int], int]:
+        world = _world_in_the_crossing()
+        stage = world.fleet_stage
+        hits: set[int] = set()
+        turns: list[int] = []
+        while stage.crossing is not None:
+            if stage.crossfire_age >= 0.0:
+                _move_player(world, *hide_from(stage.crossfire_turn % 2))
+            before = len(world.damage_log)
+            world.update(1.0 / 60.0, InputState())
+            if stage.crossfire_age >= 0.0:
+                turns.append(stage.crossfire_turn)
+            if len(world.damage_log) > before:
+                assert stage.crossfire_charge is None  # Never during the warning
+                assert {e.source for e in world.damage_log} == {"crossfire"}
+                hits.add(stage.crossfire_turn)
+        assert sorted(set(turns)) == list(range(turns[-1] + 1))
+        return hits, turns[-1]
+
+    # In the other road, every sweep passes by. In the same one or in the middle, every full sweep hits
+    hits, last = hit_turns(lambda road: (0.0, 5.5) if road == 0 else (5.5, 0.0))
+    assert last >= 3
+    assert not hits
+    hits, _ = hit_turns(lambda _road: (0.0, 0.0))
+    assert hits >= set(range(last))
+    hits, _ = hit_turns(lambda _road: (5.5, 0.0))
+    assert hits >= {0, 2}
+    assert not any(turn % 2 for turn in hits)
+
+
+def test_a_road_without_guns_left_is_safe() -> None:
+    world = _world_in_the_crossing()
+    for gun in world.turrets:
+        if gun.cut_group == CROSSFIRE_GUN_GROUP:
+            world.damage.apply_damage_to_turret(gun, damage=gun.hp, from_wingman=False)
+    roads: set[int | None] = set()
+    while world.fleet_stage.crossing is not None:
+        _move_player(world, 5.5, 0.0)
+        world.update(1.0 / 60.0, InputState())
+        roads.add(world.fleet_stage.crossfire_road)
+    assert roads == {None, 1}
+    assert not world.damage_log
+
+
+def test_the_beams_of_the_crossfire_end_at_the_corner_behind_which_the_player_hides() -> None:
+    world = _world_in_the_crossing()
+    stage = world.fleet_stage
+    while stage.crossfire_road is None or stage.crossfire_charge is not None:
+        world.update(1.0 / 60.0, InputState())
+    beams = stage.crossfire_beams()
+    assert len(beams) == 2
+    assert all(_line_distance(world.player.world_pos, b.start, b.end) < 0.6 for b in beams)
+    _move_player(world, 0.0, 5.5)
+    world.update(1.0 / 60.0, InputState())
+    assert stage.is_hidden_in_crossing(world.player.u, world.player.v, 0)
+    assert all(_line_distance(world.player.world_pos, b.start, b.end) > PLAYER_RADIUS for b in stage.crossfire_beams())
+
+
+def _line_distance(point: Vec3, start: Vec3, end: Vec3) -> float:
+    way = (end - start).normalize()
+    rel = point - start
+    return (rel - way * rel.dot(way)).length()
 
 
 def test_moon_stage_crater_cover_and_sweeping_tower_laser() -> None:

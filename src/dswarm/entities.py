@@ -238,10 +238,8 @@ class StationCylinder:
     split_triggered: bool = False
     split_age: float = 0.0
     split_base_angle: float = 0.0
-    split_seam_angle: float = 0.0
+    split_turn: float = 0.0  # Rotation while it opens, until the roads run across and upright
     split_seam_index: int = 0
-    split_entry_du: float = 0.0
-    split_entry_dv: float = 0.0
     has_main_guns: bool = False
     is_repair_ship: bool = False
     ship_type: ShipType = "ironclad"
@@ -328,10 +326,11 @@ class StationTurret:
     pillar_base: Vec3 = field(default_factory=lambda: Vec3(0.0, 0.0, 0.0))
     split_piece_id: int = 0
     is_cut_turret: bool = False
-    cut_group: int = 0  # 1: longitudinal line, 2: transverse row, 3: diagonal line, 4: 4-corner square
+    cut_group: int = 0  # 1: longitudinal line, 2: diagonal line, 3 and 4: crossfire
     cut_rel_slice: int = 0  # Slice offset relative to cyl.split_seam_index (0..3)
     cut_side: int = 0  # -1 (-half_arc wall) or +1 (+half_arc wall)
     cut_radial: float = 0.0  # Distance from wedge central spine along the flat cut face (m)
+    is_crossfire: bool = False  # At the end of a road through the split ship, which it sweeps
     host_pillar_id: int = 0  # Stronghold gun column that carries it
     notch_index: int = 0  # The notch of that column in which it is
     tower_id: int = 0  # Stronghold tower that carries it
@@ -1040,7 +1039,7 @@ class ShaftSweep:
 
 @dataclass(frozen=True, slots=True)
 class ShaftBeam:
-    """Laser of a gun in a sweep of the shaft. While it charges, it only shows where it will start."""
+    """Laser of a gun in a sweep of the shaft or the crossing. While it charges, it only shows where it will start."""
 
     gun_id: int
     start: Vec3

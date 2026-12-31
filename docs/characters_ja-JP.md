@@ -57,7 +57,7 @@
 | :-: | :-- | :-- | :-- | :-- |
 | <img src="characters/turret.png" width="200" alt="砲台（単装）"> | `StationTurret` | 砲台（単装） | 艦隊・惑星降下・敵拠点 | `turret` |
 | <img src="characters/small_turret.png" width="200" alt="小型砲台（割れた船の断面）"> | `StationTurret`<br>`is_cut_turret` | 小型砲台（割れた船の断面） | 艦隊 | `small_turret` |
-| <img src="characters/tough_turret.png" width="200" alt="高耐久の小型砲台（赤みを帯びる）"> | `StationTurret`<br>`is_cut_turret`、`max_hp` が2以上 | 高耐久の小型砲台（赤みを帯びる） | 艦隊 | `small_turret` |
+| <img src="characters/crossfire_turret.png" width="200" alt="通路を掃射する強砲台（4分割する船、赤みを帯びる）"> | `StationTurret`<br>`is_crossfire` | 通路を掃射する強砲台（4分割する船、赤みを帯びる） | 艦隊 | `heavy_turret` |
 | <img src="characters/heavy_turret.png" width="200" alt="重砲台（3連装）"> | `StationTurret`<br>`is_heavy` | 重砲台（3連装） | 艦隊 | `heavy_turret` |
 | <img src="characters/beacon.png" width="200" alt="ビーコン（ボスが射出したものはオレンジ色を帯びる）"> | `Beacon` | ビーコン（ボスが射出したものはオレンジ色を帯びる） | 宇宙 | `beacon` |
 
