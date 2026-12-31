@@ -204,6 +204,8 @@ WINGMAN_DOT_PITCH = 14  # Pixels between the centers of the dots left of the HP 
 WINGMAN_DOT_COLOR = (218, 212, 202, 255)  # Like the hull of the wingmen
 HP_BAR_X = HUD_MARGIN + SQUADRON_WINGMEN * WINGMAN_DOT_PITCH + 4
 MISSILE_TICK_GAP = 2  # Pixels between the ticks of the missile meter, one tick per missile
+MISSILE_GROUP = 5  # Ticks between wider gaps, which also set the missiles won by upgrades apart from the usual 20
+MISSILE_GROUP_GAP = 4  # Pixels added to the gap there
 MISSILE_COLOR = (120, 200, 255, 235)
 MISSILE_LOW_COLOR = (255, 196, 70, 235)  # Not enough left for a full salvo
 MISSILE_EMPTY_COLOR = (40, 46, 60, 190)
@@ -1106,7 +1108,7 @@ class GameWindow(pyglet.window.Window):
         tick_pitch = HP_BAR_WIDTH / MISSILE_CAPACITY
         self._missile_ticks = [
             pyglet.shapes.Rectangle(
-                HUD_MARGIN + idx * tick_pitch,
+                HUD_MARGIN + idx * tick_pitch + idx // MISSILE_GROUP * MISSILE_GROUP_GAP,
                 0,
                 tick_pitch - MISSILE_TICK_GAP,
                 8,
