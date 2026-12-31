@@ -36,7 +36,7 @@ The internal name is `Enemy.kind`. `tank` and `springer` are the subclasses `Moo
 | <img src="characters/fighter.png" width="200" alt="Squadron fighter (from above or below)"> | `swoop` | Squadron fighter (from above or below) | Space, Asteroids, Moon, Fleet, Planet | `fighter` |
 | <img src="characters/chain.png" width="200" alt="Small fighter flying in a line"> | `chain` | Small fighter flying in a line | Space, Asteroids, Fleet | `chain` |
 | <img src="characters/charger.png" width="200" alt="Charging enemy"> | `charger` | Charging enemy | Space, Asteroids, Fleet | `charger` |
-| <img src="characters/spiral.png" width="200" alt="Ring moving in a spiral"> | `spiral` | Ring moving in a spiral | Space, Asteroids, Moon, Fleet, Planet | `spiral` |
+| <img src="characters/spiral.png" width="200" alt="Ring moving in a spiral"> | `spiral` | Ring moving in a spiral. Upgrades your missiles when shot down | Space, Asteroids, Moon, Fleet, Planet | `spiral` |
 | <img src="characters/crab.png" width="200" alt="Crab"> | `crab` | Crab | Asteroids, Fleet | `crab` |
 | <img src="characters/tank.png" width="200" alt="Many-legged moon tank"> | `tank` | Many-legged moon tank | Moon | `tank` |
 | <img src="characters/infantry.png" width="200" alt="Rooftop infantry robot"> | `infantry` | Rooftop infantry robot | Moon | `infantry` |

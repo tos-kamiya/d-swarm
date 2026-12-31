@@ -36,7 +36,7 @@
 | <img src="characters/fighter.png" width="200" alt="通常編隊機（上下から来る）"> | `swoop` | 通常編隊機（上下から来る） | 宇宙・小惑星帯・月・艦隊・惑星降下 | `fighter` |
 | <img src="characters/chain.png" width="200" alt="一列に連なる小型機"> | `chain` | 一列に連なる小型機 | 宇宙・小惑星帯・艦隊 | `chain` |
 | <img src="characters/charger.png" width="200" alt="突進する敵"> | `charger` | 突進する敵 | 宇宙・小惑星帯・艦隊 | `charger` |
-| <img src="characters/spiral.png" width="200" alt="螺旋状に回る輪"> | `spiral` | 螺旋状に回る輪 | 宇宙・小惑星帯・月・艦隊・惑星 | `spiral` |
+| <img src="characters/spiral.png" width="200" alt="螺旋状に回る輪"> | `spiral` | 螺旋状に回る輪。撃って倒すとミサイルが強化される | 宇宙・小惑星帯・月・艦隊・惑星 | `spiral` |
 | <img src="characters/crab.png" width="200" alt="カニ"> | `crab` | カニ | 小惑星帯・艦隊 | `crab` |
 | <img src="characters/tank.png" width="200" alt="月の多脚戦車"> | `tank` | 月の多脚戦車 | 月 | `tank` |
 | <img src="characters/infantry.png" width="200" alt="屋上の歩兵ロボット"> | `infantry` | 屋上の歩兵ロボット | 月 | `infantry` |
