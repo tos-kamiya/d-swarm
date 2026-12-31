@@ -1,5 +1,26 @@
 # d-swarm Release Notes
 
+## 0.10.0
+
+- The ship of Stage 4 that splits into four now opens into two roads that cross
+  around your flight path, and you pass through it at half speed. Heavy guns at
+  the ends sweep one road after the other. When the alarm sounds and a road
+  glows red, hide in the other one. Destroy both guns of a road to make it safe,
+  and for a squadron bonus.
+- The boss fight of Stage 4 is no longer a matter of brute force. The boss now
+  comes round from behind its ship as you draw near, then stays in front of you,
+  where you can shoot it all the time. It has more HP in return.
+- The ship beside the boss now carries four rows of guns that come round one
+  after another. A row aims at you for a moment before it fires: slip through to
+  the gap between two rows, where they cannot see you.
+- Stages 2 and 4 now have their own skies, and no longer look like Stage 1. A
+  band of brown dust crosses the asteroid belt, and the alien fleet waits in a
+  dark gray haze, with the faint lights of its other formations drifting far
+  away.
+- The ruined city of Stage 3 now looks like one: battered buildings with
+  blown-out windows and torn corners, which get lower toward the outskirts, and
+  groups of storage tanks between them.
+
 ## 0.9.2
 
 - `Tab` no longer switches the stage, and `R` no longer restarts it. To start
