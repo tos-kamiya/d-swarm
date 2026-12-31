@@ -38,6 +38,7 @@ from dswarm.graphics import (
     ROCK_SURFACE_GLSL,
     ROCK_TEX_SIZE,
     ROCK_VERTEX_SHADER,
+    ROOM_MIRROR_GLSL,
     SOLID_FRAGMENT_SHADER,
     SOLID_VERTEX_SHADER,
     SPACE_ENVIRONMENT,
@@ -430,6 +431,12 @@ def test_solid_fragment_shader_includes_dawn_horizon_fog_without_name_collision(
     assert "uniform float dawn_fog;" in SOLID_FRAGMENT_SHADER
     assert "float sunlight(" not in SOLID_FRAGMENT_SHADER
     assert "float sun_visibility(" in SOLID_FRAGMENT_SHADER
+
+
+def test_only_the_solid_models_mirror_the_rooms_of_the_stronghold() -> None:
+    assert ROOM_MIRROR_GLSL in SOLID_FRAGMENT_SHADER
+    assert "if (gloss > 0.0)" in SOLID_FRAGMENT_SHADER  # Everything else must not pay for it
+    assert "gloss" not in ROCK_FRAGMENT_SHADER
 
 
 def test_rock_shaders_use_baked_2d_tile_without_heavy_3d_loops() -> None:

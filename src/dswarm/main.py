@@ -238,6 +238,9 @@ VAULT_LAMP = 15.0  # Makes up for the shade
 VAULT_COLUMN_SHADE = 0.40
 VAULT_LIGHT = (2.5, 0.60, 0.07)
 ROOM_FILL = 0.3  # On the walls of the dark rooms, whose sheen would give away a light at the camera
+BOSS_GLOSS = 1.0  # Of the shells of the bosses in the stronghold, which mirror the lights of their rooms
+BOSS_FILL = 0.6  # Strength of the plain light on them in the dark rooms
+POLISHED_SHAPES = (*STRONGHOLD_BOSS_SHAPES, "boss_pod")
 DEEP_SUN = 0.55  # Strength of the light from above on ships and enemies in the second and third room
 PLANET_FOG_CLIMB = (6.0, 0.002)  # The view reaches further by these times the altitude and its square
 PLANET_ORBIT_ALTITUDES = (300.0, 1300.0)  # Between them, the view from orbit turns into that of the plains
@@ -712,6 +715,7 @@ class _SolidDraw:
     lamp: float = 1.0
     guide: float = 1.0  # Visibility of its guide lines
     fill: float = 1.0  # Strength of all light on it but that from above and its own
+    gloss: float = 0.0  # Strength of the mirror image of the room in its surface
     feed: bool = False  # Its glowing parts are the channels of energy of the second stronghold room
 
 
@@ -1688,6 +1692,11 @@ class GameWindow(pyglet.window.Window):
             return _SolidDraw(gpu, build_basis_matrix(foot, back.cross(up), up, back), tint=tint, lamp=lamp)
         return _SolidDraw(gpu, Mat4.from_translation(pillar.base), tint=tint, lamp=lamp)
 
+    @property
+    def _boss_fill(self) -> float:
+        """Return the strength of the plain light on a boss of the stronghold, which would drown the mirrored lights."""
+        return 1.0 + (BOSS_FILL - 1.0) * self._stronghold_depth
+
     def _stronghold_boss_draw(self, boss: DomeBoss) -> _SolidDraw:
         """Return the boss with its shells between the pods and its eye on the player. The lamps tell what it is up to."""
         lamp = 1.0
@@ -1699,7 +1708,9 @@ class GameWindow(pyglet.window.Window):
             charges = [s.charge_progress for s in self.world.tower_strikes if s.source_turret_id == 0]
             lamp += 2.0 * max(charges, default=0.0)
         place = Mat4.from_translation(boss.position) @ self.world.stronghold_stage.stronghold_boss_orientation(boss)
-        return _SolidDraw(self._stronghold_boss_gpus[boss.layer_index], place, lamp=lamp)
+        return _SolidDraw(
+            self._stronghold_boss_gpus[boss.layer_index], place, lamp=lamp, gloss=BOSS_GLOSS, fill=self._boss_fill
+        )
 
     def _wingman_model_matrix(
         self, position: Vec3, outward_dir: Vec3, bank_angle: float, surround_weight: float = 0.0
@@ -2297,6 +2308,7 @@ class GameWindow(pyglet.window.Window):
         program["vault_range"] = (vault.floor_y, vault.ceiling_y) if vault else (0.0, 1.0)
         program["room_time"] = self.world.elapsed
         program["feed"] = 0.0
+        program["gloss"] = 0.0
         use_dawn_fog = self.world.stage == "planet" and environment is None
         program["dawn_fog"] = 1.0 if use_dawn_fog else 0.0
         if use_dawn_fog:
@@ -2384,6 +2396,7 @@ class GameWindow(pyglet.window.Window):
                 self._solid_program["lamp"] = draw.lamp
                 self._solid_program["fill"] = draw.fill
                 self._solid_program["feed"] = 1.0 if draw.feed else 0.0
+                self._solid_program["gloss"] = draw.gloss
                 draw.gpu.triangles.draw(gl.GL_TRIANGLES)
 
     def _draw_blasts(self) -> None:
@@ -2456,6 +2469,9 @@ class GameWindow(pyglet.window.Window):
                 if opacity <= 0.0:
                     continue
                 self._solid_program["opacity"] = opacity
+                polished = wreck.shape in POLISHED_SHAPES
+                self._solid_program["gloss"] = BOSS_GLOSS if polished else 0.0
+                self._solid_program["fill"] = self._boss_fill if polished else 1.0
                 self._solid_program["lamp"] = wreck.lamp
                 self._solid_program["tint"] = wreck.tint
                 place = Mat4.from_translation(wreck.position) @ wreck.orientation
@@ -3675,6 +3691,8 @@ class GameWindow(pyglet.window.Window):
         with self._solid_program:
             self._configure_solid_program()
             self._solid_program["lamp"] = frame.core_lamp
+            self._solid_program["gloss"] = BOSS_GLOSS
+            self._solid_program["fill"] = self._boss_fill
             for part, gpu in self._wreck_parts["overmind"][0]:
                 self._solid_program["model"] = frame.core @ wreck_part_matrix(sequence, part, frame.core_clock)
                 gpu.triangles.draw(gl.GL_TRIANGLES)
@@ -4336,7 +4354,11 @@ class GameWindow(pyglet.window.Window):
                 if pod.alive:
                     turned = self.world.facing_player_orientation(pod.position)
                     model = Mat4.from_translation(pod.position) @ turned
-                    scene.solids.append(_SolidDraw(self._boss_pod_gpu, model, tint=worn_tint(pod)))
+                    scene.solids.append(
+                        _SolidDraw(
+                            self._boss_pod_gpu, model, tint=worn_tint(pod), gloss=BOSS_GLOSS, fill=self._boss_fill
+                        )
+                    )
         return tower_lamp
 
     def _boss_lamp(self, *, exposed: bool) -> float:

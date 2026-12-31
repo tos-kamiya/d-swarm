@@ -926,6 +926,38 @@ float pool_shimmer(vec3 place)
 }
 """
 
+# What of the dark rooms of the stronghold is mirrored in the polished shells of their bosses
+ROOM_MIRROR_GLSL = """
+uniform float gloss;  // Strength of the mirror image of the room, 0 = none
+
+// Way along a ray from inside an upright round room to its wall
+float way_to_wall(vec3 place, vec3 ray, float radius)
+{
+    float a = max(dot(ray.xz, ray.xz), 0.0001);
+    float b = dot(place.xz, ray.xz);
+    float c = min(dot(place.xz, place.xz) - radius * radius, 0.0);
+    return (sqrt(b * b - a * c) - b) / a;
+}
+
+// The image is so blurred that no single line shows, which would rush over the shells whenever a boss turns
+vec3 mirrored_room(vec3 place, vec3 ray, float roughness)
+{
+    if (in_vault(place)) {
+        // The glow of the channels, most of which are on the floor, and a little of the ribs around the room
+        vec3 spot = place + ray * way_to_wall(place, ray, 85.0);
+        float ribs = 0.5 + 0.5 * cos(atan(spot.z, -spot.x) / BAY * 6.2831853);
+        float floor_share = smoothstep(0.5, -0.9, ray.y);
+        return VAULT_MIRROR * vault_light * (floor_share + 0.12 * ribs * (1.0 - ray.y * ray.y));
+    }
+    if (deep_light.b > 0.0 && place.y < deep_range.y) {
+        // The blue light at the bottom of the shaft, which sways slowly
+        float sway = 0.5 + 0.5 * sin(dot(ray, vec3(1.7, 0.6, 1.3)) + room_time * 0.5);
+        return SHAFT_MIRROR * deep_light * smoothstep(0.5, -1.0, ray.y) * (0.75 + 0.25 * sway);
+    }
+    return HALL_MIRROR * surroundings(ray, roughness * 0.5);
+}
+"""
+
 SOLID_FRAGMENT_SHADER = (
     """#version 330 core
 #extension GL_ARB_texture_gather : enable
@@ -979,6 +1011,9 @@ uniform float near_alpha;
     + POOL_LIGHT_GLSL
     + """
 const float PI = 3.14159265;
+const float HALL_MIRROR = 3.0;  // The polish makes up for how little of the light a shell would throw back
+const float VAULT_MIRROR = 0.8;
+const float SHAFT_MIRROR = 3.0;
 const float DEEP_HAZE = 0.09;  // Share of the light from below that the air scatters
 
 // Light from a direction, reflected diffusely and as a highlight (GGX)
@@ -1010,6 +1045,9 @@ vec3 surroundings(vec3 dir, float roughness)
     return result + env_band * band * (1.0 - 0.6 * roughness);
 }
 
+"""
+    + ROOM_MIRROR_GLSL
+    + """
 void main()
 {
     if (clip_mode * v_plane_dist < 0.0) {
@@ -1058,6 +1096,13 @@ void main()
     deep *= sqrt(deep);
     float ripple = deep > 0.0 && shimmer > 0.0 ? mix(1.0, 0.35 + 1.5 * pool_shimmer(v_world_pos), shimmer) : 1.0;
     lit += mix(v_color, vec3(0.3), 0.4) * deep_light * deep * ripple * (0.55 - 0.45 * n.y) * openness;
+
+    if (gloss > 0.0) {
+        // A clear coat, which mirrors more at a flat angle. The glowing parts have none, as their color tells something
+        float coat = mix(0.22, 1.0, pow(1.0 - clamp(dot(n, v), 0.0, 1.0), 4.0)) * (1.0 - roughness)
+            * (1.0 - min(v_surface.z, 1.0));
+        lit += gloss * coat * mirrored_room(v_world_pos, reflect(-v, n), roughness) * openness;
+    }
 
     // Compress bright values, then encode for the display. The exposure keeps the markings saturated
     lit *= 0.6;
