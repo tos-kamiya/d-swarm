@@ -19,8 +19,11 @@ from dswarm import __version__, ending, opening
 from dswarm.allies import ENGINE_COLOR, AlliedView, Flash, Streak, allied_view, build_light_triangles
 from dswarm.entities import SpringTrap
 from dswarm.factory import CRANES, TRANSPORTERS, WORKSTATIONS
+from dswarm.far_fleet import build_far_group_mesh, far_fleet_view
 from dswarm.geometry import PLANET_SPHERE_CENTER, PLANET_SPHERE_RADIUS, build_tower_field
 from dswarm.graphics import (
+    BACKDROP_MAP_SIZE,
+    CUBE_MAP_FACES,
     OCTAHEDRON_EDGES,
     OCTAHEDRON_FACES,
     OCTAHEDRON_VERTICES,
@@ -55,6 +58,8 @@ from dswarm.graphics import (
     build_sphere_mesh,
     build_starfield_mesh,
     build_surface_matrix,
+    create_backdrop_bake_program,
+    create_backdrop_program,
     create_body_program,
     create_ground_program,
     create_lit_fog_program,
@@ -167,6 +172,12 @@ if TYPE_CHECKING:
 Movie = Literal["opening", "ending"]
 
 FOG_COLOR = (0.02, 0.04, 0.08)
+BELT_FOG_COLOR = (0.030, 0.036, 0.062)  # Dust of the asteroid belt
+BELT_SWAY = 0.5  # Share of the turns of the winding course by which the dust moves on the screen; the stars take all
+DUST_FINENESS = 1.7  # Grains per pixel in the middle of the screen; toward its edges, the view is stretched
+BELT_DUST = 0.6  # Strength of the dust, 1 = as bright as the rocks
+FLEET_FOG_COLOR = (0.040, 0.050, 0.064)  # Gray haze with a touch of blue around the alien fleet
+FLEET_STARLIGHT = 0.6  # Share of the light of the stars that gets through the haze
 PLANET_ATMO_FOG_COLOR = (0.27, 0.22, 0.36)  # Haze before sunrise
 PLANET_AIR_ALTITUDES = (150.0, 2800.0)  # Inside the atmosphere below the first, and in orbit above the second
 PLANET_UNDERGROUND_ALTITUDE = 6.0  # The light of the dawn fades below it
@@ -242,6 +253,7 @@ STAGE_TITLES: dict[StageId, str] = {
     "stronghold": "STRONGHOLD",
 }
 SHADOW_UNIT = 5  # Texture unit that nothing else uses
+BACKDROP_UNIT = 8  # Noise of the dust and haze in space, baked once at startup
 ROCK_TEX_UNIT = 6  # Seamless 2D regolith/crater map baked once at startup
 MOON_FLOOR_TILE = 42.0
 BOSS_ASTEROID_TILE = 76.0
@@ -662,7 +674,8 @@ class _Scene:
     boss_asteroid: Mat4 | None = None
     rock_stakes: list[_SolidDraw] = field(default_factory=list)
     meteor_stakes: list[_SolidDraw] = field(default_factory=list)  # Split at the player's plane like their rocks
-    allies: AlliedView | None = None  # The other squadrons of the planet stage
+    far_lights: AlliedView | None = None  # The other squadrons over the planet, or the craft of the far fleet
+    far_groups: tuple[tuple[Mat4, float], ...] = ()  # Far formations of the alien fleet, and their opacity
 
 
 @dataclass(frozen=True, slots=True)
@@ -754,6 +767,7 @@ class GameWindow(pyglet.window.Window):
         self._unlit_program = create_unlit_fog_program()
         self._solid_program = create_solid_program()
         self._rock_texture = self._create_rock_texture()
+        self._backdrop_texture = self._create_backdrop_texture()
 
         self._load_models()
         self._create_shapes()
@@ -765,6 +779,10 @@ class GameWindow(pyglet.window.Window):
         self._ground_program = create_ground_program()
         cube = build_box_mesh()
         self._sky_vlist = self._sky_program.vertex_list(
+            cube.vertex_count, gl.GL_TRIANGLES, position=("f", cube.positions)
+        )
+        self._backdrop_program = create_backdrop_program()
+        self._backdrop_vlist = self._backdrop_program.vertex_list(
             cube.vertex_count, gl.GL_TRIANGLES, position=("f", cube.positions)
         )
         self._room_draws: list[_SolidDraw] = []
@@ -944,6 +962,7 @@ class GameWindow(pyglet.window.Window):
             color=("f", (1.0, 1.0, 1.0, 0.0) * (MAX_DEPTH_DASHES * 2)),
         )
 
+        self._far_group_vlist = self._upload(build_far_group_mesh(), gl.GL_TRIANGLES)
         stars = build_starfield_mesh()
         self._stars_vlist = self._upload(stars, gl.GL_POINTS)
 
@@ -969,7 +988,7 @@ class GameWindow(pyglet.window.Window):
             batch=self._debug_batch,
         )
         self._help_label = pyglet.text.Label(
-            "Move: L-Stick/WASD | Aim: R-Stick/Arrows/IJKL | Fire (Hold:Laser+Lock / Release:Missile): A/RT/Space | LB/V:View | Start/P:Pause | Tab:Stage | 1:Fog 2:Shadow 3:Edges Y:InvertY M:Mute R:Reset Esc:Quit",
+            "Move: L-Stick/WASD | Aim: R-Stick/Arrows/IJKL | Fire (Hold:Laser+Lock / Release:Missile): A/RT/Space | LB/V:View | Start/P:Pause | 1:Fog 2:Shadow 3:Edges Y:InvertY M:Mute Esc:Quit",
             x=12,
             y=14,
             font_size=10,
@@ -1272,21 +1291,12 @@ class GameWindow(pyglet.window.Window):
             self.shadow_enabled = not self.shadow_enabled
         elif symbol == KEY_TOGGLE_EDGES:
             self.edges_enabled = not self.edges_enabled
-        elif symbol == key.TAB:
-            cur_idx = STAGE_ORDER.index(self.world.stage)
-            next_stage = STAGE_ORDER[(cur_idx + 1) % len(STAGE_ORDER)]
-            self._load_stage(next_stage)
-            self._is_campaign = False
-            self._menu.resume()
         elif symbol == key.Y:
             self.input_manager.invert_y = not self.input_manager.invert_y
         elif symbol == key.M:
             self.sounds.muted = not self.sounds.muted
         elif symbol == key.O:
             self._menu.open_settings()
-        elif symbol == key.R:
-            self._restart_stage()
-            self._menu.resume()
 
     def on_activate(self) -> None:
         self._had_focus = True
@@ -1311,11 +1321,6 @@ class GameWindow(pyglet.window.Window):
             save_volume(self._settings_file, self._volume)
 
     def _restart_stage(self) -> None:
-        if self.ending_time is not None:
-            self.sounds.hush()
-            self.ending_time = 0.0  # Watch it again
-            return
-        self._end_opening()
         self._plays_arrival = True
         self.world.reset()
         self._rebuild_moon_terrain_mesh()
@@ -1382,6 +1387,8 @@ class GameWindow(pyglet.window.Window):
             gl.glDeleteRenderbuffers(1, self._movie_depth_buffer)
         if self._rock_texture.value:
             gl.glDeleteTextures(1, self._rock_texture)
+        if self._backdrop_texture.value:
+            gl.glDeleteTextures(1, self._backdrop_texture)
         super().on_close()
 
     def update(self, dt: float) -> None:
@@ -1559,7 +1566,7 @@ class GameWindow(pyglet.window.Window):
         for result_label, line in zip(self._result_labels, self._result_lines(), strict=True):
             result_label.text = line
         self._visual_label.text = (
-            f"[Tab] Stage: {self.world.stage.upper()}  "
+            f"Stage: {self.world.stage.upper()}  "
             f"[V] View: {'CLOSE' if self.world.close_view else 'FAR'}  "
             f"[1] Fog: {'ON' if self.fog_enabled else 'OFF'}  "
             f"[2] Shadow: {'ON' if self.shadow_enabled else 'OFF'}  "
@@ -1841,6 +1848,10 @@ class GameWindow(pyglet.window.Window):
             inside = max(0.0, min(1.0, (roof - self.world.camera.position.y) / HALL_ENTRY_DEPTH))
             r, g, b = ((a + (c - a) * t) * inside for a, c in zip(SHAFT_FOG_COLOR, room, strict=True))
             return (r, g, b)
+        if self.world.stage == "asteroid":
+            return BELT_FOG_COLOR
+        if self.world.stage == "fleet":
+            return FLEET_FOG_COLOR
         if self.world.stage != "planet":
             return FOG_COLOR
         heat = self.world.turbulence
@@ -1916,6 +1927,27 @@ class GameWindow(pyglet.window.Window):
             self._sky_program["zenith_dir"] = (zenith.x, zenith.y, zenith.z)
             self._sky_program["horizon"] = self._planet_horizon
             self._sky_vlist.draw(gl.GL_TRIANGLES)
+
+    def _dust_grains(self) -> float:
+        """Return how many grains of dust fit into a radian if none is wider than about a pixel, whatever the window size."""
+        # The projection scales the tangent of an angle to half of the height of the window
+        return DUST_FINENESS * 0.5 * self.get_framebuffer_size()[1] * self.world.camera_projection()[5]
+
+    def _draw_backdrop(self) -> None:
+        """Draw the dust of the asteroid belt, or the haze around the alien fleet."""
+        gl.glDisable(gl.GL_DEPTH_TEST)
+        gl.glDisable(gl.GL_CULL_FACE)
+        r, g, b = self._current_fog_color()
+        flash = max(0.0, self.world.hit_flash_timer) * 1.4
+        with self._backdrop_program:
+            self._backdrop_program["base_color"] = (min(1.0, r + flash), g, b)
+            self._backdrop_program["noise_map"] = BACKDROP_UNIT
+            self._backdrop_program["grains"] = self._dust_grains()
+            ahead = self.world.camera.target - self.world.camera.position
+            self._backdrop_program["belt_turn"] = (1.0 - BELT_SWAY) * math.atan2(ahead.x, -ahead.z)
+            self._backdrop_program["belt"] = BELT_DUST if self.world.stage == "asteroid" else 0.0
+            self._backdrop_program["fleet"] = 1.0 if self.world.stage == "fleet" else 0.0
+            self._backdrop_vlist.draw(gl.GL_TRIANGLES)
 
     def _configure_fog_uniforms(
         self,
@@ -3233,6 +3265,49 @@ class GameWindow(pyglet.window.Window):
         gl.glViewport(0, 0, framebuffer_width, framebuffer_height)
         return texture
 
+    def _create_backdrop_texture(self) -> gl.GLuint:
+        """Bake the noise of the dust and haze in space into a cube map once at startup."""
+        texture, fbo = gl.GLuint(), gl.GLuint()
+        gl.glGenTextures(1, texture)
+        gl.glGenFramebuffers(1, fbo)
+        gl.glActiveTexture(gl.GL_TEXTURE0 + BACKDROP_UNIT)
+        gl.glBindTexture(gl.GL_TEXTURE_CUBE_MAP, texture)
+        size = BACKDROP_MAP_SIZE
+        targets = [gl.GL_TEXTURE_CUBE_MAP_POSITIVE_X + idx for idx in range(len(CUBE_MAP_FACES))]
+        for target in targets:
+            gl.glTexImage2D(target, 0, gl.GL_RGBA16F, size, size, 0, gl.GL_RGBA, gl.GL_FLOAT, None)
+        for name, value in (
+            (gl.GL_TEXTURE_MIN_FILTER, gl.GL_LINEAR),
+            (gl.GL_TEXTURE_MAG_FILTER, gl.GL_LINEAR),
+            (gl.GL_TEXTURE_WRAP_S, gl.GL_CLAMP_TO_EDGE),
+            (gl.GL_TEXTURE_WRAP_T, gl.GL_CLAMP_TO_EDGE),
+            (gl.GL_TEXTURE_WRAP_R, gl.GL_CLAMP_TO_EDGE),
+        ):
+            gl.glTexParameteri(gl.GL_TEXTURE_CUBE_MAP, name, value)
+        gl.glEnable(gl.GL_TEXTURE_CUBE_MAP_SEAMLESS)
+
+        gl.glBindFramebuffer(gl.GL_FRAMEBUFFER, fbo)
+        gl.glViewport(0, 0, size, size)
+        gl.glDisable(gl.GL_DEPTH_TEST)
+        gl.glDisable(gl.GL_CULL_FACE)
+        gl.glDisable(gl.GL_BLEND)
+        bake_program = create_backdrop_bake_program()
+        positions = (-1.0, -1.0, 1.0, -1.0, 1.0, 1.0, -1.0, -1.0, 1.0, 1.0, -1.0, 1.0)
+        quad = bake_program.vertex_list(6, gl.GL_TRIANGLES, position=("f", positions))
+        with bake_program:
+            for target, face in zip(targets, CUBE_MAP_FACES, strict=True):
+                gl.glFramebufferTexture2D(gl.GL_FRAMEBUFFER, gl.GL_COLOR_ATTACHMENT0, target, texture, 0)
+                gl.glDrawBuffer(gl.GL_COLOR_ATTACHMENT0)
+                bake_program["face"] = face
+                quad.draw(gl.GL_TRIANGLES)
+        quad.delete()
+        gl.glBindFramebuffer(gl.GL_FRAMEBUFFER, 0)
+        gl.glDeleteFramebuffers(1, fbo)
+        gl.glActiveTexture(gl.GL_TEXTURE0)
+        framebuffer_width, framebuffer_height = self.get_framebuffer_size()
+        gl.glViewport(0, 0, framebuffer_width, framebuffer_height)
+        return texture
+
     def _create_shadow_map(self) -> None:
         """Create a depth texture that is drawn into from the direction of the sun."""
         self._shadow_texture, self._shadow_buffer = gl.GLuint(), gl.GLuint()
@@ -3804,6 +3879,8 @@ class GameWindow(pyglet.window.Window):
 
         if self.world.stage == "planet":
             self._draw_dawn_sky()
+        elif self.world.stage in ("asteroid", "fleet"):
+            self._draw_backdrop()
 
         self._draw_stars()
 
@@ -3818,7 +3895,8 @@ class GameWindow(pyglet.window.Window):
         self._draw_models(scene)
         if self.edges_enabled:
             self._draw_guide_lines(scene)
-        self._draw_allied_lights(scene)
+        self._draw_far_fleet(scene)
+        self._draw_distant_lights(scene)
 
         self._draw_flight_guides(scene)
         self._draw_near_halves(scene)
@@ -3859,6 +3937,8 @@ class GameWindow(pyglet.window.Window):
                 )
                 # The stars add their light to the sky, and fade as it brightens
                 star = 1.0 - 0.45 * self._planet_air if self.world.stage == "planet" else 1.0
+                if self.world.stage == "fleet":
+                    star = FLEET_STARLIGHT
                 self._unlit_program["tint_color"] = (star, star, star, 1.0)
                 gl.glEnable(gl.GL_BLEND)
                 gl.glBlendFunc(gl.GL_ONE, gl.GL_ONE)
@@ -3926,7 +4006,10 @@ class GameWindow(pyglet.window.Window):
         ]
         self._collect_gravity_stakes(scene)
         if world.stage == "planet":
-            scene.allies = allied_view(world.elapsed, world.player.s - world.entry_end_s, world.camera.position)
+            scene.far_lights = allied_view(world.elapsed, world.player.s - world.entry_end_s, world.camera.position)
+        elif world.stage == "fleet":
+            far_fleet = far_fleet_view(world.elapsed, world.camera.position, world.player.forward)
+            scene.far_groups, scene.far_lights = far_fleet.groups, far_fleet.lights
         for enemy in world.enemies:
             if enemy.is_visible:
                 if isinstance(enemy, SpringTrap) and not (
@@ -3949,9 +4032,24 @@ class GameWindow(pyglet.window.Window):
             model = gravity_stake_matrix(m.position, m.rot_x, m.rot_y, m.scale, m.radius, m.stake_face)
             scene.meteor_stakes.append(_SolidDraw(self._gravity_stake_gpu, model))
 
-    def _draw_allied_lights(self, scene: _Scene) -> None:
-        """Draw the engines, the lasers, and the explosions of the other squadrons."""
-        if scene.allies is None:
+    def _draw_far_fleet(self, scene: _Scene) -> None:
+        """Draw the far ships of the alien fleet, which are too small to need any shading."""
+        if not scene.far_groups:
+            return
+        gl.glEnable(gl.GL_BLEND)
+        gl.glBlendFunc(gl.GL_SRC_ALPHA, gl.GL_ONE_MINUS_SRC_ALPHA)
+        with self._unlit_program:
+            self._configure_fog_uniforms(self._unlit_program, fog_on=False)
+            for model, opacity in scene.far_groups:
+                self._unlit_program["tint_color"] = (1.0, 1.0, 1.0, opacity)
+                self._unlit_program["model"] = model
+                self._far_group_vlist.draw(gl.GL_TRIANGLES)
+            self._unlit_program["tint_color"] = (1.0, 1.0, 1.0, 1.0)
+        gl.glDisable(gl.GL_BLEND)
+
+    def _draw_distant_lights(self, scene: _Scene) -> None:
+        """Draw the lights of the other squadrons on the planet, or of the craft of the far fleet."""
+        if scene.far_lights is None:
             return
         gl.glEnable(gl.GL_BLEND)
         gl.glBlendFunc(gl.GL_SRC_ALPHA, gl.GL_ONE)
@@ -3959,7 +4057,7 @@ class GameWindow(pyglet.window.Window):
         gl.glDisable(gl.GL_CULL_FACE)
         with self._unlit_program:
             self._configure_fog_uniforms(self._unlit_program, fog_on=False)
-            self._draw_far_lights(scene.allies.streaks, scene.allies.flashes)
+            self._draw_far_lights(scene.far_lights.streaks, scene.far_lights.flashes)
         gl.glEnable(gl.GL_CULL_FACE)
         gl.glDepthMask(gl.GL_TRUE)
         gl.glDisable(gl.GL_BLEND)

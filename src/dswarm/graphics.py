@@ -1053,6 +1053,116 @@ void main()
 """
 )
 
+# Bakes the noise of the backdrop into one face of a cube map: RG = dust of the asteroid belt, B = haze around the fleet
+BACKDROP_BAKE_FRAGMENT_SHADER = (
+    """#version 330 core
+in vec2 v_uv;
+out vec4 frag_color;
+
+uniform mat3 face;  // Directions to the right, up, and into the face of the cube
+"""
+    + NOISE_GLSL
+    + """
+// Noise around a direction without seams or poles: the three planes blend into each other
+float around(vec3 dir, float scale)
+{
+    vec3 w = pow(abs(dir), vec3(4.0));
+    w /= w.x + w.y + w.z;
+    vec3 p = dir * scale + 31.0;
+    return layered_noise(p.yz) * w.x + layered_noise(p.zx) * w.y + layered_noise(p.xy) * w.z;
+}
+
+void main()
+{
+    vec3 dir = normalize(face * vec3(v_uv * 2.0 - 1.0, 1.0));
+    frag_color = vec4(around(dir, 2.2), around(dir, 5.0), around(dir * vec3(1.0, 2.2, 1.0), 2.4), 1.0);
+}
+"""
+)
+BACKDROP_MAP_SIZE = 512
+# Right, up, and forward of the faces of a cube map, in the order of OpenGL
+CUBE_MAP_FACES = (
+    (0.0, 0.0, -1.0, 0.0, -1.0, 0.0, 1.0, 0.0, 0.0),
+    (0.0, 0.0, 1.0, 0.0, -1.0, 0.0, -1.0, 0.0, 0.0),
+    (1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0, 0.0),
+    (1.0, 0.0, 0.0, 0.0, 0.0, -1.0, 0.0, -1.0, 0.0),
+    (1.0, 0.0, 0.0, 0.0, -1.0, 0.0, 0.0, 0.0, 1.0),
+    (-1.0, 0.0, 0.0, 0.0, -1.0, 0.0, 0.0, 0.0, -1.0),
+)
+
+# Background of the stages in space that are not empty: the dust of the asteroid belt, or the haze around the alien fleet
+BACKDROP_FRAGMENT_SHADER = (
+    """#version 330 core
+in vec3 v_dir;
+out vec4 frag_color;
+
+uniform vec3 base_color;  // What far objects fade into
+uniform samplerCube noise_map;  // See BACKDROP_BAKE_FRAGMENT_SHADER
+uniform float belt;   // Strength of the dust of the asteroid belt
+uniform float grains;  // Of the dust, per radian
+uniform float belt_turn;  // Angle by which the dust turns to the side along with the camera
+uniform float fleet;  // Strength of the haze around the alien fleet
+"""
+    + NOISE_GLSL
+    + """
+const vec3 BELT_POLE = vec3(-0.309, 0.914, 0.263);  // The belt crosses the view aslant, a little above its center
+const vec3 BELT_START = vec3(0.947, 0.321, 0.0);
+const vec3 DUST_COLOR = vec3(0.115, 0.078, 0.048);
+const vec3 HAZE_COLOR = vec3(0.036, 0.040, 0.045);
+
+// Three random numbers for a cell (PCG3D). Those of grain() repeat a little, which shows as a weave in such fine cells
+vec3 random_colors(ivec2 cell)
+{
+    uvec3 v = uvec3(ivec3(cell, 7)) * 1664525u + 1013904223u;
+    v.x += v.y * v.z;
+    v.y += v.z * v.x;
+    v.z += v.x * v.y;
+    v ^= v >> 16u;
+    v.x += v.y * v.z;
+    v.y += v.z * v.x;
+    v.z += v.x * v.y;
+    return vec3(v >> 8u) / 16777216.0;
+}
+
+vec3 belt_dust(vec3 dir)
+{
+    float height = dot(dir, BELT_POLE) + 0.45 * (texture(noise_map, dir).r - 0.5);
+    float band = exp(-height * height / 0.085);
+    if (band < 0.01) {
+        return vec3(0.0);
+    }
+    float clumps = smoothstep(0.10, 0.95, texture(noise_map, dir).g);
+    float along = atan(dot(dir, cross(BELT_POLE, BELT_START)), dot(dir, BELT_START));
+    vec2 place = vec2(along, dot(dir, BELT_POLE));
+    vec3 color = DUST_COLOR * band * (0.40 + 0.70 * clumps);
+
+    // Each grain has its own brightness and shade of brown, gray, or ocher. They are as fine as the pixels and do not
+    // depend on each other, as any larger pattern looks like a hide
+    vec3 dice = random_colors(ivec2(floor(place * grains)));
+    vec3 shade = 1.0 + vec3(0.35, 0.10, 0.60) * (dice - 0.5);
+    float shine = fract(dot(dice, vec3(7.0, 13.0, 29.0)));
+    return color * shade * (0.35 + 1.30 * shine);
+}
+
+void main()
+{
+    vec3 dir = normalize(v_dir);
+    vec3 color = base_color;
+    if (belt > 0.0) {
+        float c = cos(belt_turn);
+        float s = sin(belt_turn);
+        color += belt_dust(vec3(dir.x * c + dir.z * s, dir.y, dir.z * c - dir.x * s)) * belt;
+    }
+    if (fleet > 0.0) {
+        color += HAZE_COLOR * (texture(noise_map, dir).b - 0.35) * 1.3 * fleet;
+    }
+    // Break up the steps between the few dark shades that the display has
+    color += (grain(gl_FragCoord.xy) - 0.5) / 255.0;
+    frag_color = vec4(max(color, vec3(0.0)), 1.0);
+}
+"""
+)
+
 GROUND_VERTEX_SHADER = """#version 330 core
 in vec3 position;
 in vec3 normal;
@@ -1441,6 +1551,16 @@ def create_body_program() -> ShaderProgram:
 def create_sky_program() -> ShaderProgram:
     """Compile and link the shader program of the dawn sky, drawn on a cube around the camera."""
     return ShaderProgram(Shader(SKY_VERTEX_SHADER, "vertex"), Shader(SKY_FRAGMENT_SHADER, "fragment"))
+
+
+def create_backdrop_bake_program() -> ShaderProgram:
+    """Compile and link the shader program that bakes the noise of the backdrop once at startup."""
+    return ShaderProgram(Shader(ROCK_BAKE_VERTEX_SHADER, "vertex"), Shader(BACKDROP_BAKE_FRAGMENT_SHADER, "fragment"))
+
+
+def create_backdrop_program() -> ShaderProgram:
+    """Compile and link the shader program of the dust and haze in space, drawn on a cube around the camera."""
+    return ShaderProgram(Shader(SKY_VERTEX_SHADER, "vertex"), Shader(BACKDROP_FRAGMENT_SHADER, "fragment"))
 
 
 def create_ground_program() -> ShaderProgram:
