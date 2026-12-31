@@ -1,5 +1,18 @@
 # d-swarm Release Notes
 
+## 0.11.0
+
+- The ring that circles alone now upgrades your missiles when you shoot it down.
+  Each one adds two locks and one missile, up to three times, for 12 locks and
+  23 missiles in all. Upgrades last into the next stages, but you lose all of
+  them with your ship. Ramming the ring gains nothing.
+- The ring now has blue lines, and bursts into blue cubes when it upgrades your
+  missiles.
+- One ring appears in every stage but the last. Stages 3 and 5 now have one, and
+  Stage 1 has one instead of three.
+- The missile meter now has a small gap after every five missiles, so that they
+  are easier to count. Missiles won by upgrades follow after the 20th.
+
 ## 0.10.1
 
 - The sun now casts real shadows on the moon of Stage 3: ships, enemies,
