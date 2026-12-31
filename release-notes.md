@@ -1,5 +1,24 @@
 # d-swarm Release Notes
 
+## 0.10.1
+
+- The sun now casts real shadows on the moon of Stage 3: ships, enemies,
+  wrecks, buildings, and ridges darken the ground and each other. The mark
+  right below your ship stays. The `2` key hides only the marks, so its label
+  now reads Mark instead of Shadow.
+- The ship with the heavy guns in Stage 4 is now armed all around, with eight
+  heavy turrets and 24 single guns.
+- The four parts of the ship of Stage 4 that splits now all have the same shape,
+  guns, and parked fighters. The way through the crossfire is unchanged.
+- On the repair ship of Stage 4, three of the robots now hurry from one spot to
+  the next. They are still harmless.
+- The holes in the front of the carrier and the ironclad of Stage 4 are closed,
+  and the fighters in the hangars of the carrier are in their places.
+- The bosses of Stage 6 now mirror the light of their rooms, so that they no
+  longer look plain gray in the dark.
+- In Stages 3, 5, and 6, your wingmen no longer point their noses up at the sky,
+  but fly level like your ship.
+
 ## 0.10.0
 
 - The ship of Stage 4 that splits into four now opens into two roads that cross
