@@ -21,6 +21,7 @@ from dswarm.geometry import (
     moon_floor_height,
     moon_ridge_center_z,
     moon_ridges_elevation,
+    moon_terrain_ceiling,
     moon_terrain_height,
     point_hits_obstacle,
     ray_aabb_intersect,
@@ -230,3 +231,36 @@ def test_warship_hull_keeps_cylindrical_silhouette() -> None:
         for j in range(72):
             r = warship_hull_radius(length * i / 199, math.tau * j / 72, radius, length)
             assert 0.93 * radius < r < 1.05 * radius
+
+
+def test_planet_raycast_skips_no_triangle_that_the_ray_hits() -> None:
+    planet = PlanetSurface()
+    rng = random.Random(1)
+    hits = 0
+    for _ in range(300):
+        origin = Vec3(
+            planet.center_x + rng.uniform(-400, 400), rng.uniform(5, 150), planet.center_z + rng.uniform(-400, 400)
+        )
+        direction = Vec3(rng.uniform(-1, 1), rng.uniform(-1, 0.1), rng.uniform(-1, 1)).normalize()
+        distances = [
+            hit.distance
+            for tri in planet.triangles
+            if math.hypot(tri.center_xz[0] - origin.x, tri.center_xz[1] - origin.z) <= 480.0
+            and (hit := ray_triangle_intersect(origin, direction, tri)) is not None
+            and hit.distance <= 220.0
+        ]
+        found = planet.raycast(origin, direction)
+        assert (found.distance if found is not None else None) == min(distances, default=None)
+        hits += found is not None
+    assert hits > 50
+
+
+def test_moon_terrain_stays_below_its_ceiling() -> None:
+    rng = random.Random(2)
+    for seed in range(5):
+        ridges = build_moon_crater_ridges(build_moon_rail(), random.Random(seed))
+        for _ in range(4000):
+            x = rng.uniform(-250.0, 250.0)
+            z = rng.choice(ridges).position.z + rng.uniform(-160.0, 160.0)
+            assert moon_terrain_height(x, z, ridges) <= moon_terrain_ceiling(x, z, ridges)
+            assert moon_floor_height(x, z) <= moon_terrain_ceiling(x, z)

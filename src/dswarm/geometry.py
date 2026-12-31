@@ -6,7 +6,7 @@ from __future__ import annotations
 import math
 import random
 from bisect import bisect_right
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Literal, TypeAlias
 
 from pyglet.math import Vec3
@@ -158,17 +158,26 @@ def ray_cylinder_intersect(
     length: float,
 ) -> RayHit | None:
     """Intersect a ray with the outer wall of a finite cylinder along axis_dir in [0, length]."""
-    oc = origin - axis_origin
-    d_dot_a = direction.dot(axis_dir)
-    oc_dot_a = oc.dot(axis_dir)
-    d_perp = direction - axis_dir * d_dot_a
-    oc_perp = oc - axis_dir * oc_dot_a
+    # Plain numbers instead of vectors, as this runs for hundreds of guns in each frame
+    dx, dy, dz = direction
+    ax, ay, az = axis_dir
+    ox = origin[0] - axis_origin[0]
+    oy = origin[1] - axis_origin[1]
+    oz = origin[2] - axis_origin[2]
+    d_dot_a = dx * ax + dy * ay + dz * az
+    oc_dot_a = ox * ax + oy * ay + oz * az
+    dx -= ax * d_dot_a
+    dy -= ay * d_dot_a
+    dz -= az * d_dot_a
+    ox -= ax * oc_dot_a
+    oy -= ay * oc_dot_a
+    oz -= az * oc_dot_a
 
-    a = d_perp.dot(d_perp)
+    a = dx * dx + dy * dy + dz * dz
     if a < EPSILON:
         return None
-    b = oc_perp.dot(d_perp)
-    c = oc_perp.dot(oc_perp) - radius * radius
+    b = ox * dx + oy * dy + oz * dz
+    c = ox * ox + oy * oy + oz * oz - radius * radius
     disc = b * b - a * c
     if disc < 0.0:
         return None
@@ -307,16 +316,19 @@ def ray_annular_sector_prism_intersect(
     """Intersect a ray with a finite longitudinal annular-sector prism along axis_dir in [0, length]."""
     cos_a = math.cos(angle)
     sin_a = math.sin(angle)
-    loc_x = right * cos_a + up * sin_a
-    loc_y = right * (-sin_a) + up * cos_a
+    # Plain numbers instead of vectors, as this runs many times in each frame
+    rx, ry, rz = right
+    ux, uy, uz = up
+    loc_x = Vec3(rx * cos_a + ux * sin_a, ry * cos_a + uy * sin_a, rz * cos_a + uz * sin_a)
+    loc_y = Vec3(rx * -sin_a + ux * cos_a, ry * -sin_a + uy * cos_a, rz * -sin_a + uz * cos_a)
 
-    oc = origin - axis_origin
-    ox = oc.dot(loc_x)
-    oy = oc.dot(loc_y)
-    os_ = oc.dot(axis_dir)
-    dx = direction.dot(loc_x)
-    dy = direction.dot(loc_y)
-    ds = direction.dot(axis_dir)
+    oc = (origin[0] - axis_origin[0], origin[1] - axis_origin[1], origin[2] - axis_origin[2])
+    ox = loc_x.dot(oc)
+    oy = loc_y.dot(oc)
+    os_ = axis_dir.dot(oc)
+    dx = loc_x.dot(direction)
+    dy = loc_y.dot(direction)
+    ds = axis_dir.dot(direction)
 
     t_min = -1e9
     t_max = 1e9
@@ -531,6 +543,12 @@ def _planet_band_color(r: float) -> tuple[float, float, float, float]:
     return (0.56, 0.47, 0.34, 0.0)  # Sand and grass, which the ground shader tells apart
 
 
+def _bounding_sphere(tri: TerrainTriangle) -> tuple[float, float, float, float]:
+    """Return the center (x, y, z) and the radius of a sphere around a triangle, a little larger than needed."""
+    center = (tri.a + tri.b + tri.c) * (1.0 / 3.0)
+    return (*center, max((corner - center).length() for corner in (tri.a, tri.b, tri.c)) + 0.01)
+
+
 class PlanetSurface:
     """Vast low-poly near-flat planetary surface culminating in an underground base shaft."""
 
@@ -540,6 +558,8 @@ class PlanetSurface:
         self.triangles: list[TerrainTriangle] = []
         self.edge_segments: list[tuple[Vec3, Vec3]] = []
         self._build_planet()
+        # Center and radius of a sphere around each triangle, to skip those far from a ray
+        self._bounds = [(*_bounding_sphere(tri), tri) for tri in self.triangles]
 
     def height_at(self, x: float, z: float) -> float:
         """Return the approximate ground elevation under a point without casting a ray."""
@@ -647,7 +667,7 @@ class PlanetSurface:
         obstacles: list[Obstacle] | None = None,
         max_distance: float = 220.0,
     ) -> RayHit | None:
-        """Cast a downward/dive ray against obstacles first and the planet surface below."""
+        """Cast a unit ray against obstacles first and the planet surface below."""
         best_hit: RayHit | None = None
 
         if obstacles is not None:
@@ -664,9 +684,21 @@ class PlanetSurface:
                     best_hit = hit
 
         # Broad-phase XZ proximity filter against planet surface triangles
-        for tri in self.triangles:
-            dx = tri.center_xz[0] - origin.x
-            dz = tri.center_xz[1] - origin.z
+        ox, oy, oz = origin
+        ux, uy, uz = direction
+        for cx, cy, cz, radius, tri in self._bounds:
+            dx = cx - ox
+            dy = cy - oy
+            dz = cz - oz
+            along = dx * ux + dy * uy + dz * uz
+            if (
+                along < -radius
+                or along - radius > max_distance
+                or dx * dx + dy * dy + dz * dz - along * along > radius * radius
+            ):
+                continue  # The ray passes by the sphere around the triangle
+            dx = tri.center_xz[0] - ox
+            dz = tri.center_xz[1] - oz
             if dx * dx + dz * dz > 480.0 * 480.0:
                 continue
             hit = ray_triangle_intersect(origin, direction, tri)
@@ -910,8 +942,7 @@ def moon_ridge_crest_height(x: float, ridge: CraterRidge) -> float:
 
 def moon_ridge_elevation(x: float, z: float, ridge: CraterRidge) -> float:
     """Return the terrain elevation contribution of a single natural lunar crater rim at (x, z)."""
-    z_margin = ridge.depth * 1.15 + abs(ridge.curve_amount) * 2.7 + 16.0
-    if abs(z - ridge.position.z) > z_margin:
+    if abs(z - ridge.position.z) > ridge.reach:
         return 0.0
 
     z_c = moon_ridge_center_z(x, ridge)
@@ -939,8 +970,21 @@ def moon_ridges_elevation(x: float, z: float, ridges: Sequence[CraterRidge]) -> 
     """Return the combined terrain elevation contributed by lunar crater ridges at (x, z)."""
     lift = 0.0
     for ridge in ridges:
-        lift = max(lift, moon_ridge_elevation(x, z, ridge))
+        if abs(z - ridge.position.z) <= ridge.reach:
+            lift = max(lift, moon_ridge_elevation(x, z, ridge))
     return lift
+
+
+def moon_terrain_ceiling(x: float, z: float, ridges: Sequence[CraterRidge] = ()) -> float:
+    """Return a height that the lunar terrain at (x, z) never exceeds, much faster than its real height."""
+    # The slopes at their steepest and all waves of moon_floor_height at their highest
+    side = abs(x)
+    ceiling = 2.3 + 0.19 * (max(0.0, side - 26.0) + max(0.0, side - 38.0))
+    crest = 0.0
+    for ridge in ridges:
+        if ridge.height > crest and abs(z - ridge.position.z) <= ridge.reach:
+            crest = ridge.height
+    return ceiling + 1.34 * crest  # The highest crest factor (1.20) with the highest rock detail (1.11)
 
 
 def moon_terrain_height(x: float, z: float, ridges: Sequence[CraterRidge] = ()) -> float:
@@ -971,18 +1015,23 @@ def ray_moon_floor_intersect(
     if prev_diff <= 0.0:
         return None
 
+    ox, oy, oz = origin
+    dx, dy, dz = direction
+    bands = [(r.position.z, r.depth * 1.15 + abs(r.curve_amount) * 2.5 + 14.0) for r in ridges]
     t = 0.0
     while t < max_distance:
-        pt_probe = origin + direction * t
+        probe_z = oz + dz * t
         # Finer raymarch step near crater rim walls so no ridge crest can be skipped
-        near_ridge = any(
-            abs(pt_probe.z - r.position.z) <= r.depth * 1.15 + abs(r.curve_amount) * 2.5 + 14.0 for r in ridges
-        )
-        step = 2.0 if near_ridge else 4.5
+        step = 4.5
+        for band_z, reach in bands:
+            if abs(probe_z - band_z) <= reach:
+                step = 2.0
+                break
         next_t = min(max_distance, t + step)
-        pt = origin + direction * next_t
-        diff = pt.y - moon_terrain_height(pt.x, pt.z, ridges)
-        if diff <= 0.0:
+        x = ox + dx * next_t
+        y = oy + dy * next_t
+        z = oz + dz * next_t
+        if y <= moon_terrain_ceiling(x, z, ridges) and y - moon_terrain_height(x, z, ridges) <= 0.0:
             lo = prev_t
             hi = next_t
             for _ in range(14):
@@ -1027,6 +1076,10 @@ class CraterRidge:
     peak_offset_x: float = 0.0
     phase: float = 0.0
     curve_amount: float = 16.0
+    reach: float = field(init=False)  # How far from its middle along Z it can raise the terrain
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "reach", self.depth * 1.15 + abs(self.curve_amount) * 2.7 + 16.0)
 
     @property
     def aabb_center(self) -> Vec3:

@@ -9,6 +9,7 @@ import itertools
 import math
 import random
 from dataclasses import replace
+from functools import lru_cache
 from itertools import combinations, pairwise
 from typing import TYPE_CHECKING
 
@@ -909,6 +910,12 @@ def closest_point_to_split_piece(
 def station_hull_radius_at(s_local: float, hull_angle: float, length: float = STATION_SEGMENT_LENGTH) -> float:
     """Return the armor surface radius at axial offset s_local and hull-local (unrotated) angle."""
     return warship_hull_radius(s_local, hull_angle, STATION_RADIUS, length)
+
+
+@lru_cache(maxsize=4096)
+def gun_hull_radius_at(s_local: float, hull_angle: float, length: float) -> float:
+    """Return the same as station_hull_radius_at, remembered for the guns, which stay at their places on the hull."""
+    return station_hull_radius_at(s_local, hull_angle, length)
 
 
 def split_hull_radius_at(s_local: float, from_middle: float, length: float = STATION_SEGMENT_LENGTH) -> float:

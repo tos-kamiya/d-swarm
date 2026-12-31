@@ -149,7 +149,9 @@ def is_inside_lockon_cone(
 
     The cone has its tip at the camera (eye) and passes through the circle ahead of the player (origin).
     """
-    depth = (target_pos - origin).dot(lock_forward)
+    tx, ty, tz = target_pos
+    fx, fy, fz = lock_forward
+    depth = (tx - origin[0]) * fx + (ty - origin[1]) * fy + (tz - origin[2]) * fz
     if not LOCKON_MIN_DIST <= depth <= LOCKON_MAX_DIST:
         return None
     ray = target_pos - eye
@@ -295,15 +297,23 @@ class Weapons:
             return False
         if turret.is_cut_turret and not cyl.split_triggered:
             return False
-        to_player = world.player.world_pos - turret.position
-        dist = to_player.length()
+        # Plain numbers instead of vectors, as this runs for hundreds of guns in each frame
+        px, py, pz = world.player.world_pos
+        tx, ty, tz = turret.position
+        dx = px - tx
+        dy = py - ty
+        dz = pz - tz
+        dist = math.sqrt(dx**2 + dy**2 + dz**2)
         if dist < 1e-4:  # noqa: PLR2004
             return True
+        inv = 1.0 / dist
         # The guns of the crossfire stand upright beside the line of sight, which only the hull can block
-        if not turret.is_crossfire and turret.normal.dot(to_player * (1.0 / dist)) <= 0.02:  # noqa: PLR2004
-            return False
+        if not turret.is_crossfire:
+            nx, ny, nz = turret.normal
+            if nx * (dx * inv) + ny * (dy * inv) + nz * (dz * inv) <= 0.02:  # noqa: PLR2004
+                return False
         # Verify the solid cylinder or split hull slabs do not block the ray from player to turret
-        ray_dir = (turret.position - world.player.world_pos) * (1.0 / dist)
+        ray_dir = Vec3((tx - px) * inv, (ty - py) * inv, (tz - pz) * inv)
         if cyl.is_splittable:
             for piece in world.station_split_pieces:
                 if piece.cylinder_id != cyl.cylinder_id:
@@ -388,6 +398,14 @@ class Weapons:
                     best_dist = depth
                     best_hit = (kind, target_id, pos)
 
+        def is_near_sight_line(pos: Vec3, radius: float) -> bool:
+            rel = pos - origin
+            depth = rel.dot(direction)
+            if not 0.5 < depth < LASER_RANGE:  # noqa: PLR2004
+                return False
+            pad = min(LASER_SIGHT_MAX_PAD, max(LASER_SIGHT_PADDING, depth * LASER_SIGHT_CONE_TAN))
+            return max(0.0, rel.dot(rel) - depth * depth) <= (radius + pad) * (radius + pad)
+
         for enemy in world.enemies:
             if enemy.alive and enemy.active:
                 check_candidate("enemy", enemy.enemy_id, enemy.center, enemy.radius)
@@ -397,7 +415,12 @@ class Weapons:
                 check_candidate("beacon", beacon.beacon_id, beacon.position, beacon.radius)
 
         for turret in world.turrets:
-            if turret.alive and self.is_turret_visible_to_player(turret):
+            # What is in the way takes long to find, so only for the few guns near the line
+            if (
+                turret.alive
+                and is_near_sight_line(turret.position, turret.radius)
+                and self.is_turret_visible_to_player(turret)
+            ):
                 if turret.is_cut_turret:
                     check_grazing_candidate("turret", turret.turret_id, turret.position, turret.radius)
                 else:

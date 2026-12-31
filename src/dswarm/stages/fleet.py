@@ -18,6 +18,7 @@ from dswarm.placement import (
     fleet_boss_base_angle,
     fleet_boss_ship_angle,
     fleet_cruise_speed,
+    gun_hull_radius_at,
     split_hull_radius_at,
     station_hull_radius_at,
 )
@@ -433,15 +434,32 @@ class FleetStage:
                     else:
                         angle = turret.base_angle + t_cyl.angle
                         s_local = turret.s - t_cyl.s_start
-                        axis_pt = t_cyl.axis_origin + t_cyl.axis_dir * s_local
-                        normal = (t_cyl.right * math.cos(angle) + t_cyl.up * math.sin(angle)).normalize()
+                        # Plain numbers instead of vectors, as this runs for hundreds of guns in each frame
+                        cos_a = math.cos(angle)
+                        sin_a = math.sin(angle)
+                        rx, ry, rz = t_cyl.right
+                        ux, uy, uz = t_cyl.up
+                        nx = rx * cos_a + ux * sin_a
+                        ny = ry * cos_a + uy * sin_a
+                        nz = rz * cos_a + uz * sin_a
+                        size = math.sqrt(nx**2 + ny**2 + nz**2)
+                        nx /= size
+                        ny /= size
+                        nz /= size
+                        normal = Vec3(nx, ny, nz)
                         turret.normal = normal
-                        hull_r = station_hull_radius_at(s_local, turret.base_angle, t_cyl.length)
+                        hull_r = gun_hull_radius_at(s_local, turret.base_angle, t_cyl.length)
+                        ox, oy, oz = t_cyl.axis_origin
+                        ax, ay, az = t_cyl.axis_dir
                         if turret.is_heavy:
+                            axis_pt = t_cyl.axis_origin + t_cyl.axis_dir * s_local
                             turret.pillar_base = axis_pt + normal * hull_r
                             turret.position = turret.pillar_base + normal * STATION_TURRET_HEIGHT
                         else:
-                            turret.position = axis_pt + normal * (hull_r + STATION_TURRET_HEIGHT)
+                            out = hull_r + STATION_TURRET_HEIGHT
+                            turret.position = Vec3(
+                                ox + ax * s_local + nx * out, oy + ay * s_local + ny * out, oz + az * s_local + nz * out
+                            )
             else:
                 normal = turret.normal
 

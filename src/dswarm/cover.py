@@ -279,6 +279,10 @@ def raycast_cover(
                 limit = distance
                 best = (distance, pillar)
             continue
+        # The line passes by the pillar as seen from above. The corners of a square one are 1.42 radii from its middle
+        across = (pillar.base.x - origin.x) * direction.z - (pillar.base.z - origin.z) * direction.x
+        if across * across > 2.25 * pillar.radius * pillar.radius * (direction.x**2 + direction.z**2):
+            continue
         if pillar.kind == "tower":
             half_height = pillar.current_height * 0.5
             center = pillar.base + Vec3(0.0, half_height, 0.0)
