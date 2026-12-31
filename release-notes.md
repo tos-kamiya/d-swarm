@@ -1,5 +1,13 @@
 # d-swarm Release Notes
 
+## 0.9.2
+
+- `Tab` no longer switches the stage, and `R` no longer restarts it. To start
+  at a certain stage, use `--stage`. After a failure, press Fire to retry as
+  before.
+- The READMEs now give the right key to invert the up and down controls: `Y`,
+  not `I`.
+
 ## 0.9.1
 
 - Stage 3 now opens from about twice the height: you dive fast toward the
