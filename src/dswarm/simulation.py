@@ -68,9 +68,28 @@ TRIGGER_HOLD_TIME = 0.9  # The trigger is released now and then, which launches 
 TRIGGER_RELEASE_TIME = 0.1
 # Of a pilot who saves the missiles
 CROWD_SIZE = 4  # Targets locked at once that are worth a salvo
+ZONE_CROWD_SIZE = 3  # The same in the zones with many enemies
+MISSILE_RESERVE = 12  # Missiles kept for those zones and the bosses, a full salvo with all upgrades
 CROWD_WAIT = 0.5  # Longest wait for more locks on a crowd
 CROWD_PAUSE = 0.2  # Time without a new lock after which the salvo on a crowd is launched
 BOSS_PAUSE = 0.6  # The same for a boss, longer than the interval of the locks on a single target
+# Where the player can aim at four or more enemies and guns at once on average, as distances along the course.
+# Measured in steps of 40 m in campaigns of ace2. The stronghold is full of guns, and its course does not advance
+CROWDED_ZONES: dict[StageId, tuple[tuple[float, float], ...]] = {
+    "space": ((640.0, 720.0),),
+    "asteroid": ((1360.0, 1400.0), (1520.0, 1560.0), (1840.0, 2440.0)),
+    "moon": ((720.0, 1320.0),),
+    "fleet": (
+        (1120.0, 1280.0),
+        (1680.0, 1720.0),
+        (1960.0, 2080.0),
+        (2520.0, 2600.0),
+        (2800.0, 2920.0),
+        (3160.0, math.inf),
+    ),
+    "planet": ((8680.0, 8720.0),),
+    "stronghold": ((0.0, math.inf),),
+}
 
 
 @dataclass(frozen=True, slots=True)
@@ -84,7 +103,7 @@ class PilotSkill:
     aim_error: float  # Standard deviation of the aim stick
     danger_margin: float  # Extra distance kept from threats
     holds_still: bool = False  # Only holds the trigger down, without ever moving, aiming, or launching missiles
-    saves_missiles: bool = False  # Keeps to the laser, and launches full salvos at crowds and bosses
+    saves_missiles: bool = False  # For the zones with many enemies and the bosses, and keeps to the laser elsewhere
 
 
 SKILLS: dict[str, PilotSkill] = {
@@ -111,6 +130,11 @@ class Threat:
     weight: float
     is_column: bool = False  # Blocks every height
     is_level: bool = False  # Blocks its height from wall to wall
+
+
+def is_in_crowded_zone(world: GameWorld) -> bool:
+    """Return True where many enemies are known to come."""
+    return any(start <= world.player.s < end for start, end in CROWDED_ZONES[world.stage])
 
 
 def _planar(world: GameWorld, position: Vec3) -> tuple[float, float, float]:
@@ -323,7 +347,10 @@ class SimulatedPilot:
         )
 
     def _holds_trigger(self, world: GameWorld) -> bool:
-        """Hold the trigger for the laser, and let go of it once the locks on a crowd or a boss are complete."""
+        """Hold the trigger for the laser, and let go of it once the locks on a crowd or a boss are complete.
+
+        Outside the zones with many enemies, a salvo on a crowd never leaves less than the reserve.
+        """
         now = world.elapsed
         if now < self._release_until:
             return False
@@ -333,17 +360,22 @@ class SimulatedPilot:
         self._lock_count = len(locks)
         # Those that a missile already flies to need no other one
         chased = {(missile.target_kind, missile.target_id) for missile in world.missiles}
-        is_crowd = len({lock.key for lock in locks} - chased) >= CROWD_SIZE
+        is_boss = any(lock.target_kind in ("boss", "boss_pod") for lock in locks)
+        is_zone = is_in_crowded_zone(world)
+        largest = world.player.max_lockons
+        if not (is_zone or is_boss):
+            largest = min(largest, world.player.missiles_ready - MISSILE_RESERVE)
+        size = ZONE_CROWD_SIZE if is_zone else CROWD_SIZE
+        is_crowd = len({lock.key for lock in locks} - chased) >= size and len(locks) <= largest
         if not is_crowd:
             self._crowd_since = None
         elif self._crowd_since is None:
             self._crowd_since = now
-        is_boss = any(lock.target_kind in ("boss", "boss_pod") for lock in locks)
         if not (is_crowd or is_boss) or world.player.missile_cooldown > 0.0:
             return True
         pause = now - self._last_lock
         is_complete = (
-            len(locks) >= world.player.max_lockons
+            len(locks) >= largest
             or (is_boss and pause >= BOSS_PAUSE)
             or (self._crowd_since is not None and (pause >= CROWD_PAUSE or now - self._crowd_since >= CROWD_WAIT))
         )
@@ -530,7 +562,8 @@ class SimulatedPilot:
         self._target_id = best_id
         if best_id is None:
             return (0.0, 0.0)
-        if self.skill.saves_missiles and p.missiles_ready >= CROWD_SIZE:
+        reserve = 0 if is_in_crowded_zone(world) else MISSILE_RESERVE
+        if self.skill.saves_missiles and p.missiles_ready - reserve >= CROWD_SIZE:
             best = self._find_crowd(world, spots) or best
         return (
             max(-1.0, min(1.0, best[0] + self._aim_noise[0])),

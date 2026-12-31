@@ -10,7 +10,15 @@ from dataclasses import replace
 from typing import TYPE_CHECKING
 
 from dswarm.entities import LockedTarget, Projectile
-from dswarm.simulation import SKILLS, SimulatedPilot, find_threats, simulate_stage, write_campaigns
+from dswarm.simulation import (
+    CROWDED_ZONES,
+    MISSILE_RESERVE,
+    SKILLS,
+    SimulatedPilot,
+    find_threats,
+    simulate_stage,
+    write_campaigns,
+)
 from dswarm.squadron import SquadronState
 from dswarm.world import GameWorld
 
@@ -117,6 +125,33 @@ def test_ace2_saves_its_missiles_for_crowds_and_bosses() -> None:
     upgraded = release_time("boss", 1, each=6)
     assert upgraded is not None
     assert upgraded >= 0.6
+
+
+def test_ace2_keeps_a_reserve_outside_the_zones_with_many_enemies() -> None:
+    world = GameWorld(stage="space", seed=0)
+    pilot = SimulatedPilot(SKILLS["ace2"], random.Random(1))
+    place = world.player.world_pos + world.player.forward * 40.0
+
+    def launches(targets: int, ready: int) -> bool:
+        world.elapsed += 10.0
+        world.player.missiles_ready = ready
+        world.locked_targets = []
+        assert pilot._holds_trigger(world)  # noqa: SLF001
+        world.locked_targets = [LockedTarget("enemy", i, place, 40.0) for i in range(targets)]
+        for _ in range(40):
+            world.elapsed += 0.05
+            if not pilot._holds_trigger(world):  # noqa: SLF001
+                return True
+        return False
+
+    zone_start = CROWDED_ZONES["space"][0][0]
+    world.player.s = zone_start - 1.0
+    assert launches(4, MISSILE_RESERVE + 4)
+    assert not launches(4, MISSILE_RESERVE + 3)
+    assert not launches(3, 20)
+    world.player.s = zone_start
+    assert launches(3, 3)
+    assert not launches(2, 20)
 
 
 def test_pilot_keeps_track_of_moves_it_has_already_decided_on() -> None:
