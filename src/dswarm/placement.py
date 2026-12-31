@@ -69,7 +69,6 @@ from dswarm.tuning import (
     CROSSFIRE_GUN_RADIAL,
     ENEMY_DESPAWN_BEHIND,
     ENEMY_FORMATIONS,
-    FLEET_BOSS_FIRST_FACING_DELAY,
     FLEET_BOSS_HOLD_OFFSET,
     FLEET_BOSS_HP,
     FLEET_BOSS_OFFSET,
@@ -79,6 +78,7 @@ from dswarm.tuning import (
     FLEET_FORMATION_PITCH,
     FLEET_FORMATION_SIZE,
     FLEET_ROW_COUNT,
+    FLEET_ROW_FIRST_FACING_DELAY,
     FLEET_ROW_OFFSETS,
     FLEET_SLOW_RAMP_DIST,
     FLEET_SLOW_SPEED,
@@ -723,11 +723,12 @@ def build_station_cylinders(rail: RailPath) -> list[StationCylinder]:
             ("bottom", STATION_SPIN_RATE * 1.15),
             ("upper_right", STATION_SPIN_RATE * 1.15),
         ),
-        # Wave 3: upper-right -> upper-left -> bottom and upper-left exactly side by side (fastest rotation)
+        # Wave 3: upper-right -> upper-left -> bottom and upper-left exactly side by side (fastest rotation, except for
+        # the ship of the boss)
         (
             ("upper_right", -STATION_SPIN_RATE * 1.30),
             ("upper_left", STATION_SPIN_RATE * 1.30),
-            ("bottom", -STATION_SPIN_RATE * 1.30),
+            ("bottom", 0.0),  # Keeps the boss in view
             ("upper_left", STATION_SPIN_RATE * 1.30),
         ),
     )
@@ -939,21 +940,16 @@ def _fleet_hold_time(cyl: StationCylinder, cylinders: Sequence[StationCylinder])
     return fleet_arrival_time(cyl.s_start + FLEET_BOSS_HOLD_OFFSET, cylinders) + 2.0
 
 
-def fleet_boss_base_angle(host: StationCylinder, cylinders: Sequence[StationCylinder]) -> float:
-    """Return the hull angle of the boss, which starts hidden and rolls into view soon after the hold begins."""
-    face_angle = math.atan2(-host.center_v, -host.center_u)
-    return face_angle - host.spin_rate * (_fleet_hold_time(host, cylinders) + FLEET_BOSS_FIRST_FACING_DELAY)
+def fleet_boss_base_angle(host: StationCylinder) -> float:
+    """Return the hull angle of the boss, on the side of the player."""
+    return math.atan2(-host.center_v, -host.center_u)
 
 
 def fleet_gun_rows(cyl: StationCylinder, cylinders: Sequence[StationCylinder]) -> list[float]:
-    """Return the hull angles of the rows of guns on a finale ship.
-
-    The boss sits midway between two rows of its host. A row of the escort faces the player at the same time as the boss.
-    """
+    """Return the hull angles of the rows of guns on the escort of the boss."""
     face_angle = math.atan2(-cyl.center_v, -cyl.center_u)
-    first = face_angle - cyl.spin_rate * (_fleet_hold_time(cyl, cylinders) + FLEET_BOSS_FIRST_FACING_DELAY)
-    step = math.tau / FLEET_ROW_COUNT
-    return [first + (row + (0.5 if cyl.carries_boss else 0.0)) * step for row in range(FLEET_ROW_COUNT)]
+    first = face_angle - cyl.spin_rate * (_fleet_hold_time(cyl, cylinders) + FLEET_ROW_FIRST_FACING_DELAY)
+    return [first + row * math.tau / FLEET_ROW_COUNT for row in range(FLEET_ROW_COUNT)]
 
 
 def _fleet_escort_rows(cyl: StationCylinder, cylinders: Sequence[StationCylinder]) -> list[tuple[float, float]]:
@@ -961,7 +957,7 @@ def _fleet_escort_rows(cyl: StationCylinder, cylinders: Sequence[StationCylinder
     face_angle = math.atan2(-cyl.center_v, -cyl.center_u)
     quarter_turn = 0.5 * math.pi / abs(cyl.spin_rate)
     # Midway between two rows of guns
-    first_facing = _fleet_hold_time(cyl, cylinders) + FLEET_BOSS_FIRST_FACING_DELAY - 0.5 * quarter_turn
+    first_facing = _fleet_hold_time(cyl, cylinders) + FLEET_ROW_FIRST_FACING_DELAY - 0.5 * quarter_turn
     return [
         (s_off, face_angle - cyl.spin_rate * (first_facing + turns * quarter_turn))
         for s_off, turns in FLEET_ESCORT_DRONE_ROWS
@@ -1146,9 +1142,9 @@ def build_station_turrets(
             next_id += 1
 
     for cyl in cylinders:
-        if cyl.is_repair_ship:
+        if cyl.is_repair_ship or cyl.carries_boss:
             continue
-        if cyl.carries_boss or cyl.is_boss_escort:
+        if cyl.is_boss_escort:
             for angle, s_off in itertools.product(fleet_gun_rows(cyl, cylinders), FLEET_ROW_OFFSETS):
                 normal = (cyl.right * math.cos(angle) + cyl.up * math.sin(angle)).normalize()
                 hull_r = station_hull_radius_at(s_off, angle, cyl.length)

@@ -330,7 +330,7 @@ class StationTurret:
     cut_rel_slice: int = 0  # Slice offset relative to cyl.split_seam_index (0..3)
     cut_side: int = 0  # -1 (-half_arc wall) or +1 (+half_arc wall)
     cut_radial: float = 0.0  # Distance from wedge central spine along the flat cut face (m)
-    has_sight: bool = False  # Of the player, for a gun in the rows on the last two ships of the fleet
+    has_sight: bool = False  # Of the player, for a gun in the rows beside the boss of the fleet
     is_crossfire: bool = False  # At the end of a road through the split ship, which it sweeps
     host_pillar_id: int = 0  # Stronghold gun column that carries it
     notch_index: int = 0  # The notch of that column in which it is

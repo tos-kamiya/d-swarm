@@ -13,12 +13,11 @@ import pytest
 from pyglet.math import Mat4, Vec3
 
 from dswarm.cover import arc_ahead, point_hits_cover
-from dswarm.entities import Missile, MoonTank, Projectile, RoomSweep, SpringTrap, StageId, StationCylinder
+from dswarm.entities import Missile, MoonTank, Projectile, RoomSweep, SpringTrap, StageId
 from dswarm.geometry import compute_rock_surface_pose, moon_terrain_height
 from dswarm.input import InputState
 from dswarm.main import compute_edge_warning, compute_ring_projection_segment, enemy_lamp_level
 from dswarm.placement import (
-    angle_diff_abs,
     closest_point_to_split_piece,
     compute_hatch_drone_pose,
     fleet_arrival_time,
@@ -1290,29 +1289,19 @@ def test_fleet_stage_finale_ships_keep_pace_until_boss_dies() -> None:
     assert math.isclose(host.s_start, escort.s_start)
     assert host.lane != escort.lane
 
-    exposures: list[bool] = []
     for _ in range(1000):
         world.update(0.05, InputState())
-        exposed = world.weapons.is_boss_core_targetable(boss)
-        if not exposures or exposures[-1] != exposed:
-            exposures.append(exposed)
-        # The boss stays attached to the rolling hull
+        # The boss stays on the side of its ship that faces the player, always in view
         rel = boss.position - host.axis_origin
         radial = rel - host.axis_dir * rel.dot(host.axis_dir)
         assert STATION_RADIUS < radial.length() < STATION_RADIUS + 6.0
-        if not exposed:
-            aim = (boss.position - world.player.world_pos).normalize()
-            sighted = world.weapons._find_laser_sight_target(world.player.world_pos, aim)  # noqa: SLF001
-            assert sighted is None or sighted[0] != "boss"
-            assert all(t.target_kind != "boss" for t in world.locked_targets)
-    # 50 seconds later both ships are still alongside, and the boss has come round several times
+        assert host.angle == 0.0
+        assert world.weapons.is_boss_core_targetable(boss)
+    # 50 seconds later both ships are still alongside
     assert host.s_start + 40.0 < world.player.s < host.s_start + 50.0
     assert world.fleet_stage.fleet_boss_engaged
     assert world.fleet_scroll > 900.0
-    assert exposures.count(True) >= 2
 
-    while not world.weapons.is_boss_core_targetable(boss):
-        world.update(0.05, InputState())
     aim = (boss.position - world.player.world_pos).normalize()
     for enemy in world.enemies:
         enemy.alive = False
@@ -1340,10 +1329,10 @@ def test_fleet_stage_finale_turrets_and_perched_drones_regrow_out_of_sight() -> 
     world = _fleet_world_at_finale()
     for _ in range(200):
         world.update(0.05, InputState())
-    turrets = [t for t in world.turrets if t.cylinder_id in (9, 10)]
+    turrets = [t for t in world.turrets if t.cylinder_id == 10]
     drones = [e for e in world.enemies if e.kind == "hatch_drone" and e.host_cylinder_id == 10]
-    others = [t for t in world.turrets if t.cylinder_id not in (9, 10)]
-    assert {t.cylinder_id for t in turrets} == {9, 10}
+    others = [t for t in world.turrets if t.cylinder_id != 10]
+    assert len(turrets) == 24
     assert len(drones) == 20
     for _cycle in range(2):
         for turret in (*turrets, *others):
@@ -1365,26 +1354,16 @@ def test_fleet_stage_finale_turrets_and_perched_drones_regrow_out_of_sight() -> 
         assert not any(t.alive for t in others)
 
 
-def test_the_last_two_fleet_ships_carry_four_rows_of_guns_that_mesh() -> None:
+def test_only_the_ship_beside_the_fleet_boss_carries_four_rows_of_guns() -> None:
     world = _fleet_world_at_finale()
     host, escort = world.station_cylinders[8:]
-    rows: dict[int, list[float]] = {}
-    for ship in (host, escort):
-        guns = [t for t in world.turrets if t.cylinder_id == ship.cylinder_id]
-        assert set(Counter(t.base_angle for t in guns).values()) == {len(FLEET_ROW_OFFSETS)}
-        rows[ship.cylinder_id] = sorted({t.base_angle for t in guns})
-        assert len(rows[ship.cylinder_id]) == 4
-        for a, b in itertools.pairwise(rows[ship.cylinder_id]):
-            assert math.isclose(b - a, math.pi / 2.0)
-
-    # Whenever a row of one ship faces the player, a gap of the other one does
-    def from_nearest_row(ship: StationCylinder) -> float:
-        facing = math.atan2(-ship.center_v, -ship.center_u)
-        return min(angle_diff_abs(angle + ship.angle, facing) for angle in rows[ship.cylinder_id])
-
-    for _ in range(300):
-        world.update(1.0 / 30.0, InputState())
-        assert math.isclose(from_nearest_row(host) + from_nearest_row(escort), math.pi / 4.0, abs_tol=0.02)
+    assert not any(t.cylinder_id == host.cylinder_id for t in world.turrets)
+    guns = [t for t in world.turrets if t.cylinder_id == escort.cylinder_id]
+    assert set(Counter(t.base_angle for t in guns).values()) == {len(FLEET_ROW_OFFSETS)}
+    rows = sorted({t.base_angle for t in guns})
+    assert len(rows) == 4
+    for a, b in itertools.pairwise(rows):
+        assert math.isclose(b - a, math.pi / 2.0)
 
 
 def test_the_player_can_stay_out_of_the_sight_of_the_rows_of_guns() -> None:
@@ -1424,7 +1403,7 @@ def test_the_player_can_stay_out_of_the_sight_of_the_rows_of_guns() -> None:
 
     idle = shots(dodges=False)
     dodging = shots(dodges=True)
-    assert idle >= 40
+    assert idle >= 20
     assert dodging <= 0.25 * idle
 
 

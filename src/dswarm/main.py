@@ -2715,7 +2715,7 @@ class GameWindow(pyglet.window.Window):
         gl.glDepthMask(gl.GL_TRUE)
 
     def _draw_row_aim_lines(self) -> None:
-        """Draw where the guns in the rows on the last two ships are about to fire."""
+        """Draw where the guns in the rows beside the boss are about to fire."""
         gl.glDepthMask(gl.GL_FALSE)
         for start, charge in self.world.fleet_stage.row_aim_lines():
             self._draw_far_beam(_Beam(start, self.world.player.world_pos, 0.0, 0.0, charge=charge))

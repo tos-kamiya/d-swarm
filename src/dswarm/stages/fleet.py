@@ -444,7 +444,7 @@ class FleetStage:
             if not turret.alive or turret.is_crossfire:
                 continue
 
-            if t_cyl is not None and (t_cyl.carries_boss or t_cyl.is_boss_escort):
+            if t_cyl is not None and t_cyl.is_boss_escort:
                 turret.has_sight = 14.0 < turret.s - world.player.s < 105.0 and self.row_sees(  # noqa: PLR2004
                     t_cyl, turret.base_angle, world.player.u, world.player.v
                 )
@@ -531,7 +531,7 @@ class FleetStage:
 
     @staticmethod
     def row_sees(ship: StationCylinder, base_angle: float, u: float, v: float, delay: float = 0.0) -> bool:
-        """Return True if a row of guns on one of the last two ships can aim at a place at the plane of the player.
+        """Return True if a row of guns on the escort of the boss can aim at a place at the plane of the player.
 
         With a delay, tell so for the time when the ship has rolled on for that long.
         """
@@ -648,12 +648,12 @@ class FleetStage:
         world.fleet_scroll += (BASE_SPEED - p.speed) * dt
 
     def is_fleet_boss_exposed(self) -> bool:
-        """Return True while the rotation of the host ship leaves the boss in the player's line of sight."""
+        """Return True while no ship blocks the line of sight between the player and the boss."""
         boss = self.world.active_boss
         return boss is not None and not self._is_point_occluded_by_station(boss.position)
 
     def update_fleet_boss(self, dt: float) -> None:
-        """Roll the hull-clinging boss with its host ship, and let it fire when exposed."""
+        """Keep the boss on the hull of its host ship, and let it fire once the squadron is alongside."""
         world = self.world
         boss = world.active_boss
         if boss is None or not boss.alive or boss.kind != "hull_parasite":
@@ -661,7 +661,7 @@ class FleetStage:
         host = next((c for c in world.station_cylinders if c.carries_boss), None)
         if host is None:
             return
-        base_angle = fleet_boss_base_angle(host, world.station_cylinders)
+        base_angle = fleet_boss_base_angle(host)
         angle = base_angle + host.angle
         boss.surface_normal = (host.right * math.cos(angle) + host.up * math.sin(angle)).normalize()
         boss.surface_forward = host.axis_dir
