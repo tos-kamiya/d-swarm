@@ -1,5 +1,11 @@
 # d-swarm Release Notes
 
+## 0.11.1
+
+- The howitzers of Stage 5 fire as they did in 0.10.1 again. In 0.11.0, their
+  shells aimed at you and those that go wide had been swapped by mistake, which
+  made the stage harder.
+
 ## 0.11.0
 
 - The ring that circles alone now upgrades your missiles when you shoot it down.
