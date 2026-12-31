@@ -7,11 +7,15 @@ import csv
 import io
 import random
 from dataclasses import replace
+from typing import TYPE_CHECKING
 
-from dswarm.entities import Projectile
+from dswarm.entities import LockedTarget, Projectile
 from dswarm.simulation import SKILLS, SimulatedPilot, find_threats, simulate_stage, write_campaigns
 from dswarm.squadron import SquadronState
 from dswarm.world import GameWorld
+
+if TYPE_CHECKING:
+    from dswarm.entities import TargetKind
 
 
 def test_simulated_run_is_repeatable_and_accounts_for_all_damage() -> None:
@@ -78,6 +82,41 @@ def test_anchi_only_holds_the_trigger_down() -> None:
         assert (inp.move_x, inp.move_y, inp.aim_x, inp.aim_y) == (0.0, 0.0, 0.0, 0.0)
         world.update(1.0 / 30.0, inp)
     assert (world.player.offset_u, world.player.offset_v) == (0.0, 0.0)
+
+
+def test_ace2_saves_its_missiles_for_crowds_and_bosses() -> None:
+    world = GameWorld(stage="space", seed=0)
+    pilot = SimulatedPilot(SKILLS["ace2"], random.Random(1))
+    place = world.player.world_pos + world.player.forward * 40.0
+
+    def release_time(kind: TargetKind, targets: int, each: int = 1) -> float | None:
+        """Return how long the pilot holds the trigger with these locks, or None if it is not released at all."""
+        world.elapsed += 10.0
+        begin = world.elapsed
+        world.locked_targets = []
+        assert pilot._holds_trigger(world)  # noqa: SLF001
+        world.locked_targets = [LockedTarget(kind, i % targets, place, 40.0) for i in range(targets * each)]
+        while world.elapsed < begin + 5.0:
+            world.elapsed += 0.05
+            if not pilot._holds_trigger(world):  # noqa: SLF001
+                return world.elapsed - begin
+        return None
+
+    assert release_time("enemy", 3) is None
+    crowd = release_time("enemy", 4)
+    assert crowd is not None
+    assert 0.2 <= crowd <= 0.5
+    boss = release_time("boss", 1, each=2)
+    assert boss is not None
+    assert 0.6 <= boss <= 0.8
+    # A full salvo leaves at once, and is larger after an upgrade
+    full = release_time("boss", 1, each=6)
+    assert full is not None
+    assert full < 0.1
+    world.player.missile_upgrades = 1
+    upgraded = release_time("boss", 1, each=6)
+    assert upgraded is not None
+    assert upgraded >= 0.6
 
 
 def test_pilot_keeps_track_of_moves_it_has_already_decided_on() -> None:

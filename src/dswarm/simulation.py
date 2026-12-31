@@ -18,6 +18,8 @@ from dswarm.planet import ballistic_position
 from dswarm.tuning import (
     AIM_STICK_DEFLECT_X,
     AIM_STICK_DEFLECT_Y,
+    LOCKON_FRAME_DIST,
+    LOCKON_RADIUS,
     PLAYER_RADIUS,
     PLAYER_STRAFE_SPEED,
     SHAFT_SWEEP_CHARGE_TIME,
@@ -64,6 +66,11 @@ RIDGE_CLIMB_DISTANCE = 32.0
 CROSSING_HIDING_DEPTH = 5.6  # From the middle of the crossing
 TRIGGER_HOLD_TIME = 0.9  # The trigger is released now and then, which launches missiles
 TRIGGER_RELEASE_TIME = 0.1
+# Of a pilot who saves the missiles
+CROWD_SIZE = 4  # Targets locked at once that are worth a salvo
+CROWD_WAIT = 0.5  # Longest wait for more locks on a crowd
+CROWD_PAUSE = 0.2  # Time without a new lock after which the salvo on a crowd is launched
+BOSS_PAUSE = 0.6  # The same for a boss, longer than the interval of the locks on a single target
 
 
 @dataclass(frozen=True, slots=True)
@@ -77,6 +84,7 @@ class PilotSkill:
     aim_error: float  # Standard deviation of the aim stick
     danger_margin: float  # Extra distance kept from threats
     holds_still: bool = False  # Only holds the trigger down, without ever moving, aiming, or launching missiles
+    saves_missiles: bool = False  # Keeps to the laser, and launches full salvos at crowds and bosses
 
 
 SKILLS: dict[str, PilotSkill] = {
@@ -86,6 +94,7 @@ SKILLS: dict[str, PilotSkill] = {
     "average": PilotSkill("average", 0.45, 0.18, 0.20, 0.08, 0.6),
     "expert": PilotSkill("expert", 0.30, 0.10, 0.05, 0.03, 0.9),
     "ace": PilotSkill("ace", 0.27, 0.10, 0.05, 0.03, 0.9),  # An expert with slightly quicker reflexes
+    "ace2": PilotSkill("ace2", 0.27, 0.10, 0.05, 0.03, 0.9, saves_missiles=True),
 }
 
 
@@ -259,6 +268,10 @@ class SimulatedPilot:
         self._next_decision = 0.0
         self._aim_noise = (0.0, 0.0)
         self._target_id: object = None
+        self._lock_count = 0
+        self._last_lock = 0.0  # Time of the last new lock
+        self._crowd_since: float | None = None
+        self._release_until = 0.0
         self._seen_enemies: dict[int, tuple[float, float, float]] = {}
         self._enemy_motion: dict[int, tuple[float, float, float]] = {}
 
@@ -296,15 +309,49 @@ class SimulatedPilot:
             _, move_x, move_y = self._moves.popleft()
             self._move = (move_x, move_y)
         aim = self._choose_aim(world)
-        cycle = now % (TRIGGER_HOLD_TIME + TRIGGER_RELEASE_TIME)
+        if self.skill.saves_missiles:
+            fire = self._holds_trigger(world)
+        else:
+            fire = now % (TRIGGER_HOLD_TIME + TRIGGER_RELEASE_TIME) < TRIGGER_HOLD_TIME
         return InputState(
             move_x=self._move[0],
             move_y=self._move[1],
             aim_x=aim[0],
             aim_y=aim[1],
-            fire=cycle < TRIGGER_HOLD_TIME,
+            fire=fire,
             device_name=self.skill.name,
         )
+
+    def _holds_trigger(self, world: GameWorld) -> bool:
+        """Hold the trigger for the laser, and let go of it once the locks on a crowd or a boss are complete."""
+        now = world.elapsed
+        if now < self._release_until:
+            return False
+        locks = world.locked_targets
+        if len(locks) > self._lock_count:
+            self._last_lock = now
+        self._lock_count = len(locks)
+        # Those that a missile already flies to need no other one
+        chased = {(missile.target_kind, missile.target_id) for missile in world.missiles}
+        is_crowd = len({lock.key for lock in locks} - chased) >= CROWD_SIZE
+        if not is_crowd:
+            self._crowd_since = None
+        elif self._crowd_since is None:
+            self._crowd_since = now
+        is_boss = any(lock.target_kind in ("boss", "boss_pod") for lock in locks)
+        if not (is_crowd or is_boss) or world.player.missile_cooldown > 0.0:
+            return True
+        pause = now - self._last_lock
+        is_complete = (
+            len(locks) >= world.player.max_lockons
+            or (is_boss and pause >= BOSS_PAUSE)
+            or (self._crowd_since is not None and (pause >= CROWD_PAUSE or now - self._crowd_since >= CROWD_WAIT))
+        )
+        if is_complete:
+            self._release_until = now + TRIGGER_RELEASE_TIME
+            self._lock_count = 0
+            self._crowd_since = None
+        return not is_complete
 
     def _notices(self, key: ThreatKey) -> bool:
         if key not in self._noticed:
@@ -463,6 +510,7 @@ class SimulatedPilot:
         best_cost = math.inf
         best = (0.0, 0.0)
         best_id: object = None
+        spots: list[tuple[float, float]] = []
         for target_id, position in self._targets(world):
             rel = position - p.world_pos
             ahead = rel.dot(p.forward)
@@ -472,6 +520,7 @@ class SimulatedPilot:
             stick_y = rel.dot(p.up) / ahead / AIM_STICK_DEFLECT_Y
             if abs(stick_x) > 1.1 or abs(stick_y) > 1.1:  # noqa: PLR2004
                 continue
+            spots.append((stick_x, stick_y))
             cost = ahead / 60.0 + math.hypot(stick_x, stick_y) - (0.6 if target_id == self._target_id else 0.0)
             carrier = world.supply_carrier
             if carrier is not None and p.hp < p.max_hp and (carrier.position - position).length() < 1.0:
@@ -481,10 +530,29 @@ class SimulatedPilot:
         self._target_id = best_id
         if best_id is None:
             return (0.0, 0.0)
+        if self.skill.saves_missiles and p.missiles_ready >= CROWD_SIZE:
+            best = self._find_crowd(world, spots) or best
         return (
             max(-1.0, min(1.0, best[0] + self._aim_noise[0])),
             max(-1.0, min(1.0, best[1] + self._aim_noise[1])),
         )
+
+    def _find_crowd(self, world: GameWorld, spots: list[tuple[float, float]]) -> tuple[float, float] | None:
+        """Return the middle of the most targets that fit into the lock-on circle, or None if they are too few."""
+        distance = LOCKON_FRAME_DIST + (world.camera.position - world.player.world_pos).length()
+        reach = LOCKON_RADIUS / distance
+        best: list[tuple[float, float]] = []
+        for x, y in spots:
+            group = [
+                (other_x, other_y)
+                for other_x, other_y in spots
+                if math.hypot((other_x - x) * AIM_STICK_DEFLECT_X, (other_y - y) * AIM_STICK_DEFLECT_Y) <= reach
+            ]
+            if len(group) > len(best):
+                best = group
+        if len(best) < CROWD_SIZE:
+            return None
+        return sum(x for x, _ in best) / len(best), sum(y for _, y in best) / len(best)
 
 
 @dataclass(frozen=True, slots=True)
