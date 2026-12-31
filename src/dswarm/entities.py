@@ -184,7 +184,7 @@ class PlayerState:
         return min(self.max_lockons, self.missiles_ready)
 
     def upgrade_missiles(self) -> bool:
-        """Raise the limits of locks and missiles, with the new missile ready at once. False if they are at the top."""
+        """Raise the limits of locks and missiles, with the new missiles ready at once. False if they are at the top."""
         if self.missile_upgrades >= MAX_MISSILE_UPGRADES:
             return False
         self.missile_upgrades += 1

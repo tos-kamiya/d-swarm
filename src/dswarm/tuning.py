@@ -44,7 +44,7 @@ MAX_LOCKONS = 6
 # Each spiral shot down improves the missiles, until the ship is lost
 MAX_MISSILE_UPGRADES = 3
 UPGRADE_LOCKONS = 2  # More targets locked at once
-UPGRADE_MISSILES = 1  # More missiles ready at a time
+UPGRADE_MISSILES = 2  # More missiles ready at a time
 MULTI_LOCK_INTERVAL = 0.3
 WINGMAN_SHOT_SPEED = 120.0
 ENEMY_SHOT_SPEED = 32.0

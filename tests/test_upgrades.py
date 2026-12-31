@@ -62,7 +62,7 @@ def test_spirals_raise_the_limits_up_to_the_top() -> None:
     for _ in range(MAX_MISSILE_UPGRADES + 1):
         _shoot_down(world, spiral)
         limits.append((p.max_lockons, p.missile_capacity, p.missiles_ready))
-    assert limits == [(8, 21, 21), (10, 22, 22), (12, 23, 23), (12, 23, 23)]
+    assert limits == [(8, 22, 22), (10, 24, 24), (12, 26, 26), (12, 26, 26)]
     # The last one breaks like any other enemy and brings only its points
     assert [burst.is_upgrade for burst in world.voxel_bursts] == [True] * MAX_MISSILE_UPGRADES
     assert len(world.wrecks) == 1
@@ -70,7 +70,7 @@ def test_spirals_raise_the_limits_up_to_the_top() -> None:
     assert p.score == 300 * (MAX_MISSILE_UPGRADES + 1)
     p.missiles_ready = 0
     world.weapons.reload_missiles(MISSILE_RELOAD_TIME * 100.0)
-    assert p.missiles_ready == 23
+    assert p.missiles_ready == 26
 
 
 def test_ramming_a_spiral_gains_nothing() -> None:
@@ -109,7 +109,7 @@ def test_upgrades_are_carried_on_but_lost_with_the_ship() -> None:
     assert state.missile_upgrades == 1
     following = GameWorld(stage="asteroid", squadron=state)
     p = following.player
-    assert (p.max_lockons, p.missile_capacity, p.missiles_ready) == (8, 21, 21)
+    assert (p.max_lockons, p.missile_capacity, p.missiles_ready) == (8, 22, 22)
 
     following.enemies.clear()
     following.meteors.clear()

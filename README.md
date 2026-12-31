@@ -108,7 +108,7 @@ Moving and aiming diagonally while firing requires five simultaneous keys. Some 
 - If 40 HP or more are missing when a stage is cleared, one wingman is spent to repair the ship completely.
 - About one in 20 enemies carries supplies and is circled by a white dashed ring. Shoot it down to regain 5 or 10 HP at once.
 - Up to 20 missiles are ready at a time, shown by the ticks below the HP bar. One more is reloaded every second. Up to 6 targets are locked, but never more than there are missiles. The laser is unlimited.
-- Shoot down the blue ring that circles alone in every stage but the last to upgrade your missiles: two more locks and one more missile each time, for up to three upgrades. It bursts into blue cubes. Ramming it gains nothing, and losing your ship loses all upgrades.
+- Shoot down the blue ring that circles alone in every stage but the last to upgrade your missiles: two more locks and two more missiles each time, for up to three upgrades. It bursts into blue cubes. Ramming it gains nothing, and losing your ship loses all upgrades.
 - HP and wingmen carry over to the next stage. The light gray dots to the left of the HP bar show the wingmen left, and the empty circles those lost. At 0 HP, one wingman leaves formation and you return after 2 seconds with full HP, 10 more missiles, and 3 seconds of invulnerability. If no wingmen remain when you are shot down, press fire to retry with the HP, wingmen and score you had at the start of the stage.
 
 See the [characters](https://github.com/tos-kamiya/d-swarm/blob/main/docs/characters.md) for pictures of all ships, enemies, and bosses.
