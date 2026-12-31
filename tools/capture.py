@@ -35,7 +35,9 @@ from dswarm.main import (
     BOSS_ASTEROID_BUMP_STRENGTH,
     BOSS_ASTEROID_SHADE_STRENGTH,
     BOSS_ASTEROID_TILE,
+    BOSS_GLOSS,
     FLEET_SHIP_MODELS,
+    POLISHED_SHAPES,
     ROCK_TEX_UNIT,
     GameWindow,
     _project_to_screen,
@@ -252,6 +254,7 @@ class Catalog:
         view: Vec3 = FRONT_VIEW,
         tint: tuple[float, float, float] = (1.0, 1.0, 1.0),
         asteroid: Mat4 | None = None,
+        gloss: float = 0.0,
     ) -> None:
         """Save the image of a character that consists of placed models, as large as it fits. The asteroid may not."""
         points: list[Vec3] = []
@@ -269,7 +272,10 @@ class Catalog:
         gl.glClearColor(*CATALOG_BACKGROUND)
         window.clear()
         gl.glEnable(gl.GL_DEPTH_TEST)
-        draws = [_SolidDraw(window._load_solid(model), place, tint=tint) for model, place in parts]
+        fill = window._boss_fill if gloss > 0.0 else 1.0
+        draws = [
+            _SolidDraw(window._load_solid(model), place, tint=tint, gloss=gloss, fill=fill) for model, place in parts
+        ]
         window._draw_solids(draws)
         if asteroid is not None:
             with window._rock_program:
@@ -333,7 +339,8 @@ def _capture_catalog(out: Path) -> None:
     for name in ("player", "wingman", "hex_carrier"):
         catalog.save(name, [(name, turned)])
     for name in CATALOG_MODELS:
-        catalog.save(name, [(name, Mat4())])
+        if name not in POLISHED_SHAPES:
+            catalog.save(name, [(name, Mat4())])
     catalog.save("bomber", [("bomber", Mat4())], view=LOW_VIEW)
     catalog.save("crossfire_turret", [("heavy_turret", Mat4())], tint=CROSSFIRE_GUN_TINT)
     catalog.save(
@@ -367,6 +374,16 @@ def _capture_catalog(out: Path) -> None:
     parts = [("siege_fortress", ground), ("siege_core", core), ("siege_shutters", core)]
     parts += [("siege_mortar", Mat4.from_translation(pod.position)) for pod in fortress.pods]
     catalog.save("siege_fortress", parts)
+
+    # The bosses of the stronghold mirror the lights of their rooms. The pods are in all of them
+    stronghold = GameWorld(stage="stronghold")
+    catalog.window.world = stronghold
+    for name, layer in zip(
+        POLISHED_SHAPES, (*stronghold.stronghold_layers, stronghold.stronghold_layers[0]), strict=True
+    ):
+        catalog.save(
+            name, [(name, Mat4.from_translation(Vec3(layer.orbit_radius, layer.orbit_y, 0.0)))], gloss=BOSS_GLOSS
+        )
 
 
 def _write_sheet(out: Path, files: Sequence[Path], columns: int, width: int) -> None:
