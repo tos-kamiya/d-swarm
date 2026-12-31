@@ -1289,6 +1289,24 @@ def test_fleet_stage_finale_ships_keep_pace_until_boss_dies() -> None:
     assert math.isclose(host.s_start, escort.s_start)
     assert host.lane != escort.lane
 
+    # The ship rolls more and more slowly until it has brought the boss round from behind the horizon
+    steps: list[float] = []
+    exposed = [world.weapons.is_boss_core_targetable(boss)]
+    while host.angle != 0.0 or not steps:
+        before = host.angle
+        world.update(0.05, InputState())
+        exposed.append(world.weapons.is_boss_core_targetable(boss))
+        if len(exposed) > 2:
+            steps.append(abs(host.angle - before))
+        assert boss.volley_count == 0
+        assert len(exposed) < 600
+    assert all(b <= a + 1e-6 for a, b in itertools.pairwise(steps))
+    assert steps[-1] < 0.01 * steps[0]
+    assert not all(exposed)
+    assert exposed[-1]
+    assert world.fleet_stage.fleet_boss_engaged
+    assert world.player.speed < 1.0
+
     for _ in range(1000):
         world.update(0.05, InputState())
         # The boss stays on the side of its ship that faces the player, always in view

@@ -73,6 +73,9 @@ from dswarm.tuning import (
     FLEET_BOSS_HP,
     FLEET_BOSS_OFFSET,
     FLEET_BOSS_RADIUS,
+    FLEET_BOSS_ROLL_BRAKE_TIME,
+    FLEET_BOSS_ROLL_SPEED,
+    FLEET_BOSS_ROLL_STOP_DELAY,
     FLEET_ESCORT_DRONE_CLOSE_SPEED,
     FLEET_ESCORT_DRONE_ROWS,
     FLEET_FORMATION_PITCH,
@@ -728,7 +731,7 @@ def build_station_cylinders(rail: RailPath) -> list[StationCylinder]:
         (
             ("upper_right", -STATION_SPIN_RATE * 1.30),
             ("upper_left", STATION_SPIN_RATE * 1.30),
-            ("bottom", 0.0),  # Keeps the boss in view
+            ("bottom", -FLEET_BOSS_ROLL_SPEED),  # Until the boss is in front of the player
             ("upper_left", STATION_SPIN_RATE * 1.30),
         ),
     )
@@ -941,8 +944,16 @@ def _fleet_hold_time(cyl: StationCylinder, cylinders: Sequence[StationCylinder])
 
 
 def fleet_boss_base_angle(host: StationCylinder) -> float:
-    """Return the hull angle of the boss, on the side of the player."""
+    """Return the hull angle of the boss, on the side of the player once the ship has stopped rolling."""
     return math.atan2(-host.center_v, -host.center_u)
+
+
+def fleet_boss_ship_angle(host: StationCylinder, cylinders: Sequence[StationCylinder], elapsed: float) -> float:
+    """Return how far the ship of the boss still has to roll. It slows down evenly, and stops with the boss in view."""
+    left = max(0.0, _fleet_hold_time(host, cylinders) + FLEET_BOSS_ROLL_STOP_DELAY - elapsed)
+    if left > FLEET_BOSS_ROLL_BRAKE_TIME:
+        return -host.spin_rate * (left - 0.5 * FLEET_BOSS_ROLL_BRAKE_TIME)
+    return -host.spin_rate * left * left / (2.0 * FLEET_BOSS_ROLL_BRAKE_TIME)
 
 
 def fleet_gun_rows(cyl: StationCylinder, cylinders: Sequence[StationCylinder]) -> list[float]:

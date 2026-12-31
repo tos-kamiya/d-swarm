@@ -246,6 +246,10 @@ FLEET_BOSS_BRAKE_RATE = 1.2  # Closing speed per meter left to the hold point (1
 FLEET_BOSS_RELEASE_ACCEL = 9.0  # How quickly the ships fall behind again after the boss dies (u/s^2)
 FLEET_BOSS_OFFSET = 85.0  # Axial position of the boss along its host hull, 40 m ahead of the holding player
 FLEET_BOSS_HP = 160  # It is always in view, but must not outlast the last boss of the stronghold
+# The ship of the boss rolls slowly while the squadron draws near, brings the boss round, and stops with it in view
+FLEET_BOSS_ROLL_SPEED = 0.2  # rad/s
+FLEET_BOSS_ROLL_BRAKE_TIME = 4.0
+FLEET_BOSS_ROLL_STOP_DELAY = 5.5  # Seconds after the hold starts
 FLEET_BOSS_MODEL_SCALE = 1.45
 FLEET_BOSS_RADIUS = 5.0
 FLEET_BOSS_MOUNT_HEIGHT = 3.0  # Hit-sphere center above the hull surface

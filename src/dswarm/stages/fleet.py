@@ -16,6 +16,7 @@ from dswarm.geometry import WARSHIP_CORE_RATIO, ray_annular_sector_prism_interse
 from dswarm.placement import (
     compute_hatch_drone_pose,
     fleet_boss_base_angle,
+    fleet_boss_ship_angle,
     fleet_cruise_speed,
     station_hull_radius_at,
 )
@@ -389,7 +390,9 @@ class FleetStage:
         if not world.turrets and not world.station_cylinders:
             return
         for cyl in world.station_cylinders:
-            if not cyl.split_triggered:
+            if cyl.carries_boss:
+                cyl.angle = fleet_boss_ship_angle(cyl, world.station_cylinders, world.elapsed)
+            elif not cyl.split_triggered:
                 cyl.angle = world.elapsed * cyl.spin_rate
         for cyl in world.fleet_formation:
             cyl.angle = world.elapsed * cyl.spin_rate
@@ -653,7 +656,7 @@ class FleetStage:
         return boss is not None and not self._is_point_occluded_by_station(boss.position)
 
     def update_fleet_boss(self, dt: float) -> None:
-        """Keep the boss on the hull of its host ship, and let it fire once the squadron is alongside."""
+        """Keep the boss on the hull of its host ship, and let it fire once the ship has stopped rolling."""
         world = self.world
         boss = world.active_boss
         if boss is None or not boss.alive or boss.kind != "hull_parasite":
@@ -673,7 +676,7 @@ class FleetStage:
         )
         if not self.fleet_boss_engaged:
             return
-        if not self.is_fleet_boss_exposed():
+        if host.angle != 0.0 or not self.is_fleet_boss_exposed():
             return
         boss.fire_timer -= dt
         if boss.fire_timer <= 0.0:
