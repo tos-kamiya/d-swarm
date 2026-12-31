@@ -2078,7 +2078,7 @@ def test_moon_stage_crater_cover_and_sweeping_tower_laser() -> None:
 
     # No aerial formations trigger during the quiet inter-wave mare pause between Wave 1 and Wave 2
     wave1_end_s = wave1_ridges[-1].s
-    assert not any(wave1_end_s <= e.trigger_s <= MOON_WAVE2_TRIGGER_S for e in aerial)
+    assert not any(wave1_end_s <= e.trigger_s <= MOON_WAVE2_TRIGGER_S for e in aerial if e.kind != "spiral")
     # In Wave 2 they keep coming, all the way to the tower
     triggers = sorted({e.trigger_s for e in aerial if e.trigger_s > MOON_WAVE2_TRIGGER_S})
     assert all(s1 - s0 <= BASE_SPEED * 4.5 for s0, s1 in itertools.pairwise([*triggers, MOON_BOSS_TRIGGER_S]))
@@ -2872,7 +2872,7 @@ def test_only_ramming_enemies_flicker() -> None:
 def test_space_stage_spiral_carrier_approaches_slowly_in_helix() -> None:
     world = GameWorld(stage="space")
     spirals = [e for e in world.enemies if e.kind == "spiral"]
-    assert len(spirals) >= 2
+    assert len(spirals) == 1
 
     carrier = spirals[0]
     assert carrier.active is False

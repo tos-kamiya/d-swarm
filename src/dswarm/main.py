@@ -117,6 +117,7 @@ from dswarm.tuning import (
     LEVEL_FLARE_RAD,
     LOCKON_RADIUS,
     MAX_LOCKONS,
+    MAX_MISSILE_UPGRADES,
     MAX_SCORE_POPUPS,
     MISSILE_CAPACITY,
     OUTWARD_FLARE_RAD,
@@ -130,6 +131,8 @@ from dswarm.tuning import (
     STATION_VIS_RANGE,
     STRONGHOLD_BOSS_SHAPES,
     STRONGHOLD_OCULUS_RADIUS,
+    UPGRADE_LOCKONS,
+    UPGRADE_MISSILES,
 )
 from dswarm.world import (
     GameWorld,
@@ -530,6 +533,7 @@ SUPPLY_MARKER_SCALE = 1.9  # Radius of the marker relative to the enemy
 SUPPLY_MARKER_MIN_ANGLE = 0.045  # Smallest radius relative to the distance from the camera
 CARRIER_VOXEL_SHARE = 0.25  # Part of the voxels that is left of an enemy
 SUPPLY_TINT = (0.42, 1.0, 0.70)  # Marks the voxels as helpful, unlike the red and orange enemies
+UPGRADE_TINT = (0.30, 0.68, 1.25)  # Of the voxels of a spiral that improves the missiles, like its guide lines
 # Enemies with a solid model of their own, and its name
 SOLID_ENEMY_MODELS = {
     **{
@@ -1109,7 +1113,7 @@ class GameWindow(pyglet.window.Window):
                 color=MISSILE_EMPTY_COLOR,
                 batch=self._hud_batch,
             )
-            for idx in range(MISSILE_CAPACITY)
+            for idx in range(MISSILE_CAPACITY + UPGRADE_MISSILES * MAX_MISSILE_UPGRADES)
         ]
         self._message_label = pyglet.text.Label(
             "",
@@ -1180,7 +1184,7 @@ class GameWindow(pyglet.window.Window):
                 pyglet.shapes.Line(0, 0, 0, 0, thickness=2, color=(255, 255, 255, 135), batch=self._hud_batch)
                 for _ in range(4)
             ]
-            for _ in range(MAX_LOCKONS)
+            for _ in range(MAX_LOCKONS + UPGRADE_LOCKONS * MAX_MISSILE_UPGRADES)
         ]
         for group in self._lockon_mark_lines:
             for line in group:
@@ -1633,8 +1637,9 @@ class GameWindow(pyglet.window.Window):
         self._hp_fill.color = (90, 225, 140, 235) if hp_ratio > 0.6 else (255, 196, 70, 235)  # noqa: PLR2004
         if hp_ratio <= 0.3:  # noqa: PLR2004
             self._hp_fill.color = (255, 84, 64, 235)
-        ready_color = MISSILE_COLOR if player.missiles_ready >= MAX_LOCKONS else MISSILE_LOW_COLOR
+        ready_color = MISSILE_COLOR if player.missiles_ready >= player.max_lockons else MISSILE_LOW_COLOR
         for idx, tick in enumerate(self._missile_ticks):
+            tick.visible = idx < player.missile_capacity
             if idx < player.missiles_ready:
                 tick.color = ready_color
             else:
@@ -1907,10 +1912,11 @@ class GameWindow(pyglet.window.Window):
             if popup is None or spot is None:
                 label.visible = False
                 continue
-            text = f"SQUADRON +{popup.points}" if popup.is_bonus else f"+{popup.points}"
+            title = "SQUADRON " if popup.is_bonus else "LOCK-ON " if popup.is_upgrade else ""
+            text = f"{title}+{popup.points}"
             if label.text != text:
                 label.text = text
-            rise = (BONUS_POPUP_OFFSET if popup.is_bonus else SCORE_POPUP_OFFSET) + SCORE_POPUP_RISE * popup.progress
+            rise = (BONUS_POPUP_OFFSET if title else SCORE_POPUP_OFFSET) + SCORE_POPUP_RISE * popup.progress
             label.position = (round(spot[0]), round(spot[1] + rise), 0.0)
             label.opacity = round(SCORE_POPUP_COLOR[3] * min(1.0, 2.0 * (1.0 - popup.progress)))
             label.visible = True
@@ -2194,7 +2200,8 @@ class GameWindow(pyglet.window.Window):
         return size, [voxels[idx] for idx in picked[: math.ceil(len(voxels) * CARRIER_VOXEL_SHARE)]]
 
     def _draw_voxel_burst(self, burst: VoxelBurst) -> None:
-        """Draw a destroyed supply carrier falling apart into voxels that shrink away on the spot."""
+        """Draw a destroyed supply carrier or spiral falling apart into voxels that shrink away on the spot."""
+        glow = UPGRADE_TINT if burst.is_upgrade else SUPPLY_TINT
         size, voxels = self._carrier_voxels.get(burst.kind, self._carrier_voxels["fighter"])
         fwd = burst.facing.normalize()
         right = fwd.cross(Vec3(0.0, 1.0, 0.0) if abs(fwd.y) < 0.9 else Vec3(1.0, 0.0, 0.0)).normalize()  # noqa: PLR2004
@@ -2211,9 +2218,9 @@ class GameWindow(pyglet.window.Window):
                 @ Mat4.from_scale(Vec3(voxel_size, voxel_size, voxel_size))
             )
             tint = (
-                color[0] * 0.35 + SUPPLY_TINT[0] * 0.75,
-                color[1] * 0.35 + SUPPLY_TINT[1] * 0.75,
-                color[2] * 0.35 + SUPPLY_TINT[2] * 0.75,
+                color[0] * 0.35 + glow[0] * 0.75,
+                color[1] * 0.35 + glow[1] * 0.75,
+                color[2] * 0.35 + glow[2] * 0.75,
                 1.0,
             )
             placed.append((model, tint))

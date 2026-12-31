@@ -59,8 +59,8 @@ from dswarm.tuning import (
     LOCKON_MIN_DIST,
     LOCKON_RADIUS,
     MANUAL_AIM_DEADBAND,
+    MAX_LOCKONS,
     METEOR_SOLID_CORE_RATIO,
-    MISSILE_CAPACITY,
     MISSILE_COOLDOWN,
     MISSILE_DAMAGE,
     MISSILE_HIT_MARGIN,
@@ -568,13 +568,13 @@ class Weapons:
         """Make missiles ready one at a time."""
         world = self.world
         p = world.player
-        if p.missiles_ready < MISSILE_CAPACITY:
+        if p.missiles_ready < p.missile_capacity:
             p.missile_reload += dt / MISSILE_RELOAD_TIME
             loaded = int(p.missile_reload)
             p.missiles_ready += loaded
             p.missile_reload -= loaded
-        if p.missiles_ready >= MISSILE_CAPACITY:
-            p.missiles_ready = MISSILE_CAPACITY
+        if p.missiles_ready >= p.missile_capacity:
+            p.missiles_ready = p.missile_capacity
             p.missile_reload = 0.0
 
     def _fire_missile_salvo(self) -> None:
@@ -585,8 +585,10 @@ class Weapons:
         count = len(targets)
         p.missiles_ready -= count
         world.events.append(WorldEvent("missile", count))
+        # Larger salvos are packed closer, as the outer missiles would start too far to the side
+        gap = 0.42 * min(1.0, (MAX_LOCKONS - 1) / max(1, count - 1))
         for idx, locked in enumerate(targets):
-            spread = (idx - (count - 1) * 0.5) * 0.42
+            spread = (idx - (count - 1) * 0.5) * gap
             side_sign = 1.0 if idx % 2 == 0 else -1.0
             up_kick = 0.28 if idx % 2 == 0 else 0.08
             spawn_pos = p.world_pos + p.lock_right * (side_sign * 1.1) + p.lock_forward * 1.2

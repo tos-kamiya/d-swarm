@@ -41,18 +41,26 @@ LOCKON_RADIUS = 5.75  # Approximately the same area as the former 12.48 x 8.32 s
 LOCKON_MIN_DIST = 4.0
 LOCKON_MAX_DIST = 115.0  # Maximum lock-on range, measured from the player along the aim
 MAX_LOCKONS = 6
+# Each spiral shot down improves the missiles, until the ship is lost
+MAX_MISSILE_UPGRADES = 3
+UPGRADE_LOCKONS = 2  # More targets locked at once
+UPGRADE_MISSILES = 1  # More missiles ready at a time
 MULTI_LOCK_INTERVAL = 0.3
 WINGMAN_SHOT_SPEED = 120.0
 ENEMY_SHOT_SPEED = 32.0
 CHOKE_WIDTH_THRESHOLD = 8.2
 ENEMY_DESPAWN_BEHIND = 12.0
 
-# Stage 1 special enemy parameters (spiral power-up carrier & close-range kamikaze charger)
+# Special enemy parameters (spiral power-up carrier & close-range kamikaze charger)
 SPIRAL_CLOSE_SPEED = -15.5  # Moves slowly forward along s so relative approach is ~8.5 u/s
 SPIRAL_ANGULAR_SPEED = 0.42  # Slow, graceful helical rotation concentric with the formation ring (rad/s)
 SPIRAL_RADIUS_U = 13.0
 SPIRAL_RADIUS_V = 13.0
 SPIRAL_EXPAND_TIME = 3.5
+MOON_SPIRAL_V = 4.0  # Above the flight path, so that the circle stays clear of the ground
+MOON_SPIRAL_RADIUS = 7.0
+PLANET_SPIRAL_V = 2.0
+PLANET_SPIRAL_RADIUS = 8.0
 CHARGER_RUSH_CLOSE_SPEED = 46.0  # High-speed rush toward player (~70 u/s relative)
 CHARGER_BRAKE_BAND = 24.0  # Deceleration distance band before holding at close range
 CHARGER_HOLD_DIST = 23.0  # Close-range hover distance ahead of the formation ring plane

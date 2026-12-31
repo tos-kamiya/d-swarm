@@ -803,7 +803,7 @@ ENEMIES = {
     "fighter": (build_fighter, 1.25, (0.95, 0.30, 0.24)),
     "chain": (build_chain, 1.20, (0.28, 0.94, 0.74)),
     "charger": (build_charger, 1.75, (1.0, 0.54, 0.16)),
-    "spiral": (build_spiral, 1.90, (0.50, 0.95, 0.35)),
+    "spiral": (build_spiral, 1.90, (0.30, 0.55, 1.0)),
     "beacon": (build_beacon, 2.55, (1.0, 0.72, 0.22)),
     "generator": (build_generator, 1.30, (0.32, 0.85, 0.98)),
     "boss": (build_boss, 2.40, (0.44, 0.50, 0.62)),

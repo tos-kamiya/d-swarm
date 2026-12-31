@@ -159,7 +159,6 @@ from dswarm.tuning import (
     LOCKON_FRAME_DIST,
     MAX_SCORE_POPUPS,
     METEOR_CONTACT_RADIUS,
-    MISSILE_CAPACITY,
     MISSILE_RESPAWN_BONUS,
     MOON_BOSS_SWAY_AMP,
     MOON_BOSS_SWAY_SPEED,
@@ -196,6 +195,7 @@ from dswarm.tuning import (
     SUPPLY_MARK_ASIDE,
     SUPPLY_MARK_DELAY,
     SUPPLY_NEW_MARK_AHEAD,
+    UPGRADE_LOCKONS,
     VIEW_SWITCH_TIME,
     WINGMAN_GHOST_BEHIND,
     WINGMAN_MAX_PLANAR_OFFSET,
@@ -499,7 +499,9 @@ class GameWorld:
             aim_dir=start_frame.forward,
             section_name=start_frame.section_name,
             hp=self.squadron.hp,
+            missile_upgrades=self.squadron.missile_upgrades,
         )
+        self.player.missiles_ready = self.player.missile_capacity
         self._update_formation(start_frame, dt=0.0)
         self.update_player_frame(start_frame)
         self.moon_stage.update_moon_cover()
@@ -573,8 +575,9 @@ class GameWorld:
         return STAGE_ORDER[index] if index < len(STAGE_ORDER) else None
 
     def squadron_after_stage(self) -> SquadronState:
-        """Return the HP, wingmen, and score to carry into the next stage."""
-        return SquadronState(hp=self.player.hp, wingmen=self.wingmen_left, score=self.player.score)
+        """Return the HP, wingmen, score, and missile upgrades to carry into the next stage."""
+        p = self.player
+        return SquadronState(hp=p.hp, wingmen=self.wingmen_left, score=p.score, missile_upgrades=p.missile_upgrades)
 
     @property
     def stage_score(self) -> int:
@@ -730,7 +733,9 @@ class GameWorld:
             self.respawn_timer = 0.0 if self.respawn_timer <= dt + 1e-9 else self.respawn_timer - dt
             if self.respawn_timer == 0.0:
                 self.player.hp = self.player.max_hp
-                self.player.missiles_ready = min(MISSILE_CAPACITY, self.player.missiles_ready + MISSILE_RESPAWN_BONUS)
+                self.player.missiles_ready = min(
+                    self.player.missile_capacity, self.player.missiles_ready + MISSILE_RESPAWN_BONUS
+                )
                 self.player.invuln_timer = RESPAWN_INVULN_TIME
             else:
                 inp = type(inp)()
@@ -1412,6 +1417,16 @@ class GameWorld:
             p.hp = min(p.max_hp, p.hp + (SUPPLY_HEAL_SMALL if max_hp <= 1 else SUPPLY_HEAL))
         self.voxel_bursts.append(VoxelBurst(kind=_supply_kind(source), facing=facing, position=source.position))
 
+    def take_missile_upgrade(self, spiral: Enemy) -> bool:
+        """Improve the missiles for a spiral shot down, which falls apart into voxels. False if nothing is gained."""
+        if self.stage_cleared or self.mission_failed or not self.player.upgrade_missiles():
+            return False
+        self.voxel_bursts.append(
+            VoxelBurst(kind=spiral.kind, facing=spiral.facing, position=spiral.position, is_upgrade=True)
+        )
+        self._add_popup(ScorePopup(UPGRADE_LOCKONS, self._place_on_view(spiral.center), is_upgrade=True))
+        return True
+
     def update_supply_carrier(self, dt: float) -> None:
         """Mark the enemy that repairs the player next."""
         self._supply_mark_delay = max(0.0, self._supply_mark_delay - dt)
@@ -1459,6 +1474,7 @@ class GameWorld:
             if (
                 enemy.alive
                 and enemy.active
+                and enemy.kind != "spiral"  # Has a gift of its own
                 and ("enemy", enemy.enemy_id) not in chased
                 and not self.fleet_stage.is_enemy_occluded_by_station(enemy)
                 and not (enemy.host_meteor_id > 0 and self.enemy_motion.is_enemy_occluded_by_meteor(enemy))
@@ -1729,6 +1745,7 @@ class GameWorld:
         if self.player.hp == 0:
             self.player_wreck_variant = (self.player_wreck_variant + 1) % len(PLAYER_WRECK_SEQUENCES)
             self.locked_targets.clear()
+            self.player.lose_missile_upgrades()
             self.laser_sight_locked = False
             self.prev_fire = (False, frozenset())
             self.player.invuln_timer = RESPAWN_TIME + RESPAWN_INVULN_TIME
@@ -1881,14 +1898,19 @@ class GameWorld:
         self.player.score += points
         if is_bonus:
             self.squadron_bonus += points
-        if from_wingman:
-            return
+        if not from_wingman:
+            self._add_popup(ScorePopup(points, self._place_on_view(position), is_bonus))
+
+    def _place_on_view(self, position: Vec3) -> Vec3:
+        """Return a position relative to the camera (right, up, back)."""
         camera = self.camera
         back = (camera.position - camera.target).normalize()
         right = camera.up.cross(back).normalize()
         offset = position - camera.position
-        place = Vec3(offset.dot(right), offset.dot(back.cross(right)), offset.dot(back))
-        self.score_popups = [*self.score_popups, ScorePopup(points, place, is_bonus)][-MAX_SCORE_POPUPS:]
+        return Vec3(offset.dot(right), offset.dot(back.cross(right)), offset.dot(back))
+
+    def _add_popup(self, popup: ScorePopup) -> None:
+        self.score_popups = [*self.score_popups, popup][-MAX_SCORE_POPUPS:]
 
     def _update_score_popups(self, dt: float) -> None:
         for popup in self.score_popups:

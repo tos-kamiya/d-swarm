@@ -42,6 +42,11 @@ if TYPE_CHECKING:
     from dswarm.world import GameWorld
 
 
+# Pale and short, so that the blue voxels of the spiral stand out
+UPGRADE_FLASH_COLOR = (1.0, 0.95, 0.88, 1.0)
+UPGRADE_FLASH_TIME = 0.22
+
+
 def _wreck_velocity(enemy: Enemy) -> Vec3:
     """Return the speed that the wreck of an enemy and its explosion start with."""
     speed = enemy.velocity.length()
@@ -124,7 +129,11 @@ class Damage:
             self._reward_whole_squad(enemy)
             burst = BurstEffect(position=enemy.center, color=burst_col)
             world.bursts.append(burst)
-            if enemy is not world.supply_carrier or world.stage_cleared:  # That one falls apart into voxels on the spot
+            if enemy.kind == "spiral" and world.take_missile_upgrade(enemy):
+                burst.color, burst.duration = UPGRADE_FLASH_COLOR, UPGRADE_FLASH_TIME
+            elif (
+                enemy is not world.supply_carrier or world.stage_cleared
+            ):  # That one falls apart into voxels on the spot
                 burst.velocity = _wreck_velocity(enemy)
                 self._add_enemy_wreck(enemy)
             world.count_kill(enemy, enemy.facing)

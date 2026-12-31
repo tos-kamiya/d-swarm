@@ -27,6 +27,7 @@ from dswarm.tuning import (
     FLEET_GUN_BEAM_SPEED,
     LASER_DURATION,
     MAX_LOCKONS,
+    MAX_MISSILE_UPGRADES,
     MISSILE_CAPACITY,
     MISSILE_DAMAGE,
     MOON_TANK_RADIUS,
@@ -59,6 +60,8 @@ from dswarm.tuning import (
     TOWER_STRIKE_CHARGE_TIME,
     TOWER_STRIKE_FIRE_TIME,
     TOWER_STRIKE_RADIUS,
+    UPGRADE_LOCKONS,
+    UPGRADE_MISSILES,
 )
 
 if TYPE_CHECKING:
@@ -149,6 +152,7 @@ class PlayerState:
     missile_cooldown: float = 0.0
     missiles_ready: int = MISSILE_CAPACITY
     missile_reload: float = 0.0  # Progress in [0, 1) of the next missile
+    missile_upgrades: int = 0  # Spirals shot down since the last loss of the ship
     score: int = 0  # Total of all stages so far
     kills: int = 0
     beacons_destroyed: int = 0
@@ -165,9 +169,32 @@ class PlayerState:
         return -self.aim_u * 0.28
 
     @property
+    def max_lockons(self) -> int:
+        """Return the size of a full salvo."""
+        return MAX_LOCKONS + UPGRADE_LOCKONS * self.missile_upgrades
+
+    @property
+    def missile_capacity(self) -> int:
+        """Return how many missiles can be ready at a time."""
+        return MISSILE_CAPACITY + UPGRADE_MISSILES * self.missile_upgrades
+
+    @property
     def lock_limit(self) -> int:
         """Return how many locks can be held: one for each missile that a salvo could launch now."""
-        return min(MAX_LOCKONS, self.missiles_ready)
+        return min(self.max_lockons, self.missiles_ready)
+
+    def upgrade_missiles(self) -> bool:
+        """Raise the limits of locks and missiles, with the new missile ready at once. False if they are at the top."""
+        if self.missile_upgrades >= MAX_MISSILE_UPGRADES:
+            return False
+        self.missile_upgrades += 1
+        self.missiles_ready += UPGRADE_MISSILES
+        return True
+
+    def lose_missile_upgrades(self) -> None:
+        """Return to the limits of a new ship."""
+        self.missile_upgrades = 0
+        self.missiles_ready = min(self.missile_capacity, self.missiles_ready)
 
 
 @dataclass(slots=True)
@@ -202,12 +229,13 @@ class Wingman:
 
 @dataclass(slots=True)
 class VoxelBurst:
-    """A destroyed supply carrier falling apart into voxels on the spot."""
+    """A destroyed supply carrier or spiral falling apart into voxels on the spot."""
 
     kind: str  # What was destroyed, for the shape: an Enemy.kind, "beacon", "turret", "tank", or "pod"
     facing: Vec3
     position: Vec3
     age: float = 0.0
+    is_upgrade: bool = False  # Improves the missiles instead of repairing the player
 
     @property
     def progress(self) -> float:
@@ -590,14 +618,15 @@ class WorldEvent:
 class ScorePopup:
     """Points of a target that the player has destroyed, shown for a moment at the place where it was seen."""
 
-    points: int
+    points: int  # Or locks gained
     place: Vec3  # Relative to the camera (right, up, back), so that it does not rush past with the scenery
     is_bonus: bool = False  # For a whole squadron
+    is_upgrade: bool = False  # Of the missiles
     age: float = 0.0
 
     @property
     def progress(self) -> float:
-        return self.age / (BONUS_POPUP_TIME if self.is_bonus else SCORE_POPUP_TIME)
+        return self.age / (BONUS_POPUP_TIME if self.is_bonus or self.is_upgrade else SCORE_POPUP_TIME)
 
 
 @dataclass(slots=True)

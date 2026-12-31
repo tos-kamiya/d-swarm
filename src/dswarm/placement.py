@@ -101,12 +101,16 @@ from dswarm.tuning import (
     MOON_BOSS_PANEL_HP,
     MOON_INFANTRY_RADIUS,
     MOON_ROOF,
+    MOON_SPIRAL_RADIUS,
+    MOON_SPIRAL_V,
     MOON_TANK_PATROL_SPEED,
     MOON_TOWER_EMITTER_HEIGHT,
     OCTAHEDRON_LOCAL_DIRS,
     PARKED_DRONE_FIRST_OFFSET,
     PARKED_DRONE_RADIAL,
     PARKED_DRONE_SPACING,
+    PLANET_SPIRAL_RADIUS,
+    PLANET_SPIRAL_V,
     PYRAMID_LOCAL_VERTS,
     REPAIR_BOT_DROP,
     REPAIR_BOT_RADIUS,
@@ -520,6 +524,51 @@ def build_asteroid_meteors(rail: RailPath) -> list[CrossingMeteor]:
     return meteors
 
 
+def _append_spiral(
+    enemies: list[Enemy],
+    rail: RailPath,
+    trigger_s: float,
+    *,
+    ahead: float,
+    center_v: float,
+    radius: tuple[float, float] = (SPIRAL_RADIUS_U, SPIRAL_RADIUS_V),
+    phase: float = -0.25,
+) -> None:
+    """Add the carrier of a missile upgrade, which circles slowly around the middle of the course."""
+    base_s = min(rail.total_length - 18.0, trigger_s + ahead)
+    frame = rail.sample(base_s)
+    init_scale = 0.35
+    u = math.cos(phase) * radius[0] * init_scale
+    v = center_v + math.sin(phase) * radius[1] * init_scale
+    enemies.append(
+        Enemy(
+            enemy_id=len(enemies) + 1,
+            kind="spiral",
+            trigger_s=trigger_s,
+            base_s=base_s,
+            s=base_s,
+            u=u,
+            v=v,
+            spawn_u=u,
+            spawn_v=v,
+            target_u=0.0,
+            target_v=center_v,
+            close_speed=SPIRAL_CLOSE_SPEED,
+            position=frame.to_world(u, v),
+            facing=frame.forward * -1.0,
+            radius=1.90,
+            hp=3,
+            max_hp=3,
+            fire_timer=999.0,
+            phase=phase,
+            formation_id=0,
+            spiral_radius_u=radius[0],
+            spiral_radius_v=radius[1],
+            spiral_speed=SPIRAL_ANGULAR_SPEED,
+        )
+    )
+
+
 def build_asteroid_enemies(rail: RailPath, meteors: list[CrossingMeteor]) -> list[Enemy]:
     """Build Stage 2 enemies: quiet intro, solo spiral, crab-free asteroid waves, quiet pause, then crab wave."""
     total = rail.total_length
@@ -528,41 +577,8 @@ def build_asteroid_enemies(rail: RailPath, meteors: list[CrossingMeteor]) -> lis
     enemies: list[Enemy] = []
 
     # Solo spiral carrier appearing once after the opening small-asteroid foreshadowing stretch (~5.8s in)
-    spiral_trig_s = ASTEROID_START_S + 140.0
-    spiral_ahead = 70.0  # Close enough to be passed as the first formation arrives
-    spiral_base_s = min(total - 18.0, spiral_trig_s + spiral_ahead)
-    spiral_frame = rail.sample(spiral_base_s)
-    spiral_phase = -0.30
-    init_scale = 0.35
-    spiral_su = math.cos(spiral_phase) * SPIRAL_RADIUS_U * init_scale
-    spiral_sv = ring_axis_v + math.sin(spiral_phase) * SPIRAL_RADIUS_V * init_scale
-    enemies.append(
-        Enemy(
-            enemy_id=1,
-            kind="spiral",
-            trigger_s=spiral_trig_s,
-            base_s=spiral_base_s,
-            s=spiral_base_s,
-            u=spiral_su,
-            v=spiral_sv,
-            spawn_u=spiral_su,
-            spawn_v=spiral_sv,
-            target_u=0.0,
-            target_v=ring_axis_v,
-            close_speed=SPIRAL_CLOSE_SPEED,
-            position=spiral_frame.to_world(spiral_su, spiral_sv),
-            facing=spiral_frame.forward * -1.0,
-            radius=1.90,
-            hp=3,
-            max_hp=3,
-            fire_timer=999.0,
-            phase=spiral_phase,
-            formation_id=0,
-            spiral_radius_u=SPIRAL_RADIUS_U,
-            spiral_radius_v=SPIRAL_RADIUS_V,
-            spiral_speed=SPIRAL_ANGULAR_SPEED,
-        )
-    )
+    # Close enough to be passed as the first formation arrives
+    _append_spiral(enemies, rail, ASTEROID_START_S + 140.0, ahead=70.0, center_v=ring_axis_v, phase=-0.30)
 
     # Act 2 enemy waves begin as the solo spiral exits (~412m), pause across QUIET DRIFT (~860 -> 1225m),
     # then resume in Act 3 alongside the crab-infested asteroids
@@ -1390,41 +1406,7 @@ def build_station_enemies(
     enemies: list[Enemy] = []
 
     # Wave 0: Solo spiral carrier donut opening (same motif as Stage 1 & Stage 2)
-    spiral_trig_s = START_S + 15.0
-    spiral_ahead = 88.0
-    spiral_base_s = min(total - 18.0, spiral_trig_s + spiral_ahead)
-    spiral_frame = rail.sample(spiral_base_s)
-    spiral_phase = -0.25
-    init_scale = 0.35
-    spiral_su = math.cos(spiral_phase) * SPIRAL_RADIUS_U * init_scale
-    spiral_sv = ring_axis_v + math.sin(spiral_phase) * SPIRAL_RADIUS_V * init_scale
-    enemies.append(
-        Enemy(
-            enemy_id=1,
-            kind="spiral",
-            trigger_s=spiral_trig_s,
-            base_s=spiral_base_s,
-            s=spiral_base_s,
-            u=spiral_su,
-            v=spiral_sv,
-            spawn_u=spiral_su,
-            spawn_v=spiral_sv,
-            target_u=0.0,
-            target_v=ring_axis_v,
-            close_speed=SPIRAL_CLOSE_SPEED,
-            position=spiral_frame.to_world(spiral_su, spiral_sv),
-            facing=spiral_frame.forward * -1.0,
-            radius=1.90,
-            hp=3,
-            max_hp=3,
-            fire_timer=999.0,
-            phase=spiral_phase,
-            formation_id=0,
-            spiral_radius_u=SPIRAL_RADIUS_U,
-            spiral_radius_v=SPIRAL_RADIUS_V,
-            spiral_speed=SPIRAL_ANGULAR_SPEED,
-        )
-    )
+    _append_spiral(enemies, rail, START_S + 15.0, ahead=88.0, center_v=ring_axis_v)
 
     # Escort squadrons placed inside intra-wave gaps and Wave 1 Cyl 3 (none in inter-wave pauses!)
     # (cyl_index, offset_from_s_end, pattern, kind, su_m, sv_m, tu_r, tv_r, close_spd)
@@ -2093,6 +2075,9 @@ def build_moon_enemies(rail: RailPath) -> list[Enemy]:
             base_fire_delay=1.6,
             fire_stagger=0.60,
         )
+    # Alone over the flat ground of the quiet mare, and passed before the first ridge of Wave 2
+    radius = (MOON_SPIRAL_RADIUS, MOON_SPIRAL_RADIUS)
+    _append_spiral(enemies, rail, 535.0, ahead=60.0, center_v=MOON_SPIRAL_V, radius=radius)
     return enemies
 
 
@@ -2460,9 +2445,9 @@ def build_space_enemies(rail: RailPath) -> list[Enemy]:
     Act 1 (0.045):        Solo spiral carrier opening
     Act 2 (0.16 - 0.23):  Small 3-ship -> 4-ship flank formations
     [Quiet Drift #1]:     0.23 -> 0.36 (~5.5s of enemy-free open space)
-    Act 3 (0.36 - 0.49):  2nd spiral + 4-ship swoop -> first charger pair -> 5-ship v_wedge
+    Act 3 (0.36 - 0.49):  4-ship swoop -> first charger pair -> 5-ship v_wedge
     [Quiet Drift #2]:     0.49 -> 0.61 (~5.0s calm before the storm)
-    Act 4 (0.61 - 0.70):  3rd spiral + 6-ship box -> 3-ship charger wave -> final 6-ship escort
+    Act 4 (0.61 - 0.70):  6-ship box -> 3-ship charger wave -> final 6-ship escort
     [Pre-Boss Silence]:   0.70 -> 0.81 (~5.5s quiet stretch before Beacon Carrier looms out of fog)
     """
     ring_axis_v = -SPACE_RING_RADIUS
@@ -2507,48 +2492,8 @@ def build_space_enemies(rail: RailPath) -> list[Enemy]:
 
     total = rail.total_length
 
-    # Spiral power-up carriers orbiting slowly around the formation ring's exact central axis:
-    # Wave 0 (0.045) appears completely alone at the opening; 2nd & 3rd herald Acts 3 & 4 after each quiet interval
-    # (trig_frac, ahead, center_u, center_v, phase, spin_sign)
-    spiral_specs: tuple[tuple[float, float, float, float, float, float], ...] = (
-        (0.045, 92.0, 0.0, ring_axis_v, -0.25, 1.0),
-        (0.36, 94.0, 0.0, ring_axis_v, 3.35, -1.0),
-        (0.61, 94.0, 0.0, ring_axis_v, -0.15, 1.0),
-    )
-    for trig_frac, ahead, cu, cv, phase, spin_sign in spiral_specs:
-        trigger_s = trig_frac * total
-        base_s = min(total - 18.0, trigger_s + ahead)
-        frame = rail.sample(base_s)
-        init_scale = 0.35
-        su = cu + math.cos(phase) * SPIRAL_RADIUS_U * init_scale
-        sv = cv + math.sin(phase) * SPIRAL_RADIUS_V * init_scale
-        enemies.append(
-            Enemy(
-                enemy_id=len(enemies) + 1,
-                kind="spiral",
-                trigger_s=trigger_s,
-                base_s=base_s,
-                s=base_s,
-                u=su,
-                v=sv,
-                spawn_u=su,
-                spawn_v=sv,
-                target_u=cu,
-                target_v=cv,
-                close_speed=SPIRAL_CLOSE_SPEED,
-                position=frame.to_world(su, sv),
-                facing=frame.forward * -1.0,
-                radius=1.90,
-                hp=3,
-                max_hp=3,
-                fire_timer=999.0,
-                phase=phase,
-                formation_id=0,
-                spiral_radius_u=SPIRAL_RADIUS_U,
-                spiral_radius_v=SPIRAL_RADIUS_V,
-                spiral_speed=SPIRAL_ANGULAR_SPEED * spin_sign,
-            )
-        )
+    # Spiral power-up carrier orbiting slowly around the formation ring's exact central axis, alone at the opening
+    _append_spiral(enemies, rail, 0.045 * total, ahead=92.0, center_v=ring_axis_v)
 
     # High-speed kamikaze chargers introduced in Act 3 (2 ships) and Act 4 (3 ships)
     # (trig_frac, members: tuple of (ahead, spawn_u, spawn_v, hold_u, hold_v, hold_dist))
@@ -2653,6 +2598,10 @@ def build_planet_enemies(rail: RailPath, planet: PlanetSurface) -> list[Enemy]:
             base_fire_delay=1.15,
             fire_stagger=0.62,
         )
+
+    # Alone in the glide after the entry. It starts far ahead, as the craft is still fast
+    radius = (PLANET_SPIRAL_RADIUS, PLANET_SPIRAL_RADIUS)
+    _append_spiral(enemies, rail, planet_course_s(rail, 0.147), ahead=115.0, center_v=PLANET_SPIRAL_V, radius=radius)
 
     # Bomber flights hold above the flight path and drop bombs: (trig_frac, lateral offsets)
     bomber_specs: list[tuple[float, tuple[float, ...]]] = [
