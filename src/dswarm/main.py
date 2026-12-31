@@ -969,7 +969,7 @@ class GameWindow(pyglet.window.Window):
             batch=self._debug_batch,
         )
         self._help_label = pyglet.text.Label(
-            "Move: L-Stick/WASD | Aim: R-Stick/Arrows/IJKL | Fire (Hold:Laser+Lock / Release:Missile): A/RT/Space | LB/V:View | Start/P:Pause | Tab:Stage | 1:Fog 2:Shadow 3:Edges Y:InvertY M:Mute R:Reset Esc:Quit",
+            "Move: L-Stick/WASD | Aim: R-Stick/Arrows/IJKL | Fire (Hold:Laser+Lock / Release:Missile): A/RT/Space | LB/V:View | Start/P:Pause | 1:Fog 2:Shadow 3:Edges Y:InvertY M:Mute Esc:Quit",
             x=12,
             y=14,
             font_size=10,
@@ -1272,21 +1272,12 @@ class GameWindow(pyglet.window.Window):
             self.shadow_enabled = not self.shadow_enabled
         elif symbol == KEY_TOGGLE_EDGES:
             self.edges_enabled = not self.edges_enabled
-        elif symbol == key.TAB:
-            cur_idx = STAGE_ORDER.index(self.world.stage)
-            next_stage = STAGE_ORDER[(cur_idx + 1) % len(STAGE_ORDER)]
-            self._load_stage(next_stage)
-            self._is_campaign = False
-            self._menu.resume()
         elif symbol == key.Y:
             self.input_manager.invert_y = not self.input_manager.invert_y
         elif symbol == key.M:
             self.sounds.muted = not self.sounds.muted
         elif symbol == key.O:
             self._menu.open_settings()
-        elif symbol == key.R:
-            self._restart_stage()
-            self._menu.resume()
 
     def on_activate(self) -> None:
         self._had_focus = True
@@ -1311,11 +1302,6 @@ class GameWindow(pyglet.window.Window):
             save_volume(self._settings_file, self._volume)
 
     def _restart_stage(self) -> None:
-        if self.ending_time is not None:
-            self.sounds.hush()
-            self.ending_time = 0.0  # Watch it again
-            return
-        self._end_opening()
         self._plays_arrival = True
         self.world.reset()
         self._rebuild_moon_terrain_mesh()
@@ -1559,7 +1545,7 @@ class GameWindow(pyglet.window.Window):
         for result_label, line in zip(self._result_labels, self._result_lines(), strict=True):
             result_label.text = line
         self._visual_label.text = (
-            f"[Tab] Stage: {self.world.stage.upper()}  "
+            f"Stage: {self.world.stage.upper()}  "
             f"[V] View: {'CLOSE' if self.world.close_view else 'FAR'}  "
             f"[1] Fog: {'ON' if self.fog_enabled else 'OFF'}  "
             f"[2] Shadow: {'ON' if self.shadow_enabled else 'OFF'}  "
