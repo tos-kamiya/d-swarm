@@ -1099,6 +1099,7 @@ out vec4 frag_color;
 uniform vec3 base_color;  // What far objects fade into
 uniform samplerCube noise_map;  // See BACKDROP_BAKE_FRAGMENT_SHADER
 uniform float belt;   // Strength of the dust of the asteroid belt
+uniform float grains;  // Of the dust, per radian
 uniform float fleet;  // Strength of the haze around the alien fleet
 """
     + NOISE_GLSL
@@ -1108,22 +1109,38 @@ const vec3 BELT_START = vec3(0.947, 0.321, 0.0);
 const vec3 DUST_COLOR = vec3(0.115, 0.078, 0.048);
 const vec3 HAZE_COLOR = vec3(0.036, 0.040, 0.045);
 
+// Three random numbers for a cell (PCG3D). Those of grain() repeat a little, which shows as a weave in such fine cells
+vec3 random_colors(ivec2 cell)
+{
+    uvec3 v = uvec3(ivec3(cell, 7)) * 1664525u + 1013904223u;
+    v.x += v.y * v.z;
+    v.y += v.z * v.x;
+    v.z += v.x * v.y;
+    v ^= v >> 16u;
+    v.x += v.y * v.z;
+    v.y += v.z * v.x;
+    v.z += v.x * v.y;
+    return vec3(v >> 8u) / 16777216.0;
+}
+
 vec3 belt_dust(vec3 dir)
 {
-    float height = dot(dir, BELT_POLE) + 0.10 * (texture(noise_map, dir).r - 0.5);
-    float band = exp(-height * height / 0.045);
-    float clumps = smoothstep(0.25, 0.80, texture(noise_map, dir).g);
-    float lane = 1.0 - 0.6 * exp(-height * height / 0.0016);  // Denser dust in the middle hides the light behind it
-    vec3 color = DUST_COLOR * band * (0.35 + 0.95 * clumps) * lane;
-
-    // Rocks too far away to be more than specks
+    float height = dot(dir, BELT_POLE) + 0.45 * (texture(noise_map, dir).r - 0.5);
+    float band = exp(-height * height / 0.085);
+    if (band < 0.01) {
+        return vec3(0.0);
+    }
+    float clumps = smoothstep(0.10, 0.95, texture(noise_map, dir).g);
     float along = atan(dot(dir, cross(BELT_POLE, BELT_START)), dot(dir, BELT_START));
-    vec2 cell = vec2(along, dot(dir, BELT_POLE)) * 60.0;
-    vec2 id = floor(cell);
-    vec2 spot = vec2(grain(id + 3.0), grain(id + 11.0)) * 0.6 + 0.2;
-    float size = mix(0.05, 0.13, grain(id + 23.0));
-    float speck = (1.0 - smoothstep(size * 0.6, size, length(cell - id - spot))) * step(0.72, grain(id + 41.0));
-    return color + vec3(0.17, 0.125, 0.085) * speck * band * (0.4 + 0.6 * grain(id + 57.0));
+    vec2 place = vec2(along, dot(dir, BELT_POLE));
+    vec3 color = DUST_COLOR * band * (0.40 + 0.70 * clumps);
+
+    // Each grain has its own brightness and shade of brown, gray, or ocher. They are as fine as the pixels and do not
+    // depend on each other, as any larger pattern looks like a hide
+    vec3 dice = random_colors(ivec2(floor(place * grains)));
+    vec3 shade = 1.0 + vec3(0.35, 0.10, 0.60) * (dice - 0.5);
+    float shine = fract(dot(dice, vec3(7.0, 13.0, 29.0)));
+    return color * shade * (0.35 + 1.30 * shine);
 }
 
 void main()

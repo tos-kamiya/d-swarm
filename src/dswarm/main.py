@@ -173,6 +173,7 @@ Movie = Literal["opening", "ending"]
 
 FOG_COLOR = (0.02, 0.04, 0.08)
 BELT_FOG_COLOR = (0.030, 0.036, 0.062)  # Dust of the asteroid belt
+DUST_FINENESS = 1.7  # Grains per pixel in the middle of the screen; toward its edges, the view is stretched
 BELT_DUST = 0.6  # Strength of the dust, 1 = as bright as the rocks
 FLEET_FOG_COLOR = (0.040, 0.050, 0.064)  # Gray haze with a touch of blue around the alien fleet
 FLEET_STARLIGHT = 0.6  # Share of the light of the stars that gets through the haze
@@ -1926,6 +1927,11 @@ class GameWindow(pyglet.window.Window):
             self._sky_program["horizon"] = self._planet_horizon
             self._sky_vlist.draw(gl.GL_TRIANGLES)
 
+    def _dust_grains(self) -> float:
+        """Return how many grains of dust fit into a radian if none is wider than about a pixel, whatever the window size."""
+        # The projection scales the tangent of an angle to half of the height of the window
+        return DUST_FINENESS * 0.5 * self.get_framebuffer_size()[1] * self.world.camera_projection()[5]
+
     def _draw_backdrop(self) -> None:
         """Draw the dust of the asteroid belt, or the haze around the alien fleet."""
         gl.glDisable(gl.GL_DEPTH_TEST)
@@ -1935,6 +1941,7 @@ class GameWindow(pyglet.window.Window):
         with self._backdrop_program:
             self._backdrop_program["base_color"] = (min(1.0, r + flash), g, b)
             self._backdrop_program["noise_map"] = BACKDROP_UNIT
+            self._backdrop_program["grains"] = self._dust_grains()
             self._backdrop_program["belt"] = BELT_DUST if self.world.stage == "asteroid" else 0.0
             self._backdrop_program["fleet"] = 1.0 if self.world.stage == "fleet" else 0.0
             self._backdrop_vlist.draw(gl.GL_TRIANGLES)
