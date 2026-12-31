@@ -1100,6 +1100,7 @@ uniform vec3 base_color;  // What far objects fade into
 uniform samplerCube noise_map;  // See BACKDROP_BAKE_FRAGMENT_SHADER
 uniform float belt;   // Strength of the dust of the asteroid belt
 uniform float grains;  // Of the dust, per radian
+uniform float belt_turn;  // Angle by which the dust turns to the side along with the camera
 uniform float fleet;  // Strength of the haze around the alien fleet
 """
     + NOISE_GLSL
@@ -1148,7 +1149,9 @@ void main()
     vec3 dir = normalize(v_dir);
     vec3 color = base_color;
     if (belt > 0.0) {
-        color += belt_dust(dir) * belt;
+        float c = cos(belt_turn);
+        float s = sin(belt_turn);
+        color += belt_dust(vec3(dir.x * c + dir.z * s, dir.y, dir.z * c - dir.x * s)) * belt;
     }
     if (fleet > 0.0) {
         color += HAZE_COLOR * (texture(noise_map, dir).b - 0.35) * 1.3 * fleet;

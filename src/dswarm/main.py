@@ -173,6 +173,7 @@ Movie = Literal["opening", "ending"]
 
 FOG_COLOR = (0.02, 0.04, 0.08)
 BELT_FOG_COLOR = (0.030, 0.036, 0.062)  # Dust of the asteroid belt
+BELT_SWAY = 0.5  # Share of the turns of the winding course by which the dust moves on the screen; the stars take all
 DUST_FINENESS = 1.7  # Grains per pixel in the middle of the screen; toward its edges, the view is stretched
 BELT_DUST = 0.6  # Strength of the dust, 1 = as bright as the rocks
 FLEET_FOG_COLOR = (0.040, 0.050, 0.064)  # Gray haze with a touch of blue around the alien fleet
@@ -1942,6 +1943,8 @@ class GameWindow(pyglet.window.Window):
             self._backdrop_program["base_color"] = (min(1.0, r + flash), g, b)
             self._backdrop_program["noise_map"] = BACKDROP_UNIT
             self._backdrop_program["grains"] = self._dust_grains()
+            ahead = self.world.camera.target - self.world.camera.position
+            self._backdrop_program["belt_turn"] = (1.0 - BELT_SWAY) * math.atan2(ahead.x, -ahead.z)
             self._backdrop_program["belt"] = BELT_DUST if self.world.stage == "asteroid" else 0.0
             self._backdrop_program["fleet"] = 1.0 if self.world.stage == "fleet" else 0.0
             self._backdrop_vlist.draw(gl.GL_TRIANGLES)
