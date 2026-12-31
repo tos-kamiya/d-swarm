@@ -9,9 +9,10 @@ import math
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from pyglet.math import Mat4, Vec3, Vec4
+from pyglet.math import Mat4, Vec3
 
 from dswarm.graphics import build_basis_matrix
+from dswarm.shadows import ShadowArea
 from dswarm.world import compute_outward_ship_frame
 
 if TYPE_CHECKING:
@@ -94,13 +95,7 @@ def body_matrix(body: tuple[float, float, float], eye: Vec3, tilt: float, nod: f
 
 def shadow_view(frame: LaunchFrame) -> tuple[Mat4, Mat4]:
     """Return projection and view of the sun, which sees what may cast a shadow around the focus."""
-    view = Mat4.look_at(Vec3(*SUN).normalize(), Vec3(0, 0, 0), Vec3(0, 1, 0))
-    x, y, z, _ = view @ Vec4(*frame.focus, 1.0)
-    # Move by whole texels only, or the edges of the shadows would crawl along with the camera
-    r = frame.reach
-    texel = 2 * r / SHADOW_MAP_SIZE
-    x, y = round(x / texel) * texel, round(y / texel) * texel
-    return Mat4.orthogonal_projection(x - r, x + r, y - r, y + r, -z - SHADOW_DEPTH, -z + SHADOW_DEPTH), view
+    return ShadowArea(frame.reach, SHADOW_DEPTH, SHADOW_MAP_SIZE).view(SUN, frame.focus)
 
 
 def travel(t: float, wave: int = 0) -> float:

@@ -92,7 +92,7 @@ Set the volume of the sound effects in the settings of the game, which are kept 
 - **Pause / Resume**: `Start` / `P` (the game also pauses by itself when its window loses the focus or the controller is disconnected)
 - **Pause Menu**: choose with a stick, the D-pad, or the move or arrow keys, and confirm with Fire (`RESUME` returns to the game, `SETTINGS` opens the settings; there, left and right change the volume, and `BACK` returns to the pause menu)
 - **Open the Settings Directly**: `O`
-- **Visual Toggles**: `1` (Distance Fog) / `2` (Drop Shadow) / `3` (Edge Highlights) / `Y` (Invert Y)
+- **Visual Toggles**: `1` (Distance Fog) / `2` (Mark below the Ship) / `3` (Edge Highlights) / `Y` (Invert Y)
 - **Mute**: `M`
 - **Quit**: `Esc`
 

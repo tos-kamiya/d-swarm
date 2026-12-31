@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import itertools
 import math
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Literal
 
@@ -65,6 +66,7 @@ from dswarm.graphics import (
     create_lit_fog_program,
     create_rock_bake_program,
     create_rock_program,
+    create_shadow_program,
     create_sky_program,
     create_solid_program,
     create_unlit_fog_program,
@@ -92,6 +94,7 @@ from dswarm.poses import (
     worn_tint,
 )
 from dswarm.settings import load_volume, save_volume, settings_path
+from dswarm.shadows import MOON_FAR, MOON_NEAR, map_to_map, moon_shadow_focuses
 from dswarm.sound import SilentSpeaker, SoundEffects, open_speaker
 from dswarm.squadron import (
     DEBRIEF_TIME,
@@ -148,7 +151,7 @@ from dswarm.wreck import (
 APP_TITLE = f"d-swarm v{__version__}"
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Iterator, Sequence
     from pathlib import Path
 
     from dswarm.cover import CoverKind, CoverPillar
@@ -256,6 +259,7 @@ STAGE_TITLES: dict[StageId, str] = {
     "stronghold": "STRONGHOLD",
 }
 SHADOW_UNIT = 5  # Texture unit that nothing else uses
+FAR_SHADOW_UNIT = 7
 BACKDROP_UNIT = 8  # Noise of the dust and haze in space, baked once at startup
 ROCK_TEX_UNIT = 6  # Seamless 2D regolith/crater map baked once at startup
 MOON_FLOOR_TILE = 42.0
@@ -563,6 +567,7 @@ MOON_GROUND_SHAPES = ("tank", "infantry", "springer")
 SPRING_TRAP_VIEW = (-30.0, 260.0)  # Distances ahead of the player between which the many traps are drawn
 MOON_TOWER_SHAPES = ("moon_tower", "tower_panel", "tower_pillar", "laser_cannon", "generator")
 WRECK_NEAR = (2.0, 8.0)  # Distances ahead of the player between which wrecks fade in
+WRECK_SHADOW_OPACITY = 0.5  # Wrecks that have faded further cast no shadow
 WRECK_FLASH_SIZE = 0.28  # Kept small, where the pieces break off
 WRECK_FLASH_COLOR = (2.6, 1.5, 0.6, 0.9)
 FLEET_SHIP_MODELS = ("gunship", "repair_ship", "mining_ship", "carrier", "ironclad")
@@ -641,6 +646,60 @@ class _GpuModel:
             if model.line_positions
             else None
         )
+
+
+class _ShadowMap:
+    """Depth texture that is drawn into from the direction of the sun, and stays bound to a texture unit of its own."""
+
+    def __init__(self, unit: int, size: int) -> None:
+        self.unit = unit
+        self.size = size
+        self._texture, self._buffer = gl.GLuint(), gl.GLuint()
+        gl.glGenTextures(1, self._texture)
+        gl.glGenFramebuffers(1, self._buffer)
+        gl.glActiveTexture(gl.GL_TEXTURE0 + unit)
+        gl.glBindTexture(gl.GL_TEXTURE_2D, self._texture)
+        depth = gl.GL_DEPTH_COMPONENT
+        gl.glTexImage2D(gl.GL_TEXTURE_2D, 0, gl.GL_DEPTH_COMPONENT16, size, size, 0, depth, gl.GL_FLOAT, None)
+        for name, value in (
+            (gl.GL_TEXTURE_MIN_FILTER, gl.GL_NEAREST),
+            (gl.GL_TEXTURE_MAG_FILTER, gl.GL_NEAREST),
+            (gl.GL_TEXTURE_WRAP_S, gl.GL_CLAMP_TO_EDGE),
+            (gl.GL_TEXTURE_WRAP_T, gl.GL_CLAMP_TO_EDGE),
+        ):
+            gl.glTexParameteri(gl.GL_TEXTURE_2D, name, value)
+        gl.glActiveTexture(gl.GL_TEXTURE0)
+        previous = gl.GLint()
+        gl.glGetIntegerv(gl.GL_FRAMEBUFFER_BINDING, previous)
+        gl.glBindFramebuffer(gl.GL_FRAMEBUFFER, self._buffer)
+        gl.glFramebufferTexture2D(gl.GL_FRAMEBUFFER, gl.GL_DEPTH_ATTACHMENT, gl.GL_TEXTURE_2D, self._texture, 0)
+        gl.glDrawBuffer(gl.GL_NONE)
+        gl.glReadBuffer(gl.GL_NONE)
+        gl.glBindFramebuffer(gl.GL_FRAMEBUFFER, previous.value)
+
+    @contextmanager
+    def drawing(self) -> Iterator[None]:
+        """Clear the map and direct all drawing into it, then return to the framebuffer in use before."""
+        framebuffer, viewport = gl.GLint(), (gl.GLint * 4)()
+        gl.glGetIntegerv(gl.GL_FRAMEBUFFER_BINDING, framebuffer)
+        gl.glGetIntegerv(gl.GL_VIEWPORT, viewport)
+        # The map stays bound to its unit only while it is not drawn into
+        gl.glActiveTexture(gl.GL_TEXTURE0 + self.unit)
+        gl.glBindTexture(gl.GL_TEXTURE_2D, 0)
+        gl.glBindFramebuffer(gl.GL_FRAMEBUFFER, self._buffer)
+        gl.glEnable(gl.GL_DEPTH_TEST)
+        gl.glDisable(gl.GL_CULL_FACE)
+        gl.glViewport(0, 0, self.size, self.size)
+        gl.glClear(gl.GL_DEPTH_BUFFER_BIT)
+        yield
+        gl.glBindFramebuffer(gl.GL_FRAMEBUFFER, framebuffer.value)
+        gl.glViewport(*viewport)
+        gl.glBindTexture(gl.GL_TEXTURE_2D, self._texture)
+        gl.glActiveTexture(gl.GL_TEXTURE0)
+
+    def delete(self) -> None:
+        gl.glDeleteFramebuffers(1, self._buffer)
+        gl.glDeleteTextures(1, self._texture)
 
 
 @dataclass(frozen=True, slots=True)
@@ -769,6 +828,7 @@ class GameWindow(pyglet.window.Window):
         self._rock_program = create_rock_program()
         self._unlit_program = create_unlit_fog_program()
         self._solid_program = create_solid_program()
+        self._shadow_program = create_shadow_program()
         self._rock_texture = self._create_rock_texture()
         self._backdrop_texture = self._create_backdrop_texture()
 
@@ -796,6 +856,8 @@ class GameWindow(pyglet.window.Window):
         self._repair_pillars_gpu: _GpuModel | None = None
         self._moon_floor_gpu: _GpuMesh | None = None
         self._moon_city_gpu: _GpuModel | None = None
+        self._moon_shadow_maps: tuple[_ShadowMap, _ShadowMap] | None = None  # The near and the far one
+        self._moon_shadow_matrices = (Mat4(), Mat4())
         self._dust_vlist: pyglet.graphics.vertexdomain.VertexList | None = None
         self.world = GameWorld(stage=stage)
         self._movie = movie
@@ -991,7 +1053,7 @@ class GameWindow(pyglet.window.Window):
             batch=self._debug_batch,
         )
         self._help_label = pyglet.text.Label(
-            "Move: L-Stick/WASD | Aim: R-Stick/Arrows/IJKL | Fire (Hold:Laser+Lock / Release:Missile): A/RT/Space | LB/V:View | Start/P:Pause | 1:Fog 2:Shadow 3:Edges Y:InvertY M:Mute Esc:Quit",
+            "Move: L-Stick/WASD | Aim: R-Stick/Arrows/IJKL | Fire (Hold:Laser+Lock / Release:Missile): A/RT/Space | LB/V:View | Start/P:Pause | 1:Fog 2:Mark 3:Edges Y:InvertY M:Mute Esc:Quit",
             x=12,
             y=14,
             font_size=10,
@@ -1153,6 +1215,11 @@ class GameWindow(pyglet.window.Window):
             self._moon_floor_gpu = None
             self._moon_city_gpu = None
 
+    def _delete_moon_shadow_maps(self) -> None:
+        for shadow_map in self._moon_shadow_maps or ():
+            shadow_map.delete()
+        self._moon_shadow_maps = None
+
     def _build_room(self, layer: StrongholdLayer) -> list[_SolidDraw]:
         """Return the walls, floor, and ceiling of a stronghold room, and the scenery in it."""
         r, g, b, _ = layer.room_tint
@@ -1223,6 +1290,7 @@ class GameWindow(pyglet.window.Window):
         self._repair_pillars_gpu = None
         self._moon_floor_gpu = None
         self._moon_city_gpu = None
+        self._delete_moon_shadow_maps()
         self._room_draws = []
         self._dust_vlist = None
 
@@ -1239,6 +1307,10 @@ class GameWindow(pyglet.window.Window):
             self._tower_field_gpu = _GpuModel(field_model, self._solid_program, self._unlit_program)
         elif stage == "moon":
             self._rebuild_moon_terrain_mesh()
+            self._moon_shadow_maps = (
+                _ShadowMap(SHADOW_UNIT, MOON_NEAR.size),
+                _ShadowMap(FAR_SHADOW_UNIT, MOON_FAR.size),
+            )
         elif stage == "stronghold":
             self._room_draws = [d for layer in self.world.stronghold_layers for d in self._build_room(layer)]
         else:
@@ -1378,6 +1450,7 @@ class GameWindow(pyglet.window.Window):
 
     def on_close(self) -> None:
         self.input_manager.close()
+        self._delete_moon_shadow_maps()
         if self._movie_blit_quad is not None:
             self._movie_blit_quad.delete()
         if self._movie_framebuffer.value:
@@ -1570,7 +1643,7 @@ class GameWindow(pyglet.window.Window):
             f"Stage: {self.world.stage.upper()}  "
             f"[V] View: {'CLOSE' if self.world.close_view else 'FAR'}  "
             f"[1] Fog: {'ON' if self.fog_enabled else 'OFF'}  "
-            f"[2] Shadow: {'ON' if self.shadow_enabled else 'OFF'}  "
+            f"[2] Mark: {'ON' if self.shadow_enabled else 'OFF'}  "
             f"[3] Edges: {'ON' if self.edges_enabled else 'OFF'}  "
             f"[Y] InvertY: {'ON' if self.input_manager.invert_y else 'OFF'}  "
             f"[M] Sound: {'OFF' if self.sounds.muted else 'ON'}"
@@ -2203,7 +2276,7 @@ class GameWindow(pyglet.window.Window):
         program["env_high"] = env.env_high
         program["env_band"] = env.env_band
         program["fill"] = 1.0
-        program["shadows"] = 0.0
+        self._configure_moon_shadows(program)
         program["rock_map"] = ROCK_TEX_UNIT
         program["rock_detail"] = 1.0
         program["flash"] = 0.0
@@ -2236,6 +2309,60 @@ class GameWindow(pyglet.window.Window):
             clip_mode=clip_mode,
             near_alpha=near_alpha,
         )
+
+    def _configure_moon_shadows(self, program: pyglet.graphics.shader.ShaderProgram) -> None:
+        """Let the solid or the rock program use the shadows on the moon. The other stages have none."""
+        if self._moon_shadow_maps is None:
+            program["shadows"] = 0.0
+            return
+        program["shadows"] = 2.0
+        program["shadow_map"], program["shadow_map_far"] = SHADOW_UNIT, FAR_SHADOW_UNIT
+        near, far = self._moon_shadow_matrices
+        program["shadow_matrix"] = near
+        program["shadow_texel"] = MOON_NEAR.texel
+        program["shadow_far_scale"], program["shadow_far_shift"] = map_to_map(near, far)
+
+    def _draw_moon_shadow_maps(self, scene: _Scene) -> None:
+        """Draw what the sun sees of the lunar ground and of everything on and above it."""
+        if self._moon_shadow_maps is None or self._moon_floor_gpu is None:
+            return
+        casters = [(draw.gpu, draw.model) for draw in (*scene.moon_ground, *scene.moon, *scene.solids)]
+        casters += [(self._wingman_gpu, model) for model in scene.wingmen]
+        casters += [(self._wingman_gpu, model) for model, _ in scene.ghost_wingmen]
+        player_model = self._entering_player_model(scene.player)
+        if player_model is not None:
+            casters.append((self._player_gpu, player_model))
+        for wreck in self.world.wrecks:
+            if wreck.opacity > WRECK_SHADOW_OPACITY:
+                place = Mat4.from_translation(wreck.position) @ wreck.orientation
+                casters += [
+                    (gpu, place @ wreck_part_matrix(wreck.sequence, part, wreck.clock, wreck.down))
+                    for part, gpu in self._wreck_parts[wreck.shape][wreck.variant]
+                ]
+        program = self._shadow_program
+        player = self.world.player
+        matrices = []
+        areas = zip(
+            self._moon_shadow_maps,
+            (MOON_NEAR, MOON_FAR),
+            moon_shadow_focuses(player.world_pos, player.forward),
+            strict=True,
+        )
+        for shadow_map, area, focus in areas:
+            projection, view = area.view(LIGHT_DIR, focus)
+            matrices.append(projection @ view)
+            # The steeper a surface is to the sun, the farther it has to be away, or it would cast a shadow on itself
+            gl.glEnable(gl.GL_POLYGON_OFFSET_FILL)
+            gl.glPolygonOffset(1.5, 2.0)
+            with shadow_map.drawing(), self._shadow_program:
+                program["shadow_matrix"] = matrices[-1]
+                program["model"] = Mat4()
+                self._moon_floor_gpu.triangles.draw(gl.GL_TRIANGLES)
+                for gpu, model in casters:
+                    program["model"] = model
+                    gpu.triangles.draw(gl.GL_TRIANGLES)
+        gl.glDisable(gl.GL_POLYGON_OFFSET_FILL)
+        self._moon_shadow_matrices = (matrices[0], matrices[1])
 
     def _draw_solids(
         self,
@@ -2427,6 +2554,16 @@ class GameWindow(pyglet.window.Window):
             self._solid_program["model"] = place @ wreck_part_matrix(PLAYER_WRECK_SEQUENCES[variant], part, age)
             gpu.triangles.draw(gl.GL_TRIANGLES)
 
+    def _entering_player_model(self, player_model: Mat4) -> Mat4 | None:
+        """Place the player ship, which may still be on its way in after a loss. Return None while there is none."""
+        world = self.world
+        if world.ship_loss_age < PLAYER_BREAKUP_TIME or world.mission_failed:
+            return None
+        if world.respawn_timer > 0.0:
+            t = (world.respawn_timer / (RESPAWN_TIME - PLAYER_BREAKUP_TIME)) ** 2
+            return Mat4.from_translation(self._replacement_entry_offset() * t) @ player_model
+        return player_model
+
     def _draw_squadron(self, player_model: Mat4, wingman_models: list[Mat4]) -> None:
         """Draw the player ship and the solid wingmen."""
         with self._solid_program:
@@ -2439,15 +2576,13 @@ class GameWindow(pyglet.window.Window):
             if age < PLAYER_BREAKUP_TIME:
                 self._draw_player_breakup(player_model, age)
                 return
-            if self.world.mission_failed:
+            entering_model = self._entering_player_model(player_model)
+            if entering_model is None:
                 return
-            if self.world.respawn_timer > 0.0:
-                t = (self.world.respawn_timer / (RESPAWN_TIME - PLAYER_BREAKUP_TIME)) ** 2
-                player_model = Mat4.from_translation(self._replacement_entry_offset() * t) @ player_model
             rate = 30.0 if self.world.respawn_protected and invuln < FAST_BLINK_TIME else 16.0
             blinking = invuln > 0.0 and int(invuln * rate) % 2 == 1
             self._solid_program["flash"] = INVULNERABLE_FLASH if blinking else 0.0
-            self._solid_program["model"] = player_model
+            self._solid_program["model"] = entering_model
             self._player_gpu.triangles.draw(gl.GL_TRIANGLES)
 
     def _draw_ghost_wingmen(self, ghosts: list[tuple[Mat4, float]]) -> None:
@@ -2980,7 +3115,7 @@ class GameWindow(pyglet.window.Window):
             for name, indices in groups.items()
         }
         self._build_opening_part_visibility()
-        self._create_shadow_map()
+        self._shadow_map = _ShadowMap(SHADOW_UNIT, opening.SHADOW_MAP_SIZE)
         self._body_program = create_body_program()
         self._mars_gpu = _GpuMesh(build_mars_mesh(), self._body_program, self._unlit_program)
         self._phobos_gpu = _GpuMesh(build_phobos_mesh(), self._body_program, self._unlit_program)
@@ -3063,8 +3198,7 @@ class GameWindow(pyglet.window.Window):
         self._launch_parts.clear()
         self._launch_part_bounds.clear()
         self._opening_part_visibility = ()
-        gl.glDeleteFramebuffers(1, self._shadow_buffer)
-        gl.glDeleteTextures(1, self._shadow_texture)
+        self._shadow_map.delete()
         for body in (self._mars_gpu, self._phobos_gpu):
             body.triangles.delete()
         for label in (self._opening_title, self._opening_skip):
@@ -3351,58 +3485,14 @@ class GameWindow(pyglet.window.Window):
         gl.glViewport(0, 0, framebuffer_width, framebuffer_height)
         return texture
 
-    def _create_shadow_map(self) -> None:
-        """Create a depth texture that is drawn into from the direction of the sun."""
-        self._shadow_texture, self._shadow_buffer = gl.GLuint(), gl.GLuint()
-        gl.glGenTextures(1, self._shadow_texture)
-        gl.glGenFramebuffers(1, self._shadow_buffer)
-        gl.glActiveTexture(gl.GL_TEXTURE0 + SHADOW_UNIT)
-        gl.glBindTexture(gl.GL_TEXTURE_2D, self._shadow_texture)
-        size = opening.SHADOW_MAP_SIZE
-        depth = gl.GL_DEPTH_COMPONENT
-        gl.glTexImage2D(gl.GL_TEXTURE_2D, 0, gl.GL_DEPTH_COMPONENT24, size, size, 0, depth, gl.GL_FLOAT, None)
-        for name, value in (
-            (gl.GL_TEXTURE_MIN_FILTER, gl.GL_NEAREST),
-            (gl.GL_TEXTURE_MAG_FILTER, gl.GL_NEAREST),
-            (gl.GL_TEXTURE_WRAP_S, gl.GL_CLAMP_TO_EDGE),
-            (gl.GL_TEXTURE_WRAP_T, gl.GL_CLAMP_TO_EDGE),
-        ):
-            gl.glTexParameteri(gl.GL_TEXTURE_2D, name, value)
-        gl.glActiveTexture(gl.GL_TEXTURE0)
-        gl.glBindFramebuffer(gl.GL_FRAMEBUFFER, self._shadow_buffer)
-        gl.glFramebufferTexture2D(gl.GL_FRAMEBUFFER, gl.GL_DEPTH_ATTACHMENT, gl.GL_TEXTURE_2D, self._shadow_texture, 0)
-        gl.glDrawBuffer(gl.GL_NONE)
-        gl.glReadBuffer(gl.GL_NONE)
-        gl.glBindFramebuffer(gl.GL_FRAMEBUFFER, 0)
-
     def _draw_shadow_map(self, t: float, frame: opening.LaunchFrame) -> Mat4:
         """Draw what the sun sees into the shadow map. Return the matrix that finds a place in it."""
-        scene_framebuffer = gl.GLint()
-        gl.glGetIntegerv(gl.GL_FRAMEBUFFER_BINDING, scene_framebuffer)
-        framebuffer_width, framebuffer_height = self.get_framebuffer_size()
-        scene_size = (
-            self._movie_target_size
-            if scene_framebuffer.value == self._movie_framebuffer.value and self._movie_target_size != (0, 0)
-            else (framebuffer_width, framebuffer_height)
-        )
-        # The map stays bound to its unit only while it is not drawn into
-        gl.glActiveTexture(gl.GL_TEXTURE0 + SHADOW_UNIT)
-        gl.glBindTexture(gl.GL_TEXTURE_2D, 0)
-        gl.glBindFramebuffer(gl.GL_FRAMEBUFFER, self._shadow_buffer)
-        gl.glEnable(gl.GL_DEPTH_TEST)
-        gl.glDisable(gl.GL_CULL_FACE)
         projection, view = opening.shadow_view(frame)
         self.projection, self.view = projection, view
-        gl.glViewport(0, 0, opening.SHADOW_MAP_SIZE, opening.SHADOW_MAP_SIZE)
-        gl.glClear(gl.GL_DEPTH_BUFFER_BIT)
-        with self._solid_program:
+        with self._shadow_map.drawing(), self._solid_program:
             self._configure_solid_program(fog_max=0.0, environment=SPACE_ENVIRONMENT)
             self._solid_program["rock_detail"] = 0.0
             self._draw_carrier_and_ships(t, frame, shadow=True)
-        gl.glBindFramebuffer(gl.GL_FRAMEBUFFER, scene_framebuffer.value)
-        gl.glViewport(0, 0, *scene_size)
-        gl.glBindTexture(gl.GL_TEXTURE_2D, self._shadow_texture)
-        gl.glActiveTexture(gl.GL_TEXTURE0)
         return projection @ view
 
     def _draw_sun(self, eye: Vec3) -> None:
@@ -3929,6 +4019,7 @@ class GameWindow(pyglet.window.Window):
 
         # Flat-shaded + distance-fogged 3D scene
         scene = self._collect_scene()
+        self._draw_moon_shadow_maps(scene)
         gl.glEnable(gl.GL_DEPTH_TEST)
         gl.glEnable(gl.GL_CULL_FACE)
         gl.glEnable(gl.GL_POLYGON_OFFSET_FILL)
@@ -4364,6 +4455,7 @@ class GameWindow(pyglet.window.Window):
         with self._rock_program:
             self._rock_program["light_dir"] = self._light_dir
             self._rock_program["rock_map"] = ROCK_TEX_UNIT
+            self._configure_moon_shadows(self._rock_program)
 
             if self._moon_floor_gpu is not None:
                 fog_max, fog_far = self._moon_ground_fog

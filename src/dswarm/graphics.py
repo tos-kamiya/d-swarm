@@ -473,8 +473,129 @@ void main()
 }
 """
 
-ROCK_VERTEX_SHADER = """#version 330 core
-in vec3 position;
+# Finds the place in the shadow map. This is done for each vertex, as the sun is so far away that nothing bends
+SHADOW_PLACE_GLSL = """
+out vec3 v_shadow_place;  // Each axis from 0 to 1
+
+uniform vec3 light_dir;
+uniform mat4 shadow_matrix;  // From the world to the shadow map, each axis from -1 to 1
+uniform float shadow_texel;  // Size of a texel of the shadow map in the world
+
+void find_shadow_place(vec3 world_pos, vec3 n)
+{
+    // Off the surface, or it would cast a shadow on itself
+    vec3 shift = n * (1.0 + 2.5 * (1.0 - max(dot(n, normalize(light_dir)), 0.0)));
+    v_shadow_place = (shadow_matrix * vec4(world_pos + shift * shadow_texel, 1.0)).xyz * 0.5 + 0.5;
+}
+"""
+
+# Shadows that the sun casts, from maps of the depth as seen from it
+SUN_SHADOW_GLSL = """
+uniform float shadows;  // 0 = none, 1 = from shadow_map, 2 = also from the coarser shadow_map_far around it
+uniform sampler2D shadow_map;
+uniform sampler2D shadow_map_far;
+uniform vec3 shadow_far_scale;  // From a place in shadow_map to that in shadow_map_far, which faces the same way
+uniform vec3 shadow_far_shift;
+in vec3 v_shadow_place;
+
+const float SHADOW_BIAS = 0.00008;
+const float SHADOW_FADE = 0.88;  // The shadows of the far map fade out from here to its sides
+
+// Blend the four closest texels
+float open_share(sampler2D depth_map, vec3 place)
+{
+    ivec2 last = textureSize(depth_map, 0) - 1;
+    vec2 spot = place.xy * vec2(last + 1) - 0.5;
+    vec2 corner = floor(spot);
+    vec2 part = spot - corner;
+#ifdef GL_ARB_texture_gather
+    vec4 depths = textureGather(depth_map, (corner + 1.0) / vec2(last + 1)).wzxy;
+#else
+    ivec2 low = clamp(ivec2(corner), ivec2(0), last), high = clamp(ivec2(corner) + 1, ivec2(0), last);
+    vec4 depths = vec4(
+        texelFetch(depth_map, low, 0).r,
+        texelFetch(depth_map, ivec2(high.x, low.y), 0).r,
+        texelFetch(depth_map, ivec2(low.x, high.y), 0).r,
+        texelFetch(depth_map, high, 0).r
+    );
+#endif
+    vec4 open = step(vec4(place.z - SHADOW_BIAS), depths);
+    return mix(mix(open.x, open.y, part.x), mix(open.z, open.w, part.x), part.y);
+}
+
+float open_share_alone(sampler2D depth_map, vec3 place);
+
+bool is_on_map(vec3 place)
+{
+    return all(greaterThanEqual(place, vec3(0.0))) && all(lessThanEqual(place, vec3(1.0)));
+}
+
+// Share of the sunlight that reaches a place
+float sun_visibility(vec3 n, vec3 l)
+{
+    if (shadows < 0.5 || dot(n, l) <= 0.0) {
+        return 1.0;
+    }
+    if (shadows < 1.5) {
+        return is_on_map(v_shadow_place) ? open_share_alone(shadow_map, v_shadow_place) : 1.0;
+    }
+    if (is_on_map(v_shadow_place)) {
+        return open_share(shadow_map, v_shadow_place);
+    }
+    vec3 far_place = v_shadow_place * shadow_far_scale + shadow_far_shift;
+    if (!is_on_map(far_place)) {
+        return 1.0;
+    }
+    vec2 aside = abs(far_place.xy * 2.0 - 1.0);
+    float faded = smoothstep(SHADOW_FADE, 1.0, max(aside.x, aside.y));
+    return mix(open_share(shadow_map_far, far_place), 1.0, faded);
+}
+"""
+
+# How the single map of the opening is read
+SMOOTH_SHADOW_GLSL = """
+// Average over three texels in each direction, and weigh the outer ones so that the edge is smooth
+float open_share_alone(sampler2D depth_map, vec3 place)
+{
+    ivec2 last = textureSize(depth_map, 0) - 1;
+    vec2 spot = place.xy * vec2(last + 1) - 0.5;
+    ivec2 corner = ivec2(floor(spot));
+    vec2 part = fract(spot);
+    float open = 0.0;
+    for (int x = -1; x <= 2; x++) {
+        for (int y = -1; y <= 2; y++) {
+            float weight = (x == -1 ? 1.0 - part.x : x == 2 ? part.x : 1.0)
+                * (y == -1 ? 1.0 - part.y : y == 2 ? part.y : 1.0);
+            float depth = texelFetch(depth_map, clamp(corner + ivec2(x, y), ivec2(0), last), 0).r;
+            open += weight * step(place.z - SHADOW_BIAS, depth);
+        }
+    }
+    return open / 9.0;
+}
+"""
+
+# Draws nothing but the depth of the solid models and of the lunar ground as seen from the sun
+SHADOW_VERTEX_SHADER = """#version 330 core
+layout(location = 0) in vec3 position;
+
+uniform mat4 model;
+uniform mat4 shadow_matrix;
+
+void main()
+{
+    gl_Position = shadow_matrix * model * vec4(position, 1.0);
+}
+"""
+
+SHADOW_FRAGMENT_SHADER = """#version 330 core
+void main()
+{
+}
+"""
+
+ROCK_VERTEX_SHADER = (
+    """#version 330 core
+layout(location = 0) in vec3 position;  // As in the shader of the shadow maps
 in vec3 normal;
 in vec4 color;
 
@@ -497,7 +618,9 @@ uniform WindowBlock
 uniform mat4 model;
 uniform vec3 plane_origin;
 uniform vec3 plane_normal;
-
+"""
+    + SHADOW_PLACE_GLSL
+    + """
 void main()
 {
     vec4 world_pos = model * vec4(position, 1.0);
@@ -514,11 +637,14 @@ void main()
     v_color = color;
     v_view_dist = length(view_pos.xyz);
     v_plane_dist = dot(world_pos.xyz - plane_origin, plane_normal);
+    find_shadow_place(world_pos.xyz, v_normal);
 }
 """
+)
 
 ROCK_FRAGMENT_SHADER = (
     """#version 330 core
+#extension GL_ARB_texture_gather : enable
 in vec3 v_place;
 in vec3 v_local_normal;
 in vec3 v_normal;
@@ -546,6 +672,13 @@ uniform float bump_strength;
 uniform float shade_strength;
 """
     + ROCK_SURFACE_GLSL
+    + SUN_SHADOW_GLSL
+    + """
+float open_share_alone(sampler2D depth_map, vec3 place)
+{
+    return open_share(depth_map, place);
+}
+"""
     + """
 // Two rotated 2D scales across XZ so the lunar plain never shows a repeating grid
 vec4 rock_planar_xz(vec2 p)
@@ -577,7 +710,7 @@ void main()
     n = normalize(n - bump_strength * world_grad);
 
     vec3 l = normalize(light_dir);
-    float diffuse = max(dot(n, l), 0.0);
+    float diffuse = max(dot(n, l), 0.0) * sun_visibility(normalize(v_normal), l);
     float back_fill = max(dot(n, -l), 0.0) * 0.14;
     float ambient = 0.24;
     float lighting = min(ambient + diffuse * 0.76 + back_fill, 1.0);
@@ -605,8 +738,9 @@ void main()
 """
 )
 
-SOLID_VERTEX_SHADER = """#version 330 core
-in vec3 position;
+SOLID_VERTEX_SHADER = (
+    """#version 330 core
+layout(location = 0) in vec3 position;  // As in the shader of the shadow maps
 in vec3 normal;
 in vec3 color;
 in vec4 surface;  // Metallic, roughness, glow, openness
@@ -632,7 +766,9 @@ uniform WindowBlock
 uniform mat4 model;  // Rotation, translation, and uniform scale only
 uniform vec3 plane_origin;
 uniform vec3 plane_normal;
-
+"""
+    + SHADOW_PLACE_GLSL
+    + """
 void main()
 {
     vec4 world_pos = model * vec4(position, 1.0);
@@ -649,8 +785,10 @@ void main()
     v_surface = surface;
     v_view_dist = length(view_pos.xyz);
     v_plane_dist = dot(world_pos.xyz - plane_origin, plane_normal);
+    find_shadow_place(world_pos.xyz, normalize(v_normal));
 }
 """
+)
 
 # Color of the dawn sky in a direction. The ground and solid models fade into the same color at the horizon
 DAWN_GLSL = """
@@ -790,6 +928,7 @@ float pool_shimmer(vec3 place)
 
 SOLID_FRAGMENT_SHADER = (
     """#version 330 core
+#extension GL_ARB_texture_gather : enable
 in vec3 v_place;
 in vec3 v_local_normal;
 in vec3 v_world_pos;
@@ -814,10 +953,6 @@ uniform vec3 env_low;
 uniform vec3 env_high;
 uniform vec3 env_band;
 uniform float fill;  // Strength of all light but that of the sun, 1 = normal
-uniform float shadows;  // 1 = the sun casts the shadows in shadow_map
-uniform sampler2D shadow_map;
-uniform mat4 shadow_matrix;  // From the world to the shadow map, each axis from -1 to 1
-uniform float shadow_texel;  // Size of a texel of the shadow map in the world
 uniform float rock_detail;  // 1 = add baked crater/regolith detail on rock material (roughness > 0.9)
 uniform float flash;  // 0 = normal, 1 = white-hot (blinking after a hit)
 uniform float ghost;  // 0 = solid, 1 = see-through with brighter rims
@@ -838,6 +973,8 @@ uniform float near_alpha;
 """
     + DAWN_GLSL
     + ROCK_SURFACE_GLSL
+    + SUN_SHADOW_GLSL
+    + SMOOTH_SHADOW_GLSL
     + VAULT_LIGHT_GLSL
     + POOL_LIGHT_GLSL
     + """
@@ -862,34 +999,6 @@ vec3 shade(vec3 n, vec3 v, vec3 l, vec3 radiance, vec3 base, vec3 f0, float meta
     vec3 highlight = fresnel * (a2 / (PI * d * d)) * visible;
     vec3 diffuse = (1.0 - fresnel) * (1.0 - metallic) * base / PI;
     return (diffuse + highlight) * radiance * n_l;
-}
-
-// Share of the sunlight that reaches a place
-float sun_visibility(vec3 n, vec3 l)
-{
-    if (shadows < 0.5) {
-        return 1.0;
-    }
-    float steep = 1.0 - max(dot(n, l), 0.0);
-    vec3 spot = v_world_pos + n * shadow_texel * (1.0 + 2.5 * steep);
-    vec3 place = (shadow_matrix * vec4(spot, 1.0)).xyz * 0.5 + 0.5;
-    if (any(lessThan(place, vec3(0.0))) || any(greaterThan(place, vec3(1.0)))) {
-        return 1.0;
-    }
-    // Average over three texels in each direction, and weigh the outer ones so that the edge is smooth
-    vec2 size = vec2(textureSize(shadow_map, 0));
-    vec2 corner = floor(place.xy * size - 0.5);
-    vec2 part = place.xy * size - 0.5 - corner;
-    float open = 0.0;
-    for (int x = -1; x <= 2; x++) {
-        for (int y = -1; y <= 2; y++) {
-            float weight = (x == -1 ? 1.0 - part.x : x == 2 ? part.x : 1.0)
-                * (y == -1 ? 1.0 - part.y : y == 2 ? part.y : 1.0);
-            float depth = texture(shadow_map, (corner + vec2(x, y) + 0.5) / size).r;
-            open += weight * step(place.z - 0.00008, depth);
-        }
-    }
-    return open / 9.0;
 }
 
 // Stand-in for a reflected scene: dark below, a bright band at the horizon, and the sky or ceiling above
@@ -1541,6 +1650,11 @@ def create_solid_program() -> ShaderProgram:
         Shader(SOLID_VERTEX_SHADER, "vertex"),
         Shader(SOLID_FRAGMENT_SHADER, "fragment"),
     )
+
+
+def create_shadow_program() -> ShaderProgram:
+    """Compile and link the shader program that draws what the solid and the rock program draw into a shadow map."""
+    return ShaderProgram(Shader(SHADOW_VERTEX_SHADER, "vertex"), Shader(SHADOW_FRAGMENT_SHADER, "fragment"))
 
 
 def create_body_program() -> ShaderProgram:

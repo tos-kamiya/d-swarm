@@ -13,6 +13,7 @@ Guidelines for coding agents working on `dswarm`.
 - `src/dswarm/__about__.py` — Package version (`__version__`).
 - `src/dswarm/main.py` — `GameWindow`, main loop, 3D scene pass, and 2D HUD pass.
 - `src/dswarm/graphics.py` — OpenGL 3.3 Core shaders (`WindowBlock` UBO) and CPU-side mesh builders.
+- `src/dswarm/shadows.py` — What the sun sees when the shadow maps of the opening and the moon stage are drawn.
 - `src/dswarm/models.py` / `src/dswarm/assets/` — Loader of the solid ship models / the exported `.model` and `.wav` files.
 - `src/dswarm/opening.py` / `src/dswarm/ending.py` — Movies before the first stage and after the last one: where the ships and the camera are at any instant. `main.py` draws them.
 - `src/dswarm/world.py` — `GameWorld`: headless game state, the course of a frame, formation, collisions, and camera.
