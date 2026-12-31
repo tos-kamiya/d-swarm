@@ -21,6 +21,8 @@ from dswarm.entities import SpringTrap
 from dswarm.factory import CRANES, TRANSPORTERS, WORKSTATIONS
 from dswarm.geometry import PLANET_SPHERE_CENTER, PLANET_SPHERE_RADIUS, build_tower_field
 from dswarm.graphics import (
+    BACKDROP_MAP_SIZE,
+    CUBE_MAP_FACES,
     OCTAHEDRON_EDGES,
     OCTAHEDRON_FACES,
     OCTAHEDRON_VERTICES,
@@ -55,6 +57,8 @@ from dswarm.graphics import (
     build_sphere_mesh,
     build_starfield_mesh,
     build_surface_matrix,
+    create_backdrop_bake_program,
+    create_backdrop_program,
     create_body_program,
     create_ground_program,
     create_lit_fog_program,
@@ -167,6 +171,9 @@ if TYPE_CHECKING:
 Movie = Literal["opening", "ending"]
 
 FOG_COLOR = (0.02, 0.04, 0.08)
+BELT_FOG_COLOR = (0.030, 0.036, 0.062)  # Dust of the asteroid belt
+FLEET_FOG_COLOR = (0.070, 0.100, 0.140)  # Blue-gray haze around the alien fleet
+FLEET_STARLIGHT = 0.6  # Share of the light of the stars that gets through the haze
 PLANET_ATMO_FOG_COLOR = (0.27, 0.22, 0.36)  # Haze before sunrise
 PLANET_AIR_ALTITUDES = (150.0, 2800.0)  # Inside the atmosphere below the first, and in orbit above the second
 PLANET_UNDERGROUND_ALTITUDE = 6.0  # The light of the dawn fades below it
@@ -242,6 +249,7 @@ STAGE_TITLES: dict[StageId, str] = {
     "stronghold": "STRONGHOLD",
 }
 SHADOW_UNIT = 5  # Texture unit that nothing else uses
+BACKDROP_UNIT = 8  # Noise of the dust and haze in space, baked once at startup
 ROCK_TEX_UNIT = 6  # Seamless 2D regolith/crater map baked once at startup
 MOON_FLOOR_TILE = 42.0
 BOSS_ASTEROID_TILE = 76.0
@@ -754,6 +762,7 @@ class GameWindow(pyglet.window.Window):
         self._unlit_program = create_unlit_fog_program()
         self._solid_program = create_solid_program()
         self._rock_texture = self._create_rock_texture()
+        self._backdrop_texture = self._create_backdrop_texture()
 
         self._load_models()
         self._create_shapes()
@@ -765,6 +774,10 @@ class GameWindow(pyglet.window.Window):
         self._ground_program = create_ground_program()
         cube = build_box_mesh()
         self._sky_vlist = self._sky_program.vertex_list(
+            cube.vertex_count, gl.GL_TRIANGLES, position=("f", cube.positions)
+        )
+        self._backdrop_program = create_backdrop_program()
+        self._backdrop_vlist = self._backdrop_program.vertex_list(
             cube.vertex_count, gl.GL_TRIANGLES, position=("f", cube.positions)
         )
         self._room_draws: list[_SolidDraw] = []
@@ -1368,6 +1381,8 @@ class GameWindow(pyglet.window.Window):
             gl.glDeleteRenderbuffers(1, self._movie_depth_buffer)
         if self._rock_texture.value:
             gl.glDeleteTextures(1, self._rock_texture)
+        if self._backdrop_texture.value:
+            gl.glDeleteTextures(1, self._backdrop_texture)
         super().on_close()
 
     def update(self, dt: float) -> None:
@@ -1827,6 +1842,10 @@ class GameWindow(pyglet.window.Window):
             inside = max(0.0, min(1.0, (roof - self.world.camera.position.y) / HALL_ENTRY_DEPTH))
             r, g, b = ((a + (c - a) * t) * inside for a, c in zip(SHAFT_FOG_COLOR, room, strict=True))
             return (r, g, b)
+        if self.world.stage == "asteroid":
+            return BELT_FOG_COLOR
+        if self.world.stage == "fleet":
+            return FLEET_FOG_COLOR
         if self.world.stage != "planet":
             return FOG_COLOR
         heat = self.world.turbulence
@@ -1902,6 +1921,19 @@ class GameWindow(pyglet.window.Window):
             self._sky_program["zenith_dir"] = (zenith.x, zenith.y, zenith.z)
             self._sky_program["horizon"] = self._planet_horizon
             self._sky_vlist.draw(gl.GL_TRIANGLES)
+
+    def _draw_backdrop(self) -> None:
+        """Draw the dust of the asteroid belt, or the haze around the alien fleet with the far ships in it."""
+        gl.glDisable(gl.GL_DEPTH_TEST)
+        gl.glDisable(gl.GL_CULL_FACE)
+        r, g, b = self._current_fog_color()
+        flash = max(0.0, self.world.hit_flash_timer) * 1.4
+        with self._backdrop_program:
+            self._backdrop_program["base_color"] = (min(1.0, r + flash), g, b)
+            self._backdrop_program["noise_map"] = BACKDROP_UNIT
+            self._backdrop_program["belt"] = 1.0 if self.world.stage == "asteroid" else 0.0
+            self._backdrop_program["fleet"] = 1.0 if self.world.stage == "fleet" else 0.0
+            self._backdrop_vlist.draw(gl.GL_TRIANGLES)
 
     def _configure_fog_uniforms(
         self,
@@ -3219,6 +3251,49 @@ class GameWindow(pyglet.window.Window):
         gl.glViewport(0, 0, framebuffer_width, framebuffer_height)
         return texture
 
+    def _create_backdrop_texture(self) -> gl.GLuint:
+        """Bake the noise of the dust and haze in space into a cube map once at startup."""
+        texture, fbo = gl.GLuint(), gl.GLuint()
+        gl.glGenTextures(1, texture)
+        gl.glGenFramebuffers(1, fbo)
+        gl.glActiveTexture(gl.GL_TEXTURE0 + BACKDROP_UNIT)
+        gl.glBindTexture(gl.GL_TEXTURE_CUBE_MAP, texture)
+        size = BACKDROP_MAP_SIZE
+        targets = [gl.GL_TEXTURE_CUBE_MAP_POSITIVE_X + idx for idx in range(len(CUBE_MAP_FACES))]
+        for target in targets:
+            gl.glTexImage2D(target, 0, gl.GL_RGBA16F, size, size, 0, gl.GL_RGBA, gl.GL_FLOAT, None)
+        for name, value in (
+            (gl.GL_TEXTURE_MIN_FILTER, gl.GL_LINEAR),
+            (gl.GL_TEXTURE_MAG_FILTER, gl.GL_LINEAR),
+            (gl.GL_TEXTURE_WRAP_S, gl.GL_CLAMP_TO_EDGE),
+            (gl.GL_TEXTURE_WRAP_T, gl.GL_CLAMP_TO_EDGE),
+            (gl.GL_TEXTURE_WRAP_R, gl.GL_CLAMP_TO_EDGE),
+        ):
+            gl.glTexParameteri(gl.GL_TEXTURE_CUBE_MAP, name, value)
+        gl.glEnable(gl.GL_TEXTURE_CUBE_MAP_SEAMLESS)
+
+        gl.glBindFramebuffer(gl.GL_FRAMEBUFFER, fbo)
+        gl.glViewport(0, 0, size, size)
+        gl.glDisable(gl.GL_DEPTH_TEST)
+        gl.glDisable(gl.GL_CULL_FACE)
+        gl.glDisable(gl.GL_BLEND)
+        bake_program = create_backdrop_bake_program()
+        positions = (-1.0, -1.0, 1.0, -1.0, 1.0, 1.0, -1.0, -1.0, 1.0, 1.0, -1.0, 1.0)
+        quad = bake_program.vertex_list(6, gl.GL_TRIANGLES, position=("f", positions))
+        with bake_program:
+            for target, face in zip(targets, CUBE_MAP_FACES, strict=True):
+                gl.glFramebufferTexture2D(gl.GL_FRAMEBUFFER, gl.GL_COLOR_ATTACHMENT0, target, texture, 0)
+                gl.glDrawBuffer(gl.GL_COLOR_ATTACHMENT0)
+                bake_program["face"] = face
+                quad.draw(gl.GL_TRIANGLES)
+        quad.delete()
+        gl.glBindFramebuffer(gl.GL_FRAMEBUFFER, 0)
+        gl.glDeleteFramebuffers(1, fbo)
+        gl.glActiveTexture(gl.GL_TEXTURE0)
+        framebuffer_width, framebuffer_height = self.get_framebuffer_size()
+        gl.glViewport(0, 0, framebuffer_width, framebuffer_height)
+        return texture
+
     def _create_shadow_map(self) -> None:
         """Create a depth texture that is drawn into from the direction of the sun."""
         self._shadow_texture, self._shadow_buffer = gl.GLuint(), gl.GLuint()
@@ -3790,6 +3865,8 @@ class GameWindow(pyglet.window.Window):
 
         if self.world.stage == "planet":
             self._draw_dawn_sky()
+        elif self.world.stage in ("asteroid", "fleet"):
+            self._draw_backdrop()
 
         self._draw_stars()
 
@@ -3845,6 +3922,8 @@ class GameWindow(pyglet.window.Window):
                 )
                 # The stars add their light to the sky, and fade as it brightens
                 star = 1.0 - 0.45 * self._planet_air if self.world.stage == "planet" else 1.0
+                if self.world.stage == "fleet":
+                    star = FLEET_STARLIGHT
                 self._unlit_program["tint_color"] = (star, star, star, 1.0)
                 gl.glEnable(gl.GL_BLEND)
                 gl.glBlendFunc(gl.GL_ONE, gl.GL_ONE)

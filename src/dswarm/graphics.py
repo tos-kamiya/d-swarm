@@ -1053,6 +1053,139 @@ void main()
 """
 )
 
+# Bakes the noise of the backdrop into one face of a cube map: RG = dust of the asteroid belt, B = haze around the fleet
+BACKDROP_BAKE_FRAGMENT_SHADER = (
+    """#version 330 core
+in vec2 v_uv;
+out vec4 frag_color;
+
+uniform mat3 face;  // Directions to the right, up, and into the face of the cube
+"""
+    + NOISE_GLSL
+    + """
+// Noise around a direction without seams or poles: the three planes blend into each other
+float around(vec3 dir, float scale)
+{
+    vec3 w = pow(abs(dir), vec3(4.0));
+    w /= w.x + w.y + w.z;
+    vec3 p = dir * scale + 31.0;
+    return layered_noise(p.yz) * w.x + layered_noise(p.zx) * w.y + layered_noise(p.xy) * w.z;
+}
+
+void main()
+{
+    vec3 dir = normalize(face * vec3(v_uv * 2.0 - 1.0, 1.0));
+    frag_color = vec4(around(dir, 2.2), around(dir, 5.0), around(dir * vec3(1.0, 2.2, 1.0), 2.4), 1.0);
+}
+"""
+)
+BACKDROP_MAP_SIZE = 512
+# Right, up, and forward of the faces of a cube map, in the order of OpenGL
+CUBE_MAP_FACES = (
+    (0.0, 0.0, -1.0, 0.0, -1.0, 0.0, 1.0, 0.0, 0.0),
+    (0.0, 0.0, 1.0, 0.0, -1.0, 0.0, -1.0, 0.0, 0.0),
+    (1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0, 0.0),
+    (1.0, 0.0, 0.0, 0.0, 0.0, -1.0, 0.0, -1.0, 0.0),
+    (1.0, 0.0, 0.0, 0.0, -1.0, 0.0, 0.0, 0.0, 1.0),
+    (-1.0, 0.0, 0.0, 0.0, -1.0, 0.0, 0.0, 0.0, -1.0),
+)
+
+# Background of the stages in space that are not empty: the dust of the asteroid belt, or the haze around the alien fleet
+BACKDROP_FRAGMENT_SHADER = (
+    """#version 330 core
+in vec3 v_dir;
+out vec4 frag_color;
+
+uniform vec3 base_color;  // What far objects fade into
+uniform samplerCube noise_map;  // See BACKDROP_BAKE_FRAGMENT_SHADER
+uniform float belt;   // Strength of the dust of the asteroid belt
+uniform float fleet;  // Strength of the haze and of the far ships in it
+"""
+    + NOISE_GLSL
+    + """
+const vec3 BELT_POLE = vec3(-0.309, 0.914, 0.263);  // The belt crosses the view aslant, a little above its center
+const vec3 BELT_START = vec3(0.947, 0.321, 0.0);
+const vec3 DUST_COLOR = vec3(0.115, 0.078, 0.048);
+const vec3 HAZE_COLOR = vec3(0.050, 0.062, 0.075);
+const vec3 LAMP_COLOR = vec3(0.62, 0.30, 0.10);
+// Far ships ahead: place in the view (right, up), half of the length, and slope. All lie off the center of the screen
+const int SHIPS = 7;
+const vec4 SHIP[SHIPS] = vec4[SHIPS](vec4(-0.80, 0.13, 0.105, 0.16), vec4(-0.52, 0.02, 0.052, 0.12),
+    vec4(-0.33, 0.17, 0.034, 0.08), vec4(0.43, 0.07, 0.044, 0.05), vec4(0.62, 0.20, 0.080, 0.02),
+    vec4(0.90, -0.03, 0.060, -0.03), vec4(0.22, 0.19, 0.026, 0.06));
+
+vec3 belt_dust(vec3 dir)
+{
+    float height = dot(dir, BELT_POLE) + 0.10 * (texture(noise_map, dir).r - 0.5);
+    float band = exp(-height * height / 0.045);
+    float clumps = smoothstep(0.25, 0.80, texture(noise_map, dir).g);
+    float lane = 1.0 - 0.6 * exp(-height * height / 0.0016);  // Denser dust in the middle hides the light behind it
+    vec3 color = DUST_COLOR * band * (0.35 + 0.95 * clumps) * lane;
+
+    // Rocks too far away to be more than specks
+    float along = atan(dot(dir, cross(BELT_POLE, BELT_START)), dot(dir, BELT_START));
+    vec2 cell = vec2(along, dot(dir, BELT_POLE)) * 60.0;
+    vec2 id = floor(cell);
+    vec2 spot = vec2(grain(id + 3.0), grain(id + 11.0)) * 0.6 + 0.2;
+    float size = mix(0.05, 0.13, grain(id + 23.0));
+    float speck = (1.0 - smoothstep(size * 0.6, size, length(cell - id - spot))) * step(0.72, grain(id + 41.0));
+    return color + vec3(0.17, 0.125, 0.085) * speck * band * (0.4 + 0.6 * grain(id + 57.0));
+}
+
+vec3 fleet_haze(vec3 dir, vec3 color)
+{
+    color += HAZE_COLOR * (texture(noise_map, dir).b - 0.35) * 1.3;
+    if (dir.z > -0.2) {
+        return color;
+    }
+    vec2 view = dir.xy / -dir.z;
+    for (int i = 0; i < SHIPS; i++) {
+        vec2 p = view - SHIP[i].xy;
+        p.y -= p.x * SHIP[i].w;
+        p /= SHIP[i].z;
+        if (abs(p.x) > 1.3 || abs(p.y) > 0.45) {
+            continue;
+        }
+        // A drum seen aslant from the front, with a round face at its left end, like the ships close by
+        const float RADIUS = 0.30;
+        const float FACE = 0.13;  // Half of the width of the round face
+        float soft = 0.0022 / SHIP[i].z;
+        float plate = RADIUS - 0.03 * step(0.5, grain(vec2(floor(p.x * 4.0), float(i))));
+        float round_end = FACE * sqrt(max(1.0 - p.y * p.y / (RADIUS * RADIUS), 0.0));
+        float hull = smoothstep(-soft, soft, 1.0 + round_end - abs(p.x)) * smoothstep(-soft, soft, plate - abs(p.y));
+        float rim = length(vec2((p.x + 1.0) / FACE, p.y / RADIUS));
+        float face = 1.0 - smoothstep(1.0 - soft / FACE, 1.0 + soft / FACE, rim);
+        float near = clamp(SHIP[i].z / 0.085, 0.0, 1.0);
+        float light = mix(0.42 + 0.55 * smoothstep(-0.1, RADIUS, p.y), 1.15 - 0.45 * step(rim, 0.7), face);
+        color = mix(color, base_color * light, max(hull, face) * mix(0.45, 0.85, near));
+        // A lamp in the middle of the face, and a few scattered over the hull
+        vec2 row = vec2(p.x * 6.0, p.y * 6.0);
+        vec2 id = floor(row);
+        vec2 spot = row - id - 0.5;
+        float lamps = step(0.80, grain(id + float(i) * 17.0)) * exp(-dot(spot, spot) * 26.0) * hull * (1.0 - face);
+        vec2 hub = vec2((p.x + 1.0) / FACE, p.y / RADIUS);
+        color += LAMP_COLOR * (0.6 * lamps + exp(-dot(hub, hub) * 16.0)) * mix(0.35, 0.8, near);
+    }
+    return color;
+}
+
+void main()
+{
+    vec3 dir = normalize(v_dir);
+    vec3 color = base_color;
+    if (belt > 0.0) {
+        color += belt_dust(dir) * belt;
+    }
+    if (fleet > 0.0) {
+        color = mix(color, fleet_haze(dir, color), fleet);
+    }
+    // Break up the steps between the few dark shades that the display has
+    color += (grain(gl_FragCoord.xy) - 0.5) / 255.0;
+    frag_color = vec4(max(color, vec3(0.0)), 1.0);
+}
+"""
+)
+
 GROUND_VERTEX_SHADER = """#version 330 core
 in vec3 position;
 in vec3 normal;
@@ -1441,6 +1574,16 @@ def create_body_program() -> ShaderProgram:
 def create_sky_program() -> ShaderProgram:
     """Compile and link the shader program of the dawn sky, drawn on a cube around the camera."""
     return ShaderProgram(Shader(SKY_VERTEX_SHADER, "vertex"), Shader(SKY_FRAGMENT_SHADER, "fragment"))
+
+
+def create_backdrop_bake_program() -> ShaderProgram:
+    """Compile and link the shader program that bakes the noise of the backdrop once at startup."""
+    return ShaderProgram(Shader(ROCK_BAKE_VERTEX_SHADER, "vertex"), Shader(BACKDROP_BAKE_FRAGMENT_SHADER, "fragment"))
+
+
+def create_backdrop_program() -> ShaderProgram:
+    """Compile and link the shader program of the dust and haze in space, drawn on a cube around the camera."""
+    return ShaderProgram(Shader(SKY_VERTEX_SHADER, "vertex"), Shader(BACKDROP_FRAGMENT_SHADER, "fragment"))
 
 
 def create_ground_program() -> ShaderProgram:
