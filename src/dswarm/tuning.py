@@ -185,6 +185,11 @@ STATION_HEAVY_TURRET_RANGE = 210.0  # Long-range engagement: rear-mounted heavy 
 STATION_HEAVY_SHOT_SPEED = 42.0  # Faster heavy plasma bolts that cross long range cleanly
 STATION_HEAVY_TURRET_SPREAD_RAD = math.radians(6.0)  # 3-bullet simultaneous spread angle
 STATION_TURRET_HEIGHT = 0.55
+# Rings of guns around the third ship of Wave 2, whose places are measured along the hull
+HEAVY_BATTERY_RING_SIZE = 4
+HEAVY_BATTERY_FRONT = 30.0
+HEAVY_BATTERY_REAR = 140.0
+HEAVY_BATTERY_INNER_GAP = 24.0  # From the rings at the ends to the next ones
 STATION_HULL_CLEARANCE = 1.55
 STATION_BOTTOM_CENTER_V = -(STATION_RADIUS + 7.6)
 STATION_UPPER_CENTER_U = 22.5

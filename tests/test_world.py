@@ -1723,12 +1723,26 @@ def test_fleet_stage_wave2_drum3_arrives_just_after_drum2_with_exposed_heavy_tur
     assert math.hypot(cyl5.center_u - cyl6.center_u, cyl5.center_v - cyl6.center_v) > 2.0 * STATION_RADIUS + 8.0
 
     heavies = [t for t in world.turrets if t.is_heavy and t.cylinder_id == cyl6.cylinder_id]
-    assert len(heavies) == 2
-    # One heavy turret sits near the front and the second at the very rear of Cylinder 6 (>= 100m apart)
-    cyl6_mid_s = 0.5 * (cyl6.s_start + cyl6.s_end)
-    assert heavies[0].s < cyl6_mid_s - 30.0
-    assert heavies[1].s > cyl6_mid_s + 50.0
-    assert heavies[1].s - heavies[0].s >= 100.0
+    # Four heavy turrets sit near the front and four at the very rear of Cylinder 6
+    assert sorted(t.s - cyl6.s_start for t in heavies) == pytest.approx([30.0] * 4 + [140.0] * 4)
+    # A quarter turn of the hull puts every gun in the place of another one of its kind
+    guns = [t for t in world.turrets if t.cylinder_id == cyl6.cylinder_id]
+    assert len(guns) == 32
+    for gun in guns:
+        turned = [
+            t
+            for t in guns
+            if t.is_heavy == gun.is_heavy
+            and t.s == gun.s
+            and math.cos(t.base_angle - gun.base_angle - math.pi / 2.0) > 0.9999
+        ]
+        assert len(turned) == 1
+    # One heavy turret of each end faces the squadron as it arrives
+    face = math.atan2(-cyl6.center_v, -cyl6.center_u)
+    for offset in (30.0, 140.0):
+        arrival = fleet_arrival_time(cyl6.s_start + offset - 66.0, world.station_cylinders)
+        ends = [t for t in heavies if t.s == cyl6.s_start + offset]
+        assert max(math.cos(t.base_angle + cyl6.spin_rate * arrival - face) for t in ends) > 0.99
 
     h0 = heavies[0]
     # Position player far downrange (155m away!) and verify heavy turret opens fire with 3 bullets simultaneously

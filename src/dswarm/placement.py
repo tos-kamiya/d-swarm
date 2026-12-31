@@ -86,6 +86,10 @@ from dswarm.tuning import (
     FLEET_SLOW_RAMP_DIST,
     FLEET_SLOW_SPEED,
     FLEET_WAVE2_SLOW_AHEAD,
+    HEAVY_BATTERY_FRONT,
+    HEAVY_BATTERY_INNER_GAP,
+    HEAVY_BATTERY_REAR,
+    HEAVY_BATTERY_RING_SIZE,
     HOWITZER_HP,
     HOWITZER_RANGE,
     METEOR_CHAIN_DIAG_STEP,
@@ -1037,12 +1041,59 @@ def angle_diff_abs(a: float, b: float) -> float:
     return abs((a - b + math.pi) % (2.0 * math.pi) - math.pi)
 
 
+def _build_heavy_battery(cyl: StationCylinder, cylinders: Sequence[StationCylinder]) -> list[StationTurret]:
+    """Place rings of guns evenly around the third ship of Wave 2, some of which never come to face the squadron.
+
+    One heavy turret of each end faces the squadron as it arrives. The others follow from it, and the two ends are
+    staggered by about half a step.
+    """
+    player_face = math.atan2(-cyl.center_v, -cyl.center_u)
+    step = math.tau / HEAVY_BATTERY_RING_SIZE
+    front, rear = (
+        player_face + lead - cyl.spin_rate * fleet_arrival_time(cyl.s_start + offset - 66.0, cylinders)
+        for offset, lead in ((HEAVY_BATTERY_FRONT, -0.08), (HEAVY_BATTERY_REAR, 0.08))
+    )
+    middle = (HEAVY_BATTERY_FRONT + HEAVY_BATTERY_REAR) / 2.0
+    rings = (
+        (HEAVY_BATTERY_FRONT, front, True),
+        (HEAVY_BATTERY_REAR, rear, True),
+        (HEAVY_BATTERY_FRONT, front + step / 2.0, False),
+        (HEAVY_BATTERY_FRONT + HEAVY_BATTERY_INNER_GAP, front, False),
+        (middle, front, False),
+        (middle, front + step / 2.0, False),
+        (HEAVY_BATTERY_REAR - HEAVY_BATTERY_INNER_GAP, rear, False),
+        (HEAVY_BATTERY_REAR, rear + step / 2.0, False),
+    )
+    turrets: list[StationTurret] = []
+    for ring, (offset, first_angle, is_heavy) in enumerate(rings):
+        for k in range(HEAVY_BATTERY_RING_SIZE):
+            angle = first_angle + k * step
+            normal = (cyl.right * math.cos(angle) + cyl.up * math.sin(angle)).normalize()
+            foot = cyl.axis_origin + cyl.axis_dir * offset + normal * station_hull_radius_at(offset, angle, cyl.length)
+            turret = StationTurret(
+                turret_id=len(turrets) + 1,
+                cylinder_id=cyl.cylinder_id,
+                s=cyl.s_start + offset,
+                base_angle=angle,
+                position=foot + normal * STATION_TURRET_HEIGHT,
+                normal=normal,
+                fire_timer=1.2 + (ring % 3) * 0.25 + k * 0.55,
+                pillar_base=foot,
+            )
+            if is_heavy:
+                turret.is_heavy = True
+                turret.radius = 1.95
+                turret.hp = turret.max_hp = STATION_HEAVY_TURRET_HP
+            turrets.append(turret)
+    return turrets
+
+
 def build_station_turrets(
     cylinders: list[StationCylinder],
     hatches: list[StationHatch] | None = None,
     split_pieces: list[StationSplitPiece] | None = None,
 ) -> list[StationTurret]:
-    """Place helical hull turrets plus Wave 2 Drum 3 heavy triple-shot turrets."""
+    """Place helical hull turrets, the heavy battery of Wave 2 Drum 3, and the guns of the ships of Wave 3."""
     turrets: list[StationTurret] = []
     next_id = 1
     hatches_by_cyl: dict[int, list[StationHatch]] = {}
@@ -1052,45 +1103,12 @@ def build_station_turrets(
     for piece in split_pieces or ():
         pieces_by_cyl.setdefault(piece.cylinder_id, []).append(piece)
 
-    # Wave 2 Cylinder 3 (upper-right): 2 exposed heavy 3-shot turrets
-    heavy_footprints_by_cyl: dict[int, list[tuple[float, float]]] = {}
+    # Wave 2 Cylinder 3 (upper-right): a symmetric battery with heavy 3-shot turrets at both ends
     wave2_cyls = [c for c in cylinders if c.wave_index == 2]  # noqa: PLR2004
-    if len(wave2_cyls) >= 3:  # noqa: PLR2004
-        cyl6 = wave2_cyls[2]
-        player_face = math.atan2(-cyl6.center_v, -cyl6.center_u)
-        heavy_specs: tuple[tuple[float, float], ...] = (
-            (30.0, player_face - 0.08),
-            (140.0, player_face + 0.08),
-        )
-        ref_ahead = 66.0
-        for h_idx, (s_off, arrival_ang) in enumerate(heavy_specs, start=1):
-            s_turret = cyl6.s_start + s_off
-            est_t = fleet_arrival_time(s_turret - ref_ahead, cylinders)
-            base_ang = arrival_ang - cyl6.spin_rate * est_t
-            heavy_footprints_by_cyl.setdefault(cyl6.cylinder_id, []).append((s_turret, base_ang))
-
-            # Heavy triple-barrel turret bolted onto the hull
-            t_hull_r = station_hull_radius_at(s_off, base_ang, cyl6.length)
-            t_axis = cyl6.axis_origin + cyl6.axis_dir * s_off
-            t_norm = (cyl6.right * math.cos(base_ang) + cyl6.up * math.sin(base_ang)).normalize()
-            t_pos = t_axis + t_norm * (t_hull_r + STATION_TURRET_HEIGHT)
-            turrets.append(
-                StationTurret(
-                    turret_id=next_id,
-                    cylinder_id=cyl6.cylinder_id,
-                    s=s_turret,
-                    base_angle=base_ang,
-                    position=t_pos,
-                    normal=t_norm,
-                    radius=1.95,
-                    hp=STATION_HEAVY_TURRET_HP,
-                    max_hp=STATION_HEAVY_TURRET_HP,
-                    fire_timer=1.35 + (h_idx % 2) * 0.45,
-                    is_heavy=True,
-                    pillar_base=t_axis + t_norm * t_hull_r,
-                )
-            )
-            next_id += 1
+    battery_ship = wave2_cyls[2] if len(wave2_cyls) >= 3 else None  # noqa: PLR2004
+    if battery_ship is not None:
+        turrets = _build_heavy_battery(battery_ship, cylinders)
+        next_id += len(turrets)
 
     # Wave 3 Drum 2 (splittable): 2 rows of compact small turrets on different cut faces, few enough to leave the stage to
     # the guns of the crossfire: (rel_slice, cut_side, base_fire_delay, points: tuple of (s_offset, cut_radial))
@@ -1153,7 +1171,7 @@ def build_station_turrets(
             next_id += 1
 
     for cyl in cylinders:
-        if cyl.is_repair_ship or cyl.carries_boss:
+        if cyl.is_repair_ship or cyl.carries_boss or cyl is battery_ship:
             continue
         if cyl.is_boss_escort:
             for angle, s_off in itertools.product(fleet_gun_rows(cyl, cylinders), FLEET_ROW_OFFSETS):
@@ -1173,7 +1191,6 @@ def build_station_turrets(
             continue
         batteries_per_cylinder = 4 + cyl.wave_index  # Escalate 5 -> 6 -> 7 batteries across Waves 1-3
         cyl_hatches = hatches_by_cyl.get(cyl.cylinder_id, ())
-        cyl_heavies = heavy_footprints_by_cyl.get(cyl.cylinder_id, ())
         # Direction from cylinder axis toward the player's flight corridor (0, 0)
         face_angle = math.atan2(-cyl.center_v, -cyl.center_u)
         spin_sign = 1.0 if cyl.spin_rate >= 0.0 else -1.0
@@ -1210,8 +1227,6 @@ def build_station_turrets(
                     and angle_diff_abs(angle, h.base_angle - h.hinge_side * (h.arc_span * 0.5)) <= h.arc_span * 0.65
                     for h in cyl_hatches
                 ):
-                    continue
-                if any(abs(s - hs) <= 11.5 and angle_diff_abs(angle, ha) <= 0.45 for hs, ha in cyl_heavies):  # noqa: PLR2004
                     continue
                 axis_pt = cyl.axis_origin + cyl.axis_dir * (s - cyl.s_start)
                 normal = (cyl.right * math.cos(angle) + cyl.up * math.sin(angle)).normalize()
