@@ -1862,24 +1862,11 @@ def test_fleet_stage_wave3_drum2_cut_face_small_turret_formations() -> None:
     world = GameWorld(stage="fleet")
     cyl8 = world.station_cylinders[7]
     cut_turrets = [t for t in world.turrets if t.is_cut_turret and not t.is_crossfire]
-    assert len(cut_turrets) == 9
-    g1 = [t for t in cut_turrets if t.cut_group == 1]
-    g2 = [t for t in cut_turrets if t.cut_group == 2]
     assert all(t.hp == 1 for t in cut_turrets)
-
-    # Each group sits on a distinct cut face (different (cut_rel_slice, cut_side) pair)
-    group_faces = [{(t.cut_rel_slice, t.cut_side) for t in grp} for grp in (g1, g2)]
-    assert all(len(f) == 1 for f in group_faces)
-    assert group_faces[0] != group_faces[1]
-
-    # Group 1: longitudinal column along flight direction s (constant cut_radial)
-    assert len(g1) == 5
-    assert len({t.cut_radial for t in g1}) == 1
-    assert all(t0.s < t1.s for t0, t1 in itertools.pairwise(g1))
-
-    # Group 2: diagonal line (both s and cut_radial strictly increasing together)
-    assert len(g2) == 4
-    assert all(t0.s < t1.s and t0.cut_radial < t1.cut_radial for t0, t1 in itertools.pairwise(g2))
+    # Two rings of four, with one gun of each on every piece of the ship
+    rings = Counter((t.cut_group, t.s) for t in cut_turrets)
+    assert sorted(rings.values()) == [4, 4]
+    assert len({(t.cut_group, t.cut_rel_slice) for t in cut_turrets}) == 8
 
     # Concealed inside the closed cylinder before split
     world.player.s = cyl8.s_start - 140.0
@@ -1910,6 +1897,41 @@ def test_fleet_stage_wave3_drum2_cut_face_small_turret_formations() -> None:
                     seen_laser_groups.add(t.cut_group)
     assert seen_visible_groups == {1, 2}
     assert seen_laser_groups == {1, 2}
+
+
+def test_a_quarter_turn_of_the_split_ship_puts_all_units_in_the_place_of_others() -> None:
+    world = GameWorld(stage="fleet")
+    world.invincible = True
+    ship = next(c for c in world.station_cylinders if c.is_splittable)
+
+    def places() -> dict[str, list[tuple[float, float, float]]]:
+        found: dict[str, list[tuple[float, float, float]]] = {}
+        units = [
+            *(
+                ("crossfire" if t.is_crossfire else "gun", t.position)
+                for t in world.turrets
+                if t.cylinder_id == ship.cylinder_id
+            ),
+            *(("fighter", e.position) for e in world.enemies if e.cut_side != 0 and e.active),
+        ]
+        center = sum((p.axis_origin for p in world.station_split_pieces), Vec3()) * 0.25
+        for kind, position in units:
+            rel = position - center
+            found.setdefault(kind, []).append((rel.dot(ship.right), rel.dot(ship.up), rel.dot(ship.axis_dir)))
+        return found
+
+    # Whole, and then open
+    for ahead, count in ((130.0, 24), (10.0, 32)):
+        world.player.s = ship.s_start - ahead
+        world.update(1.0 / 60.0, InputState())
+        found = places()
+        if count == 32:
+            assert {kind: len(spots) for kind, spots in found.items()} == {"gun": 32, "crossfire": 4, "fighter": 20}
+        for kind, spots in found.items():
+            if ahead > 100.0 and kind == "crossfire":
+                continue
+            for x, y, z in spots:
+                assert min(math.dist((-y, x, z), other) for other in spots) < 0.05
 
 
 def _world_in_the_crossing() -> GameWorld:

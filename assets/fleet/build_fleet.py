@@ -17,7 +17,6 @@ from __future__ import annotations
 
 import math
 import sys
-from functools import partial
 from pathlib import Path
 
 import bpy
@@ -568,9 +567,9 @@ def build_ironclad():
     hull_guides()
 
 
-def build_split_wedge(index=0):
-    """A quarter of the ship that splits: plain plates outside, and decks full of machines on the two cut faces."""
-    first = 1 + index * 3
+def build_split_wedge():
+    """A quarter of the ship that splits, which the game uses four times: plain plates, and decks on the cut faces."""
+    first = 1
     facets = range(first, first + 3)
     middle = (first + 1.5) * STEP
     known = set(STATE.collection.objects)
@@ -595,7 +594,7 @@ def build_split_wedge(index=0):
             for k in range(cells):
                 a, b = s0 + 0.8 + k * (s1 - s0 - 1) / cells, s0 + 0.3 + (k + 1) * (s1 - s0 - 1) / cells
                 for band, (r0, r1) in enumerate(((0.9, 5.2), (6.0, 10.9), (11.7, 15.6))):
-                    kind = (i * 3 + k * 2 + band * 5 + index + side) % 6
+                    kind = (i * 3 + k * 2 + band * 5 + side) % 6
                     if kind in (0, 3):
                         wall("black", r0, r1, a, b, 0.04)
                         wall("lamp", r0 + 0.4, r0 + 0.65, a + 0.4, b - 0.4, 0.07)
@@ -742,7 +741,7 @@ def build_split_ship():
     for index in range(4):
         middle = (1 + index * 3 + 1.5) * STEP
         spread = at(middle, 9.0, 0)
-        place(lambda index=index: build_split_wedge(index), spread, 1.0, Matrix.Rotation(middle, 4, "Y"))
+        place(build_split_wedge, spread, 1.0, Matrix.Rotation(middle, 4, "Y"))
         for t in WORLD.turrets:
             if t.is_cut_turret and t.cut_rel_slice == index:
                 edge = middle + t.cut_side * math.pi / 4
@@ -826,7 +825,7 @@ FLEET = {
     "hatch_door": (build_hatch_door, 8.0, (0.36, 0.78, 0.74)),
     "hatch_bay_single": (build_hatch_bay_single, 8.0, (0.36, 0.78, 0.74)),
     "hatch_door_single": (build_hatch_door_single, 8.0, (0.36, 0.78, 0.74)),
-    **{f"split_wedge_{i}": (partial(build_split_wedge, i), SHIP, (0.86, 0.60, 0.40)) for i in range(4)},
+    "split_wedge": (build_split_wedge, SHIP, (0.86, 0.60, 0.40)),
 }
 WORLD = None
 if sys.argv[sys.argv.index("--") + 1] == "preview":

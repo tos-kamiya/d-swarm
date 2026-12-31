@@ -104,7 +104,8 @@ from dswarm.tuning import (
     MOON_TANK_PATROL_SPEED,
     MOON_TOWER_EMITTER_HEIGHT,
     OCTAHEDRON_LOCAL_DIRS,
-    PARKED_DRONE_ROWS,
+    PARKED_DRONE_FIRST_OFFSET,
+    PARKED_DRONE_RADIAL,
     PARKED_DRONE_SPACING,
     PYRAMID_LOCAL_VERTS,
     REPAIR_BOT_DROP,
@@ -144,6 +145,9 @@ from dswarm.tuning import (
     SPIRAL_CLOSE_SPEED,
     SPIRAL_RADIUS_U,
     SPIRAL_RADIUS_V,
+    SPLIT_HULL_GUNS,
+    SPLIT_SMALL_GUN_OFFSETS,
+    SPLIT_SMALL_GUN_RADIAL,
     SPRINGER_COLUMNS,
     SPRINGER_GAP_COLUMNS,
     SPRINGER_GAPS,
@@ -890,6 +894,15 @@ def station_hull_radius_at(s_local: float, hull_angle: float, length: float = ST
     return warship_hull_radius(s_local, hull_angle, STATION_RADIUS, length)
 
 
+def split_hull_radius_at(s_local: float, from_middle: float, length: float = STATION_SEGMENT_LENGTH) -> float:
+    """Return the armor surface radius of the ship that splits, whose quarters are all alike.
+
+    from_middle is the angle from the middle of any of its pieces.
+    """
+    quarter = math.tau / STATION_SPLIT_SLICE_COUNT
+    return station_hull_radius_at(s_local, STATION_SPLIT_PHASE + (from_middle + quarter / 2.0) % quarter, length)
+
+
 def _fleet_slow_zones(cylinders: Sequence[StationCylinder]) -> list[tuple[float, float]]:
     """Return (start_s, end_s) of the half-speed zones, at Wave 2 and at the ship that splits, in order."""
     zones: list[tuple[float, float]] = []
@@ -1088,6 +1101,31 @@ def _build_heavy_battery(cyl: StationCylinder, cylinders: Sequence[StationCylind
     return turrets
 
 
+def _build_split_hull_guns(
+    cyl: StationCylinder, pieces: Sequence[StationSplitPiece], first_id: int
+) -> list[StationTurret]:
+    """Place the same guns on the armor of every piece of the ship that splits."""
+    guns: list[StationTurret] = []
+    for ring, (offset, from_middle) in enumerate(SPLIT_HULL_GUNS):
+        for piece in pieces:
+            angle = piece.angle + from_middle
+            normal = (cyl.right * math.cos(angle) + cyl.up * math.sin(angle)).normalize()
+            foot = split_hull_radius_at(offset, from_middle, cyl.length)
+            guns.append(
+                StationTurret(
+                    turret_id=first_id + len(guns),
+                    cylinder_id=cyl.cylinder_id,
+                    s=cyl.s_start + offset,
+                    base_angle=angle,
+                    position=cyl.axis_origin + cyl.axis_dir * offset + normal * (foot + STATION_TURRET_HEIGHT),
+                    normal=normal,
+                    fire_timer=1.2 + (ring % 3) * 0.25 + piece.slice_index * 0.55,
+                    split_piece_id=piece.piece_id,
+                )
+            )
+    return guns
+
+
 def build_station_turrets(
     cylinders: list[StationCylinder],
     hatches: list[StationHatch] | None = None,
@@ -1110,41 +1148,38 @@ def build_station_turrets(
         turrets = _build_heavy_battery(battery_ship, cylinders)
         next_id += len(turrets)
 
-    # Wave 3 Drum 2 (splittable): 2 rows of compact small turrets on different cut faces, few enough to leave the stage to
-    # the guns of the crossfire: (rel_slice, cut_side, base_fire_delay, points: tuple of (s_offset, cut_radial))
-    cut_group_specs: tuple[tuple[int, int, float, tuple[tuple[float, float], ...]], ...] = (
-        # Straight longitudinal column along flight direction s
-        (0, -1, 1.65, ((22.0, 7.0), (28.0, 7.0), (34.0, 7.0), (40.0, 7.0), (46.0, 7.0))),
-        # Diagonal line stepping uniformly in both s and radial depth
-        (1, -1, 1.45, ((82.0, 2.0), (88.5, 4.6), (95.0, 7.2), (101.5, 9.8))),
-    )
+    # Wave 3 Drum 2 (splittable): every piece carries the same guns. Those on the cut faces are few enough to leave the
+    # stage to the guns of the crossfire.
     for cyl in cylinders:
         if not cyl.is_splittable:
             continue
-        for group_id, (rel_slice, cut_side, base_fire, pts) in enumerate(cut_group_specs, start=1):
-            for p_idx, (s_off, cut_r) in enumerate(pts):
-                axis_pt = cyl.axis_origin + cyl.axis_dir * s_off
-                turrets.append(
-                    StationTurret(
-                        turret_id=next_id,
-                        cylinder_id=cyl.cylinder_id,
-                        s=cyl.s_start + s_off,
-                        base_angle=0.0,
-                        position=axis_pt,
-                        normal=cyl.up,
-                        radius=STATION_SMALL_TURRET_RADIUS,
-                        hp=1,
-                        max_hp=1,
-                        fire_timer=base_fire + p_idx * 0.28,
-                        pillar_base=axis_pt,
-                        is_cut_turret=True,
-                        cut_group=group_id,
-                        cut_rel_slice=rel_slice,
-                        cut_side=cut_side,
-                        cut_radial=cut_r,
-                    )
+        hull_guns = _build_split_hull_guns(cyl, pieces_by_cyl.get(cyl.cylinder_id, ()), next_id)
+        turrets += hull_guns
+        next_id += len(hull_guns)
+        for ring, arm in itertools.product(range(len(SPLIT_SMALL_GUN_OFFSETS)), range(STATION_SPLIT_SLICE_COUNT)):
+            s_off = SPLIT_SMALL_GUN_OFFSETS[ring]
+            axis_pt = cyl.axis_origin + cyl.axis_dir * s_off
+            turrets.append(
+                StationTurret(
+                    turret_id=next_id,
+                    cylinder_id=cyl.cylinder_id,
+                    s=cyl.s_start + s_off,
+                    base_angle=0.0,
+                    position=axis_pt,
+                    normal=cyl.up,
+                    radius=STATION_SMALL_TURRET_RADIUS,
+                    hp=1,
+                    max_hp=1,
+                    fire_timer=1.5 + arm * 0.28,
+                    pillar_base=axis_pt,
+                    is_cut_turret=True,
+                    cut_group=ring + 1,
+                    cut_rel_slice=arm,
+                    cut_side=-1,
+                    cut_radial=SPLIT_SMALL_GUN_RADIAL,
                 )
-                next_id += 1
+            )
+            next_id += 1
         for arm in range(STATION_SPLIT_SLICE_COUNT):
             axis_pt = cyl.axis_origin + cyl.axis_dir * CROSSFIRE_GUN_OFFSET
             turrets.append(
@@ -1171,7 +1206,7 @@ def build_station_turrets(
             next_id += 1
 
     for cyl in cylinders:
-        if cyl.is_repair_ship or cyl.carries_boss or cyl is battery_ship:
+        if cyl.is_repair_ship or cyl.carries_boss or cyl.is_splittable or cyl is battery_ship:
             continue
         if cyl.is_boss_escort:
             for angle, s_off in itertools.product(fleet_gun_rows(cyl, cylinders), FLEET_ROW_OFFSETS):
@@ -1232,12 +1267,6 @@ def build_station_turrets(
                 normal = (cyl.right * math.cos(angle) + cyl.up * math.sin(angle)).normalize()
                 hull_r = station_hull_radius_at(s - cyl.s_start, angle, cyl.length)
                 pos = axis_pt + normal * (hull_r + STATION_TURRET_HEIGHT)
-                split_piece_id = 0
-                cyl_pieces = pieces_by_cyl.get(cyl.cylinder_id)
-                if cyl_pieces:
-                    wrapped = (angle - STATION_SPLIT_PHASE) % (2.0 * math.pi)
-                    sector_idx = int((wrapped / (2.0 * math.pi)) * len(cyl_pieces)) % len(cyl_pieces)
-                    split_piece_id = cyl_pieces[sector_idx].piece_id
                 turrets.append(
                     StationTurret(
                         turret_id=next_id,
@@ -1247,7 +1276,6 @@ def build_station_turrets(
                         position=pos,
                         normal=normal,
                         fire_timer=1.2 + m_idx * 0.55 + (b_idx % 3) * 0.25,
-                        split_piece_id=split_piece_id,
                     )
                 )
                 next_id += 1
@@ -1662,9 +1690,9 @@ def build_station_enemies(
     for cyl in cylinders:
         if not cyl.is_splittable:
             continue
-        for r_idx, (rel_slice, cut_side, first_s, cut_radial) in enumerate(PARKED_DRONE_ROWS):
+        for rel_slice in range(STATION_SPLIT_SLICE_COUNT):
             for slot_idx in range(STATION_HATCH_COLS):
-                s_off = first_s + slot_idx * PARKED_DRONE_SPACING
+                s_off = PARKED_DRONE_FIRST_OFFSET + slot_idx * PARKED_DRONE_SPACING
                 host_s = cyl.s_start + s_off
                 enemies.append(
                     Enemy(
@@ -1687,11 +1715,11 @@ def build_station_enemies(
                         max_hp=1,
                         fire_timer=999.0,
                         host_cylinder_id=cyl.cylinder_id,
-                        host_group=r_idx + 1,
+                        host_group=rel_slice + 1,
                         hatch_slot=slot_idx,
                         cut_rel_slice=rel_slice,
-                        cut_side=cut_side,
-                        cut_radial=cut_radial,
+                        cut_side=1,
+                        cut_radial=PARKED_DRONE_RADIAL,
                     )
                 )
 

@@ -326,7 +326,7 @@ class StationTurret:
     pillar_base: Vec3 = field(default_factory=lambda: Vec3(0.0, 0.0, 0.0))
     split_piece_id: int = 0
     is_cut_turret: bool = False
-    cut_group: int = 0  # 1: longitudinal line, 2: diagonal line, 3 and 4: crossfire
+    cut_group: int = 0  # 1 and 2: rings of small guns, 3 and 4: crossfire
     cut_rel_slice: int = 0  # Slice offset relative to cyl.split_seam_index (0..3)
     cut_side: int = 0  # -1 (-half_arc wall) or +1 (+half_arc wall)
     cut_radial: float = 0.0  # Distance from wedge central spine along the flat cut face (m)

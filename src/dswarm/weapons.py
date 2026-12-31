@@ -42,6 +42,7 @@ from dswarm.geometry import (
 )
 from dswarm.placement import (
     closest_point_to_split_piece,
+    split_hull_radius_at,
     station_hull_radius_at,
 )
 from dswarm.planet import (
@@ -855,8 +856,8 @@ class Weapons:
             if 0.0 <= axial <= piece.length:
                 radial_u = rel.dot(piece.right)
                 radial_v = rel.dot(piece.up)
-                hull_angle = math.atan2(radial_v, radial_u) - piece.angle + (piece.slice_index + 0.5) * math.pi / 3.0
-                if math.hypot(radial_u, radial_v) > station_hull_radius_at(axial, hull_angle, piece.length) + radius:
+                from_middle = math.atan2(radial_v, radial_u) - piece.angle
+                if math.hypot(radial_u, radial_v) > split_hull_radius_at(axial, from_middle, piece.length) + radius:
                     continue
                 signed_dist, _qu, _qv, _nu, _nv = closest_point_to_split_piece(
                     piece, piece.center_u + radial_u, piece.center_v + radial_v

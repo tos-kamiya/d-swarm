@@ -104,7 +104,7 @@ The ships themselves cannot be destroyed. The internal name is `StationCylinder.
 | <img src="characters/mining_ship.png" width="200" alt="Mining ship"> | `mining_ship` | Mining ship | Fleet | `mining_ship` |
 | <img src="characters/carrier.png" width="200" alt="Aircraft carrier"> | `carrier` | Aircraft carrier | Fleet | `carrier` |
 | <img src="characters/ironclad.png" width="200" alt="Ironclad"> | `ironclad` | Ironclad | Fleet | `ironclad` |
-| <img src="characters/split_ship.png" width="200" alt="Ship that splits into four"> | `is_splittable` | Ship that splits into four | Fleet | `split_wedge_0` to `split_wedge_3` |
+| <img src="characters/split_ship.png" width="200" alt="Ship that splits into four"> | `is_splittable` | Ship that splits into four | Fleet | `split_wedge` |
 
 ## Updating the Images
 

@@ -104,7 +104,7 @@
 | <img src="characters/mining_ship.png" width="200" alt="採掘母船"> | `mining_ship` | 採掘母船 | 艦隊 | `mining_ship` |
 | <img src="characters/carrier.png" width="200" alt="航空母艦"> | `carrier` | 航空母艦 | 艦隊 | `carrier` |
 | <img src="characters/ironclad.png" width="200" alt="重装艦"> | `ironclad` | 重装艦 | 艦隊 | `ironclad` |
-| <img src="characters/split_ship.png" width="200" alt="4分割する船"> | `is_splittable` | 4分割する船 | 艦隊 | `split_wedge_0` 〜 `split_wedge_3` |
+| <img src="characters/split_ship.png" width="200" alt="4分割する船"> | `is_splittable` | 4分割する船 | 艦隊 | `split_wedge` |
 
 ## 画像の撮り直し
 

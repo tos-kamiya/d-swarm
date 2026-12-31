@@ -338,10 +338,7 @@ def _capture_catalog(out: Path) -> None:
     catalog.save("crossfire_turret", [("heavy_turret", Mat4())], tint=CROSSFIRE_GUN_TINT)
     catalog.save(
         "split_ship",
-        [
-            (f"split_wedge_{idx}", Mat4.from_rotation(math.tau * (idx + 0.5) / 4.0, Vec3(0.0, 0.0, 1.0)))
-            for idx in range(4)
-        ],
+        [("split_wedge", Mat4.from_rotation(math.tau * (idx + 0.5) / 4.0, Vec3(0.0, 0.0, 1.0))) for idx in range(4)],
     )
 
     right, up, forward = Vec3(1.0, 0.0, 0.0), Vec3(0.0, 1.0, 0.0), Vec3(0.0, 0.0, -1.0)

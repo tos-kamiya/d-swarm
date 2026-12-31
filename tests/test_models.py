@@ -33,7 +33,7 @@ ARMORED_SHIPS = (
     "mining_ship",
     "carrier",
     "ironclad",
-    *(f"split_wedge_{i}" for i in range(4)),
+    "split_wedge",
     "hatch_bay",
     "hatch_bay_single",
     "hatch_door",
@@ -230,16 +230,15 @@ def test_ships_follow_the_hull_that_units_stand_on() -> None:
         assert max(gaps.values()) < 0.15
 
 
-def test_split_wedges_are_centered_on_the_x_axis() -> None:
-    for index in range(4):
-        model = load_model(f"split_wedge_{index}")
-        angles = [
-            math.atan2(model.positions[i + 1], model.positions[i])
-            for i in range(0, len(model.positions), 3)
-            if math.hypot(model.positions[i], model.positions[i + 1]) > 10.0
-        ]
-        assert math.isclose(min(angles), -math.pi / 4, abs_tol=0.03)
-        assert math.isclose(max(angles), math.pi / 4, abs_tol=0.03)
+def test_split_wedge_is_centered_on_the_x_axis() -> None:
+    model = load_model("split_wedge")
+    angles = [
+        math.atan2(model.positions[i + 1], model.positions[i])
+        for i in range(0, len(model.positions), 3)
+        if math.hypot(model.positions[i], model.positions[i + 1]) > 10.0
+    ]
+    assert math.isclose(min(angles), -math.pi / 4, abs_tol=0.03)
+    assert math.isclose(max(angles), math.pi / 4, abs_tol=0.03)
 
 
 def test_pillar_rows_reach_their_tips() -> None:

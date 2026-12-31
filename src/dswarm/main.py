@@ -124,7 +124,6 @@ from dswarm.tuning import (
     STAGE_ORDER,
     STATION_RADIUS,
     STATION_SPLIT_ROAD_HALF_WIDTH,
-    STATION_SPLIT_SLICE_COUNT,
     STATION_VIS_RANGE,
     STRONGHOLD_BOSS_SHAPES,
     STRONGHOLD_OCULUS_RADIUS,
@@ -793,7 +792,7 @@ class GameWindow(pyglet.window.Window):
         self._energy_tower_draws: list[_SolidDraw] = []
         self._tower_field_gpu: _GpuModel | None = None
         self._fleet_ship_gpus: dict[str, _GpuModel] = {}
-        self._station_split_slice_gpus: tuple[_GpuModel, ...] = ()
+        self._split_wedge_gpu: _GpuModel | None = None
         self._repair_pillars_gpu: _GpuModel | None = None
         self._moon_floor_gpu: _GpuMesh | None = None
         self._moon_city_gpu: _GpuModel | None = None
@@ -1220,7 +1219,7 @@ class GameWindow(pyglet.window.Window):
         self._energy_tower_draws = []
         self._tower_field_gpu = None
         self._fleet_ship_gpus = {}
-        self._station_split_slice_gpus = ()
+        self._split_wedge_gpu = None
         self._repair_pillars_gpu = None
         self._moon_floor_gpu = None
         self._moon_city_gpu = None
@@ -1254,9 +1253,7 @@ class GameWindow(pyglet.window.Window):
                     self._solid_program,
                     self._unlit_program,
                 )
-                self._station_split_slice_gpus = tuple(
-                    self._load_solid(f"split_wedge_{slice_idx}") for slice_idx in range(STATION_SPLIT_SLICE_COUNT)
-                )
+                self._split_wedge_gpu = self._load_solid("split_wedge")
             dust = build_spacedust_mesh(tuple(f.position for f in self.world.rail.sample_frames))
             self._dust_vlist = self._upload(dust, gl.GL_POINTS)
 
@@ -4136,9 +4133,9 @@ class GameWindow(pyglet.window.Window):
             scene.fleet.extend(
                 _SolidDraw(self._repair_pillars_gpu, self._station_model_matrix(c)) for c in ships if c.is_repair_ship
             )
-        if self._station_split_slice_gpus:
+        if self._split_wedge_gpu is not None:
             scene.split_pieces = [
-                _SolidDraw(self._station_split_slice_gpus[p.slice_index], self._station_split_piece_model_matrix(p))
+                _SolidDraw(self._split_wedge_gpu, self._station_split_piece_model_matrix(p))
                 for p in world.fleet_stage.visible_station_split_pieces()
             ]
         ship_by_id = {c.cylinder_id: c for c in ships}

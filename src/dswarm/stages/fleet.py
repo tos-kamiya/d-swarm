@@ -18,6 +18,7 @@ from dswarm.placement import (
     fleet_boss_base_angle,
     fleet_boss_ship_angle,
     fleet_cruise_speed,
+    split_hull_radius_at,
     station_hull_radius_at,
 )
 from dswarm.poses import leech_placement
@@ -427,7 +428,7 @@ class FleetStage:
                         axis_pt = split_piece.axis_origin + split_piece.axis_dir * s_local
                         normal = (split_piece.right * math.cos(angle) + split_piece.up * math.sin(angle)).normalize()
                         turret.normal = normal
-                        hull_r = station_hull_radius_at(s_local, turret.base_angle, split_piece.length)
+                        hull_r = split_hull_radius_at(s_local, local_rel, split_piece.length)
                         turret.position = axis_pt + normal * (hull_r + STATION_TURRET_HEIGHT)
                     else:
                         angle = turret.base_angle + t_cyl.angle
