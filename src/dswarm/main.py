@@ -114,12 +114,12 @@ from dswarm.tuning import (
     CROSSFIRE_CORE_RADIUS,
     FLEET_GUN_BEAM_RADIUS,
     LAUNCHED_BEACON_TINT,
+    LEVEL_FLARE_RAD,
     LOCKON_RADIUS,
     MAX_LOCKONS,
     MAX_SCORE_POPUPS,
     MISSILE_CAPACITY,
     OUTWARD_FLARE_RAD,
-    PLANET_HOVER_FLARE_RAD,
     PLAYER_RADIUS,
     SHAFT_SWEEP_RADIUS,
     SHELL_RADIUS,
@@ -1667,7 +1667,7 @@ class GameWindow(pyglet.window.Window):
         ship_r, ship_u, ship_f = compute_outward_ship_frame(
             p.forward,
             p.outward_dir,
-            flare_rad=math.radians(8.0) + p.pitch_angle,
+            flare_rad=LEVEL_FLARE_RAD + p.pitch_angle,
         )
         basis = build_basis_matrix(p.world_pos, ship_r, ship_u, ship_f)
         evade_yaw = (
@@ -1726,7 +1726,7 @@ class GameWindow(pyglet.window.Window):
                 bank_angle, Vec3(0.0, 0.0, 1.0)
             )
         p = self.world.player
-        base_flare = OUTWARD_FLARE_RAD if self.world.stage in ("space", "asteroid", "fleet") else PLANET_HOVER_FLARE_RAD
+        base_flare = OUTWARD_FLARE_RAD if self.world.stage in ("space", "asteroid", "fleet") else LEVEL_FLARE_RAD
         evade_turn = (
             self.world.asteroid_evade_turn if (self.world.stage == "asteroid" and self.world.asteroid_cleared) else 0.0
         )

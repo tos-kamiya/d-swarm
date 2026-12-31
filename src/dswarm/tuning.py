@@ -132,8 +132,8 @@ OCTAHEDRON_LOCAL_DIRS: tuple[Vec3, ...] = (
 
 # Formation geometry
 SPACE_WINGMAN_COUNT = 5
-OUTWARD_FLARE_RAD = math.radians(34.0)
-PLANET_HOVER_FLARE_RAD = math.radians(30.0)
+OUTWARD_FLARE_RAD = math.radians(34.0)  # Wingmen on the ring point their noses away from its center
+LEVEL_FLARE_RAD = math.radians(8.0)  # The player, and the wingmen in the V: just enough to show the shape of the ship
 SPACE_RING_RADIUS = 19.25  # Fixed wide radius (1.1x of 17.5) for the deep-space circular formation
 PLAYER_MAX_PLANAR_OFFSET = 6.5  # Max shift from the 12 o'clock base point within the space circle plane
 WINGMAN_MAX_PLANAR_OFFSET = 2.8  # Max autonomous shift from each wingman's base point in the circle plane
