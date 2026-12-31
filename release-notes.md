@@ -1,5 +1,12 @@
 # d-swarm Release Notes
 
+## 0.11.2
+
+- Each upgrade of your missiles now adds two missiles instead of one, for up to
+  26. With all three upgrades, that is enough for two full salvos in a row.
+- The gaps in the missile meter are a little narrower, so that it still fits
+  below the HP bar.
+
 ## 0.11.1
 
 - The howitzers of Stage 5 fire as they did in 0.10.1 again. In 0.11.0, their
