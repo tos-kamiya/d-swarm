@@ -45,6 +45,15 @@ def test_one_spiral_in_each_stage_but_the_stronghold() -> None:
     assert counts == {"space": 1, "asteroid": 1, "moon": 1, "fleet": 1, "planet": 1, "stronghold": 0}
 
 
+def test_the_spiral_does_not_shift_the_numbers_of_the_howitzers() -> None:
+    # Which of their shells go wide depends on whether the number is odd or even
+    enemies = GameWorld(stage="planet").enemies
+    first = next(e for e in enemies if e.kind == "howitzer")
+    before = [e for e in enemies if e.kind in ("flank", "swoop", "bomber")]
+    assert first.enemy_id == len(before) + 1
+    assert enemies[-1].kind == "spiral"
+
+
 def test_spirals_raise_the_limits_up_to_the_top() -> None:
     world = GameWorld(stage="space")
     p = world.player

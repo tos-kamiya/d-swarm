@@ -2599,10 +2599,6 @@ def build_planet_enemies(rail: RailPath, planet: PlanetSurface) -> list[Enemy]:
             fire_stagger=0.62,
         )
 
-    # Alone in the glide after the entry. It starts far ahead, as the craft is still fast
-    radius = (PLANET_SPIRAL_RADIUS, PLANET_SPIRAL_RADIUS)
-    _append_spiral(enemies, rail, planet_course_s(rail, 0.147), ahead=115.0, center_v=PLANET_SPIRAL_V, radius=radius)
-
     # Bomber flights hold above the flight path and drop bombs: (trig_frac, lateral offsets)
     bomber_specs: list[tuple[float, tuple[float, ...]]] = [
         (0.335, (0.0,)),
@@ -2675,6 +2671,10 @@ def build_planet_enemies(rail: RailPath, planet: PlanetSurface) -> list[Enemy]:
                 )
             )
 
+    # Alone in the glide after the entry. It starts far ahead, as the craft is still fast. Added last, because
+    # the numbers of the howitzers decide which of their shells go wide
+    radius = (PLANET_SPIRAL_RADIUS, PLANET_SPIRAL_RADIUS)
+    _append_spiral(enemies, rail, planet_course_s(rail, 0.147), ahead=115.0, center_v=PLANET_SPIRAL_V, radius=radius)
     return enemies
 
 
