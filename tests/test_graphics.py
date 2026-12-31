@@ -74,6 +74,7 @@ from dswarm.tuning import (
     MOON_ROOF,
     MOON_TERRAIN_SEED,
 )
+from dswarm.world import GameWorld
 
 
 def test_package_version() -> None:
@@ -347,6 +348,25 @@ def test_moon_rooftop_has_one_steel_surface() -> None:
         if math.isclose(height, roof) and city.normals[3 * vertex + 1] > 0
     ]
     assert top == ["steel"] * 4
+
+
+def test_moon_city_leaves_the_flight_path_and_the_plants_free() -> None:
+    world = GameWorld(stage="moon")
+    city = build_moon_city(world.crater_ridges)
+    points = [Vec3(*city.positions[i : i + 3]) for i in range(0, len(city.positions), 3)]
+    tower_x, _, tower_z = MOON_ROOF
+    others = [p for p in points if abs(p.x - tower_x) > 3.0 or abs(p.z - tower_z) > 3.0]
+    assert max(p.y for p in others) < 9.5  # The level flight is at 10.6
+    assert max(p.y for p in points if abs(p.x) < 4.0) < 2.5
+    assert max(math.hypot(p.x, p.z - tower_z - 10.0) for p in points) < 36.0
+    # The city gets lower toward its outskirts
+    away = [
+        (math.hypot(p.x, p.z - tower_z - 10.0), p.y - moon_terrain_height(p.x, p.z, world.crater_ridges))
+        for p in others
+    ]
+    assert max(y for r, y in away if r > 24.0) < 4.0 < max(y for r, y in away if r < 18.0)
+    # Built from the same seed every time
+    assert build_moon_city(world.crater_ridges) == city
 
 
 def test_guide_lines_of_the_moon_run_above_its_ground() -> None:
