@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import itertools
 import math
 import random
 from dataclasses import replace
@@ -69,16 +70,16 @@ from dswarm.tuning import (
     ENEMY_DESPAWN_BEHIND,
     ENEMY_FORMATIONS,
     FLEET_BOSS_FIRST_FACING_DELAY,
-    FLEET_BOSS_FOOTPRINT,
     FLEET_BOSS_HOLD_OFFSET,
     FLEET_BOSS_HP,
     FLEET_BOSS_OFFSET,
     FLEET_BOSS_RADIUS,
     FLEET_ESCORT_DRONE_CLOSE_SPEED,
     FLEET_ESCORT_DRONE_ROWS,
-    FLEET_ESCORT_ROW_FOOTPRINT,
     FLEET_FORMATION_PITCH,
     FLEET_FORMATION_SIZE,
+    FLEET_ROW_COUNT,
+    FLEET_ROW_OFFSETS,
     FLEET_SLOW_RAMP_DIST,
     FLEET_SLOW_SPEED,
     FLEET_WAVE2_SLOW_AHEAD,
@@ -944,11 +945,23 @@ def fleet_boss_base_angle(host: StationCylinder, cylinders: Sequence[StationCyli
     return face_angle - host.spin_rate * (_fleet_hold_time(host, cylinders) + FLEET_BOSS_FIRST_FACING_DELAY)
 
 
+def fleet_gun_rows(cyl: StationCylinder, cylinders: Sequence[StationCylinder]) -> list[float]:
+    """Return the hull angles of the rows of guns on a finale ship.
+
+    The boss sits midway between two rows of its host. A row of the escort faces the player at the same time as the boss.
+    """
+    face_angle = math.atan2(-cyl.center_v, -cyl.center_u)
+    first = face_angle - cyl.spin_rate * (_fleet_hold_time(cyl, cylinders) + FLEET_BOSS_FIRST_FACING_DELAY)
+    step = math.tau / FLEET_ROW_COUNT
+    return [first + (row + (0.5 if cyl.carries_boss else 0.0)) * step for row in range(FLEET_ROW_COUNT)]
+
+
 def _fleet_escort_rows(cyl: StationCylinder, cylinders: Sequence[StationCylinder]) -> list[tuple[float, float]]:
     """Return (axial offset, hull angle) of the center of each mini-fighter row on the boss escort ship."""
     face_angle = math.atan2(-cyl.center_v, -cyl.center_u)
     quarter_turn = 0.5 * math.pi / abs(cyl.spin_rate)
-    first_facing = _fleet_hold_time(cyl, cylinders) + 2.0
+    # Midway between two rows of guns
+    first_facing = _fleet_hold_time(cyl, cylinders) + FLEET_BOSS_FIRST_FACING_DELAY - 0.5 * quarter_turn
     return [
         (s_off, face_angle - cyl.spin_rate * (first_facing + turns * quarter_turn))
         for s_off, turns in FLEET_ESCORT_DRONE_ROWS
@@ -1135,6 +1148,22 @@ def build_station_turrets(
     for cyl in cylinders:
         if cyl.is_repair_ship:
             continue
+        if cyl.carries_boss or cyl.is_boss_escort:
+            for angle, s_off in itertools.product(fleet_gun_rows(cyl, cylinders), FLEET_ROW_OFFSETS):
+                normal = (cyl.right * math.cos(angle) + cyl.up * math.sin(angle)).normalize()
+                hull_r = station_hull_radius_at(s_off, angle, cyl.length)
+                turrets.append(
+                    StationTurret(
+                        turret_id=next_id,
+                        cylinder_id=cyl.cylinder_id,
+                        s=cyl.s_start + s_off,
+                        base_angle=angle,
+                        position=cyl.axis_origin + cyl.axis_dir * s_off + normal * (hull_r + STATION_TURRET_HEIGHT),
+                        normal=normal,
+                    )
+                )
+                next_id += 1
+            continue
         batteries_per_cylinder = 4 + cyl.wave_index  # Escalate 5 -> 6 -> 7 batteries across Waves 1-3
         cyl_hatches = hatches_by_cyl.get(cyl.cylinder_id, ())
         cyl_heavies = heavy_footprints_by_cyl.get(cyl.cylinder_id, ())
@@ -1143,18 +1172,6 @@ def build_station_turrets(
         spin_sign = 1.0 if cyl.spin_rate >= 0.0 else -1.0
         s_lo = cyl.s_start + 12.0
         s_hi = cyl.s_end - 18.0
-        # Hull spots taken by the finale boss or its escort's mini-fighters: (s, angle, axial and angular half-size)
-        reserved: list[tuple[float, float, float, float]] = []
-        if cyl.carries_boss:
-            reserved.append(
-                (cyl.s_start + FLEET_BOSS_OFFSET, fleet_boss_base_angle(cyl, cylinders), *FLEET_BOSS_FOOTPRINT)
-            )
-        if cyl.is_boss_escort:
-            reserved.extend(
-                (cyl.s_start + s_off, ang, *FLEET_ESCORT_ROW_FOOTPRINT)
-                for s_off, ang in _fleet_escort_rows(cyl, cylinders)
-            )
-
         for b_idx in range(batteries_per_cylinder):
             frac = b_idx / max(1, batteries_per_cylinder - 1)
             base_s = s_lo + frac * (s_hi - s_lo)
@@ -1186,8 +1203,6 @@ def build_station_turrets(
                     and angle_diff_abs(angle, h.base_angle - h.hinge_side * (h.arc_span * 0.5)) <= h.arc_span * 0.65
                     for h in cyl_hatches
                 ):
-                    continue
-                if any(abs(s - rs) <= ds_r and angle_diff_abs(angle, ra) <= da_r for rs, ra, ds_r, da_r in reserved):
                     continue
                 if any(abs(s - hs) <= 11.5 and angle_diff_abs(angle, ha) <= 0.45 for hs, ha in cyl_heavies):  # noqa: PLR2004
                     continue

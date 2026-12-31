@@ -13,11 +13,12 @@ import pytest
 from pyglet.math import Mat4, Vec3
 
 from dswarm.cover import arc_ahead, point_hits_cover
-from dswarm.entities import Missile, MoonTank, Projectile, RoomSweep, SpringTrap, StageId
+from dswarm.entities import Missile, MoonTank, Projectile, RoomSweep, SpringTrap, StageId, StationCylinder
 from dswarm.geometry import compute_rock_surface_pose, moon_terrain_height
 from dswarm.input import InputState
 from dswarm.main import compute_edge_warning, compute_ring_projection_segment, enemy_lamp_level
 from dswarm.placement import (
+    angle_diff_abs,
     closest_point_to_split_piece,
     compute_hatch_drone_pose,
     fleet_arrival_time,
@@ -36,6 +37,7 @@ from dswarm.tuning import (
     CROSSFIRE_GUN_GROUP,
     CROSSFIRE_START_AHEAD,
     FLEET_GUN_BEAM_RADIUS,
+    FLEET_ROW_OFFSETS,
     FLEET_SLOW_SPEED,
     LOCKON_FRAME_DIST,
     LOCKON_MAX_DIST,
@@ -1361,6 +1363,69 @@ def test_fleet_stage_finale_turrets_and_perched_drones_regrow_out_of_sight() -> 
         assert len(revived) == len(turrets)
         assert len(launched) == len(drones)
         assert not any(t.alive for t in others)
+
+
+def test_the_last_two_fleet_ships_carry_four_rows_of_guns_that_mesh() -> None:
+    world = _fleet_world_at_finale()
+    host, escort = world.station_cylinders[8:]
+    rows: dict[int, list[float]] = {}
+    for ship in (host, escort):
+        guns = [t for t in world.turrets if t.cylinder_id == ship.cylinder_id]
+        assert set(Counter(t.base_angle for t in guns).values()) == {len(FLEET_ROW_OFFSETS)}
+        rows[ship.cylinder_id] = sorted({t.base_angle for t in guns})
+        assert len(rows[ship.cylinder_id]) == 4
+        for a, b in itertools.pairwise(rows[ship.cylinder_id]):
+            assert math.isclose(b - a, math.pi / 2.0)
+
+    # Whenever a row of one ship faces the player, a gap of the other one does
+    def from_nearest_row(ship: StationCylinder) -> float:
+        facing = math.atan2(-ship.center_v, -ship.center_u)
+        return min(angle_diff_abs(angle + ship.angle, facing) for angle in rows[ship.cylinder_id])
+
+    for _ in range(300):
+        world.update(1.0 / 30.0, InputState())
+        assert math.isclose(from_nearest_row(host) + from_nearest_row(escort), math.pi / 4.0, abs_tol=0.02)
+
+
+def test_the_player_can_stay_out_of_the_sight_of_the_rows_of_guns() -> None:
+    def shots(*, dodges: bool) -> int:
+        world = _fleet_world_at_finale()
+        assert world.active_boss is not None
+        world.active_boss.fire_timer = math.inf
+        world.enemies = []
+        stage = world.fleet_stage
+        while world.player.speed > 0.1:
+            world.update(1.0 / 30.0, InputState())
+        count = 0
+        start = world.elapsed
+        while world.elapsed < start + 20.0:
+            move = (0.0, 0.0)
+            if dodges:
+
+                def exposure(direction: tuple[float, float]) -> float:
+                    cost = 0.01 * math.hypot(*direction)
+                    for delay in (0.1, 0.25, 0.4, 0.6, 0.8, 1.0, 1.3):
+                        u = world.player.u + direction[0] * 17.0 * delay
+                        v = max(-5.0, world.player.v + direction[1] * 17.0 * delay)
+                        off = max(1.0, math.hypot(u, v) / 6.5)
+                        cost += sum(
+                            stage.row_sees(ship, angle, u / off, v / off, delay)
+                            for ship in stage.finale_ships()
+                            for angle in {t.base_angle for t in world.turrets if t.cylinder_id == ship.cylinder_id}
+                        )
+                    return cost
+
+                turns = [i * math.tau / 16 for i in range(16)]
+                move = min([(0.0, 0.0), *((math.cos(a), math.sin(a)) for a in turns)], key=exposure)
+            world.projectiles.clear()
+            world.update(1.0 / 30.0, InputState(move_x=move[0], move_y=move[1]))
+            count += sum(not p.friendly for p in world.projectiles)
+        return count
+
+    idle = shots(dodges=False)
+    dodging = shots(dodges=True)
+    assert idle >= 40
+    assert dodging <= 0.25 * idle
 
 
 def test_fleet_stage_repair_ship_is_unarmed_and_sweeps_pillars_across_lanes() -> None:

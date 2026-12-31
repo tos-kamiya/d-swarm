@@ -244,20 +244,25 @@ FLEET_SLOW_RAMP_DIST = 36.0  # Distance over which rail speed eases down into an
 FLEET_BOSS_HOLD_OFFSET = 45.0  # Distance past the front caps at which both ships start keeping pace
 FLEET_BOSS_BRAKE_RATE = 1.2  # Closing speed per meter left to the hold point (1/s), for a smooth match
 FLEET_BOSS_RELEASE_ACCEL = 9.0  # How quickly the ships fall behind again after the boss dies (u/s^2)
-FLEET_BOSS_OFFSET = 105.0  # Axial position of the boss along its host hull, 60 m ahead of the holding player
+FLEET_BOSS_OFFSET = 85.0  # Axial position of the boss along its host hull, 40 m ahead of the holding player
 FLEET_BOSS_FIRST_FACING_DELAY = 8.0  # Seconds after the hold starts until the boss first faces the player
-FLEET_BOSS_HP = 90  # Two to three passes over the horizon under steady fire
+FLEET_BOSS_HP = 60  # Two to three passes over the horizon, as the player also has to mind the rows of guns
 FLEET_BOSS_MODEL_SCALE = 1.45
 FLEET_BOSS_RADIUS = 5.0
 FLEET_BOSS_MOUNT_HEIGHT = 3.0  # Hit-sphere center above the hull surface
-FLEET_BOSS_FOOTPRINT = (11.0, 0.70)  # Axial (m) and angular (rad) half-size kept free of turrets
 FLEET_BOSS_FIRE_INTERVAL = 1.5
 FLEET_BOSS_FAN_STEP_RAD = math.radians(7.0)
 FLEET_BOSS_BURST_SPEEDS = (28.0, 36.0, 44.0)  # Aimed shots launched together that string out into a line
+# Both ships carry four rows of guns, a quarter turn apart. The rows of one ship face the player when the gaps between those
+# of the other do. In between, and close to a hull, the player is out of their sight
+FLEET_ROW_COUNT = 4
+FLEET_ROW_OFFSETS = (62.0, 78.0, 94.0, 110.0, 126.0, 142.0)  # Of the guns of a row along the hull
+FLEET_ROW_MIN_ELEVATION = math.radians(30.0)  # The guns cannot aim lower across the hull
+FLEET_ROW_AIM_TIME = 0.6  # From the sight of the player to the first shot, enough to slip through the line of fire
+FLEET_ROW_STAGGER = 0.12  # From one gun of a row to the next one
 FLEET_ESCORT_DRONE_CLOSE_SPEED = 26.0  # Faster than usual, since the player no longer flies toward the drones
 # (axial offset, quarter turns behind the first row): one row crests the horizon about every five seconds
 FLEET_ESCORT_DRONE_ROWS = ((114.0, 0), (82.0, 1), (98.0, 2), (66.0, 3))
-FLEET_ESCORT_ROW_FOOTPRINT = (4.0, 0.42)
 FLEET_RESPAWN_FACING = 0.0  # Hull units regrow once they point away from the player, well below the horizon
 # Unarmed repair ship (Wave 1, second warship): long thin pillars sweep across the squadron's lanes as the hull rolls
 REPAIR_PILLAR_RADIUS = 0.4  # Collision radius of the round pillars

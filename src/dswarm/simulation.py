@@ -337,6 +337,14 @@ class SimulatedPilot:
             if t.time < LOOK_AHEAD_TIMES[-1] + 0.2 and self._notices(t.key)
         ]
         frame_u, frame_v = self._corridor(world)
+        # The rows of guns on the last two ships of the fleet, out of whose sight it is best to stay
+        gun_rows = {
+            (ship.cylinder_id, t.base_angle): ship
+            for ship in world.fleet_stage.finale_ships()
+            if self._notices(("gun rows", ship.cylinder_id * 1000 + int(world.elapsed / 2.5)))
+            for t in world.turrets
+            if t.alive and t.cylinder_id == ship.cylinder_id
+        }
         home_v = 0.0
         home_weight = 0.004
         if world.stage == "moon" and not world.moon_boss_engaged:
@@ -364,6 +372,9 @@ class SimulatedPilot:
                         closest_point_to_split_piece(piece, u, v)[0] < PLAYER_RADIUS + 0.5 * self.skill.danger_margin
                         for piece in world.station_split_pieces
                     )
+                cost += 0.4 * sum(
+                    world.fleet_stage.row_sees(ship, angle, u, v, time) for (_, angle), ship in gun_rows.items()
+                )
                 for threat in threats:
                     if not (threat.time - 0.12 <= time <= threat.time + threat.duration + 0.12):
                         continue

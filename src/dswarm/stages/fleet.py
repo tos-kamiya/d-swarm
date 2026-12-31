@@ -54,6 +54,10 @@ from dswarm.tuning import (
     FLEET_GUN_PORT_DEPTH,
     FLEET_GUN_SQUADRON_RANGE,
     FLEET_RESPAWN_FACING,
+    FLEET_ROW_AIM_TIME,
+    FLEET_ROW_MIN_ELEVATION,
+    FLEET_ROW_OFFSETS,
+    FLEET_ROW_STAGGER,
     PLAYER_RADIUS,
     REPAIR_PILLAR_RADIUS,
     SPACE_CAMERA_BACK_DIST,
@@ -440,6 +444,15 @@ class FleetStage:
             if not turret.alive or turret.is_crossfire:
                 continue
 
+            if t_cyl is not None and (t_cyl.carries_boss or t_cyl.is_boss_escort):
+                turret.has_sight = 14.0 < turret.s - world.player.s < 105.0 and self.row_sees(  # noqa: PLR2004
+                    t_cyl, turret.base_angle, world.player.u, world.player.v
+                )
+                if not turret.has_sight:
+                    place = sum(t_cyl.s_start + offset < turret.s - 1.0 for offset in FLEET_ROW_OFFSETS)
+                    turret.fire_timer = FLEET_ROW_AIM_TIME + place * FLEET_ROW_STAGGER
+                    continue
+
             ahead = turret.s - world.player.s
             base_ahead = 88.0 if turret.is_cut_turret else (105.0 if t_cyl is not None else 120.0)
             max_ahead = STATION_HEAVY_TURRET_RANGE if turret.is_heavy else base_ahead
@@ -461,7 +474,7 @@ class FleetStage:
                     plane_dist = to_player_plane.length()
                     if plane_dist <= 1e-4 or normal.dot(to_player_plane * (1.0 / plane_dist)) <= 0.25:  # noqa: PLR2004
                         continue
-                elif normal.dot(dir_to_player) <= 0.16:  # noqa: PLR2004
+                elif not turret.has_sight and normal.dot(dir_to_player) <= 0.16:  # noqa: PLR2004
                     continue
 
             turret.fire_timer -= dt
@@ -515,6 +528,31 @@ class FleetStage:
 
         self._update_station_hatches(dt)
         self._update_crossfire(dt)
+
+    @staticmethod
+    def row_sees(ship: StationCylinder, base_angle: float, u: float, v: float, delay: float = 0.0) -> bool:
+        """Return True if a row of guns on one of the last two ships can aim at a place at the plane of the player.
+
+        With a delay, tell so for the time when the ship has rolled on for that long.
+        """
+        angle = base_angle + ship.angle + ship.spin_rate * delay
+        du, dv = u - ship.center_u, v - ship.center_v
+        height = du * math.cos(angle) + dv * math.sin(angle) - ship.radius - STATION_TURRET_HEIGHT
+        side = dv * math.cos(angle) - du * math.sin(angle)
+        return height > math.tan(FLEET_ROW_MIN_ELEVATION) * abs(side)
+
+    def finale_ships(self) -> list[StationCylinder]:
+        """Return the last two ships while the squadron is alongside."""
+        ships = [c for c in self.world.station_cylinders if c.carries_boss or c.is_boss_escort]
+        return ships if self.fleet_boss_engaged else []
+
+    def row_aim_lines(self) -> list[tuple[Vec3, float]]:
+        """Return the guns in the rows that are about to fire, and how far they have aimed, from 0 to 1."""
+        return [
+            (t.position + t.normal * 1.45, 1.0 - t.fire_timer / FLEET_ROW_AIM_TIME)
+            for t in self.world.turrets
+            if t.alive and t.has_sight and t.fire_timer < FLEET_ROW_AIM_TIME
+        ]
 
     def update_fleet_guns(self, dt: float) -> None:
         """Fire the first warship's anti-ship salvo from inside the fog and advance the passing beams."""

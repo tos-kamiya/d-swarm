@@ -216,6 +216,7 @@ ROOM_FOG_FAR = 320.0
 SHAFT_FOG_COLOR = (0.002, 0.003, 0.007)
 SHAFT_DARK_HEIGHTS = (0.0, 38.0)  # The camera is all in the dark below the first one
 SHAFT_WALL_SHADE = 0.014
+ROW_AIM_LAMP = 4.0  # Of the guns that have the player in their sight
 SHAFT_LAMP = 26.0  # Makes up for part of the shade
 SHAFT_GUIDE = 0.5  # Visibility of the guide lines on its wall, which would stand out in the dark
 SHAFT_LIGHT = (0.05, 0.62, 1.70)
@@ -2713,6 +2714,15 @@ class GameWindow(pyglet.window.Window):
         gl.glLineWidth(1.2)
         gl.glDepthMask(gl.GL_TRUE)
 
+    def _draw_row_aim_lines(self) -> None:
+        """Draw where the guns in the rows on the last two ships are about to fire."""
+        gl.glDepthMask(gl.GL_FALSE)
+        for start, charge in self.world.fleet_stage.row_aim_lines():
+            self._draw_far_beam(_Beam(start, self.world.player.world_pos, 0.0, 0.0, charge=charge))
+        self._configure_fog_uniforms(self._unlit_program, fog_on=False)
+        gl.glLineWidth(1.2)
+        gl.glDepthMask(gl.GL_TRUE)
+
     def _draw_crossfire(self) -> None:
         """Draw the beams along a road of the crossing, and that road at the plane of the player."""
         world = self.world
@@ -4152,6 +4162,8 @@ class GameWindow(pyglet.window.Window):
 
         def turret_draw(turret: StationTurret) -> _SolidDraw:
             draw = self._turret_draw(turret)
+            if turret.has_sight:
+                return replace(draw, lamp=ROW_AIM_LAMP)
             if turret.turret_id not in charging:
                 return draw
             charge = charging[turret.turret_id]
@@ -4563,6 +4575,8 @@ class GameWindow(pyglet.window.Window):
             self._draw_boss_barrier()
             if self.world.shaft_sweep is not None:
                 self._draw_shaft_sweep()
+            if self.world.fleet_stage.finale_ships():
+                self._draw_row_aim_lines()
             if self.world.fleet_stage.crossfire_road is not None:
                 self._draw_crossfire()
             if self.world.tower_strikes or self.world.moon_blade_laser is not None or self.world.fleet_gun_beams:
