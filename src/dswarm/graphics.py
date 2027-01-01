@@ -1625,6 +1625,8 @@ float meadow(vec2 p)
         + 0.8 * sin(0.0052 * p.x - 0.0083 * p.y + 4.0) + 0.6 * sin(0.0150 * p.y - 0.0130 * p.x + 2.7);
 }
 
+const float DRY_SIDE = -230.0;  // No beach can be to the right of it beside the plains, as follows from sea_depth()
+
 // Positive on the sea. Its coast runs along the left side of the route, and the rest of the planet has its own seas
 float sea_depth(vec2 p)
 {
@@ -1679,8 +1681,11 @@ void main()
         ragged = (layered_noise(p * 0.0045) - 0.5) * 0.30;
         grass = mix(grass, smoothstep(-0.03, 0.03, layered_noise(p * 0.00028 + 11.0) - 0.46 + ragged), orbit);
     }
-    float depth = sea_depth(p);
-    float edge = fwidth(depth) + 0.0004;
+    // Around the route, the sea is too far away to matter, whatever its noise is. This saves half of the time
+    bool dry = p.x > DRY_SIDE + 15.0 * pixel && abs(p.y) < 1300.0 && length(p) < 2500.0;
+    float depth = dry ? -1.0 : sea_depth(p);
+    // Where only some of four neighbors are dry, their difference means nothing, and none of them is on the coast
+    float edge = (fwidth(float(dry)) > 0.0 ? 0.0 : fwidth(depth)) + 0.0004;
     float sea = smoothstep(-edge, edge, depth) * (1.0 - v_color.a);
     grass *= 1.0 - smoothstep(-0.012, -0.004, depth);  // Beach
     float mottle = (patches.x - 0.5) * 0.6 + (clumps.x - 0.5) * 0.4;
