@@ -70,7 +70,7 @@ TRIGGER_HOLD_TIME = 0.9  # The trigger is released now and then, which launches 
 TRIGGER_RELEASE_TIME = 0.1
 # Of a pilot who saves the missiles
 CROWD_SIZE = 4  # Targets locked at once that are worth a salvo even if more of their squadron are left
-BOSS_CROWD_SIZE = 3  # Targets of any kind locked at once that are worth a salvo while a boss is among them
+MIXED_CROWD_SIZE = 3  # Targets of any kind locked at once that are worth one at a boss or with missiles to spare
 CROWD_WAIT = 0.5  # Longest wait for more locks on a crowd
 CROWD_PAUSE = 0.2  # Time without a new lock after which the salvo on a crowd is launched
 BOSS_PAUSE = 0.6  # The same for a boss, longer than the interval of the locks on a single target
@@ -296,6 +296,12 @@ def _find_beams(world: GameWorld) -> Iterator[Threat]:
             )
 
 
+def has_missiles_to_spare(world: GameWorld) -> bool:
+    """Return True if some would be left after a full salvo. Near the capacity, saving more only stops the reload."""
+    p = world.player
+    return p.missiles_ready >= p.max_lockons + CROWD_SIZE
+
+
 class SimulatedPilot:
     """Chooses stick and trigger input from what is visible, within the limits of a skill level."""
 
@@ -393,15 +399,20 @@ class SimulatedPilot:
 
     @staticmethod
     def _is_worth_a_salvo(world: GameWorld, *, is_boss: bool) -> bool:
-        """Return True if the locks finish off a squadron or hit many of it, or many targets of any kind at a boss."""
+        """Return True if the locks finish off a squadron or hit many of it.
+
+        At a boss or with missiles to spare, a few targets of any kind are enough.
+        """
         locked = {lock.key for lock in world.locked_targets}
         # Those that a missile already flies to need no other one
         chased = {(missile.target_kind, missile.target_id) for missile in world.missiles}
         fresh = locked - chased
         if not fresh:
             return False
+        if len(fresh) >= MIXED_CROWD_SIZE and (is_boss or has_missiles_to_spare(world)):
+            return True
         if is_boss:
-            return len(fresh) >= BOSS_CROWD_SIZE
+            return False
         for squad in find_whole_squads(world):
             hits = len(squad.left & fresh)
             if hits >= CROWD_SIZE or (hits > 0 and squad.left <= locked | chased):
@@ -572,6 +583,7 @@ class SimulatedPilot:
         best = (0.0, 0.0)
         best_id: object = None
         spots: list[tuple[float, float]] = []
+        squad_spots: list[tuple[float, float]] = []
         for target_id, position in self._targets(world):
             rel = position - p.world_pos
             ahead = rel.dot(p.forward)
@@ -581,8 +593,9 @@ class SimulatedPilot:
             stick_y = rel.dot(p.up) / ahead / AIM_STICK_DEFLECT_Y
             if abs(stick_x) > 1.1 or abs(stick_y) > 1.1:  # noqa: PLR2004
                 continue
+            spots.append((stick_x, stick_y))
             if target_id in preferences:
-                spots.append((stick_x, stick_y))
+                squad_spots.append((stick_x, stick_y))
             cost = ahead / 60.0 + math.hypot(stick_x, stick_y) - (0.6 if target_id == self._target_id else 0.0)
             cost -= preferences.get(target_id, 0.0)
             carrier = world.supply_carrier
@@ -594,7 +607,10 @@ class SimulatedPilot:
         if best_id is None:
             return (0.0, 0.0)
         if self.skill.saves_missiles and p.missiles_ready >= CROWD_SIZE:
-            best = self._find_crowd(world, spots) or best
+            crowd = self._find_crowd(world, squad_spots)
+            if crowd is None and has_missiles_to_spare(world):
+                crowd = self._find_crowd(world, spots)
+            best = crowd or best
         return (
             max(-1.0, min(1.0, best[0] + self._aim_noise[0])),
             max(-1.0, min(1.0, best[1] + self._aim_noise[1])),

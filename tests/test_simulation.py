@@ -131,6 +131,7 @@ def test_ace2_saves_its_missiles_for_crowds_and_bosses() -> None:
                 return world.elapsed - begin
         return None
 
+    world.player.missiles_ready = 9  # None to spare
     assert release_time("enemy", 3) is None
     crowd = release_time("enemy", 4)
     assert crowd is not None
@@ -151,6 +152,7 @@ def test_ace2_saves_its_missiles_for_crowds_and_bosses() -> None:
 def test_ace2_launches_when_the_salvo_finishes_off_a_squadron() -> None:
     world = GameWorld(stage="space", seed=0)
     pilot = SimulatedPilot(SKILLS["ace2"], random.Random(1))
+    world.player.missiles_ready = 9  # None to spare
     squad = _squads_of_size(world, 3)[0]
     others = _squads_of_size(world, 5)[0]
     assert _launches(world, pilot, squad)
@@ -167,6 +169,19 @@ def test_ace2_launches_when_the_salvo_finishes_off_a_squadron() -> None:
     assert _launches(world, pilot, squad[:2])
     squad[2].shot_down_by = ""  # Got away, and the bonus with it
     assert not _launches(world, pilot, squad[:2])
+
+
+def test_ace2_launches_at_any_targets_with_missiles_to_spare() -> None:
+    world = GameWorld(stage="space", seed=0)
+    pilot = SimulatedPilot(SKILLS["ace2"], random.Random(1))
+    mixed = [squad[0] for squad in _squads_of_size(world, 5) + _squads_of_size(world, 4) + _squads_of_size(world, 3)]
+    for upgrades, spare in ((0, 10), (3, 16)):  # Four more than a full salvo
+        world.player.missile_upgrades = upgrades
+        world.player.missiles_ready = spare
+        assert _launches(world, pilot, mixed[:3])
+        assert not _launches(world, pilot, mixed[:2])
+        world.player.missiles_ready = spare - 1
+        assert not _launches(world, pilot, mixed[:3])
 
 
 def test_whole_squads_leave_out_those_that_lost_their_bonus() -> None:
