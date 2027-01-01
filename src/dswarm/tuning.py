@@ -66,7 +66,8 @@ CHARGER_BRAKE_BAND = 24.0  # Deceleration distance band before holding at close 
 CHARGER_HOLD_DIST = 23.0  # Close-range hover distance ahead of the formation ring plane
 CHARGER_HOLD_DURATION = 3.5  # Time hovering at close range on screen before final lunge
 CHARGER_LUNGE_SPEED = 32.0
-CHAIN_SPACING_T = 0.24  # Time interval (> PLAYER_FIRE_INTERVAL) between consecutive chain drones
+CHAIN_PACE = 0.8  # Of all chains but those behind asteroids, which keep up with their rock. Distances stay the same
+CHAIN_SPACING_T = 0.24 / CHAIN_PACE  # Time interval (> PLAYER_FIRE_INTERVAL) between consecutive chain drones
 
 # Stage 2 asteroid crab hoppers (small legged rammers clinging to asteroids and leaping in zero-G)
 CRAB_RADIUS = 0.80

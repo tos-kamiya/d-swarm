@@ -8,6 +8,8 @@
 - After you clear a stage, the screen now shows what your score consists of: the
   points for enemies, the squadron bonus, and the speed bonus with the time you
   took for each boss.
+- The small fighters that fly in a line are slower in Stage 1 and Stage 4, so it is
+  easier to shoot down all of them.
 
 ## 0.11.3
 

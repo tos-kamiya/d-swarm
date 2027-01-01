@@ -59,6 +59,7 @@ from dswarm.tuning import (
     BOMBER_ALTITUDE,
     BOMBER_BOMB_INTERVAL,
     BOMBER_HP,
+    CHAIN_PACE,
     CHAIN_SPACING_T,
     CHARGER_HOLD_DIST,
     CHARGER_HOLD_DURATION,
@@ -1507,8 +1508,9 @@ def build_station_enemies(
         back_angle = face_angle + math.pi
         orbit_r = host.radius + clearance
         # Angular speed and launch interval follow orbit and speed, so drones stay equally spaced on every helix
-        ang_speed = 1.55 * speed_ratio * (host.radius + STATION_CHAIN_CLEARANCE) / orbit_r
-        launch_interval = 0.11 / speed_ratio
+        pace = speed_ratio * CHAIN_PACE
+        ang_speed = 1.55 * pace * (host.radius + STATION_CHAIN_CLEARANCE) / orbit_r
+        launch_interval = 0.11 / pace
         # The first ship of a wave holds its chain back until it is alongside, so the quiet pause before it stays empty
         first_trigger = 2.0 if host_idx % STATION_CYLINDERS_PER_WAVE == 0 else -20.0
         # (trigger_offset_from_s_start, base_s_offset, drone_count, angular_speed)
@@ -1540,7 +1542,7 @@ def build_station_enemies(
                         spawn_v=init_v,
                         target_u=init_u,
                         target_v=init_v,
-                        close_speed=4.0,
+                        close_speed=4.0 * CHAIN_PACE,
                         position=init_pos,
                         facing=host.axis_dir * -1.0,
                         radius=1.35,
@@ -2526,7 +2528,7 @@ def build_space_enemies(rail: RailPath) -> list[Enemy]:
 
     # Gaplus-style chain streams: many 1-HP drones following the exact same 3D path nose-to-tail
     # so pinning the auto-laser on one spot shreds the entire chain consecutively
-    # (trig_frac, pattern, count, duration)
+    # (trig_frac, pattern, count, duration at full pace)
     chain_waves: tuple[tuple[float, str, int, float], ...] = (
         (0.18, "s_sweep", 8, 6.2),
         (0.41, "figure8", 12, 7.6),
@@ -2562,7 +2564,7 @@ def build_space_enemies(rail: RailPath) -> list[Enemy]:
                     formation_id=0,
                     chain_pattern=pattern,
                     chain_delay=m_idx * CHAIN_SPACING_T,
-                    chain_duration=duration,
+                    chain_duration=duration / CHAIN_PACE,
                 )
             )
 
