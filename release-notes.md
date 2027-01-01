@@ -1,5 +1,14 @@
 # d-swarm Release Notes
 
+## 0.11.6
+
+- The launch in the opening looks faster and has more details. Lights, plates, and
+  low gates rush past along the catapult, the engines light up the deck, and sparks
+  fly from the clamps that hold the ships.
+- The clamps have a new shape with many facets.
+- The ships now come up in low elevators of thin metal, inside shafts with the
+  numbers of the decks on their roofs.
+
 ## 0.11.5
 
 - Stage 5 looks better. You now fall through a layer of clouds on your way down,
