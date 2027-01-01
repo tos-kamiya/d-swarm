@@ -284,6 +284,7 @@ PUFF_UNIT = 10  # Seamless block of the puffs of the clouds, baked once at start
 CLOUD_IMAGE_UNITS = (11, 12)  # Image of the clouds in the current frame, and their distance
 SMOOTH_CLOUD_UNITS = (13, 14)  # The same without the traces of the steps in which it is calculated
 CLOUD_COARSENESS = 2  # Pixels of the screen per pixel of that image, along and across
+ENDING_CLOUD_ROWS = 720  # The ending has time for more detail: as sharp as the screen, up to this height of the image
 SAND_UNIT = 15  # Seamless tiles of the plains, baked once at startup
 GRASS_UNIT = 16
 BACKDROP_UNIT = 8  # Noise of the dust and haze in space, baked once at startup
@@ -761,16 +762,16 @@ class _CloudImage:
         gl.glDrawBuffers(2, (gl.GLenum * 2)(gl.GL_COLOR_ATTACHMENT0, gl.GL_COLOR_ATTACHMENT0 + 1))
 
     @contextmanager
-    def drawing(self) -> Iterator[tuple[int, int]]:
+    def drawing(self, coarseness: float) -> Iterator[tuple[int, int]]:
         """Clear the image and direct all drawing into it, then return to the framebuffer in use before.
 
-        Yield the size of the viewport of that framebuffer.
+        Each of its pixels covers as many pixels of the screen as the coarseness, in both directions. Yield the size of the viewport of that framebuffer.
         """
         framebuffer, viewport = gl.GLint(), (gl.GLint * 4)()
         gl.glGetIntegerv(gl.GL_FRAMEBUFFER_BINDING, framebuffer)
         gl.glGetIntegerv(gl.GL_VIEWPORT, viewport)
         width, height = viewport[2], viewport[3]
-        size = (max(1, width // CLOUD_COARSENESS), max(1, height // CLOUD_COARSENESS))
+        size = (max(1, int(width / coarseness)), max(1, int(height / coarseness)))
         gl.glBindFramebuffer(gl.GL_FRAMEBUFFER, self._buffer)
         if size != self._size:
             self._resize(size)
@@ -2159,26 +2160,27 @@ class GameWindow(pyglet.window.Window):
             self._configure_sky(self._sky_program)
             self._sky_vlist.draw(gl.GL_TRIANGLES)
 
-    def _draw_clouds(self) -> None:
+    def _draw_clouds(self, coarseness: float = CLOUD_COARSENESS, fineness: float = 0.0) -> None:
         """Draw the layer of clouds over the planet. Everything solid has to be there already, as it may hide them."""
         eye = self.world.camera.position
         program = self._cloud_program
         gl.glDisable(gl.GL_CULL_FACE)
         gl.glDisable(gl.GL_DEPTH_TEST)
         gl.glDisable(gl.GL_BLEND)
-        with self._cloud_image.drawing() as screen, program:
+        with self._cloud_image.drawing(coarseness) as screen, program:
             self._configure_daylight(program)
             self._configure_sky(program)
             program["camera_pos"] = (eye.x, eye.y, eye.z)
             program["camera_height"] = (eye - PLANET_SPHERE_CENTER).length() - PLANET_SPHERE_RADIUS
             program["planet_radius"] = PLANET_SPHERE_RADIUS
             program["cloud_heights"] = CLOUD_HEIGHTS
-            program["pixel"] = 2.0 * CLOUD_COARSENESS / (self.projection[5] * screen[1])
+            program["pixel"] = 2.0 * coarseness / (self.projection[5] * screen[1])
             program["cloud_map"] = CLOUD_UNIT
             program["puff_map"] = PUFF_UNIT
+            program["fineness"] = fineness
             self._cloud_vlist.draw(gl.GL_TRIANGLES)
         program = self._cloud_smooth_program
-        with self._smooth_clouds.drawing(), program:
+        with self._smooth_clouds.drawing(coarseness), program:
             program["cloud_image"], program["cloud_distance"] = CLOUD_IMAGE_UNITS
             self._cloud_smooth_vlist.draw(gl.GL_TRIANGLES)
 
@@ -2190,6 +2192,7 @@ class GameWindow(pyglet.window.Window):
         with program:
             program["cloud_image"], program["cloud_distance"] = SMOOTH_CLOUD_UNITS
             program["screen"] = screen
+            program["spread"] = 0.5 if fineness > 0.0 and coarseness > 1.0 else 0.0
             self._cloud_overlay_vlist.draw(gl.GL_TRIANGLES)
         gl.glDepthMask(gl.GL_TRUE)
         gl.glDisable(gl.GL_BLEND)
@@ -3905,7 +3908,8 @@ class GameWindow(pyglet.window.Window):
                 self._solid_program["model"] = model
                 self._wingman_gpu.triangles.draw(gl.GL_TRIANGLES)
         if not in_stronghold:
-            self._draw_clouds()
+            rows = self.get_framebuffer_size()[1]
+            self._draw_clouds(min(CLOUD_COARSENESS, max(1.0, rows / ENDING_CLOUD_ROWS)), fineness=1.0)
         self._draw_ending_lights(t, frame)
         return frame
 

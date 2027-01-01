@@ -1284,6 +1284,7 @@ uniform vec2 cloud_heights;  // Bottom and top of the layer
 uniform float pixel;  // Size of a pixel at a distance of 1
 uniform sampler2D cloud_map;  // See CLOUD_BAKE_FRAGMENT_SHADER
 uniform sampler3D puff_map;   // See PUFF_BAKE_FRAGMENT_SHADER
+uniform float fineness;  // How much smaller puffs add to the large ones, for clouds seen from close by. 0 saves their time
 uniform vec3 sun_dir;  // These four are as in DAWN_GLSL
 uniform float sunlight;
 uniform vec3 veil_color;
@@ -1296,6 +1297,8 @@ const float BROAD_TILE = 15000.0;
 const float PUFF_TILE = 2900.0;
 const vec2 OPACITY = vec2(0.60, 0.85);  // Before and after sunrise. Enemies must stand out against the clouds
 const float MOST_PUFF = 0.17;  // That cloud_puffs() adds
+const float SOLID = 1.0 / 9.0;  // Value from which a cloud is as dense as it can be
+const float MOST_SMALL_PUFF = 0.10;  // That the two smaller kinds add together
 
 // Distances at which a ray is at some height. It curves away from the planet, as seen from the ground. x < 0: never
 vec2 crossings(float rise, float bend, float height)
@@ -1318,11 +1321,27 @@ float cloud_cover(vec2 p, float blur)
         + textureLod(cloud_map, TURN * p / 5300.0, blur - log2(5300.0 / 512.0)).r * 0.38;
 }
 
-// How much the puffs add to it. level goes from 0 at the bottom of the layer to 1 at its top
-float cloud_puffs(vec2 p, float level, float blur)
+// Place in units of the puff tile. level goes from 0 at the bottom of the layer to 1 at its top
+vec3 puff_place(vec2 p, float level)
 {
-    vec3 place = vec3(p.x, level * (cloud_heights.y - cloud_heights.x) * 1.15, p.y) / PUFF_TILE;
-    return (textureLod(puff_map, place, blur - log2(PUFF_TILE / 64.0)).r - 0.52) * 0.50;
+    return vec3(p.x, level * (cloud_heights.y - cloud_heights.x) * 1.15, p.y) / PUFF_TILE;
+}
+
+// How much the puffs add to it
+float cloud_puffs(vec3 place, float detail)
+{
+    return (textureLod(puff_map, place, detail).r - 0.52) * 0.50;
+}
+
+// The same for the puffs on the large ones, and for the smallest ones
+float small_puffs(vec3 place, float detail)
+{
+    return fineness > 0.0 ? cloud_puffs(place.zxy * 3.7 + 0.31, detail + log2(3.7)) * 0.42 * fineness : 0.0;
+}
+
+float tiny_puffs(vec3 place, float detail)
+{
+    return fineness > 0.0 ? cloud_puffs(place.yzx * 11.3 + 0.17, detail + log2(11.3)) * 0.18 * fineness : 0.0;
 }
 
 void main()
@@ -1364,23 +1383,33 @@ void main()
     float brightness = 0.0;
     float away = 0.0;
     float blur = log2(max((start + 0.3 * (end - start)) * pixel, 1e-3));  // Level of detail for texels of 1 m
+    float detail = blur - log2(PUFF_TILE / 64.0);
     for (int i = 0; i < STEPS; i++) {
         float t = start + (float(i) + shift) * stride;
         float level = (camera_height + (rise + bend * t) * t - cloud_heights.x) / (cloud_heights.y - cloud_heights.x);
         vec2 p = camera_pos.xz + dir.xz * t;
         float body = cloud_cover(p, blur) - mix(0.475, 0.66, level * level);
-        if (body <= -MOST_PUFF) {
+        if (body <= -MOST_PUFF - MOST_SMALL_PUFF * fineness) {
             continue;
         }
-        float puffs = cloud_puffs(p, level, blur);
+        vec3 place = puff_place(p, level);
+        float puffs = cloud_puffs(place, detail);
+        if (body + puffs <= -MOST_SMALL_PUFF * fineness) {
+            continue;
+        }
+        puffs += small_puffs(place, detail);
         body += puffs;
+        if (body < SOLID) {  // The tiny puffs only shape the edges
+            body += tiny_puffs(place, detail);
+        }
         if (body <= 0.0) {
             continue;
         }
-        float density = min(body * 9.0, 1.0) * smoothstep(0.0, 0.10, level);
+        float density = min(body / SOLID, 1.0) * smoothstep(0.0, 0.10, level);
         float share = open * (1.0 - exp(-density * stride / 130.0));
         // The heads and the sides toward the sun are bright, and the bottom is dark
-        float lit = 0.34 + 0.72 * level + (puffs - cloud_puffs(p + sunward * 170.0, level + 0.12, blur)) * 3.2;
+        vec3 sunny = puff_place(p + sunward * 170.0, level + 0.12);
+        float lit = 0.34 + 0.72 * level + (puffs - cloud_puffs(sunny, detail) - small_puffs(sunny, detail)) * 3.2;
         brightness += clamp(lit, 0.0, 1.0) * share;
         away += t * share;
         open -= share;
@@ -1451,13 +1480,20 @@ uniform WindowBlock
 uniform sampler2D cloud_image;  // The two outputs of CLOUD_SMOOTH_FRAGMENT_SHADER
 uniform sampler2D cloud_distance;
 uniform vec2 screen;  // Size in pixels
+uniform float spread;  // Distance of the samples to average, in pixels of the image, or 0 for a single one
 
 const float CLEARANCE = 260.0;  // Nothing closer than this is hidden, so that the rocks can be seen in the clouds
 
 void main()
 {
-    vec2 place = gl_FragCoord.xy / screen + 0.5 / vec2(textureSize(cloud_image, 0));  // It is half a pixel off
+    vec2 texel = 1.0 / vec2(textureSize(cloud_image, 0));
+    vec2 place = gl_FragCoord.xy / screen + 0.5 * texel;  // It is half a pixel off
     vec4 cloud = texture(cloud_image, place);
+    if (spread > 0.0) {  // Small puffs leave traces of the steps, which show in an image that is enlarged unevenly
+        vec2 side = spread * texel;
+        cloud = (texture(cloud_image, place + side) + texture(cloud_image, place - side)
+            + texture(cloud_image, place + vec2(side.x, -side.y)) + texture(cloud_image, place - vec2(side.x, -side.y))) * 0.25;
+    }
     if (cloud.a < 0.004) {
         discard;
     }

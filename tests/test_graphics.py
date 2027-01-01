@@ -461,6 +461,13 @@ def test_the_details_of_the_plains_come_from_baked_tiles() -> None:
     assert "bool dry = " in GROUND_FRAGMENT_SHADER  # The noise of the coast is left out around the route
 
 
+def test_small_puffs_of_the_clouds_cost_nothing_during_the_game() -> None:
+    assert "uniform float fineness;" in CLOUD_FRAGMENT_SHADER
+    for kind in ("small_puffs", "tiny_puffs"):
+        body = CLOUD_FRAGMENT_SHADER.split(f"float {kind}(", 1)[1].split("}", 1)[0]
+        assert "return fineness > 0.0 ?" in body
+
+
 def test_the_squadron_falls_through_the_only_layer_of_clouds() -> None:
     world = GameWorld(stage="planet")
     bottom, top = (PLANET_SPHERE_CENTER.y + PLANET_SPHERE_RADIUS + height for height in CLOUD_HEIGHTS)
