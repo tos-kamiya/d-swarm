@@ -29,8 +29,13 @@ from dswarm.geometry import (
 )
 from dswarm.graphics import (
     BOSS_ASTEROID_TERRACES,
+    CLOUD_BAKE_FRAGMENT_SHADER,
+    CLOUD_FRAGMENT_SHADER,
+    CLOUD_HEIGHTS,
     DAWN_GLSL,
+    GROUND_FRAGMENT_SHADER,
     MOON_ENVIRONMENT,
+    PERIODIC_NOISE_GLSL,
     PLANET_DAWN_ENVIRONMENT,
     PLANET_TWILIGHT_ENVIRONMENT,
     ROCK_BAKE_FRAGMENT_SHADER,
@@ -437,6 +442,22 @@ def test_only_the_solid_models_mirror_the_rooms_of_the_stronghold() -> None:
     assert ROOM_MIRROR_GLSL in SOLID_FRAGMENT_SHADER
     assert "if (gloss > 0.0)" in SOLID_FRAGMENT_SHADER  # Everything else must not pay for it
     assert "gloss" not in ROCK_FRAGMENT_SHADER
+
+
+def test_clouds_use_baked_tiles_without_noise_in_each_frame() -> None:
+    assert PERIODIC_NOISE_GLSL in CLOUD_BAKE_FRAGMENT_SHADER
+    assert "uniform sampler2D cloud_map;" in CLOUD_FRAGMENT_SHADER
+    assert "uniform sampler3D puff_map;" in CLOUD_FRAGMENT_SHADER
+    assert "noise(" not in CLOUD_FRAGMENT_SHADER
+
+
+def test_the_squadron_falls_through_the_only_layer_of_clouds() -> None:
+    world = GameWorld(stage="planet")
+    bottom, top = (PLANET_SPHERE_CENTER.y + PLANET_SPHERE_RADIUS + height for height in CLOUD_HEIGHTS)
+    heights = [frame.position.y for frame in world.rail.sample_frames]
+    assert heights[0] > top + 2000.0  # High enough to look down on it
+    assert min(heights) < bottom
+    assert "cloud" not in GROUND_FRAGMENT_SHADER  # None is painted on the ground
 
 
 def test_rock_shaders_use_baked_2d_tile_without_heavy_3d_loops() -> None:

@@ -378,11 +378,8 @@ void main()
 }
 """
 
-# Bakes a seamless 2D regolith and crater tile once at startup: RG = height slope, B = shade
-ROCK_BAKE_FRAGMENT_SHADER = """#version 330 core
-in vec2 v_uv;
-out vec4 frag_color;
-
+# Noise that repeats after a whole number of cells, for seamless tiles
+PERIODIC_NOISE_GLSL = """
 vec2 wrap(vec2 p, float period)
 {
     return mod(mod(p, period) + period, period);
@@ -411,7 +408,17 @@ float periodic_noise(vec2 uv, float period, vec2 shift)
         f.y
     );
 }
+"""
 
+# Bakes a seamless 2D regolith and crater tile once at startup: RG = height slope, B = shade
+ROCK_BAKE_FRAGMENT_SHADER = (
+    """#version 330 core
+in vec2 v_uv;
+out vec4 frag_color;
+
+"""
+    + PERIODIC_NOISE_GLSL
+    + """
 // Returns vec2(height, bowl_darkness) for periodic craters with raised rims
 vec2 periodic_craters(vec2 uv, float period, vec2 shift, float chance)
 {
@@ -472,6 +479,7 @@ void main()
     frag_color = vec4(slope, shade, 1.0);
 }
 """
+)
 
 # Finds the place in the shadow map. This is done for each vertex, as the sun is so far away that nothing bends
 SHADOW_PLACE_GLSL = """
@@ -1180,7 +1188,6 @@ uniform vec3 zenith_dir;  // Away from the center of the planet
 uniform float horizon;    // Height of the horizon in view directions; it sinks as the camera climbs
 """
     + DAWN_GLSL
-    + NOISE_GLSL
     + """
 void main()
 {
@@ -1188,15 +1195,6 @@ void main()
     float h = dot(dir, zenith_dir) - horizon;
     vec3 color = dawn(dir, max(h, 0.0));
     float facing = max(dot(dir, normalize(sun_dir)), 0.0);
-
-    // Long thin clouds, lit from below by the sun, and dark before it rises
-    vec2 p = dir.xz / (max(h, 0.0) + 0.16);
-    p = vec2(p.x * 0.55, p.y * 1.9);
-    float cloud = layered_noise(p);
-    cloud = smoothstep(0.52, 0.74, cloud) * smoothstep(0.02, 0.10, h) * (1.0 - smoothstep(0.35, 0.75, h)) * air;
-    vec3 lit = mix(vec3(0.42, 0.30, 0.42), vec3(0.96, 0.56, 0.38), facing * facing);
-    vec3 unlit = mix(vec3(0.10, 0.10, 0.23), vec3(0.50, 0.25, 0.28), facing * facing * facing);
-    color = mix(color, mix(unlit, lit, sunlight), cloud * 0.55);
 
     // The sun shines on the squadron in orbit, and sinks behind the horizon during the descent
     color += vec3(0.55, 0.30, 0.12) * pow(facing, 60.0) * 0.6 * sunlight;
@@ -1206,6 +1204,264 @@ void main()
 }
 """
 )
+
+# Bakes a seamless tile once at startup that tells where clouds are, as seen from above
+CLOUD_TEX_SIZE = 512
+CLOUD_BAKE_FRAGMENT_SHADER = (
+    """#version 330 core
+in vec2 v_uv;
+out vec4 frag_color;
+"""
+    + PERIODIC_NOISE_GLSL
+    + """
+void main()
+{
+    vec2 bend = vec2(periodic_noise(v_uv, 6.0, vec2(5.0, 91.0)), periodic_noise(v_uv, 6.0, vec2(67.0, 13.0))) - 0.5;
+    vec2 uv = v_uv + bend * 0.07;
+    float broad = 0.62 * periodic_noise(uv, 4.0, vec2(3.0, 19.0)) + 0.38 * periodic_noise(uv, 9.0, vec2(37.0, 7.0));
+    frag_color = vec4(vec3(broad), 1.0);
+}
+"""
+)
+
+# Bakes one slice of a seamless block of round puffs, which give the clouds their shape: R = 1 in the middle of a puff
+PUFF_TEX_SIZE = 64
+PUFF_BAKE_FRAGMENT_SHADER = """#version 330 core
+in vec2 v_uv;
+out vec4 frag_color;
+
+uniform float slice;  // From 0 to 1
+
+vec3 random_place(vec3 cell)
+{
+    vec3 p = fract(cell * vec3(0.1031, 0.1030, 0.0973));
+    p += dot(p, p.yxz + 33.33);
+    return fract((p.xxy + p.yxx) * p.zyx);
+}
+
+// 1 at the middle of the closest puff, and 0 between them
+float puffs(vec3 place, float period, float seed)
+{
+    vec3 p = place * period;
+    vec3 home = floor(p);
+    float closest = 1.0;
+    for (int x = -1; x <= 1; x++) {
+        for (int y = -1; y <= 1; y++) {
+            for (int z = -1; z <= 1; z++) {
+                vec3 cell = home + vec3(float(x), float(y), float(z));
+                vec3 away = cell + random_place(mod(cell + period, period) + seed) - p;
+                closest = min(closest, dot(away, away));
+            }
+        }
+    }
+    return 1.0 - sqrt(closest);
+}
+
+void main()
+{
+    vec3 place = vec3(v_uv, slice);
+    float shape = 0.56 * puffs(place, 5.0, 3.0) + 0.29 * puffs(place, 10.0, 19.0) + 0.15 * puffs(place, 20.0, 41.0);
+    frag_color = vec4(vec3(shape), 1.0);
+}
+"""
+
+# The layer of clouds over the plains, as thick as it looks. The squadron sees it from above, falls through it, and then
+# flies below the same clouds. It is drawn in a
+# coarser image of its own, as it is soft and takes long
+CLOUD_HEIGHTS = (1300.0, 2000.0)  # Of its bottom and top above the sphere of the planet
+CLOUD_FRAGMENT_SHADER = """#version 330 core
+in vec3 v_dir;
+layout(location = 0) out vec4 frag_color;  // Color times opacity, and opacity
+layout(location = 1) out float distance_share;  // Distance times opacity
+
+uniform vec3 camera_pos;
+uniform vec3 zenith_dir;  // Away from the center of the planet
+uniform float horizon;  // Height of the horizon in view directions
+uniform float camera_height;  // Above the sphere of the planet
+uniform float planet_radius;
+uniform vec2 cloud_heights;  // Bottom and top of the layer
+uniform float pixel;  // Size of a pixel at a distance of 1
+uniform sampler2D cloud_map;  // See CLOUD_BAKE_FRAGMENT_SHADER
+uniform sampler3D puff_map;   // See PUFF_BAKE_FRAGMENT_SHADER
+uniform vec3 sun_dir;  // These four are as in DAWN_GLSL
+uniform float sunlight;
+uniform vec3 veil_color;
+uniform float veil;
+
+const int STEPS = 11;
+const float REACH = 9000.0;  // Longest way through the layer that is looked at
+const vec2 START = vec2(0.13);  // Puts a cloud in the way of the squadron, and gaps beside it
+const float BROAD_TILE = 15000.0;
+const float PUFF_TILE = 2900.0;
+const float MOST_PUFF = 0.17;  // That cloud_puffs() adds
+
+// Distances at which a ray is at some height. It curves away from the planet, as seen from the ground. x < 0: never
+vec2 crossings(float rise, float bend, float height)
+{
+    float c = camera_height - height;
+    float d = rise * rise - 4.0 * bend * c;
+    if (d < 0.0) {
+        return vec2(-1.0);
+    }
+    float q = -0.5 * (rise + (rise < 0.0 ? -sqrt(d) : sqrt(d)));
+    vec2 t = vec2(q / bend, c / q);
+    return vec2(min(t.x, t.y), max(t.x, t.y));
+}
+
+// Share of a place above which clouds can be, as seen from above
+float cloud_cover(vec2 p, float blur)
+{
+    const mat2 TURN = mat2(0.8, -0.6, 0.6, 0.8);
+    return textureLod(cloud_map, p / BROAD_TILE + START, blur - log2(BROAD_TILE / 512.0)).r * 0.62
+        + textureLod(cloud_map, TURN * p / 5300.0, blur - log2(5300.0 / 512.0)).r * 0.38;
+}
+
+// How much the puffs add to it. level goes from 0 at the bottom of the layer to 1 at its top
+float cloud_puffs(vec2 p, float level, float blur)
+{
+    vec3 place = vec3(p.x, level * (cloud_heights.y - cloud_heights.x) * 1.15, p.y) / PUFF_TILE;
+    return (textureLod(puff_map, place, blur - log2(PUFF_TILE / 64.0)).r - 0.52) * 0.50;
+}
+
+void main()
+{
+    vec3 dir = normalize(v_dir);
+    float rise = dot(dir, zenith_dir);
+    float bend = max((1.0 - rise * rise) * 0.5 / planet_radius, 1e-9);
+    vec2 low = crossings(rise, bend, cloud_heights.x);
+    vec2 high = crossings(rise, bend, cloud_heights.y);
+
+    // Where the ray enters and leaves the layer
+    float start = 0.0;
+    float end = 0.0;
+    if (camera_height < cloud_heights.x) {
+        if (rise < 0.0 && crossings(rise, bend, 0.0).x > 0.0) {
+            discard;  // The ground is in front of it
+        }
+        start = low.y;
+        end = high.y;
+    } else {
+        if (camera_height > cloud_heights.y) {
+            if (rise >= 0.0 || high.x < 0.0) {
+                discard;
+            }
+            start = high.x;
+        }
+        end = rise < 0.0 && low.x > 0.0 ? low.x : high.y;
+    }
+    end = min(end, start + REACH);
+
+    vec2 sunward = normalize(sun_dir.xz);
+    float stride = (end - start) / float(STEPS);
+    // Shifted from pixel to pixel, or the steps would show as sheets. Each block of 4 x 4 pixels has all shifts once, so
+    // that their average in CLOUD_SMOOTH_FRAGMENT_SHADER is smooth
+    ivec2 a = ivec2(gl_FragCoord.xy) & 1;
+    ivec2 b = (ivec2(gl_FragCoord.xy) >> 1) & 1;
+    float shift = (float(4 * ((a.x ^ a.y) * 2 + a.y) + (b.x ^ b.y) * 2 + b.y) + 0.5) / 16.0;
+    float open = 1.0;
+    float brightness = 0.0;
+    float away = 0.0;
+    float blur = log2(max((start + 0.3 * (end - start)) * pixel, 1e-3));  // Level of detail for texels of 1 m
+    for (int i = 0; i < STEPS; i++) {
+        float t = start + (float(i) + shift) * stride;
+        float level = (camera_height + (rise + bend * t) * t - cloud_heights.x) / (cloud_heights.y - cloud_heights.x);
+        vec2 p = camera_pos.xz + dir.xz * t;
+        float body = cloud_cover(p, blur) - mix(0.475, 0.66, level * level);
+        if (body <= -MOST_PUFF) {
+            continue;
+        }
+        float puffs = cloud_puffs(p, level, blur);
+        body += puffs;
+        if (body <= 0.0) {
+            continue;
+        }
+        float density = min(body * 9.0, 1.0) * smoothstep(0.0, 0.10, level);
+        float share = open * (1.0 - exp(-density * stride / 130.0));
+        // The heads and the sides toward the sun are bright, and the bottom is dark
+        float lit = 0.34 + 0.72 * level + (puffs - cloud_puffs(p + sunward * 170.0, level + 0.12, blur)) * 3.2;
+        brightness += clamp(lit, 0.0, 1.0) * share;
+        away += t * share;
+        open -= share;
+        if (open < 0.03) {
+            break;
+        }
+    }
+    float cover = 1.0 - open;
+    if (cover < 0.004) {
+        discard;
+    }
+    brightness /= cover;
+    away /= cover;
+
+    // Only the lit parts catch the color of the sun, dimly before it rises, as the orange shots must stand out
+    float side = max(dot(normalize(dir.xz + vec2(1e-5)), sunward) * 0.5 + 0.5, 0.0);
+    float glow = side * side * side;
+    vec3 dark = mix(mix(vec3(0.085, 0.080, 0.185), vec3(0.17, 0.10, 0.19), glow), vec3(0.40, 0.33, 0.46), sunlight);
+    vec3 bright = mix(
+        mix(vec3(0.30, 0.26, 0.44), vec3(0.60, 0.33, 0.34), glow), mix(vec3(0.93, 0.76, 0.78), vec3(1.0, 0.80, 0.66), glow),
+        sunlight
+    );
+    vec3 color = mix(dark, bright, brightness);
+    float h = rise - horizon;
+    color = mix(color, veil_color, veil * smoothstep(-0.10, 0.05, h));
+    float haze = away / (15000.0 + 1.6 * max(camera_height, 0.0));
+    cover *= exp(-haze * haze);
+    frag_color = vec4(color * cover, cover);
+    distance_share = away * cover;
+}
+"""
+
+# Takes the average of each 4 x 4 pixels of the image of the clouds, half a pixel off, where four of them meet
+CLOUD_SMOOTH_FRAGMENT_SHADER = """#version 330 core
+layout(location = 0) out vec4 frag_color;
+layout(location = 1) out float distance_share;
+
+uniform sampler2D cloud_image;  // The two outputs of CLOUD_FRAGMENT_SHADER
+uniform sampler2D cloud_distance;
+
+void main()
+{
+    vec2 texel = 1.0 / vec2(textureSize(cloud_image, 0));
+    frag_color = vec4(0.0);
+    distance_share = 0.0;
+    for (int i = 0; i < 4; i++) {
+        vec2 spot = (floor(gl_FragCoord.xy) + vec2(float(i & 1), float(i >> 1)) * 2.0 - 1.0) * texel;
+        frag_color += texture(cloud_image, spot) * 0.25;
+        distance_share += texture(cloud_distance, spot).r * 0.25;
+    }
+}
+"""
+
+# Lays the image of the clouds over the scene, which is sharper than it, and hides them behind what is closer
+CLOUD_OVERLAY_FRAGMENT_SHADER = """#version 330 core
+in vec3 v_dir;
+out vec4 frag_color;
+
+uniform WindowBlock
+{
+    mat4 projection;
+    mat4 view;
+} window;
+
+uniform sampler2D cloud_image;  // The two outputs of CLOUD_SMOOTH_FRAGMENT_SHADER
+uniform sampler2D cloud_distance;
+uniform vec2 screen;  // Size in pixels
+
+const float CLEARANCE = 260.0;  // Nothing closer than this is hidden, so that the rocks can be seen in the clouds
+
+void main()
+{
+    vec2 place = gl_FragCoord.xy / screen + 0.5 / vec2(textureSize(cloud_image, 0));  // It is half a pixel off
+    vec4 cloud = texture(cloud_image, place);
+    if (cloud.a < 0.004) {
+        discard;
+    }
+    float away = max(texture(cloud_distance, place).r / cloud.a, CLEARANCE);
+    vec4 clip = window.projection * vec4(mat3(window.view) * normalize(v_dir) * away, 1.0);
+    gl_FragDepth = clamp(clip.z / clip.w * 0.5 + 0.5, 0.0, 1.0);
+    frag_color = cloud;
+}
+"""
 
 # Bakes the noise of the backdrop into one face of a cube map: RG = dust of the asteroid belt, B = haze around the fleet
 BACKDROP_BAKE_FRAGMENT_SHADER = (
@@ -1355,7 +1611,7 @@ uniform float fog_far;
 uniform float fog_max;
 uniform float fog_enabled;
 uniform vec3 planet_center;
-uniform float orbit;  // 1 = seen from so high that only deserts, green plains, and clouds can be told apart
+uniform float orbit;  // 1 = seen from so high that only deserts and green plains can be told apart
 """
     + DAWN_GLSL
     + NOISE_GLSL
@@ -1460,12 +1716,7 @@ void main()
         color = mix(color, water, sea);
     }
 
-    // Clouds far below, and the bright air at the edge of the planet
-    if (orbit > 0.0) {
-        float cloud = smoothstep(0.52, 0.68, layered_noise(p * vec2(0.00022, 0.00036) + 3.0) + ragged * 0.8) * orbit;
-        color = mix(color, vec3(0.42, 0.38, 0.48) + vec3(0.62, 0.42, 0.32) * sun, cloud * 0.85);
-    }
-
+    // The bright air at the edge of the planet
     float grazing = 1.0 - max(dot(to_camera, level), 0.0);
     float fog = clamp((length(view) - fog_near) / max(fog_far - fog_near, 0.001), 0.0, 1.0);
     fog = max(fog * fog, orbit * pow(grazing, 5.0));
@@ -1710,6 +1961,31 @@ def create_body_program() -> ShaderProgram:
 def create_sky_program() -> ShaderProgram:
     """Compile and link the shader program of the dawn sky, drawn on a cube around the camera."""
     return ShaderProgram(Shader(SKY_VERTEX_SHADER, "vertex"), Shader(SKY_FRAGMENT_SHADER, "fragment"))
+
+
+def create_cloud_bake_program() -> ShaderProgram:
+    """Compile and link the shader program that bakes the seamless tile of cloud once at startup."""
+    return ShaderProgram(Shader(ROCK_BAKE_VERTEX_SHADER, "vertex"), Shader(CLOUD_BAKE_FRAGMENT_SHADER, "fragment"))
+
+
+def create_puff_bake_program() -> ShaderProgram:
+    """Compile and link the shader program that bakes the puffs of the clouds once at startup."""
+    return ShaderProgram(Shader(ROCK_BAKE_VERTEX_SHADER, "vertex"), Shader(PUFF_BAKE_FRAGMENT_SHADER, "fragment"))
+
+
+def create_cloud_program() -> ShaderProgram:
+    """Compile and link the shader program of the clouds over the plains, drawn on a cube around the camera."""
+    return ShaderProgram(Shader(SKY_VERTEX_SHADER, "vertex"), Shader(CLOUD_FRAGMENT_SHADER, "fragment"))
+
+
+def create_cloud_smooth_program() -> ShaderProgram:
+    """Compile and link the shader program that smooths the image of the clouds."""
+    return ShaderProgram(Shader(ROCK_BAKE_VERTEX_SHADER, "vertex"), Shader(CLOUD_SMOOTH_FRAGMENT_SHADER, "fragment"))
+
+
+def create_cloud_overlay_program() -> ShaderProgram:
+    """Compile and link the shader program that lays the image of the clouds over the scene."""
+    return ShaderProgram(Shader(SKY_VERTEX_SHADER, "vertex"), Shader(CLOUD_OVERLAY_FRAGMENT_SHADER, "fragment"))
 
 
 def create_backdrop_bake_program() -> ShaderProgram:

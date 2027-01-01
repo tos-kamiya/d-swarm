@@ -24,10 +24,13 @@ from dswarm.far_fleet import build_far_group_mesh, far_fleet_view
 from dswarm.geometry import PLANET_SPHERE_CENTER, PLANET_SPHERE_RADIUS, build_tower_field
 from dswarm.graphics import (
     BACKDROP_MAP_SIZE,
+    CLOUD_HEIGHTS,
+    CLOUD_TEX_SIZE,
     CUBE_MAP_FACES,
     OCTAHEDRON_EDGES,
     OCTAHEDRON_FACES,
     OCTAHEDRON_VERTICES,
+    PUFF_TEX_SIZE,
     PYRAMID_BARRIER_EDGES,
     PYRAMID_BARRIER_FACES,
     PYRAMID_BARRIER_VERTICES,
@@ -62,8 +65,13 @@ from dswarm.graphics import (
     create_backdrop_bake_program,
     create_backdrop_program,
     create_body_program,
+    create_cloud_bake_program,
+    create_cloud_overlay_program,
+    create_cloud_program,
+    create_cloud_smooth_program,
     create_ground_program,
     create_lit_fog_program,
+    create_puff_bake_program,
     create_rock_bake_program,
     create_rock_program,
     create_shadow_program,
@@ -268,6 +276,11 @@ STAGE_TITLES: dict[StageId, str] = {
 }
 SHADOW_UNIT = 5  # Texture unit that nothing else uses
 FAR_SHADOW_UNIT = 7
+CLOUD_UNIT = 9  # Seamless tile of cloud, baked once at startup
+PUFF_UNIT = 10  # Seamless block of the puffs of the clouds, baked once at startup
+CLOUD_IMAGE_UNITS = (11, 12)  # Image of the clouds in the current frame, and their distance
+SMOOTH_CLOUD_UNITS = (13, 14)  # The same without the traces of the steps in which it is calculated
+CLOUD_COARSENESS = 2  # Pixels of the screen per pixel of that image, along and across
 BACKDROP_UNIT = 8  # Noise of the dust and haze in space, baked once at startup
 ROCK_TEX_UNIT = 6  # Seamless 2D regolith/crater map baked once at startup
 MOON_FLOOR_TILE = 42.0
@@ -714,6 +727,61 @@ class _ShadowMap:
         gl.glDeleteTextures(1, self._texture)
 
 
+class _CloudImage:
+    """Color and distance of the clouds in the current frame, in less detail than the screen."""
+
+    def __init__(self, units: tuple[int, int]) -> None:
+        self._units = units
+        self._size = (0, 0)
+        self._textures = (gl.GLuint(), gl.GLuint())
+        self._buffer = gl.GLuint()
+        for texture in self._textures:
+            gl.glGenTextures(1, texture)
+        gl.glGenFramebuffers(1, self._buffer)
+
+    def _resize(self, size: tuple[int, int]) -> None:
+        """Make the textures as large as needed, with the framebuffer bound."""
+        self._size = size
+        formats = ((gl.GL_RGBA16F, gl.GL_RGBA), (gl.GL_R32F, gl.GL_RED))
+        for idx, (texture, unit, (stored, given)) in enumerate(zip(self._textures, self._units, formats, strict=True)):
+            gl.glActiveTexture(gl.GL_TEXTURE0 + unit)
+            gl.glBindTexture(gl.GL_TEXTURE_2D, texture)
+            gl.glTexImage2D(gl.GL_TEXTURE_2D, 0, stored, *size, 0, given, gl.GL_FLOAT, None)
+            for name in (gl.GL_TEXTURE_MIN_FILTER, gl.GL_TEXTURE_MAG_FILTER):
+                gl.glTexParameteri(gl.GL_TEXTURE_2D, name, gl.GL_LINEAR)
+            for name in (gl.GL_TEXTURE_WRAP_S, gl.GL_TEXTURE_WRAP_T):
+                gl.glTexParameteri(gl.GL_TEXTURE_2D, name, gl.GL_CLAMP_TO_EDGE)
+            gl.glFramebufferTexture2D(gl.GL_FRAMEBUFFER, gl.GL_COLOR_ATTACHMENT0 + idx, gl.GL_TEXTURE_2D, texture, 0)
+        gl.glActiveTexture(gl.GL_TEXTURE0)
+        gl.glDrawBuffers(2, (gl.GLenum * 2)(gl.GL_COLOR_ATTACHMENT0, gl.GL_COLOR_ATTACHMENT0 + 1))
+
+    @contextmanager
+    def drawing(self) -> Iterator[tuple[int, int]]:
+        """Clear the image and direct all drawing into it, then return to the framebuffer in use before.
+
+        Yield the size of the viewport of that framebuffer.
+        """
+        framebuffer, viewport = gl.GLint(), (gl.GLint * 4)()
+        gl.glGetIntegerv(gl.GL_FRAMEBUFFER_BINDING, framebuffer)
+        gl.glGetIntegerv(gl.GL_VIEWPORT, viewport)
+        width, height = viewport[2], viewport[3]
+        size = (max(1, width // CLOUD_COARSENESS), max(1, height // CLOUD_COARSENESS))
+        gl.glBindFramebuffer(gl.GL_FRAMEBUFFER, self._buffer)
+        if size != self._size:
+            self._resize(size)
+        gl.glViewport(0, 0, *size)
+        for idx in range(len(self._textures)):
+            gl.glClearBufferfv(gl.GL_COLOR, idx, (gl.GLfloat * 4)())
+        yield width, height
+        gl.glBindFramebuffer(gl.GL_FRAMEBUFFER, framebuffer.value)
+        gl.glViewport(*viewport)
+
+    def delete(self) -> None:
+        gl.glDeleteFramebuffers(1, self._buffer)
+        for texture in self._textures:
+            gl.glDeleteTextures(1, texture)
+
+
 @dataclass(frozen=True, slots=True)
 class _SolidDraw:
     """One solid model to draw in a frame."""
@@ -842,7 +910,9 @@ class GameWindow(pyglet.window.Window):
         self._unlit_program = create_unlit_fog_program()
         self._solid_program = create_solid_program()
         self._shadow_program = create_shadow_program()
-        self._rock_texture = self._create_rock_texture()
+        self._rock_texture = self._bake_tile(ROCK_TEX_UNIT, (ROCK_TEX_SIZE, ROCK_TEX_SIZE), create_rock_bake_program())
+        self._cloud_texture = self._bake_tile(CLOUD_UNIT, (CLOUD_TEX_SIZE, CLOUD_TEX_SIZE), create_cloud_bake_program())
+        self._puff_texture = self._create_puff_texture()
         self._backdrop_texture = self._create_backdrop_texture()
 
         self._load_models()
@@ -856,6 +926,17 @@ class GameWindow(pyglet.window.Window):
         cube = build_box_mesh()
         self._sky_vlist = self._sky_program.vertex_list(
             cube.vertex_count, gl.GL_TRIANGLES, position=("f", cube.positions)
+        )
+        self._cloud_program = create_cloud_program()
+        self._cloud_overlay_program = create_cloud_overlay_program()
+        self._cloud_image, self._smooth_clouds = _CloudImage(CLOUD_IMAGE_UNITS), _CloudImage(SMOOTH_CLOUD_UNITS)
+        self._cloud_smooth_program = create_cloud_smooth_program()
+        self._cloud_smooth_vlist = self._cloud_smooth_program.vertex_list(
+            3, gl.GL_TRIANGLES, position=("f", (-1.0, -1.0, 3.0, -1.0, -1.0, 3.0))
+        )
+        self._cloud_vlist, self._cloud_overlay_vlist = (
+            program.vertex_list(cube.vertex_count, gl.GL_TRIANGLES, position=("f", cube.positions))
+            for program in (self._cloud_program, self._cloud_overlay_program)
         )
         self._backdrop_program = create_backdrop_program()
         self._backdrop_vlist = self._backdrop_program.vertex_list(
@@ -1491,6 +1572,12 @@ class GameWindow(pyglet.window.Window):
             gl.glDeleteRenderbuffers(1, self._movie_depth_buffer)
         if self._rock_texture.value:
             gl.glDeleteTextures(1, self._rock_texture)
+        self._cloud_image.delete()
+        self._smooth_clouds.delete()
+        if self._cloud_texture.value:
+            gl.glDeleteTextures(1, self._cloud_texture)
+        if self._puff_texture.value:
+            gl.glDeleteTextures(1, self._puff_texture)
         if self._backdrop_texture.value:
             gl.glDeleteTextures(1, self._backdrop_texture)
         super().on_close()
@@ -2033,24 +2120,68 @@ class GameWindow(pyglet.window.Window):
 
     def _configure_dawn(self, program: pyglet.graphics.shader.ShaderProgram) -> None:
         """Set the uniforms that the sky and the ground of the planet share."""
+        self._configure_daylight(program)
+        program["air"] = self._planet_air
+
+    def _configure_daylight(self, program: pyglet.graphics.shader.ShaderProgram) -> None:
+        """Set the uniforms of the sun, and of what hides the sky from the player."""
         underground = (PLANET_UNDERGROUND_ALTITUDE - self.world.player.world_pos.y) / 22.0
         color = self._current_fog_color()
         flash = max(0.0, self.world.hit_flash_timer) * 1.4
         program["sun_dir"] = tuple(self._sun_dir)
         program["sunlight"] = self._planet_sunlight
-        program["air"] = self._planet_air
         program["veil_color"] = (min(1.0, color[0] + flash), color[1], color[2])
         program["veil"] = max(0.0, min(1.0, max(self.world.turbulence * 0.8, underground, flash)))
+
+    def _configure_sky(self, program: pyglet.graphics.shader.ShaderProgram) -> None:
+        """Set the uniforms that the sky and its clouds share."""
+        zenith = (self.world.camera.position - PLANET_SPHERE_CENTER).normalize()
+        program["zenith_dir"] = (zenith.x, zenith.y, zenith.z)
+        program["horizon"] = self._planet_horizon
 
     def _draw_dawn_sky(self) -> None:
         gl.glDisable(gl.GL_DEPTH_TEST)
         gl.glDisable(gl.GL_CULL_FACE)
         with self._sky_program:
             self._configure_dawn(self._sky_program)
-            zenith = (self.world.camera.position - PLANET_SPHERE_CENTER).normalize()
-            self._sky_program["zenith_dir"] = (zenith.x, zenith.y, zenith.z)
-            self._sky_program["horizon"] = self._planet_horizon
+            self._configure_sky(self._sky_program)
             self._sky_vlist.draw(gl.GL_TRIANGLES)
+
+    def _draw_clouds(self) -> None:
+        """Draw the layer of clouds over the planet. Everything solid has to be there already, as it may hide them."""
+        eye = self.world.camera.position
+        program = self._cloud_program
+        gl.glDisable(gl.GL_CULL_FACE)
+        gl.glDisable(gl.GL_DEPTH_TEST)
+        gl.glDisable(gl.GL_BLEND)
+        with self._cloud_image.drawing() as screen, program:
+            self._configure_daylight(program)
+            self._configure_sky(program)
+            program["camera_pos"] = (eye.x, eye.y, eye.z)
+            program["camera_height"] = (eye - PLANET_SPHERE_CENTER).length() - PLANET_SPHERE_RADIUS
+            program["planet_radius"] = PLANET_SPHERE_RADIUS
+            program["cloud_heights"] = CLOUD_HEIGHTS
+            program["pixel"] = 2.0 * CLOUD_COARSENESS / (self.projection[5] * screen[1])
+            program["cloud_map"] = CLOUD_UNIT
+            program["puff_map"] = PUFF_UNIT
+            self._cloud_vlist.draw(gl.GL_TRIANGLES)
+        program = self._cloud_smooth_program
+        with self._smooth_clouds.drawing(), program:
+            program["cloud_image"], program["cloud_distance"] = CLOUD_IMAGE_UNITS
+            self._cloud_smooth_vlist.draw(gl.GL_TRIANGLES)
+
+        gl.glEnable(gl.GL_DEPTH_TEST)
+        gl.glDepthMask(gl.GL_FALSE)
+        gl.glEnable(gl.GL_BLEND)
+        gl.glBlendFunc(gl.GL_ONE, gl.GL_ONE_MINUS_SRC_ALPHA)
+        program = self._cloud_overlay_program
+        with program:
+            program["cloud_image"], program["cloud_distance"] = SMOOTH_CLOUD_UNITS
+            program["screen"] = screen
+            self._cloud_overlay_vlist.draw(gl.GL_TRIANGLES)
+        gl.glDepthMask(gl.GL_TRUE)
+        gl.glDisable(gl.GL_BLEND)
+        gl.glEnable(gl.GL_CULL_FACE)
 
     def _dust_grains(self) -> float:
         """Return how many grains of dust fit into a radian if none is wider than about a pixel, whatever the window size."""
@@ -3451,19 +3582,20 @@ class GameWindow(pyglet.window.Window):
             ship = self._player_gpu if index == 0 else self._wingman_gpu
             ship.triangles.draw(gl.GL_TRIANGLES)
 
-    def _create_rock_texture(self) -> gl.GLuint:
-        """Bake the seamless 2D regolith and crater slope/shade tile once at startup."""
+    def _bake_tile(
+        self, unit: int, size: tuple[int, int], bake_program: pyglet.graphics.shader.ShaderProgram
+    ) -> gl.GLuint:
+        """Draw a seamless 2D tile once at startup, and leave it bound to a texture unit of its own."""
         texture, fbo = gl.GLuint(), gl.GLuint()
         gl.glGenTextures(1, texture)
         gl.glGenFramebuffers(1, fbo)
-        gl.glActiveTexture(gl.GL_TEXTURE0 + ROCK_TEX_UNIT)
+        gl.glActiveTexture(gl.GL_TEXTURE0 + unit)
         gl.glBindTexture(gl.GL_TEXTURE_2D, texture)
         gl.glTexImage2D(
             gl.GL_TEXTURE_2D,
             0,
             gl.GL_RGBA8,
-            ROCK_TEX_SIZE,
-            ROCK_TEX_SIZE,
+            *size,
             0,
             gl.GL_RGBA,
             gl.GL_UNSIGNED_BYTE,
@@ -3480,11 +3612,10 @@ class GameWindow(pyglet.window.Window):
         gl.glBindFramebuffer(gl.GL_FRAMEBUFFER, fbo)
         gl.glFramebufferTexture2D(gl.GL_FRAMEBUFFER, gl.GL_COLOR_ATTACHMENT0, gl.GL_TEXTURE_2D, texture, 0)
         gl.glDrawBuffer(gl.GL_COLOR_ATTACHMENT0)
-        gl.glViewport(0, 0, ROCK_TEX_SIZE, ROCK_TEX_SIZE)
+        gl.glViewport(0, 0, *size)
         gl.glDisable(gl.GL_DEPTH_TEST)
         gl.glDisable(gl.GL_CULL_FACE)
         gl.glDisable(gl.GL_BLEND)
-        bake_program = create_rock_bake_program()
         positions = (-1.0, -1.0, 1.0, -1.0, 1.0, 1.0, -1.0, -1.0, 1.0, 1.0, -1.0, 1.0)
         quad = bake_program.vertex_list(6, gl.GL_TRIANGLES, position=("f", positions))
         with bake_program:
@@ -3493,6 +3624,47 @@ class GameWindow(pyglet.window.Window):
         gl.glBindFramebuffer(gl.GL_FRAMEBUFFER, 0)
         gl.glDeleteFramebuffers(1, fbo)
         gl.glGenerateMipmap(gl.GL_TEXTURE_2D)
+        gl.glActiveTexture(gl.GL_TEXTURE0)
+        framebuffer_width, framebuffer_height = self.get_framebuffer_size()
+        gl.glViewport(0, 0, framebuffer_width, framebuffer_height)
+        return texture
+
+    def _create_puff_texture(self) -> gl.GLuint:
+        """Bake the puffs of the clouds into a 3D texture once at startup."""
+        texture, fbo = gl.GLuint(), gl.GLuint()
+        gl.glGenTextures(1, texture)
+        gl.glGenFramebuffers(1, fbo)
+        gl.glActiveTexture(gl.GL_TEXTURE0 + PUFF_UNIT)
+        gl.glBindTexture(gl.GL_TEXTURE_3D, texture)
+        size = PUFF_TEX_SIZE
+        gl.glTexImage3D(gl.GL_TEXTURE_3D, 0, gl.GL_R8, size, size, size, 0, gl.GL_RED, gl.GL_UNSIGNED_BYTE, None)
+        for name, value in (
+            (gl.GL_TEXTURE_MIN_FILTER, gl.GL_LINEAR_MIPMAP_LINEAR),
+            (gl.GL_TEXTURE_MAG_FILTER, gl.GL_LINEAR),
+            (gl.GL_TEXTURE_WRAP_S, gl.GL_REPEAT),
+            (gl.GL_TEXTURE_WRAP_T, gl.GL_REPEAT),
+            (gl.GL_TEXTURE_WRAP_R, gl.GL_REPEAT),
+        ):
+            gl.glTexParameteri(gl.GL_TEXTURE_3D, name, value)
+
+        gl.glBindFramebuffer(gl.GL_FRAMEBUFFER, fbo)
+        gl.glViewport(0, 0, size, size)
+        gl.glDisable(gl.GL_DEPTH_TEST)
+        gl.glDisable(gl.GL_CULL_FACE)
+        gl.glDisable(gl.GL_BLEND)
+        bake_program = create_puff_bake_program()
+        positions = (-1.0, -1.0, 1.0, -1.0, 1.0, 1.0, -1.0, -1.0, 1.0, 1.0, -1.0, 1.0)
+        quad = bake_program.vertex_list(6, gl.GL_TRIANGLES, position=("f", positions))
+        with bake_program:
+            for idx in range(size):
+                gl.glFramebufferTextureLayer(gl.GL_FRAMEBUFFER, gl.GL_COLOR_ATTACHMENT0, texture, 0, idx)
+                gl.glDrawBuffer(gl.GL_COLOR_ATTACHMENT0)
+                bake_program["slice"] = (idx + 0.5) / size
+                quad.draw(gl.GL_TRIANGLES)
+        quad.delete()
+        gl.glBindFramebuffer(gl.GL_FRAMEBUFFER, 0)
+        gl.glDeleteFramebuffers(1, fbo)
+        gl.glGenerateMipmap(gl.GL_TEXTURE_3D)
         gl.glActiveTexture(gl.GL_TEXTURE0)
         framebuffer_width, framebuffer_height = self.get_framebuffer_size()
         gl.glViewport(0, 0, framebuffer_width, framebuffer_height)
@@ -3720,6 +3892,8 @@ class GameWindow(pyglet.window.Window):
             for model, _ in frame.allies:
                 self._solid_program["model"] = model
                 self._wingman_gpu.triangles.draw(gl.GL_TRIANGLES)
+        if not in_stronghold:
+            self._draw_clouds()
         self._draw_ending_lights(t, frame)
         return frame
 
@@ -4087,6 +4261,8 @@ class GameWindow(pyglet.window.Window):
         self._draw_models(scene)
         if self.edges_enabled:
             self._draw_guide_lines(scene)
+        if self.world.stage == "planet":
+            self._draw_clouds()
         self._draw_far_fleet(scene)
         self._draw_distant_lights(scene)
 
