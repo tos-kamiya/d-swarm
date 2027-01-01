@@ -8,8 +8,9 @@ from __future__ import annotations
 import csv
 import math
 import random
-from collections import Counter, deque
-from dataclasses import dataclass
+from collections import Counter, defaultdict, deque
+from dataclasses import dataclass, field
+from itertools import chain
 from typing import TYPE_CHECKING, TypeAlias
 
 from dswarm.input import InputState
@@ -36,10 +37,11 @@ if TYPE_CHECKING:
 
     from pyglet.math import Vec3
 
-    from dswarm.entities import StageId
+    from dswarm.entities import Enemy, StageId, StationTurret, TargetKind
     from dswarm.squadron import SquadronState
 
 ThreatKey: TypeAlias = int | tuple[str, int]  # Never a memory address, or the play would not be repeatable
+TargetKey: TypeAlias = "tuple[TargetKind, int]"
 
 # Columns of the records of campaigns, which docs/difficulty.md describes
 CAMPAIGN_COLUMNS = (
@@ -67,29 +69,14 @@ CROSSING_HIDING_DEPTH = 5.6  # From the middle of the crossing
 TRIGGER_HOLD_TIME = 0.9  # The trigger is released now and then, which launches missiles
 TRIGGER_RELEASE_TIME = 0.1
 # Of a pilot who saves the missiles
-CROWD_SIZE = 4  # Targets locked at once that are worth a salvo
-ZONE_CROWD_SIZE = 3  # The same in the zones with many enemies
-MISSILE_RESERVE = 12  # Missiles kept for those zones and the bosses, a full salvo with all upgrades
+CROWD_SIZE = 4  # Targets locked at once that are worth a salvo even if more of their squadron are left
+BOSS_CROWD_SIZE = 3  # Targets of any kind locked at once that are worth a salvo while a boss is among them
 CROWD_WAIT = 0.5  # Longest wait for more locks on a crowd
 CROWD_PAUSE = 0.2  # Time without a new lock after which the salvo on a crowd is launched
 BOSS_PAUSE = 0.6  # The same for a boss, longer than the interval of the locks on a single target
-# Where the player can aim at four or more enemies and guns at once on average, as distances along the course.
-# Measured in steps of 40 m in campaigns of ace2. The stronghold is full of guns, and its course does not advance
-CROWDED_ZONES: dict[StageId, tuple[tuple[float, float], ...]] = {
-    "space": ((640.0, 720.0),),
-    "asteroid": ((1360.0, 1400.0), (1520.0, 1560.0), (1840.0, 2440.0)),
-    "moon": ((720.0, 1320.0),),
-    "fleet": (
-        (1120.0, 1280.0),
-        (1680.0, 1720.0),
-        (1960.0, 2080.0),
-        (2520.0, 2600.0),
-        (2800.0, 2920.0),
-        (3160.0, math.inf),
-    ),
-    "planet": ((8680.0, 8720.0),),
-    "stronghold": ((0.0, math.inf),),
-}
+# How much easier a target seems if its squadron can still be shot down whole, and how much more the last one of many
+SQUAD_PREFERENCE = 0.3
+LAST_OF_SQUAD_PREFERENCE = 0.5
 
 
 @dataclass(frozen=True, slots=True)
@@ -103,7 +90,7 @@ class PilotSkill:
     aim_error: float  # Standard deviation of the aim stick
     danger_margin: float  # Extra distance kept from threats
     holds_still: bool = False  # Only holds the trigger down, without ever moving, aiming, or launching missiles
-    saves_missiles: bool = False  # For the zones with many enemies and the bosses, and keeps to the laser elsewhere
+    saves_missiles: bool = False  # For whole squadrons and the bosses, and keeps to the laser otherwise
 
 
 SKILLS: dict[str, PilotSkill] = {
@@ -132,9 +119,38 @@ class Threat:
     is_level: bool = False  # Blocks its height from wall to wall
 
 
-def is_in_crowded_zone(world: GameWorld) -> bool:
-    """Return True where many enemies are known to come."""
-    return any(start <= world.player.s < end for start, end in CROWDED_ZONES[world.stage])
+@dataclass(slots=True)
+class Squad:
+    """Ships or guns that earn a bonus if all of them are shot down."""
+
+    size: int = 0
+    left: set[TargetKey] = field(default_factory=set)
+    is_broken: bool = False  # One got away or rammed a ship
+
+    @property
+    def preference(self) -> float:
+        """Return how much easier its members seem to a pilot who is after the bonus."""
+        return SQUAD_PREFERENCE + LAST_OF_SQUAD_PREFERENCE * (1.0 - (len(self.left) - 1) / self.size)
+
+
+def find_whole_squads(world: GameWorld) -> list[Squad]:
+    """Return the squadrons that can still earn their bonus, including those that are yet to come."""
+    squads: defaultdict[tuple[str, int, float], Squad] = defaultdict(Squad)
+    members: Iterator[tuple[TargetKey, Enemy | StationTurret]] = chain(
+        ((("enemy", enemy.enemy_id), enemy) for enemy in world.enemies),
+        ((("turret", turret.turret_id), turret) for turret in world.turrets),
+    )
+    for key, member in members:
+        squad_key = member.squad_key
+        if squad_key is None:
+            continue
+        squad = squads[squad_key]
+        squad.size += 1
+        if member.alive:
+            squad.left.add(key)
+        elif not member.shot_down_by:
+            squad.is_broken = True
+    return [squad for squad in squads.values() if squad.size > 1 and squad.left and not squad.is_broken]
 
 
 def _planar(world: GameWorld, position: Vec3) -> tuple[float, float, float]:
@@ -347,10 +363,7 @@ class SimulatedPilot:
         )
 
     def _holds_trigger(self, world: GameWorld) -> bool:
-        """Hold the trigger for the laser, and let go of it once the locks on a crowd or a boss are complete.
-
-        Outside the zones with many enemies, a salvo on a crowd never leaves less than the reserve.
-        """
+        """Hold the trigger for the laser, and let go of it once the locks on a squadron or a boss are complete."""
         now = world.elapsed
         if now < self._release_until:
             return False
@@ -358,15 +371,8 @@ class SimulatedPilot:
         if len(locks) > self._lock_count:
             self._last_lock = now
         self._lock_count = len(locks)
-        # Those that a missile already flies to need no other one
-        chased = {(missile.target_kind, missile.target_id) for missile in world.missiles}
         is_boss = any(lock.target_kind in ("boss", "boss_pod") for lock in locks)
-        is_zone = is_in_crowded_zone(world)
-        largest = world.player.max_lockons
-        if not (is_zone or is_boss):
-            largest = min(largest, world.player.missiles_ready - MISSILE_RESERVE)
-        size = ZONE_CROWD_SIZE if is_zone else CROWD_SIZE
-        is_crowd = len({lock.key for lock in locks} - chased) >= size and len(locks) <= largest
+        is_crowd = self._is_worth_a_salvo(world, is_boss=is_boss)
         if not is_crowd:
             self._crowd_since = None
         elif self._crowd_since is None:
@@ -375,7 +381,7 @@ class SimulatedPilot:
             return True
         pause = now - self._last_lock
         is_complete = (
-            len(locks) >= largest
+            len(locks) >= world.player.max_lockons
             or (is_boss and pause >= BOSS_PAUSE)
             or (self._crowd_since is not None and (pause >= CROWD_PAUSE or now - self._crowd_since >= CROWD_WAIT))
         )
@@ -384,6 +390,23 @@ class SimulatedPilot:
             self._lock_count = 0
             self._crowd_since = None
         return not is_complete
+
+    @staticmethod
+    def _is_worth_a_salvo(world: GameWorld, *, is_boss: bool) -> bool:
+        """Return True if the locks finish off a squadron or hit many of it, or many targets of any kind at a boss."""
+        locked = {lock.key for lock in world.locked_targets}
+        # Those that a missile already flies to need no other one
+        chased = {(missile.target_kind, missile.target_id) for missile in world.missiles}
+        fresh = locked - chased
+        if not fresh:
+            return False
+        if is_boss:
+            return len(fresh) >= BOSS_CROWD_SIZE
+        for squad in find_whole_squads(world):
+            hits = len(squad.left & fresh)
+            if hits >= CROWD_SIZE or (hits > 0 and squad.left <= locked | chased):
+                return True
+        return False
 
     def _notices(self, key: ThreatKey) -> bool:
         if key not in self._noticed:
@@ -537,8 +560,14 @@ class SimulatedPilot:
                 yield "boss", boss.position
 
     def _choose_aim(self, world: GameWorld) -> tuple[float, float]:
-        """Point the aim stick at the easiest target, staying with the current one while possible."""
+        """Point the aim stick at the easiest target, staying with the current one while possible.
+
+        A pilot who saves missiles is after the bonus for whole squadrons, most of all when few ships are left of one.
+        """
         p = world.player
+        preferences: dict[object, float] = {}
+        if self.skill.saves_missiles:
+            preferences = {key: squad.preference for squad in find_whole_squads(world) for key in squad.left}
         best_cost = math.inf
         best = (0.0, 0.0)
         best_id: object = None
@@ -552,8 +581,10 @@ class SimulatedPilot:
             stick_y = rel.dot(p.up) / ahead / AIM_STICK_DEFLECT_Y
             if abs(stick_x) > 1.1 or abs(stick_y) > 1.1:  # noqa: PLR2004
                 continue
-            spots.append((stick_x, stick_y))
+            if target_id in preferences:
+                spots.append((stick_x, stick_y))
             cost = ahead / 60.0 + math.hypot(stick_x, stick_y) - (0.6 if target_id == self._target_id else 0.0)
+            cost -= preferences.get(target_id, 0.0)
             carrier = world.supply_carrier
             if carrier is not None and p.hp < p.max_hp and (carrier.position - position).length() < 1.0:
                 cost -= 1.0  # Shoot the supply carrier first
@@ -562,8 +593,7 @@ class SimulatedPilot:
         self._target_id = best_id
         if best_id is None:
             return (0.0, 0.0)
-        reserve = 0 if is_in_crowded_zone(world) else MISSILE_RESERVE
-        if self.skill.saves_missiles and p.missiles_ready - reserve >= CROWD_SIZE:
+        if self.skill.saves_missiles and p.missiles_ready >= CROWD_SIZE:
             best = self._find_crowd(world, spots) or best
         return (
             max(-1.0, min(1.0, best[0] + self._aim_noise[0])),

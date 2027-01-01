@@ -9,13 +9,12 @@ import random
 from dataclasses import replace
 from typing import TYPE_CHECKING
 
-from dswarm.entities import LockedTarget, Projectile
+from dswarm.entities import LockedTarget, Missile, Projectile
 from dswarm.simulation import (
-    CROWDED_ZONES,
-    MISSILE_RESERVE,
     SKILLS,
     SimulatedPilot,
     find_threats,
+    find_whole_squads,
     simulate_stage,
     write_campaigns,
 )
@@ -23,7 +22,7 @@ from dswarm.squadron import SquadronState
 from dswarm.world import GameWorld
 
 if TYPE_CHECKING:
-    from dswarm.entities import TargetKind
+    from dswarm.entities import Enemy, TargetKind
 
 
 def test_simulated_run_is_repeatable_and_accounts_for_all_damage() -> None:
@@ -92,10 +91,32 @@ def test_anchi_only_holds_the_trigger_down() -> None:
     assert (world.player.offset_u, world.player.offset_v) == (0.0, 0.0)
 
 
+def _squads_of_size(world: GameWorld, size: int) -> list[list[Enemy]]:
+    squads: dict[tuple[str, int, float], list[Enemy]] = {}
+    for enemy in world.enemies:
+        if enemy.squad_key is not None:
+            squads.setdefault(enemy.squad_key, []).append(enemy)
+    return [squad for squad in squads.values() if len(squad) == size]
+
+
+def _launches(world: GameWorld, pilot: SimulatedPilot, targets: list[Enemy]) -> bool:
+    """Return True if the pilot lets go of the trigger with locks on these enemies."""
+    world.elapsed += 10.0
+    world.locked_targets = []
+    assert pilot._holds_trigger(world)  # noqa: SLF001
+    world.locked_targets = [LockedTarget("enemy", e.enemy_id, e.position, 40.0) for e in targets]
+    for _ in range(40):
+        world.elapsed += 0.05
+        if not pilot._holds_trigger(world):  # noqa: SLF001
+            return True
+    return False
+
+
 def test_ace2_saves_its_missiles_for_crowds_and_bosses() -> None:
     world = GameWorld(stage="space", seed=0)
     pilot = SimulatedPilot(SKILLS["ace2"], random.Random(1))
     place = world.player.world_pos + world.player.forward * 40.0
+    first_id = _squads_of_size(world, 5)[0][0].enemy_id  # The others follow it
 
     def release_time(kind: TargetKind, targets: int, each: int = 1) -> float | None:
         """Return how long the pilot holds the trigger with these locks, or None if it is not released at all."""
@@ -103,7 +124,7 @@ def test_ace2_saves_its_missiles_for_crowds_and_bosses() -> None:
         begin = world.elapsed
         world.locked_targets = []
         assert pilot._holds_trigger(world)  # noqa: SLF001
-        world.locked_targets = [LockedTarget(kind, i % targets, place, 40.0) for i in range(targets * each)]
+        world.locked_targets = [LockedTarget(kind, first_id + i % targets, place, 40.0) for i in range(targets * each)]
         while world.elapsed < begin + 5.0:
             world.elapsed += 0.05
             if not pilot._holds_trigger(world):  # noqa: SLF001
@@ -127,31 +148,59 @@ def test_ace2_saves_its_missiles_for_crowds_and_bosses() -> None:
     assert upgraded >= 0.6
 
 
-def test_ace2_keeps_a_reserve_outside_the_zones_with_many_enemies() -> None:
+def test_ace2_launches_when_the_salvo_finishes_off_a_squadron() -> None:
     world = GameWorld(stage="space", seed=0)
     pilot = SimulatedPilot(SKILLS["ace2"], random.Random(1))
-    place = world.player.world_pos + world.player.forward * 40.0
+    squad = _squads_of_size(world, 3)[0]
+    others = _squads_of_size(world, 5)[0]
+    assert _launches(world, pilot, squad)
+    assert not _launches(world, pilot, squad[:2])
+    assert not _launches(world, pilot, squad[:2] + others[:2])  # Many, but of two squadrons
+    # One that a missile already flies to counts as done, but needs no salvo of its own
+    place = world.player.world_pos
+    world.missiles = [Missile(place, place, place, "enemy", squad[2].enemy_id)]
+    assert _launches(world, pilot, squad[:2])
+    assert not _launches(world, pilot, squad[2:])
+    world.missiles = []
+    squad[2].alive = False
+    squad[2].shot_down_by = "wingman"
+    assert _launches(world, pilot, squad[:2])
+    squad[2].shot_down_by = ""  # Got away, and the bonus with it
+    assert not _launches(world, pilot, squad[:2])
 
-    def launches(targets: int, ready: int) -> bool:
-        world.elapsed += 10.0
-        world.player.missiles_ready = ready
-        world.locked_targets = []
-        assert pilot._holds_trigger(world)  # noqa: SLF001
-        world.locked_targets = [LockedTarget("enemy", i, place, 40.0) for i in range(targets)]
-        for _ in range(40):
-            world.elapsed += 0.05
-            if not pilot._holds_trigger(world):  # noqa: SLF001
-                return True
-        return False
 
-    zone_start = CROWDED_ZONES["space"][0][0]
-    world.player.s = zone_start - 1.0
-    assert launches(4, MISSILE_RESERVE + 4)
-    assert not launches(4, MISSILE_RESERVE + 3)
-    assert not launches(3, 20)
-    world.player.s = zone_start
-    assert launches(3, 3)
-    assert not launches(2, 20)
+def test_whole_squads_leave_out_those_that_lost_their_bonus() -> None:
+    world = GameWorld(stage="fleet", seed=0)
+    squads = find_whole_squads(world)
+    assert any(key[0] == "turret" for squad in squads for key in squad.left)
+    assert all(len(squad.left) == squad.size > 1 for squad in squads)
+    member = _squads_of_size(world, 4)[0][0]
+    member.alive = False
+    assert len(find_whole_squads(world)) == len(squads) - 1
+    member.shot_down_by = "player"
+    found = find_whole_squads(world)
+    assert len(found) == len(squads)
+    (hit,) = [squad for squad in found if len(squad.left) < squad.size]
+    assert hit.preference > max(squad.preference for squad in squads if squad.size == hit.size)
+
+
+def test_ace2_prefers_the_last_ship_of_a_squadron() -> None:
+    world = GameWorld(stage="space", seed=0)
+    p = world.player
+    squad = _squads_of_size(world, 3)[0]
+    stray = _squads_of_size(world, 4)[0]
+    stray[1].alive = False  # Got away
+    for enemy in squad[1:]:
+        enemy.alive = False
+        enemy.shot_down_by = "player"
+    for enemy, side in ((squad[0], 6.0), (stray[0], -3.0)):
+        enemy.active = True
+        enemy.position = p.world_pos + p.forward * 50.0 + p.right * side
+    aims = {}
+    for name in ("ace", "ace2"):
+        pilot = SimulatedPilot(SKILLS[name], random.Random(1))
+        aims[name] = pilot._choose_aim(world)[0]  # noqa: SLF001
+    assert aims["ace"] < 0.0 < aims["ace2"]
 
 
 def test_pilot_keeps_track_of_moves_it_has_already_decided_on() -> None:
