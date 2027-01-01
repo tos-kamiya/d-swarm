@@ -33,6 +33,7 @@ from dswarm.graphics import (
     CLOUD_FRAGMENT_SHADER,
     CLOUD_HEIGHTS,
     DAWN_GLSL,
+    GRASS_BAKE_FRAGMENT_SHADER,
     GROUND_FRAGMENT_SHADER,
     MOON_ENVIRONMENT,
     PERIODIC_NOISE_GLSL,
@@ -44,6 +45,7 @@ from dswarm.graphics import (
     ROCK_TEX_SIZE,
     ROCK_VERTEX_SHADER,
     ROOM_MIRROR_GLSL,
+    SAND_BAKE_FRAGMENT_SHADER,
     SOLID_FRAGMENT_SHADER,
     SOLID_VERTEX_SHADER,
     SPACE_ENVIRONMENT,
@@ -449,6 +451,14 @@ def test_clouds_use_baked_tiles_without_noise_in_each_frame() -> None:
     assert "uniform sampler2D cloud_map;" in CLOUD_FRAGMENT_SHADER
     assert "uniform sampler3D puff_map;" in CLOUD_FRAGMENT_SHADER
     assert "noise(" not in CLOUD_FRAGMENT_SHADER
+
+
+def test_the_details_of_the_plains_come_from_baked_tiles() -> None:
+    for shader in (SAND_BAKE_FRAGMENT_SHADER, GRASS_BAKE_FRAGMENT_SHADER):
+        assert PERIODIC_NOISE_GLSL in shader  # Seamless
+    assert "uniform sampler2D sand_map;" in GROUND_FRAGMENT_SHADER
+    assert "uniform sampler2D grass_map;" in GROUND_FRAGMENT_SHADER
+    assert "bool dry = " in GROUND_FRAGMENT_SHADER  # The noise of the coast is left out around the route
 
 
 def test_the_squadron_falls_through_the_only_layer_of_clouds() -> None:

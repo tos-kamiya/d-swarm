@@ -1574,6 +1574,100 @@ void main()
 """
 )
 
+# Bake seamless tiles of the plains once at startup: RG = slope, B = shade, A = pebbles in the sand, or dry blades of grass
+GROUND_TEX_SIZE = 1024
+_GROUND_BAKE_START = (
+    """#version 330 core
+in vec2 v_uv;
+out vec4 frag_color;
+"""
+    + PERIODIC_NOISE_GLSL
+    + """
+// Round bumps of different sizes in some of the cells: height, and a random number for each bump
+vec2 bumps(vec2 uv, float period, vec2 shift, float chance)
+{
+    vec2 p = uv * period;
+    vec2 home = floor(p);
+    vec2 best = vec2(0.0);
+    for (int x = -1; x <= 1; x++) {
+        for (int y = -1; y <= 1; y++) {
+            vec2 c = home + vec2(float(x), float(y));
+            vec2 w = wrap(c, period) + shift;
+            if (hash2(w + 73.1) > chance) {
+                continue;
+            }
+            vec2 off = p - c - 0.2 - 0.6 * vec2(hash2(w), hash2(w + 31.7));
+            float radius = 0.25 + 0.40 * hash2(w + 11.9);
+            float height = sqrt(max(1.0 - dot(off, off) / (radius * radius), 0.0)) * radius;
+            if (height > best.x) {
+                best = vec2(height, hash2(w + 5.3));
+            }
+        }
+    }
+    return best;
+}
+"""
+)
+_GROUND_BAKE_END = """
+void main()
+{
+    const float STEP = 1.0 / 1024.0;
+    float sx = height(v_uv + vec2(STEP, 0.0)) - height(v_uv - vec2(STEP, 0.0));
+    float sy = height(v_uv + vec2(0.0, STEP)) - height(v_uv - vec2(0.0, STEP));
+    frag_color = clamp(vec4(vec2(sx, sy) / (4.0 * STEP) + 0.5, look(v_uv)), 0.0, 1.0);
+}
+"""
+SAND_BAKE_FRAGMENT_SHADER = (
+    _GROUND_BAKE_START
+    + """
+// Ripples that the wind leaves. They join, part, and fade out in places
+float ripples(vec2 uv)
+{
+    float bend = periodic_noise(uv, 3.0, vec2(7.0, 3.0)) * 1.6 + periodic_noise(uv, 9.0, vec2(31.0, 17.0)) * 0.55;
+    float wave = sin(6.2831853 * (uv.x * 17.0 + uv.y * 3.0 + bend));
+    return (wave + 0.25 * wave * wave) * (0.25 + 0.75 * periodic_noise(uv, 5.0, vec2(53.0, 11.0)));
+}
+
+float height(vec2 uv)
+{
+    return 0.0045 * ripples(uv) + 0.010 * periodic_noise(uv, 12.0, vec2(3.0, 61.0))
+        + 0.030 * bumps(uv, 40.0, vec2(19.0, 5.0), 0.16).x + 0.016 * bumps(uv, 90.0, vec2(47.0, 23.0), 0.22).x;
+}
+
+vec2 look(vec2 uv)
+{
+    vec2 large = bumps(uv, 40.0, vec2(19.0, 5.0), 0.16);
+    vec2 small = bumps(uv, 90.0, vec2(47.0, 23.0), 0.22);
+    float pebble = max(smoothstep(0.02, 0.12, large.x), smoothstep(0.02, 0.12, small.x));
+    float tone = 0.5 * periodic_noise(uv, 6.0, vec2(71.0, 29.0)) + 0.5 * periodic_noise(uv, 23.0, vec2(17.0, 83.0));
+    float shade = 0.5 + (tone - 0.5) * 0.45 + 0.13 * ripples(uv) + 0.10 * (periodic_noise(uv, 256.0, vec2(5.0)) - 0.5);
+    return vec2(shade + pebble * (0.35 * (large.y + small.y) - 0.30), pebble);
+}
+"""
+    + _GROUND_BAKE_END
+)
+GRASS_BAKE_FRAGMENT_SHADER = (
+    _GROUND_BAKE_START
+    + """
+float height(vec2 uv)
+{
+    return 0.050 * bumps(uv, 22.0, vec2(13.0, 37.0), 0.85).x + 0.030 * bumps(uv, 51.0, vec2(41.0, 3.0), 0.85).x
+        + 0.008 * periodic_noise(uv, 180.0, vec2(9.0, 77.0));
+}
+
+vec2 look(vec2 uv)
+{
+    vec2 large = bumps(uv, 22.0, vec2(13.0, 37.0), 0.85);
+    vec2 small = bumps(uv, 51.0, vec2(41.0, 3.0), 0.85);
+    float blades = periodic_noise(uv, 180.0, vec2(9.0, 77.0)) * 0.6 + periodic_noise(uv, 330.0, vec2(23.0, 55.0)) * 0.4;
+    float shade = 0.18 + 0.42 * large.x + 0.34 * small.x + 0.34 * blades;  // Dark between the tufts
+    float dry = smoothstep(0.55, 0.95, large.y) * 0.6 + smoothstep(0.50, 0.80, blades) * 0.5;
+    return vec2(shade, dry);
+}
+"""
+    + _GROUND_BAKE_END
+)
+
 GROUND_VERTEX_SHADER = """#version 330 core
 in vec3 position;
 in vec3 normal;
@@ -1613,6 +1707,8 @@ uniform float fog_max;
 uniform float fog_enabled;
 uniform vec3 planet_center;
 uniform float orbit;  // 1 = seen from so high that only deserts and green plains can be told apart
+uniform sampler2D sand_map;   // See SAND_BAKE_FRAGMENT_SHADER
+uniform sampler2D grass_map;  // See GRASS_BAKE_FRAGMENT_SHADER
 """
     + DAWN_GLSL
     + NOISE_GLSL
@@ -1639,6 +1735,18 @@ float sea_depth(vec2 p)
     return mix(near, far, smoothstep(2500.0, 7000.0, length(p)));
 }
 
+const float GROUND_TILE = 26.0;
+
+// Slope, shade, and pebbles or dry blades, each around 0 but the last one. A coarser layer that is turned hides that the
+// tile repeats
+vec4 surface(sampler2D map, vec2 p)
+{
+    const mat2 TURN = mat2(0.8, -0.6, 0.6, 0.8);
+    vec4 near = texture(map, p / GROUND_TILE) - vec4(0.5, 0.5, 0.5, 0.0);
+    vec4 wide = texture(map, TURN * p / (GROUND_TILE * 3.7) + 0.37) - vec4(0.5, 0.5, 0.5, 0.0);
+    return vec4(near.xy + transpose(TURN) * wide.xy * 0.7, near.z + wide.z * 0.8, max(near.w, wide.w * 0.6));
+}
+
 // Smooth noise and its slope
 vec3 bumps(vec2 p)
 {
@@ -1662,19 +1770,16 @@ void main()
     // Details smaller than a few pixels would flicker
     float pixel = max(length(dFdx(p)), length(dFdy(p)));
     float detail = 1.0 - smoothstep(1.5, 6.0, pixel);
-    float fine = 1.0 - smoothstep(0.4, 1.6, pixel);
     vec3 patches = vec3(0.5, 0.0, 0.0);  // Some 13 m wide
-    vec3 clumps = vec3(0.5, 0.0, 0.0);  // Some 3 m wide
     if (detail > 0.0) {
         patches = mix(patches, bumps(mat2(0.8, 0.6, -0.6, 0.8) * p * 0.075), detail);
         patches.yz = mat2(0.8, -0.6, 0.6, 0.8) * patches.yz;
     }
-    if (fine > 0.0) {
-        clumps = mix(clumps, bumps(p * 0.33 + 17.0), fine);
-    }
+    vec4 sand = surface(sand_map, p);
+    vec4 tufts = surface(grass_map, p);
 
     // The grass thins out into the sand in ragged tongues and clumps
-    float share = meadow(p) + (patches.x - 0.5) * 0.9 + (clumps.x - 0.5) * 0.5;
+    float share = meadow(p) + (patches.x - 0.5) * 0.9 + tufts.z * 0.9;
     float grass = smoothstep(-0.16, 0.16, share);
     float ragged = 0.0;
     if (orbit > 0.0) {
@@ -1688,13 +1793,15 @@ void main()
     float edge = (fwidth(float(dry)) > 0.0 ? 0.0 : fwidth(depth)) + 0.0004;
     float sea = smoothstep(-edge, edge, depth) * (1.0 - v_color.a);
     grass *= 1.0 - smoothstep(-0.012, -0.004, depth);  // Beach
-    float mottle = (patches.x - 0.5) * 0.6 + (clumps.x - 0.5) * 0.4;
-    vec3 sand_color = vec3(0.84, 0.74, 0.55) * (1.0 + mottle * 0.16);
-    vec3 grass_color = mix(vec3(0.27, 0.40, 0.17), vec3(0.38, 0.45, 0.19), clamp(0.5 + mottle * 1.3, 0.0, 1.0));
+    float mottle = patches.x - 0.5;
+    vec3 sand_color = vec3(0.84, 0.74, 0.55) * (1.0 + mottle * 0.14 + sand.z * 0.55);
+    sand_color = mix(sand_color, sand_color * vec3(0.78, 0.80, 0.88), sand.w);
+    vec3 grass_color = mix(vec3(0.27, 0.40, 0.17), vec3(0.38, 0.45, 0.19), clamp(0.5 + mottle * 1.1, 0.0, 1.0));
+    grass_color = mix(grass_color, vec3(0.50, 0.47, 0.25), tufts.w * 0.45) * (1.0 + tufts.z * 0.95);
     vec3 base = mix(mix(sand_color, grass_color, grass), v_color.rgb, v_color.a);
 
     // Sand lies in low dunes across the wind, and grass is rougher
-    vec2 tilt = -(patches.yz * 0.10 + clumps.yz * mix(0.05, 0.16, grass));
+    vec2 tilt = -(patches.yz * 0.10 + mix(sand.xy * 0.9, tufts.xy * 0.8, grass));
     tilt.x += sin(p.x * 0.16 + sin(p.y * 0.05) * 2.0 + patches.x * 2.4) * 0.16 * (1.0 - grass) * detail;
     vec3 n = normalize(v_normal + vec3(tilt.x, 0.0, tilt.y) * (1.0 - v_color.a));
 
@@ -1967,6 +2074,16 @@ def create_body_program() -> ShaderProgram:
 def create_sky_program() -> ShaderProgram:
     """Compile and link the shader program of the dawn sky, drawn on a cube around the camera."""
     return ShaderProgram(Shader(SKY_VERTEX_SHADER, "vertex"), Shader(SKY_FRAGMENT_SHADER, "fragment"))
+
+
+def create_sand_bake_program() -> ShaderProgram:
+    """Compile and link the shader program that bakes the seamless tile of sand once at startup."""
+    return ShaderProgram(Shader(ROCK_BAKE_VERTEX_SHADER, "vertex"), Shader(SAND_BAKE_FRAGMENT_SHADER, "fragment"))
+
+
+def create_grass_bake_program() -> ShaderProgram:
+    """Compile and link the shader program that bakes the seamless tile of grass once at startup."""
+    return ShaderProgram(Shader(ROCK_BAKE_VERTEX_SHADER, "vertex"), Shader(GRASS_BAKE_FRAGMENT_SHADER, "fragment"))
 
 
 def create_cloud_bake_program() -> ShaderProgram:

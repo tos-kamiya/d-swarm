@@ -27,6 +27,7 @@ from dswarm.graphics import (
     CLOUD_HEIGHTS,
     CLOUD_TEX_SIZE,
     CUBE_MAP_FACES,
+    GROUND_TEX_SIZE,
     OCTAHEDRON_EDGES,
     OCTAHEDRON_FACES,
     OCTAHEDRON_VERTICES,
@@ -69,11 +70,13 @@ from dswarm.graphics import (
     create_cloud_overlay_program,
     create_cloud_program,
     create_cloud_smooth_program,
+    create_grass_bake_program,
     create_ground_program,
     create_lit_fog_program,
     create_puff_bake_program,
     create_rock_bake_program,
     create_rock_program,
+    create_sand_bake_program,
     create_shadow_program,
     create_sky_program,
     create_solid_program,
@@ -281,6 +284,8 @@ PUFF_UNIT = 10  # Seamless block of the puffs of the clouds, baked once at start
 CLOUD_IMAGE_UNITS = (11, 12)  # Image of the clouds in the current frame, and their distance
 SMOOTH_CLOUD_UNITS = (13, 14)  # The same without the traces of the steps in which it is calculated
 CLOUD_COARSENESS = 2  # Pixels of the screen per pixel of that image, along and across
+SAND_UNIT = 15  # Seamless tiles of the plains, baked once at startup
+GRASS_UNIT = 16
 BACKDROP_UNIT = 8  # Noise of the dust and haze in space, baked once at startup
 ROCK_TEX_UNIT = 6  # Seamless 2D regolith/crater map baked once at startup
 MOON_FLOOR_TILE = 42.0
@@ -912,6 +917,11 @@ class GameWindow(pyglet.window.Window):
         self._shadow_program = create_shadow_program()
         self._rock_texture = self._bake_tile(ROCK_TEX_UNIT, (ROCK_TEX_SIZE, ROCK_TEX_SIZE), create_rock_bake_program())
         self._cloud_texture = self._bake_tile(CLOUD_UNIT, (CLOUD_TEX_SIZE, CLOUD_TEX_SIZE), create_cloud_bake_program())
+        ground_size = (GROUND_TEX_SIZE, GROUND_TEX_SIZE)
+        self._ground_textures = (
+            self._bake_tile(SAND_UNIT, ground_size, create_sand_bake_program()),
+            self._bake_tile(GRASS_UNIT, ground_size, create_grass_bake_program()),
+        )
         self._puff_texture = self._create_puff_texture()
         self._backdrop_texture = self._create_backdrop_texture()
 
@@ -1576,6 +1586,8 @@ class GameWindow(pyglet.window.Window):
         self._smooth_clouds.delete()
         if self._cloud_texture.value:
             gl.glDeleteTextures(1, self._cloud_texture)
+        for texture in self._ground_textures:
+            gl.glDeleteTextures(1, texture)
         if self._puff_texture.value:
             gl.glDeleteTextures(1, self._puff_texture)
         if self._backdrop_texture.value:
@@ -4650,6 +4662,7 @@ class GameWindow(pyglet.window.Window):
         eye = self.world.camera.position
         with self._ground_program:
             self._configure_dawn(self._ground_program)
+            self._ground_program["sand_map"], self._ground_program["grass_map"] = SAND_UNIT, GRASS_UNIT
             self._ground_program["camera_pos"] = (eye.x, eye.y, eye.z)
             self._ground_program["light_dir"] = DAWN_LIGHT_DIR
             center = PLANET_SPHERE_CENTER
