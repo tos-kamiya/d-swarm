@@ -34,6 +34,7 @@ from model_kit import MIRROR, STATE, add_pipe, around, block, box, link, place, 
 HANGAR_LENGTH = 42
 SHAFT_ROOF = 17.5  # Hardly higher than the plates beside it
 CAR_ROOF = 17.18
+FRAME_TOP = SHAFT_ROOF  # Of the coil frames over the catapult
 HEX = around(6)  # The faces of the hull
 FACES = HEX[::2]  # Those with a flight deck
 GAPS = HEX[1::2]  # Those left open, with tanks and cargo strapped to the frame
@@ -185,12 +186,14 @@ def accelerator():
                 (turn,),
             )
     for y in (-5, 12, 27):
-        box("machine", (3.54, y, 17.9), (0.52, 0.86, 4.1), SIDES)
-        box("machine", (0, y, 19.85), (7.6, 0.86, 0.58), FACES)
+        # As low as the shafts of the elevators. The ships pass below, and the camera above
+        box("machine", (3.54, y, (15.85 + FRAME_TOP) / 2), (0.52, 0.86, FRAME_TOP - 15.85), SIDES)
+        box("machine", (0, y, FRAME_TOP - 0.16), (7.6, 0.86, 0.32), FACES)
         box("steel", (3.54, y, 16.42), (0.92, 1.28, 0.98), SIDES)
         for side in (-1, 1):
-            box("lamp", (0, y + side * 0.43, 19.85), (3.9, 0.06, 0.23), FACES)
-        tube("armor", (3.54, y - 2.4, 16.1), (3.54, y, 19.4), 0.18, sides=4, copies=SIDES)
+            box("lamp", (0, y + side * 0.43, FRAME_TOP - 0.16), (3.9, 0.06, 0.14), FACES)
+        box("lamp", (0, y + 0.1, FRAME_TOP), (3.9, 0.2, 0.04), FACES)
+        tube("armor", (3.54, y - 1.7, 16.1), (3.54, y, FRAME_TOP - 0.2), 0.18, sides=4, copies=SIDES)
 
 
 def build_catapult():
@@ -223,21 +226,19 @@ def build_catapult():
     for y in (-16, -10.5, 0.5, 6.25, 17, 22, 32):
         block(
             "machine",
-            [(x, y + dy, z) for x, z in ((3.3, 16), (3.7, 16), (3.5, 18.3), (3.7, 18.3)) for dy in (-0.16, 0.16)],
+            [(x, y + dy, z) for x, z in ((3.3, 16), (3.7, 16), (3.45, 17.45), (3.7, 17.45)) for dy in (-0.16, 0.16)],
             MIRROR,
         )
-        box("lamp", (3.58, y - 0.17, 17.75), (0.1, 0.04, 0.9), MIRROR)
+        box("lamp", (3.57, y - 0.17, 17.1), (0.12, 0.04, 0.5), MIRROR)
     for y in (-5, 12, 27):
-        # Windings around the posts and the ends of the beam, and a gate of light inside
-        for z in (17.2, 17.75, 18.3, 18.85):
-            box("tarnish", (3.54, y, z), (0.66, 1.0, 0.26), MIRROR)
-        for x in (2.25, 2.75, 3.25):
-            box("tarnish", (x, y, 19.85), (0.26, 1.0, 0.72), MIRROR)
-        box("lamp", (3.2, y, 18.02), (0.04, 0.3, 1.9), MIRROR)
+        # Windings around the ends of the beam, and marks and lights on the side of the camera, which is above it
+        for x in (2.25, 2.7, 3.15, 3.6):
+            box("tarnish", (x, y, FRAME_TOP - 0.16), (0.24, 1.02, 0.44), MIRROR)
+        box("lamp", (3.26, y, 17.06), (0.04, 0.6, 0.2), MIRROR)
         for x in (0.3, 0.9, 1.5):
             block(
                 "paint",
-                [(x + d + v, y + dy, 19.61 + v) for d in (-0.15, 0.15) for v in (-0.05, 0.05) for dy in (-0.45, 0)],
+                [(x + d + v, y - 0.24 + v, z) for d in (-0.15, 0.15) for v in (-0.13, 0.13) for z in (17.4, 17.515)],
                 MIRROR,
             )
     # Burnt by the engines behind the launch shoe

@@ -277,9 +277,9 @@ def near_lights(t: float, frame: LaunchFrame) -> list[NearLight]:
     flashes = coil_flashes(t)
     flash = max(flashes)
     if flash > 0:
-        z = 24 - COIL_FRAMES[flashes.index(flash)] + 1.3  # On the side of the camera
+        z = 24 - COIL_FRAMES[flashes.index(flash)] + 0.8  # On the side of the camera
         r, g, b = (c * flash for c in COIL_LIGHT)
-        lights.append(NearLight(on_carrier(-2.2, 18.7, z), on_carrier(2.2, 18.7, z), (r, g, b), 2.6))
+        lights.append(NearLight(on_carrier(-2.2, 18.1, z), on_carrier(2.2, 18.1, z), (r, g, b), 1.9))
     heat = spark_strength(t)
     if heat > 0:
         z = 25.1 - frame.carriage

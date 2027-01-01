@@ -4187,7 +4187,7 @@ class GameWindow(pyglet.window.Window):
             for place, flash in zip(opening.COIL_FRAMES, opening.coil_flashes(t), strict=True):
                 if flash > 0.0:
                     program["tint_color"] = (0.25, 0.75, 1.0, 0.75 * flash)
-                    for x, y, width, height in ((0.0, 19.85, 3.6, 0.75), (-3.2, 18.0, 0.6, 1.7), (3.2, 18.0, 0.6, 1.7)):
+                    for x, y, width, height in ((0.0, 17.5, 3.6, 0.55), (-3.2, 17.1, 0.6, 0.6), (3.2, 17.1, 0.6, 0.6)):
                         place_on = Mat4.from_translation(Vec3(x, y, 24.5 - place))
                         stretch = Mat4.from_scale(Vec3(width, 1.0, height))
                         program["model"] = frame.carrier @ place_on @ upright @ stretch

@@ -375,13 +375,15 @@ def test_carrier_shafts_have_low_numbered_roofs_over_the_elevators() -> None:
 def test_nothing_on_the_catapult_is_in_the_way_of_the_ships_and_clamps() -> None:
     carrier, catapult = load_model("hex_carrier"), load_model("catapult")
     _check_model(catapult)
-    # The details are only on the first deck, where the camera rides along
+    # The details are only on the first deck, where the camera rides along above the coil frames
+    for model in (carrier, catapult):
+        assert max(r for _, x, r, z in _on_deck(model, "hull", 0) if abs(x) < 5 and z < 21) < 17.7
     for model, deck in ((carrier, 0), (carrier, 1), (carrier, 2), (catapult, 0)):
         corners = _on_deck(model, "hull", deck)
         # Along the rails, from ahead of the launch shoe to the lip
         faces = [corners[i : i + 3] for i in range(0, len(corners), 3)]
         faces = [face for face in faces if all(z < 21 for *_, z in face) and max(r for _, _, r, _ in face) > 16.13]
-        for side, low, high in ((1.95, 16.13, 19.5), (2.13, 16.13, 16.48)):
+        for side, low, high in ((1.95, 16.13, 17.1), (2.13, 16.13, 16.48)):
             for face in faces:
                 across = [x for _, x, _, _ in face]
                 heights = [r for _, _, r, _ in face]
