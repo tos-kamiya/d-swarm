@@ -4663,6 +4663,7 @@ class GameWindow(pyglet.window.Window):
         with self._ground_program:
             self._configure_dawn(self._ground_program)
             self._ground_program["sand_map"], self._ground_program["grass_map"] = SAND_UNIT, GRASS_UNIT
+            self._ground_program["patch_map"] = CLOUD_UNIT
             self._ground_program["camera_pos"] = (eye.x, eye.y, eye.z)
             self._ground_program["light_dir"] = DAWN_LIGHT_DIR
             center = PLANET_SPHERE_CENTER

@@ -1709,6 +1709,7 @@ uniform vec3 planet_center;
 uniform float orbit;  // 1 = seen from so high that only deserts and green plains can be told apart
 uniform sampler2D sand_map;   // See SAND_BAKE_FRAGMENT_SHADER
 uniform sampler2D grass_map;  // See GRASS_BAKE_FRAGMENT_SHADER
+uniform sampler2D patch_map;  // See CLOUD_BAKE_FRAGMENT_SHADER. Its soft patches also tell where the soil changes
 """
     + DAWN_GLSL
     + NOISE_GLSL
@@ -1797,12 +1798,34 @@ void main()
     vec3 sand_color = vec3(0.84, 0.74, 0.55) * (1.0 + mottle * 0.14 + sand.z * 0.55);
     sand_color = mix(sand_color, sand_color * vec3(0.78, 0.80, 0.88), sand.w);
     vec3 grass_color = mix(vec3(0.27, 0.40, 0.17), vec3(0.38, 0.45, 0.19), clamp(0.5 + mottle * 1.1, 0.0, 1.0));
-    grass_color = mix(grass_color, vec3(0.50, 0.47, 0.25), tufts.w * 0.45) * (1.0 + tufts.z * 0.95);
+    grass_color = mix(grass_color, vec3(0.50, 0.47, 0.25), tufts.w * 0.45);
+
+    // Soil of different kinds, in patches of some 200 m and 50 m: straw and bare spots in the grass, rock in the sand,
+    // and dry earth with gravel between both
+    const mat2 TURN = mat2(0.8, -0.6, 0.6, 0.8);
+    float region = texture(patch_map, p / 1100.0 + 0.21).r - 0.5;
+    float spot = texture(patch_map, TURN * p / 370.0 + 0.63).r - 0.5;
+    float near_ground = 1.0 - orbit;
+    float straw = smoothstep(-0.02, 0.14, region + spot * 0.5 + tufts.z * 0.15) * near_ground;
+    grass_color = mix(grass_color, vec3(0.47, 0.43, 0.23), straw * 0.60) * (1.0 + tufts.z * 0.95);
+    vec3 earth_color = vec3(0.50, 0.40, 0.29) * (1.0 + sand.z * 0.8 + tufts.z * 0.25);
+    earth_color = mix(earth_color, vec3(0.53, 0.50, 0.47) * (1.0 + sand.z), sand.w * 0.7);
+    float bare = smoothstep(0.13, 0.19, spot - region * 0.3 + tufts.z * 0.20) * near_ground;
+    grass_color = mix(grass_color, earth_color, bare * 0.85);
+    // Rock comes through the sand in lumps, which have the shape of the tufts
+    float rock = smoothstep(0.05, 0.13, spot + region * 0.5 + tufts.z * 0.22 + sand.z * 0.10) * near_ground;
+    sand_color = mix(sand_color, vec3(0.53, 0.46, 0.39) * (1.0 + tufts.z * 0.75 + sand.z * 0.4), rock * 0.85);
+    float border = (1.0 - smoothstep(0.10, 0.55, abs(share + 0.10))) * near_ground;
+    sand_color = mix(sand_color, earth_color, border * 0.75);
+    grass_color = mix(grass_color, earth_color, border * 0.35);
+    float tone = 1.0 + (region * 0.9 + spot * 0.5) * near_ground;
+    sand_color *= tone;
+    grass_color *= tone;
     vec3 base = mix(mix(sand_color, grass_color, grass), v_color.rgb, v_color.a);
 
     // Sand lies in low dunes across the wind, and grass is rougher
-    vec2 tilt = -(patches.yz * 0.10 + mix(sand.xy * 0.9, tufts.xy * 0.8, grass));
-    tilt.x += sin(p.x * 0.16 + sin(p.y * 0.05) * 2.0 + patches.x * 2.4) * 0.16 * (1.0 - grass) * detail;
+    vec2 tilt = -(patches.yz * 0.10 + mix(sand.xy * 0.9, tufts.xy * 0.8, max(grass, rock)));
+    tilt.x += sin(p.x * 0.16 + sin(p.y * 0.05) * 2.0 + patches.x * 2.4) * 0.16 * (1.0 - grass) * (1.0 - rock) * detail;
     vec3 n = normalize(v_normal + vec3(tilt.x, 0.0, tilt.y) * (1.0 - v_color.a));
 
     // The gentle slopes of the plains would show up as a disk from orbit
