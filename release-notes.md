@@ -2,7 +2,7 @@
 
 ## 0.11.4
 
-- The speed bonus for bosses has a new, simpler rule: you get 10 points for each
+- The speed bonus for bosses has a new, simpler rule: you get 50 points for each
   second left if you shoot down a boss within 30 seconds. It is the same for all
   bosses.
 - After you clear a stage, the screen now shows what your score consists of: the

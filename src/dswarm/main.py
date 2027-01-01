@@ -1471,7 +1471,7 @@ class GameWindow(pyglet.window.Window):
             ("ENEMY SCORE", f"{world.enemy_score:,}", ""),
             ("SQUADRON BONUS", f"+{world.squadron_bonus:,}", ""),
             *(
-                (f"BOSS{'' if is_single else f' #{number}'} SPEED BONUS", f"+{points}", f"({seconds}s)")
+                (f"BOSS{'' if is_single else f' #{number}'} SPEED BONUS", f"+{points:,}", f"({seconds}s)")
                 for number, (seconds, points) in enumerate(world.boss_results, start=1)
             ),
             ("STAGE SCORE", f"{world.stage_score:,}", ""),

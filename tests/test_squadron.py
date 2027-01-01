@@ -466,18 +466,18 @@ def test_the_points_for_enemies_are_told_apart_from_the_squadron_bonus() -> None
     assert world.enemy_score == world.stage_score - 300 > 0
 
 
-def test_a_boss_earns_ten_points_for_each_second_that_is_left() -> None:
+def test_a_boss_earns_points_for_each_second_that_is_left() -> None:
     boss = GameWorld(stage="stronghold").active_boss
     assert boss is not None
     points = []
     for fight_time in (0.0, 0.1, 19.5, 20.0, 20.1, 29.0, 29.5, 90.0):
         boss.fight_time = fight_time
         points.append((boss.fight_seconds, boss.speed_bonus))
-    assert points == [(0, 300), (1, 290), (20, 100), (20, 100), (21, 90), (29, 10), (30, 0), (90, 0)]
+    assert points == [(0, 1500), (1, 1450), (20, 500), (20, 500), (21, 450), (29, 50), (30, 0), (90, 0)]
 
 
 def test_a_boss_shot_down_quickly_earns_the_speed_bonus_even_by_a_wingman() -> None:
-    for fight_time, from_wingman, bonus in ((5.0, False, [250]), (20.0, True, [100]), (50.0, False, [])):
+    for fight_time, from_wingman, bonus in ((5.0, False, [1250]), (20.0, True, [500]), (50.0, False, [])):
         world = GameWorld(stage="stronghold")
         boss = world.active_boss
         assert boss is not None

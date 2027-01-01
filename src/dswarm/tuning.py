@@ -689,6 +689,6 @@ SCORE_POPUP_TIME = 0.8
 BONUS_POPUP_TIME = 1.5
 SQUAD_KINDS = ("flank", "swoop", "choke", "charger", "chain")  # They come in squadrons worth a bonus
 SQUAD_BONUS = 100  # For each ship of a squadron of which none got away; half for those the wingmen shot down
-SPEED_BONUS = 10  # For each full second that is left when a boss is shot down
+SPEED_BONUS = 50  # For each full second that is left when a boss is shot down
 SPEED_BONUS_TIME = 30  # Seconds from when the boss has reached its place
 MAX_SCORE_POPUPS = 12  # The oldest ones make room for new ones
