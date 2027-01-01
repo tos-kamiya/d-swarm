@@ -357,6 +357,24 @@ def test_carrier_shafts_have_low_numbered_roofs_over_the_elevators() -> None:
         assert max(r for _, _, r, _ in car) - LIFT_DEPTH < 15.24
 
 
+def test_nothing_on_the_catapult_is_in_the_way_of_the_ships_and_clamps() -> None:
+    model = load_model("hex_carrier")
+    for deck in range(3):
+        corners = _on_deck(model, "hull", deck)
+        # Along the rails, from ahead of the launch shoe to the lip
+        faces = [corners[i : i + 3] for i in range(0, len(corners), 3)]
+        faces = [face for face in faces if all(z < 21 for *_, z in face) and max(r for _, _, r, _ in face) > 16.13]
+        for side, low, high in ((1.95, 16.13, 19.5), (2.13, 16.13, 16.48)):
+            for face in faces:
+                across = [x for _, x, _, _ in face]
+                heights = [r for _, _, r, _ in face]
+                assert min(across) > side or max(across) < -side or min(heights) >= high or max(heights) <= low
+        lamps = {
+            round(z) for material, x, r, z in corners if material.startswith("lamp") and 2 < abs(x) < 2.5 and r > 16.9
+        }
+        assert len(lamps) >= 14  # They rush past the camera
+
+
 def test_recovery_hatches_span_the_inner_runways() -> None:
     model = load_model("hex_carrier")
     for deck in range(3):

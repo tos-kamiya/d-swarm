@@ -191,11 +191,62 @@ def accelerator():
         tube("armor", (3.54, y - 2.4, 16.1), (3.54, y, 19.4), 0.18, sides=4, copies=SIDES)
 
 
+def speed_marks():
+    """Repeat plates, ribs and lights along the rails, which rush past the camera behind the ships.
+
+    The ships cover up to 1.4 m between two frames of the game. What stands out comes every 4 m, as it would seem to
+    run backward if it were closer together.
+    """
+    for y in range(-19, 36, 4):
+        box("armor", (0, y, 16), (2.16, 1.9, 0.03), FACES)
+        # Above the way of the clamps, which slide aside up to the wall when they open
+        for dy in (-1, 1):
+            box("sheet", (2.06, y + dy, 16.65), (0.16, 0.3, 0.3), SIDES)
+        box("lamp", (2.12, y, 16.66), (0.05, 1.1, 0.1), SIDES)
+        # Capacitors on top of the coils, each with a light toward the stern
+        block(
+            "sheet",
+            [
+                (x, y + dy, z)
+                for x, z in ((2.2, 16.8), (2.52, 16.8), (2.26, 17.12), (2.46, 17.12))
+                for dy in (-0.5, 0.3)
+            ],
+            SIDES,
+        )
+        box("lamp", (2.36, y - 0.51, 16.97), (0.16, 0.04, 0.16), SIDES)
+    for y in range(-17, 34, 4):
+        box("steel", (0, y, 16), (0.12, 1.4, 0.06), FACES)
+    # Light posts between the coil frames
+    for y in (-16, -10.5, 0.5, 6.25, 17, 22, 32):
+        block(
+            "machine",
+            [(x, y + dy, z) for x, z in ((3.3, 16), (3.7, 16), (3.5, 18.3), (3.7, 18.3)) for dy in (-0.16, 0.16)],
+            SIDES,
+        )
+        box("lamp", (3.58, y - 0.17, 17.75), (0.1, 0.04, 0.9), SIDES)
+    for y in (-5, 12, 27):
+        # Windings around the posts and the ends of the beam, and a gate of light inside
+        for z in (17.2, 17.75, 18.3, 18.85):
+            box("tarnish", (3.54, y, z), (0.66, 1.0, 0.26), SIDES)
+        for x in (2.25, 2.75, 3.25):
+            box("tarnish", (x, y, 19.85), (0.26, 1.0, 0.72), SIDES)
+        box("lamp", (3.2, y, 18.02), (0.04, 0.3, 1.9), SIDES)
+        for x in (0.3, 0.9, 1.5):
+            block(
+                "paint",
+                [(x + d + v, y + dy, 19.61 + v) for d in (-0.15, 0.15) for v in (-0.05, 0.05) for dy in (-0.45, 0)],
+                SIDES,
+            )
+    # Burnt by the engines behind the launch shoe
+    panel("black", [(0.1, -26.3), (0.5, -26.3), (0.75, -28.4), (0.45, -30.6), (0.2, -30.6)], 15.99, 16.012)
+
+
 def flight_decks():
     box("floor", (0, 2.75, 15.62), (8.6, 67.5, 0.76), FACES)
     box("floor", (0, -40.75, 15.62), (8.6, 3.5, 0.76), FACES)
     elevators()
     accelerator()
+    speed_marks()
     box("ceramic", (3.97, 2.25, 16), (0.14, 66.5, 0.05), SIDES)
     # Two rails flank the shuttle. Keep the center free all the way to the lip.
     box("black", (1.55, 2.75, 16), (0.8, 67.5, 0.09), SIDES)
@@ -203,8 +254,6 @@ def flight_decks():
     box("machine", (1.55, 2.75, 16.10), (0.19, 67.5, 0.04), SIDES)
     for y in range(-28, 36, 4):
         box("lamp", (3.15, y, 16.02), (0.19, 1.45, 0.07), SIDES)
-    for y in range(-17, 31, 5):
-        box("steel", (0, y, 16), (0.12, 2.5, 0.06), FACES)
     for y in (-30, -28.65, 31, 32.35, 33.7):
         panel("ceramic", [(0.04, y), (1.06, y - 0.67), (1.06, y - 0.25), (0.04, y + 0.42)], 15.99, 16.035)
     box("armor", (0, -24, 16.09), (2.22, 4.3, 0.22), FACES)
