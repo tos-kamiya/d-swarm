@@ -1,5 +1,16 @@
 # d-swarm Release Notes
 
+## 0.11.5
+
+- Stage 5 looks better. You now fall through a layer of clouds on your way down,
+  and see the same clouds above you from the plains.
+- The ground of Stage 5 has finer details, such as ripples in the sand, blades of
+  grass, dry earth, gravel, and rock.
+- The shaft in Stage 5 turns out to be dug into the site of an old factory on the
+  coast. Look for what is left of its roads, harbor, tanks, and chimneys.
+- The ending shows the new clouds and ground, too, with the clouds in even finer
+  detail than in Stage 5.
+
 ## 0.11.4
 
 - The speed bonus for bosses has a new, simpler rule: you get 50 points for each
