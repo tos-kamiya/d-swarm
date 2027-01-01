@@ -319,6 +319,8 @@ RESULT_ROW = (0.535, 15)
 RESULT_ROW_STEP = 0.048
 RESULT_WINGMEN = (0.215, 18)
 MAX_RESULT_LINES = 7  # After a clear: enemies, squadrons, three bosses, the stage, and the total
+# Columns of these lines from the center of the screen: names, points that end at the same place, and times
+RESULT_LINE_COLUMNS: tuple[tuple[int, Literal["left", "right"]], ...] = ((-190, "left"), (105, "right"), (115, "left"))
 RESULT_DELAY = 0.18  # From one line to the next
 # Made up for the ending alone, to check how the result looks
 SAMPLE_RESULTS = tuple(
@@ -1130,14 +1132,17 @@ class GameWindow(pyglet.window.Window):
         )
         # What the points of the stage consist of, their sum, and the total, below the message after a clear
         self._result_labels = [
-            pyglet.text.Label(
-                "",
-                anchor_x="center",
-                anchor_y="center",
-                font_size=16,
-                color=(240, 246, 255, 255),
-                batch=self._hud_batch,
-            )
+            [
+                pyglet.text.Label(
+                    "",
+                    anchor_x=anchor,
+                    anchor_y="center",
+                    font_size=16,
+                    color=(240, 246, 255, 255),
+                    batch=self._hud_batch,
+                )
+                for _, anchor in RESULT_LINE_COLUMNS
+            ]
             for _ in range(MAX_RESULT_LINES)
         ]
         self._score_label = pyglet.text.Label(
@@ -1360,9 +1365,10 @@ class GameWindow(pyglet.window.Window):
             tick.y = meter_y - 14
         self._message_label.x = width // 2
         self._message_label.y = height * 3 // 4
-        for idx, label in enumerate(self._result_labels):
-            label.x = width // 2
-            label.y = height * 3 // 4 - 38 - 28 * idx
+        for idx, labels in enumerate(self._result_labels):
+            for label, (x, _) in zip(labels, RESULT_LINE_COLUMNS, strict=True):
+                label.x = width // 2 + x
+                label.y = height * 3 // 4 - 38 - 28 * idx
         self._score_label.x = width - 16
         self._score_label.y = height - 24
 
@@ -1452,21 +1458,24 @@ class GameWindow(pyglet.window.Window):
             return "ATMOSPHERIC ENTRY - CONTROLS UNSTABLE"
         return ""
 
-    def _result_lines(self) -> list[str]:
-        """Return what the points of the stage consist of, their sum, and the total once it is cleared."""
+    def _result_lines(self) -> list[tuple[str, str, str]]:
+        """Return what the points of the stage consist of, their sum, and the total once it is cleared.
+
+        Each line has a name, the points, and the time of a boss fight.
+        """
         world = self.world
         if world.debrief is None or world.mission_failed or (self._is_campaign and world.next_stage is None):
             return []
         is_single = len(world.boss_results) == 1
         return [
-            f"ENEMY SCORE  {world.enemy_score:,}",
-            f"SQUADRON BONUS  +{world.squadron_bonus:,}",
+            ("ENEMY SCORE", f"{world.enemy_score:,}", ""),
+            ("SQUADRON BONUS", f"+{world.squadron_bonus:,}", ""),
             *(
-                f"BOSS{'' if is_single else f' #{number}'} SPEED BONUS  +{points} ({seconds}s)"
+                (f"BOSS{'' if is_single else f' #{number}'} SPEED BONUS", f"+{points}", f"({seconds}s)")
                 for number, (seconds, points) in enumerate(world.boss_results, start=1)
             ),
-            f"STAGE SCORE  {world.stage_score:,}",
-            f"TOTAL SCORE  {world.player.score:,}",
+            ("STAGE SCORE", f"{world.stage_score:,}", ""),
+            ("TOTAL SCORE", f"{world.player.score:,}", ""),
         ]
 
     def on_close(self) -> None:
@@ -1660,8 +1669,10 @@ class GameWindow(pyglet.window.Window):
         self._message_label.text = self._hud_message()
         self._score_label.text = f"SCORE: {player.score:,}"
         result_lines = self._result_lines()
-        for idx, result_label in enumerate(self._result_labels):
-            result_label.text = result_lines[idx] if idx < len(result_lines) else ""
+        for idx, labels in enumerate(self._result_labels):
+            texts = result_lines[idx] if idx < len(result_lines) else ("", "", "")
+            for result_label, text in zip(labels, texts, strict=True):
+                result_label.text = text
         self._visual_label.text = (
             f"Stage: {self.world.stage.upper()}  "
             f"[V] View: {'CLOSE' if self.world.close_view else 'FAR'}  "
