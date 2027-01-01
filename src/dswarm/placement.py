@@ -2452,8 +2452,9 @@ def build_space_enemies(rail: RailPath) -> list[Enemy]:
     """Build Stage 1 waves with deliberate quiet intervals ('間') and escalating intensity.
 
     Act 1 (0.045):        Solo spiral carrier opening
+    [Chain of 8]:         0.075, before the first formation
     Act 2 (0.16 - 0.23):  Small 3-ship -> 4-ship flank formations
-    [Quiet Drift #1]:     0.23 -> 0.36 (~5.5s of enemy-free open space)
+    [Chain of 12]:        0.285, alone between the acts
     Act 3 (0.36 - 0.49):  4-ship swoop -> first charger pair -> 5-ship v_wedge
     [Quiet Drift #2]:     0.49 -> 0.61 (~5.0s calm before the storm)
     Act 4 (0.61 - 0.70):  6-ship box -> 3-ship charger wave -> final 6-ship escort
@@ -2467,7 +2468,7 @@ def build_space_enemies(rail: RailPath) -> list[Enemy]:
         # Act 2: Small 3-ship tri-wing opening contact, then 4-ship right echelon
         ("tri_wing", "flank", 0.16, 64.0, -3.1, 0.35, -0.24, 0.40, 7.5),
         ("echelon_right", "flank", 0.22, 68.0, 3.1, 0.45, 0.46, 0.25, 8.0),
-        # --- Quiet Interval #1 (0.22 -> 0.36) ---
+        # --- The chain of 12 comes alone (0.285) ---
         # Act 3: 4-ship diamond swoop, then 5-ship V-wedge alongside first chargers
         ("diamond", "swoop", 0.39, 68.0, -0.45, -2.6, -0.35, -0.35, 8.5),
         ("v_wedge", "flank", 0.49, 68.0, -3.2, 0.20, -0.38, 0.15, 8.5),
@@ -2528,10 +2529,11 @@ def build_space_enemies(rail: RailPath) -> list[Enemy]:
 
     # Gaplus-style chain streams: many 1-HP drones following the exact same 3D path nose-to-tail
     # so pinning the auto-laser on one spot shreds the entire chain consecutively
+    # Each has the screen to itself for a few seconds, as it is too much along with other squadrons in the first stage
     # (trig_frac, pattern, count, duration at full pace)
     chain_waves: tuple[tuple[float, str, int, float], ...] = (
-        (0.18, "s_sweep", 8, 6.2),
-        (0.41, "figure8", 12, 7.6),
+        (0.075, "s_sweep", 8, 6.2),
+        (0.285, "figure8", 12, 7.6),
     )
     for chain_idx, (trig_frac, pattern, count, duration) in enumerate(chain_waves, start=1):
         trigger_s = trig_frac * total

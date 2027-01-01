@@ -9,7 +9,8 @@
   points for enemies, the squadron bonus, and the speed bonus with the time you
   took for each boss.
 - The small fighters that fly in a line are slower in Stage 1 and Stage 4, so it is
-  easier to shoot down all of them.
+  easier to shoot down all of them. In Stage 1, they also come earlier, before the
+  other enemies instead of along with them.
 
 ## 0.11.3
 

@@ -3078,6 +3078,22 @@ def test_space_stage_beacon_carrier_boss_octahedral_barrier_and_kinetic_beacons(
     assert world.space_cleared is True
 
 
+def test_space_stage_chains_have_the_screen_to_themselves_at_first() -> None:
+    world = GameWorld(stage="space")
+    world.invincible = True
+    world.wingmen = []
+    chains = {e.squad_key: e for e in world.enemies if e.kind == "chain"}  # The last ship of each
+    others = [e for e in world.enemies if e.kind not in ("chain", "spiral")]
+    alone = dict.fromkeys(chains, 0.0)
+    while world.player.s < world.rail.total_length * 0.5:
+        world.update(0.05, InputState())
+        for key, last in chains.items():
+            if last.active and last.alive and not any(e.active and e.alive for e in others):
+                alone[key] += 0.05
+    assert len(alone) == 2
+    assert all(seconds > 2.5 for seconds in alone.values())
+
+
 def test_space_stage_chain_enemies_follow_same_path_and_allow_consecutive_laser_kills() -> None:
     world = GameWorld(stage="space")
     chains = [e for e in world.enemies if e.kind == "chain"]
