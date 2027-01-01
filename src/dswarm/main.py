@@ -3317,6 +3317,8 @@ class GameWindow(pyglet.window.Window):
             name: _GpuModel(pick_triangles(model, indices), self._solid_program, self._unlit_program)
             for name, indices in groups.items()
         }
+        # Details of the first deck for the cuts right behind the ships
+        self._catapult_gpu = self._load_solid("catapult")
         self._build_opening_part_visibility()
         self._shadow_map = _ShadowMap(SHADOW_UNIT, opening.SHADOW_MAP_SIZE)
         self._body_program = create_body_program()
@@ -3399,6 +3401,7 @@ class GameWindow(pyglet.window.Window):
         for gpu in self._launch_parts.values():
             gpu.triangles.delete()
         self._launch_parts.clear()
+        self._catapult_gpu.triangles.delete()
         self._launch_part_bounds.clear()
         self._opening_part_visibility = ()
         self._shadow_map.delete()
@@ -3599,6 +3602,9 @@ class GameWindow(pyglet.window.Window):
                 continue
             program["model"] = frame.part(name)
             gpu.triangles.draw(gl.GL_TRIANGLES)
+        if opening.rides_along(t):
+            program["model"] = frame.carrier
+            self._catapult_gpu.triangles.draw(gl.GL_TRIANGLES)
         for index, matrix in enumerate(frame.ships):
             program["lamp"] = 0.18 + 1.8 * opening.engine_power(t, index // opening.DECK_COUNT)
             program["model"] = matrix

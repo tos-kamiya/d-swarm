@@ -116,6 +116,16 @@ def test_lights_close_to_the_decks_fit_the_shader_and_follow_the_launch() -> Non
     assert opening.DECK_COUNT < most <= NEAR_LIGHTS
 
 
+def test_the_camera_rides_along_the_first_deck_only_during_both_launches() -> None:
+    world = GameWorld(stage="space")
+    for step in range(round(opening.DURATION * 20)):
+        t = step / 20
+        frame = opening.launch_frame(world, t)
+        eye = (~frame.carrier) @ Vec4(*frame.eye, 1)
+        is_close = abs(eye.x) < 0.5 and 16 < eye.y < 19.5
+        assert opening.rides_along(t) == is_close
+
+
 def test_coil_frames_flash_one_after_the_other_as_each_wave_passes() -> None:
     for wave, launch in enumerate(opening.LAUNCHES):
         peaks = []

@@ -211,6 +211,11 @@ def carriage_distance(t: float) -> float:
     return first + brake(travel(t, 1), BRAKE_START, CLAMP_STOP)
 
 
+def rides_along(t: float) -> bool:
+    """Return whether the camera follows a wave along the first deck. Only then, catapult.model is drawn."""
+    return CHASE_CUT <= t < CRUISE_CUT or SECOND_CHASE_CUT <= t < BOW_CUT
+
+
 def coil_flashes(t: float) -> tuple[float, ...]:
     """Return how bright each coil frame flashes, from 0 to 1, as the ships of a wave pass it."""
     flashes = [0.0] * len(COIL_FRAMES)
@@ -326,7 +331,7 @@ def launch_frame(world: GameWorld, t: float) -> LaunchFrame:
         eye = center + right * (3.0 - 1.4 * u) + up * (19.8 - 1.7 * u) + forward * (7.5 - 2.1 * u)
         target = center + up * (17.2 - 0.6 * u) - forward * (7.5 * (1 - u))
         fov = 44.0
-    elif t < CRUISE_CUT or SECOND_CHASE_CUT <= t < BOW_CUT:
+    elif rides_along(t):
         wave = 0 if t < CRUISE_CUT else 1
         distance = distances[wave]
         u = ease(t, CHASE_CUT + WAVE_INTERVAL * wave, CLEARS[wave])
@@ -357,7 +362,7 @@ def launch_frame(world: GameWorld, t: float) -> LaunchFrame:
         focus, reach = center - forward * 30, 85.0
     elif t < CHASE_CUT:
         focus, reach = center + up * 16 - forward * 8, 32.0
-    elif t < CRUISE_CUT or SECOND_CHASE_CUT <= t < BOW_CUT:
+    elif rides_along(t):
         focus, reach = eye + forward * 28, 42.0
     elif t < SECOND_CHASE_CUT:
         focus, reach = center + forward * (distances[0] - 15), 60.0

@@ -373,8 +373,10 @@ def test_carrier_shafts_have_low_numbered_roofs_over_the_elevators() -> None:
 
 
 def test_nothing_on_the_catapult_is_in_the_way_of_the_ships_and_clamps() -> None:
-    model = load_model("hex_carrier")
-    for deck in range(3):
+    carrier, catapult = load_model("hex_carrier"), load_model("catapult")
+    _check_model(catapult)
+    # The details are only on the first deck, where the camera rides along
+    for model, deck in ((carrier, 0), (carrier, 1), (carrier, 2), (catapult, 0)):
         corners = _on_deck(model, "hull", deck)
         # Along the rails, from ahead of the launch shoe to the lip
         faces = [corners[i : i + 3] for i in range(0, len(corners), 3)]
@@ -387,7 +389,7 @@ def test_nothing_on_the_catapult_is_in_the_way_of_the_ships_and_clamps() -> None
         lamps = {
             round(z) for material, x, r, z in corners if material.startswith("lamp") and 2 < abs(x) < 2.5 and r > 16.9
         }
-        assert len(lamps) >= 14  # They rush past the camera
+        assert model is carrier or len(lamps) >= 14  # They rush past the camera
 
 
 def test_recovery_hatches_span_the_inner_runways() -> None:

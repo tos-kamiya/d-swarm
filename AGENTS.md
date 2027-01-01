@@ -39,7 +39,7 @@ Guidelines for coding agents working on `dswarm`.
 - `src/dswarm/settings.py` — Loads and saves what the player has set (the volume) in the settings folder of the system.
 - `src/dswarm/input.py` — `InputManager` (`ControllerManager` with hot-plug, raw `Joystick` fallback, keyboard fallback), deadzone math, and CLI joystick checker.
 - `assets/ship/build_ship.py` — Blender script that models the player ship and wingman. Same commands as the enemy script; export again after changing it.
-- `assets/ship/build_carrier.py` — Blender script that models the carrier of the opening. Same commands as the enemy script.
+- `assets/ship/build_carrier.py` — Blender script that models the carrier of the opening, and the details of its catapult that are only drawn while the camera rides along. Same commands as the enemy script.
 - `assets/ship/hex_carrier.blend` — The carrier for looking at in Blender, saved by the preview of its script. Only in the repository, not in the package.
 - `assets/enemy/build_enemies.py` — Blender script that models the enemies of the deep space, asteroid, and moon stages. Its docstring has the preview and export commands; export again after changing it.
 - `assets/fleet/build_fleet.py` — Blender script that models the ships of the fleet stage and the units on them. Same commands as the enemy script.
