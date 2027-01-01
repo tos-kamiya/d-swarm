@@ -1,5 +1,14 @@
 # d-swarm Release Notes
 
+## 0.11.4
+
+- The speed bonus for bosses has a new, simpler rule: you get 10 points for each
+  second left if you shoot down a boss within 30 seconds. It is the same for all
+  bosses.
+- After you clear a stage, the screen now shows what your score consists of: the
+  points for enemies, the squadron bonus, and the speed bonus with the time you
+  took for each boss.
+
 ## 0.11.3
 
 - Shooting down a boss quickly now earns a speed bonus of up to 500 points. Each
