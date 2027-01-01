@@ -80,6 +80,7 @@ class Damage:
             self.apply_damage_to_boss_pod(target, damage=damage, from_wingman=from_wingman)
         place = target.center if isinstance(target, Enemy) else target.position
         if boss is not None and not boss.alive:  # Perhaps by the loss of a part
+            world.add_speed_bonus(boss, place)
             world.events.append(WorldEvent("boss_kill", pan=world.sound_pan(boss.position)))
         elif was_alive and not target.alive:
             world.events.append(WorldEvent("kill", pan=world.sound_pan(place)))

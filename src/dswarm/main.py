@@ -1914,7 +1914,15 @@ class GameWindow(pyglet.window.Window):
             if popup is None or spot is None:
                 label.visible = False
                 continue
-            title = "SQUADRON " if popup.is_bonus else "LOCK-ON " if popup.is_upgrade else ""
+            title = (
+                "SQUADRON "
+                if popup.is_bonus
+                else "LOCK-ON "
+                if popup.is_upgrade
+                else "SPEED "
+                if popup.is_speed
+                else ""
+            )
             text = f"{title}+{popup.points}"
             if label.text != text:
                 label.text = text

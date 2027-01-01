@@ -20,8 +20,10 @@ from dswarm.tuning import (
     BLAST_MIN_DURATION,
     BLAST_PACE,
     BONUS_POPUP_TIME,
+    BOSS_PAR_TIMES,
     BOSS_SURROUND_MOVE_TIME,
     CHARGER_HOLD_DURATION,
+    DOME_PAR_TIMES,
     FLEET_GUN_BEAM_DURATION,
     FLEET_GUN_BEAM_RANGE,
     FLEET_GUN_BEAM_SPEED,
@@ -37,6 +39,8 @@ from dswarm.tuning import (
     SHAFT_SWEEP_STEP,
     SHAFT_SWEEP_YAW,
     SPACE_BOSS_AHEAD,
+    SPEED_BONUS,
+    SPEED_BONUS_STEP,
     SPRINGER_HEIGHT,
     SPRINGER_HP,
     SPRINGER_INFLATE_TIME,
@@ -554,6 +558,7 @@ class DomeBoss:
     pod_turn_timer: float = 1.4  # Until the next salvo or the next turn
     pod_salvos_left: int = 0  # In the current turn
     reserve_pods: list[BossPod] = field(default_factory=list)  # Brought up once all pods are destroyed
+    fight_time: float = 0.0  # Since it reached its place
     core_exposure: float = 0.0  # How far the armor of the mortar fortress has sunk away from its core, 0 to 1
 
     @property
@@ -566,6 +571,13 @@ class DomeBoss:
         if self.kind in ("asteroid_mining", "moon_tower"):
             return any(pod.alive and pod.pod_kind == "barrier_gen" for pod in self.pods)
         return False
+
+    @property
+    def speed_bonus(self) -> int:
+        """Return the points for shooting it down now: all of them within the par time, and less and less after it."""
+        par = DOME_PAR_TIMES[self.layer_index] if self.kind == "dome" else BOSS_PAR_TIMES[self.kind]
+        share = max(0.0, min(1.0, 2.0 - self.fight_time / par))
+        return round(SPEED_BONUS * share / SPEED_BONUS_STEP) * SPEED_BONUS_STEP
 
     def is_pod_shielded(self, pod: BossPod) -> bool:
         """Return True when a boss sub-unit is still protected by an active barrier or armor panel."""
@@ -622,11 +634,13 @@ class ScorePopup:
     place: Vec3  # Relative to the camera (right, up, back), so that it does not rush past with the scenery
     is_bonus: bool = False  # For a whole squadron
     is_upgrade: bool = False  # Of the missiles
+    is_speed: bool = False  # For a boss shot down quickly
     age: float = 0.0
 
     @property
     def progress(self) -> float:
-        return self.age / (BONUS_POPUP_TIME if self.is_bonus or self.is_upgrade else SCORE_POPUP_TIME)
+        has_title = self.is_bonus or self.is_upgrade or self.is_speed
+        return self.age / (BONUS_POPUP_TIME if has_title else SCORE_POPUP_TIME)
 
 
 @dataclass(slots=True)

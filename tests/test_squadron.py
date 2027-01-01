@@ -29,7 +29,14 @@ from dswarm.squadron import (
     repair_voxel_motion,
     wrap_around,
 )
-from dswarm.tuning import END_MARGIN_S, MISSILE_CAPACITY, MISSILE_RESPAWN_BONUS, SCORE_POPUP_TIME, STAGE_ORDER
+from dswarm.tuning import (
+    END_MARGIN_S,
+    MISSILE_CAPACITY,
+    MISSILE_RESPAWN_BONUS,
+    SCORE_POPUP_TIME,
+    SPEED_BONUS,
+    STAGE_ORDER,
+)
 from dswarm.world import GameWorld
 
 
@@ -131,7 +138,7 @@ def test_points_of_the_last_hit_still_count() -> None:
         pod.alive = pod.pod_kind == "tower_pillar"
     world.damage.damage_target(pillar, damage=tower.hp, from_wingman=False)
     assert world.moon_cleared
-    assert world.player.score == 2000
+    assert world.player.score == 2000 + SPEED_BONUS
 
 
 def test_wingman_is_spent_on_repairs_after_heavy_damage() -> None:
@@ -448,6 +455,59 @@ def test_a_squadron_shot_down_to_the_last_ship_earns_a_bonus() -> None:
 
     assert play() == (3 * 100 + 50 + 3 * 100 + 50, [350])
     assert play(lost="one") == (2 * 100 + 50, [])
+
+
+def test_the_speed_bonus_of_a_boss_falls_to_nothing_at_twice_the_par_time() -> None:
+    world = GameWorld(stage="stronghold")
+    boss = world.active_boss
+    assert boss is not None
+    points = []
+    for fight_time in (0.0, 20.0, 25.0, 30.0, 40.0, 90.0):
+        boss.fight_time = fight_time
+        points.append(boss.speed_bonus)
+    assert points == [500, 500, 380, 250, 0, 0]
+    boss.layer_index = 2
+    boss.fight_time = 60.0
+    assert boss.speed_bonus == 500
+
+
+def test_a_boss_shot_down_quickly_earns_the_speed_bonus_even_by_a_wingman() -> None:
+    for fight_time, from_wingman, bonus in ((5.0, False, [500]), (30.0, True, [250]), (50.0, False, [])):
+        world = GameWorld(stage="stronghold")
+        boss = world.active_boss
+        assert boss is not None
+        boss.waiting = False
+        boss.fight_time = fight_time
+        world.damage.damage_target(boss, damage=boss.hp, from_wingman=from_wingman)
+        assert not boss.alive
+        assert [popup.points for popup in world.score_popups if popup.is_speed] == bonus
+        assert world.player.score == 1000 + sum(bonus)
+        assert world.squadron_bonus == 0
+
+
+def test_the_time_of_a_boss_fight_starts_when_the_boss_is_in_place() -> None:
+    world = GameWorld(stage="stronghold")
+    boss = world.active_boss
+    assert boss is not None
+    assert boss.waiting
+    world.update(0.05, InputState())
+    assert boss.fight_time == 0.0
+
+    fleet = GameWorld(stage="fleet")
+    fleet.invincible = True
+    leech = fleet.active_boss
+    host = next(c for c in fleet.station_cylinders if c.carries_boss)
+    assert leech is not None
+    fleet.player.s = host.s_start + 20.0
+    fleet.update(0.05, InputState())
+    assert fleet.fleet_stage.fleet_boss_engaged
+    assert host.angle != 0.0  # Still rolls
+    assert leech.fight_time == 0.0
+    fleet.elapsed = 400.0
+    for _ in range(3):
+        fleet.update(0.05, InputState())
+    assert host.angle == 0.0
+    assert 0.1 <= leech.fight_time <= 0.16
 
 
 def test_every_chain_and_charger_wave_is_a_squadron_of_its_own() -> None:

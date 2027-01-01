@@ -688,4 +688,14 @@ SCORE_POPUP_TIME = 0.8
 BONUS_POPUP_TIME = 1.5
 SQUAD_KINDS = ("flank", "swoop", "choke", "charger", "chain")  # They come in squadrons worth a bonus
 SQUAD_BONUS = 100  # For each ship of a squadron of which none got away; half for those the wingmen shot down
+SPEED_BONUS = 500  # For a boss shot down within its par time. It falls to nothing at twice that time
+SPEED_BONUS_STEP = 10
+BOSS_PAR_TIMES: dict[BossKind, float] = {  # Seconds from when the boss has reached its place
+    "beacon_carrier": 10.0,
+    "asteroid_mining": 25.0,
+    "moon_tower": 25.0,
+    "hull_parasite": 30.0,
+    "siege_mortar": 40.0,
+}
+DOME_PAR_TIMES = (20.0, 40.0, 60.0)  # Of the bosses of the stronghold, by room
 MAX_SCORE_POPUPS = 12  # The oldest ones make room for new ones

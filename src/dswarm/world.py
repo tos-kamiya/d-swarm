@@ -786,6 +786,7 @@ class GameWorld:
         self.enemy_motion.measure_enemy_velocities(dt)
         self._update_beacons(dt)
         self.asteroid_stage.update_boss_rocks(dt)
+        self._time_boss_fight(dt)
         self.weapons.update_player_weapons(dt, inp)
 
         self._check_player_collisions(frame)
@@ -1900,6 +1901,22 @@ class GameWorld:
             self.squadron_bonus += points
         if not from_wingman:
             self._add_popup(ScorePopup(points, self._place_on_view(position), is_bonus))
+
+    def _time_boss_fight(self, dt: float) -> None:
+        """Measure how long the boss has been fought, from when it has reached its place."""
+        boss = self.active_boss
+        if boss is None or not boss.alive or boss.is_approaching:
+            return
+        if boss.kind == "hull_parasite" and not self.fleet_stage.has_fleet_boss_settled:
+            return  # Its ship still rolls it into view
+        boss.fight_time += dt
+
+    def add_speed_bonus(self, boss: DomeBoss, position: Vec3) -> None:
+        """Add the points for a boss that has been shot down quickly, no matter who fired the last shot."""
+        points = boss.speed_bonus
+        if points > 0:
+            self.player.score += points
+            self._add_popup(ScorePopup(points, self._place_on_view(position), is_speed=True))
 
     def _place_on_view(self, position: Vec3) -> Vec3:
         """Return a position relative to the camera (right, up, back)."""

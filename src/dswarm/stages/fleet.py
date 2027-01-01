@@ -650,6 +650,11 @@ class FleetStage:
             return False
         return any(c.carries_boss and world.player.s >= c.s_start for c in world.station_cylinders)
 
+    @property
+    def has_fleet_boss_settled(self) -> bool:
+        """Return True once the ship of the boss has stopped rolling, with the boss in front of the player."""
+        return self.fleet_boss_engaged and any(c.carries_boss and c.angle == 0.0 for c in self.world.station_cylinders)
+
     def update_fleet_pace(self, dt: float) -> None:
         """Set the speed relative to the ships, slowing through Wave 2 and keeping pace from the boss hold point on.
 
