@@ -2640,15 +2640,15 @@ def build_planet_enemies(rail: RailPath, planet: PlanetSurface) -> list[Enemy]:
                 )
             )
 
-    # Howitzer batteries dug in beside the flight path: (rail_frac, lateral offsets)
+    # Howitzer batteries dug in beside the flight path, each worth a bonus: (rail_frac, lateral offsets)
     battery_specs: list[tuple[float, tuple[float, ...]]] = [
         (0.630, (-9.0, 8.0)),
         (0.700, (-10.0, 5.0)),
         (0.755, (-8.0, 1.0, 10.0)),
-        (0.815, (-11.0, -3.0, 9.0)),
+        (0.815, (-8.0, -3.0, 9.0)),  # Farther to the left, an energy tower would hide the first one
         (0.865, (-10.0, 10.0)),
     ]
-    for frac, offsets in battery_specs:
+    for battery, (frac, offsets) in enumerate(battery_specs, start=1):
         for slot, u in enumerate(offsets):
             frame = rail.sample(planet_course_s(rail, frac) + slot * 5.0)
             above = frame.to_world(u, 0.0)
@@ -2675,6 +2675,7 @@ def build_planet_enemies(rail: RailPath, planet: PlanetSurface) -> list[Enemy]:
                     max_hp=HOWITZER_HP,
                     fire_timer=0.3 + slot * 0.9,
                     phase=slot * 1.7 + frac * 40.0,
+                    host_group=battery,
                 )
             )
 

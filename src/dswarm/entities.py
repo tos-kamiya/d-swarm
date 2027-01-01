@@ -828,7 +828,7 @@ class Enemy:
     host_cylinder_id: int = 0
     host_base_angle: float = 0.0
     host_hatch_id: int = 0
-    host_group: int = 0  # Row on the hull or hatch whose members earn a bonus together; 0 for none
+    host_group: int = 0  # Row on the hull, hatch, or battery whose members earn a bonus together; 0 for none
     hatch_slot: int = 0
     # Place of a parked fighter on a cut face of the ship that splits, as for the guns there; a side of 0 for all others
     cut_rel_slice: int = 0

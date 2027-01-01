@@ -102,6 +102,29 @@ def test_ballistic_solution_reaches_the_target_on_a_curve() -> None:
     assert math.isclose(-0.5 * PLANET_GRAVITY.y * free_fall_time(15.0) ** 2, 15.0)
 
 
+def test_each_battery_of_howitzers_earns_the_squadron_bonus() -> None:
+    world = GameWorld(stage="planet")
+    howitzers = [e for e in world.enemies if e.kind == "howitzer"]
+    sizes = Counter(e.squad_key for e in howitzers)
+    assert None not in sizes
+    assert list(sizes.values()) == [2, 2, 3, 3, 2]
+    third = [e for e in howitzers if e.squad_key == list(sizes)[2]]
+    for howitzer in third:
+        assert world.squadron_bonus == 0
+        world.damage.apply_damage_to_enemy(howitzer, damage=howitzer.hp, from_wingman=False)
+    assert world.squadron_bonus == 300
+
+
+def test_no_energy_tower_hides_a_howitzer_from_the_flight_path() -> None:
+    world = GameWorld(stage="planet")
+    for howitzer in (e for e in world.enemies if e.kind == "howitzer"):
+        for ahead in (30.0, 40.0, 50.0, 60.0):  # Leaves more than two seconds to shoot it
+            origin = world.rail.sample(howitzer.s - ahead).position
+            line = howitzer.position - origin
+            free = world.weapons._raycast_blocker_distance(origin, line.normalize(), line.length())  # noqa: SLF001
+            assert free > line.length() - howitzer.radius, (howitzer.enemy_id, ahead)
+
+
 def test_howitzer_shell_curves_into_a_player_that_does_not_dodge() -> None:
     world = _planet_world(0.60)
     for enemy in world.enemies:
