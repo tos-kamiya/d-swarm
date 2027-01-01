@@ -1,5 +1,19 @@
 # d-swarm Release Notes
 
+## 0.11.3
+
+- Shooting down a boss quickly now earns a speed bonus of up to 500 points. Each
+  boss has a time within which you get all of it, from 10 seconds in Stage 1 to
+  60 seconds for the last boss. After that, the bonus shrinks to nothing at
+  twice that time.
+- The howitzers of Stage 5 now earn the squadron bonus if you shoot down all of
+  a battery. There are five batteries of two or three. One howitzer that was
+  hidden behind a tower has moved to where you can hit it.
+- The three fighters that ambush you from behind a tower in the first room of
+  Stage 6 now earn the squadron bonus, too. Those that take their place later do
+  not.
+- The game needs less computing time for its rules.
+
 ## 0.11.2
 
 - Each upgrade of your missiles now adds two missiles instead of one, for up to
