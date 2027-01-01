@@ -1293,6 +1293,7 @@ const float REACH = 9000.0;  // Longest way through the layer that is looked at
 const vec2 START = vec2(0.13);  // Puts a cloud in the way of the squadron, and gaps beside it
 const float BROAD_TILE = 15000.0;
 const float PUFF_TILE = 2900.0;
+const vec2 OPACITY = vec2(0.60, 0.85);  // Before and after sunrise. Enemies must stand out against the clouds
 const float MOST_PUFF = 0.17;  // That cloud_puffs() adds
 
 // Distances at which a ray is at some height. It curves away from the planet, as seen from the ground. x < 0: never
@@ -1398,14 +1399,14 @@ void main()
     float glow = side * side * side;
     vec3 dark = mix(mix(vec3(0.085, 0.080, 0.185), vec3(0.17, 0.10, 0.19), glow), vec3(0.40, 0.33, 0.46), sunlight);
     vec3 bright = mix(
-        mix(vec3(0.30, 0.26, 0.44), vec3(0.60, 0.33, 0.34), glow), mix(vec3(0.93, 0.76, 0.78), vec3(1.0, 0.80, 0.66), glow),
+        mix(vec3(0.25, 0.22, 0.39), vec3(0.48, 0.28, 0.32), glow), mix(vec3(0.93, 0.76, 0.78), vec3(1.0, 0.80, 0.66), glow),
         sunlight
     );
     vec3 color = mix(dark, bright, brightness);
     float h = rise - horizon;
     color = mix(color, veil_color, veil * smoothstep(-0.10, 0.05, h));
     float haze = away / (15000.0 + 1.6 * max(camera_height, 0.0));
-    cover *= exp(-haze * haze);
+    cover *= exp(-haze * haze) * mix(OPACITY.x, OPACITY.y, sunlight);
     frag_color = vec4(color * cover, cover);
     distance_share = away * cover;
 }
