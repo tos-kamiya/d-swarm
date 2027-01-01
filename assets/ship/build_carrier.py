@@ -17,8 +17,10 @@ from __future__ import annotations
 
 import math
 import sys
+from itertools import pairwise
 from pathlib import Path
 
+import bmesh
 import bpy
 from mathutils import Matrix, Vector
 
@@ -27,7 +29,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import model_kit
 from build_ship import build_player, build_wingman
 from export_model import toward_minus_z
-from model_kit import MIRROR, STATE, add_pipe, around, block, box, place, render_previews, run, tube
+from model_kit import MIRROR, STATE, add_pipe, around, block, box, link, place, render_previews, run, tube
 
 HANGAR_LENGTH = 42
 SHAFT_ROOF = 17.5  # Hardly higher than the plates beside it
@@ -241,6 +243,75 @@ def speed_marks():
     panel("black", [(0.1, -26.3), (0.5, -26.3), (0.75, -28.4), (0.45, -30.6), (0.2, -30.6)], 15.99, 16.012)
 
 
+# Outline of a clamp seen from astern: place across the deck, height, and material of the facets up to the next corner.
+# It starts at the rail, goes up the outer side, and comes back around the jaws, which are open toward the wing
+CLAMP_OUTLINE = (
+    (1.30, 16.11, "machine"),
+    (1.74, 16.11, "machine"),
+    (1.84, 16.24, "armor"),
+    (1.80, 16.42, "machine"),
+    (1.67, 16.52, "sheet"),
+    (1.66, 16.70, "sheet"),
+    (1.54, 16.84, "armor"),
+    (1.30, 16.85, "paint"),
+    (0.96, 16.77, "paint"),
+    (0.93, 16.68, "steel"),
+    (1.24, 16.665, "black"),
+    (1.33, 16.60, "black"),
+    (1.24, 16.54, "steel"),
+    (0.94, 16.535, "steel"),
+    (0.95, 16.45, "armor"),
+    (1.20, 16.36, "armor"),
+)
+CLAMP_JAWS = range(8, 16)  # Corners that reach for the wing
+CLAMP_ZIGZAG = range(2, 8)  # Corners of the outer side
+# Its cross sections from astern: place along the rail, reach of the jaws, height, and width, as shares of the outline
+CLAMP_SECTIONS = (
+    (-0.94, 0.0, 0.42, 0.72),
+    (-0.68, 0.1, 0.80, 1.0),
+    (-0.42, 0.45, 0.88, 0.90),
+    (-0.20, 1.0, 1.0, 1.0),
+    (0.08, 1.0, 1.0, 0.91),
+    (0.36, 1.0, 1.0, 1.0),
+    (0.60, 0.35, 0.80, 0.88),
+    (0.94, 0.0, 0.36, 0.66),
+)
+
+
+def clamp(turn, sign):
+    """A single closed body of many facets, which rides on the rail and has the wing tip between its jaws."""
+    shell = bmesh.new()
+    rings = []
+    for k, (y, reach, height, width) in enumerate(CLAMP_SECTIONS):
+        ring = []
+        for i, (place_across, z, _) in enumerate(CLAMP_OUTLINE):
+            middle, share = (1.36, reach) if i in CLAMP_JAWS else (1.42, width)
+            x = middle + (place_across - middle) * share
+            # The outer edges run in a zigzag, so that the facets catch the light one by one
+            zigzag = 0.07 * (-1) ** (i + k) if i in CLAMP_ZIGZAG and 0 < k < len(CLAMP_SECTIONS) - 1 else 0
+            ring.append(shell.verts.new(turn @ Vector((sign * x, y + zigzag - 24, 16.11 + (z - 16.11) * height))))
+        rings.append(ring)
+    materials = {}
+    for k, (near, far) in enumerate(pairwise(rings)):
+        for i, (_, _, material) in enumerate(CLAMP_OUTLINE):
+            j = (i + 1) % len(CLAMP_OUTLINE)
+            corners = (near[i], near[j], far[j], far[i])
+            # Every other square is folded along its other diagonal
+            a, b, c, d = corners if (i + k) % 2 else (*corners[1:], corners[0])
+            for face in ((a, b, c), (a, c, d)):
+                materials[shell.faces.new(face)] = material
+    for ring in (rings[0], rings[-1]):
+        materials[shell.faces.new(ring)] = "armor"
+    bmesh.ops.recalc_face_normals(shell, faces=shell.faces)
+    for material in sorted(set(materials.values())):
+        mesh = bmesh.new()
+        for face, its_material in materials.items():
+            if its_material == material:
+                mesh.faces.new([mesh.verts.new(vert.co) for vert in face.verts])
+        link(material, mesh, material)
+    shell.free()
+
+
 def flight_decks():
     box("floor", (0, 2.75, 15.62), (8.6, 67.5, 0.76), FACES)
     box("floor", (0, -40.75, 15.62), (8.6, 3.5, 0.76), FACES)
@@ -262,11 +333,7 @@ def flight_decks():
     for n, turn in enumerate(FACES, 1):
         for side, sign in (("port", -1), ("starboard", 1)):
             STATE.part = f"clamp_{n:02}_{side}"
-            # A carriage on the rail. Its two fingers close above and below the wing tip.
-            box("machine", (sign * 1.55, -24, 16.29), (0.6, 1.92, 0.37), (turn,))
-            box("armor", (sign * 1.4, -23.93, 16.64), (0.36, 1.1, 0.42), (turn,))
-            box("steel", (sign * 1.1, -23.93, 16.485), (0.34, 0.5, 0.11), (turn,))
-            box("paint", (sign * 1.17, -23.93, 16.75), (0.48, 0.6, 0.17), (turn,))
+            clamp(turn, sign)
     STATE.part = None
 
 

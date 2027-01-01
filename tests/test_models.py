@@ -288,6 +288,21 @@ def test_hex_carrier_has_two_independent_clamps_on_each_deck() -> None:
                 assert math.isclose(z, 24.0, abs_tol=1.0)
 
 
+def test_clamps_are_bodies_of_many_facets_with_room_for_the_wing_between_their_jaws() -> None:
+    model = load_model("hex_carrier")
+    wing_tip = max(load_model("player").positions[::3])
+    for deck in range(3):
+        for side, sign in (("port", -1), ("starboard", 1)):
+            corners = _on_deck(model, f"clamp_{deck + 1:02}_{side}", deck)
+            faces = [corners[i : i + 3] for i in range(0, len(corners), 3)]
+            assert len(faces) > 150
+            jaws = [r for _, x, r, z in corners if sign * x < wing_tip and abs(z - 23.93) < 0.32]
+            # Both jaws reach over the tip of the wing, one above and one below it
+            assert min(jaws) < 16.54
+            assert max(jaws) > 16.66
+            assert not any(16.545 < r < 16.66 for r in jaws)
+
+
 def test_hex_carrier_ends_at_the_three_open_deck_edges() -> None:
     positions = load_model("hex_carrier").positions
     points = list(zip(positions[::3], positions[1::3], positions[2::3], strict=True))
