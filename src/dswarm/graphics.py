@@ -1407,6 +1407,9 @@ void main()
     color = mix(color, veil_color, veil * smoothstep(-0.10, 0.05, h));
     float haze = away / (15000.0 + 1.6 * max(camera_height, 0.0));
     cover *= exp(-haze * haze) * mix(OPACITY.x, OPACITY.y, sunlight);
+    // From above, they thin out toward the horizon, where the glow of the air against space must stay in sight
+    float above = smoothstep(cloud_heights.y, cloud_heights.y + 1000.0, camera_height);
+    cover *= 1.0 - above * smoothstep(-0.13, -0.02, h);
     frag_color = vec4(color * cover, cover);
     distance_share = away * cover;
 }
