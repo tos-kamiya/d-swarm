@@ -152,6 +152,26 @@ def test_new_sentries_replace_those_that_are_gone_out_of_sight() -> None:
     assert abs(arc_ahead(world.stronghold_angle, tower, world.stronghold_radius)) > 185.0
 
 
+def test_only_the_first_sentries_of_each_tower_earn_the_squadron_bonus() -> None:
+    world = GameWorld(stage="stronghold", seed=0)
+    world.invincible = True
+    assert {e.squad_key for e in world.enemies} == {("sentry", 0, tower_id) for tower_id in AMBUSH_TOWER_IDS}
+    tower_id = AMBUSH_TOWER_IDS[0]
+    for wave_bonus in (300, 0):
+        before = world.squadron_bonus
+        group = _group(world, tower_id)
+        assert len(group) == 3
+        for sentry in group:
+            assert world.squadron_bonus == before
+            world.damage.apply_damage_to_enemy(sentry, damage=sentry.hp, from_wingman=False)
+        assert world.squadron_bonus == before + wave_bonus
+        while not any(e.alive for e in _group(world, tower_id)):
+            _step(world)
+            assert world.elapsed < 120.0
+    world.reset()
+    assert all(e.squad_key is not None for e in world.enemies)
+
+
 def test_sentries_blow_up_with_the_first_boss() -> None:
     world = _world_in_sweep()
     boss = world.active_boss

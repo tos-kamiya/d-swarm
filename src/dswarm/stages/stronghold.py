@@ -227,6 +227,7 @@ class StrongholdStage:
         self._boss_wait_angle = 0.0  # Position of a waiting stronghold boss on the circular track
         self._boss_lag = 0.0  # Remaining angle between a boss that has just started moving and its usual position
         self._sentries_built = 0
+        self._ambushed_tower_ids: set[int] = set()  # Towers that have had their first sentries
         self._boss_u = 0.0  # Smoothed offset of the stronghold boss, which slips past the pillars
 
     def steer_around_cover(self, wm: Wingman, position: Vec3, dt: float, *, surrounding: bool) -> Vec3:
@@ -728,6 +729,9 @@ class StrongholdStage:
             ):
                 continue
             world.enemies = [e for e in world.enemies if e.host_pillar_id != tower.pillar_id]
+            # Those that take the place of others would earn the bonus without end
+            group = 0 if tower.pillar_id in self._ambushed_tower_ids else tower.pillar_id
+            self._ambushed_tower_ids.add(tower.pillar_id)
             view = tower.angle + AMBUSH_VIEW_ARC / orbit_r
             seen_from = Vec3(math.cos(view) * orbit_r, layer.floor_y, math.sin(view) * orbit_r)
             away = (tower.base - seen_from).normalize()
@@ -757,6 +761,7 @@ class StrongholdStage:
                         max_hp=SENTRY_HP,
                         phase=slot * 1.3,
                         host_pillar_id=tower.pillar_id,
+                        host_group=group,
                         sentry_state="parked",
                         ambush_slot=slot,
                     )
