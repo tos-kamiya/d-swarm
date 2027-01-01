@@ -71,6 +71,7 @@ TRIGGER_RELEASE_TIME = 0.1
 # Of a pilot who saves the missiles
 CROWD_SIZE = 4  # Targets locked at once that are worth a salvo even if more of their squadron are left
 MIXED_CROWD_SIZE = 3  # Targets of any kind locked at once that are worth one at a boss or with missiles to spare
+BOSS_SALVO = 3  # Locks on the body of a boss that are worth one once no squadron is left to earn a bonus
 CROWD_WAIT = 0.5  # Longest wait for more locks on a crowd
 CROWD_PAUSE = 0.2  # Time without a new lock after which the salvo on a crowd is launched
 BOSS_PAUSE = 0.6  # The same for a boss, longer than the interval of the locks on a single target
@@ -389,6 +390,11 @@ class SimulatedPilot:
         is_complete = (
             len(locks) >= world.player.max_lockons
             or (is_boss and pause >= BOSS_PAUSE)
+            or (
+                len(locks) >= BOSS_SALVO
+                and all(lock.target_kind == "boss" for lock in locks)
+                and not find_whole_squads(world)
+            )
             or (self._crowd_since is not None and (pause >= CROWD_PAUSE or now - self._crowd_since >= CROWD_WAIT))
         )
         if is_complete:

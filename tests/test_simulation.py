@@ -147,6 +147,14 @@ def test_ace2_saves_its_missiles_for_crowds_and_bosses() -> None:
     upgraded = release_time("boss", 1, each=6)
     assert upgraded is not None
     assert upgraded >= 0.6
+    # There is nothing to wait for at a boss once no squadron is left to earn a bonus
+    waiting = release_time("boss", 1, each=3)
+    assert waiting is not None
+    assert waiting >= 0.6
+    world.enemies = []
+    hurried = release_time("boss", 1, each=3)
+    assert hurried is not None
+    assert hurried < 0.1
 
 
 def test_ace2_launches_when_the_salvo_finishes_off_a_squadron() -> None:
