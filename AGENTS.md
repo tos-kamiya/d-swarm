@@ -31,6 +31,7 @@ Guidelines for coding agents working on `dswarm`.
 - `src/dswarm/planet.py` / `src/dswarm/cover.py` — Entry turbulence and ballistics / stronghold pillars and line of sight.
 - `src/dswarm/wreck.py` — How enemies come apart when shot down: the sequences of each shape and the motion of the pieces (`*_wreck.model`).
 - `src/dswarm/gravity_stake.py` — The small alien device on floating rocks: its model, ring of light, and place on a rock (scenery without collisions).
+- `src/dswarm/ruins.py` — What is left of the factory on the coast around the shaft of the planet stage: roads, harbor, tanks, and chimneys (scenery without collisions).
 - `src/dswarm/factory.py` — Places of the cranes and transporters in the first room of the stronghold, and of the half-built weapons in the second one (scenery without collisions).
 - `src/dswarm/simulation.py` — Simulated player with skill levels, used by `tools/simulate_player.py`.
 - `src/dswarm/sound.py` — `SoundEffects`: chooses the sounds for `world.events`, the events of a frame / `Speaker`: plays them through pyglet.

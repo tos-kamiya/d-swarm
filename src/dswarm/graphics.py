@@ -28,6 +28,7 @@ from dswarm.geometry import (
     moon_terrain_height,
     rotate_euler_xy,
 )
+from dswarm.ruins import build_ruins, pavement_glsl
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -1716,6 +1717,7 @@ uniform sampler2D patch_map;  // See CLOUD_BAKE_FRAGMENT_SHADER. Its soft patche
 """
     + DAWN_GLSL
     + NOISE_GLSL
+    + pavement_glsl()
     + """
 // The same as meadow_share() in geometry.py
 float meadow(vec2 p)
@@ -1735,7 +1737,8 @@ float sea_depth(vec2 p)
     // Bays and capes, except beside the plains, which must stay dry
     float bays = (layered_noise(vec2(p.y * 0.00042 + 1.7, p.x * 0.00012)) - 0.5) * 7000.0;
     bays *= smoothstep(1300.0, 3200.0, abs(p.y));
-    float near = (-640.0 - p.x + ragged * 700.0 + bays) * 0.0002;
+    float near = -640.0 - p.x + ragged * 700.0 + bays;
+    near = mix(HARBOR.x - 12.0 - p.x, near, smoothstep(HARBOR_REACH.x, HARBOR_REACH.y, distance(p, HARBOR))) * 0.0002;
     return mix(near, far, smoothstep(2500.0, 7000.0, length(p)));
 }
 
@@ -1749,6 +1752,22 @@ vec4 surface(sampler2D map, vec2 p)
     vec4 near = texture(map, p / GROUND_TILE) - vec4(0.5, 0.5, 0.5, 0.0);
     vec4 wide = texture(map, TURN * p / (GROUND_TILE * 3.7) + 0.37) - vec4(0.5, 0.5, 0.5, 0.0);
     return vec4(near.xy + transpose(TURN) * wide.xy * 0.7, near.z + wide.z * 0.8, max(near.w, wide.w * 0.6));
+}
+
+// How much of the ground is under the old roads and yards
+float pavement(vec2 p, float pixel)
+{
+    if (any(lessThan(p, PAVEMENT_BOUNDS.xy)) || any(greaterThan(p, PAVEMENT_BOUNDS.zw))) {
+        return 0.0;
+    }
+    float outside = 1000.0;
+    for (int i = 0; i < PAVEMENTS; i++) {
+        vec2 q = p - PAVEMENT_PLACES[i].xy;
+        vec2 course = PAVEMENT_PLACES[i].zw;
+        vec2 over = abs(vec2(dot(q, course), q.x * course.y - q.y * course.x)) - PAVEMENT_SIZES[i];
+        outside = min(outside, max(over.x, over.y));
+    }
+    return 1.0 - smoothstep(-0.5 * pixel - 0.6, 0.5 * pixel + 0.6, outside);
 }
 
 // Smooth noise and its slope
@@ -1824,7 +1843,14 @@ void main()
     float tone = 1.0 + (region * 0.9 + spot * 0.5) * near_ground;
     sand_color *= tone;
     grass_color *= tone;
-    vec3 base = mix(mix(sand_color, grass_color, grass), v_color.rgb, v_color.a);
+    vec3 soil = mix(sand_color, grass_color, grass);
+    // Sand and grass have taken back most of the roads
+    float paved = smoothstep(-0.20, 0.06, spot + region * 0.4 + tufts.z * 0.25 + mottle * 0.15);
+    if (paved > 0.0) {
+        paved *= pavement(p, pixel);
+    }
+    soil = mix(soil, vec3(0.50, 0.48, 0.48) * (1.0 + sand.z * 0.5), paved * 0.72);
+    vec3 base = mix(soil, v_color.rgb, v_color.a);
 
     // Sand lies in low dunes across the wind, and grass is rougher
     vec2 tilt = -(patches.yz * 0.10 + mix(sand.xy * 0.9, tufts.xy * 0.8, max(grass, rock)));
@@ -2339,6 +2365,10 @@ def build_planet_mesh(planet: PlanetSurface) -> FlatMeshData:
             normals.extend((tri.normal.x, tri.normal.y, tri.normal.z))
             colors.extend(tri.color)
     _append_planet_curve(planet, positions, normals, colors)
+    ruins = build_ruins(planet.surface_y)
+    positions.extend(ruins.positions)
+    normals.extend(ruins.normals)
+    colors.extend(ruins.colors)
     mouth = _append_planet_shaft(planet, positions, normals)
     colors.extend((0.0, 0.0, 0.0, 2.0) * (len(positions) // 3 - len(colors) // 4))
 
