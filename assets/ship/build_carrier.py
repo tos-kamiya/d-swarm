@@ -30,7 +30,8 @@ from export_model import toward_minus_z
 from model_kit import MIRROR, STATE, add_pipe, around, block, box, place, render_previews, run, tube
 
 HANGAR_LENGTH = 42
-LIFT_HEIGHT = 19.0
+SHAFT_ROOF = 17.5  # Hardly higher than the plates beside it
+CAR_ROOF = 17.18
 HEX = around(6)  # The faces of the hull
 FACES = HEX[::2]  # Those with a flight deck
 GAPS = HEX[1::2]  # Those left open, with tanks and cargo strapped to the frame
@@ -96,58 +97,71 @@ def patch(turn, x, y, height, size, angle, material):
 def deck_number(number, turn):
     """Square-cut stencil in two halves, painted on the dark apron behind the launch shoe."""
     # The underline marks the stern side even when the carrier rolls.
-    box("ceramic", (0, -37.72, LIFT_HEIGHT), (5.94, 0.29, 0.06), (turn,))
+    box("ceramic", (0, -37.72, SHAFT_ROOF), (5.94, 0.29, 0.06), (turn,))
     for x, digit in ((-1.63, 0), (1.63, number)):
         segments = ("abcdef", "bc", "abdeg", "abcdg", "bcfg", "acdfg", "acdefg")[digit]
         for name, y in (("a", 2.23), ("g", 0), ("d", -2.23)):
             if name in segments:
                 for sign in (-1, 1):
-                    box("ceramic", (x + sign * 0.54, -34.78 + y, LIFT_HEIGHT), (0.94, 0.50, 0.05), (turn,))
+                    box("ceramic", (x + sign * 0.54, -34.78 + y, SHAFT_ROOF), (0.94, 0.50, 0.05), (turn,))
         for name, side, row in (("b", 1, 1), ("c", 1, -1), ("e", -1, -1), ("f", -1, 1)):
             if name in segments:
-                box("ceramic", (x + side * 1.05, -34.78 + row * 1.11, LIFT_HEIGHT), (0.51, 2.08, 0.055), (turn,))
+                box("ceramic", (x + side * 1.05, -34.78 + row * 1.11, SHAFT_ROOF), (0.51, 2.08, 0.055), (turn,))
 
 
 def elevators():
-    """A box on each face that rises out of a well in the hangar drum. Its floor stops flush with the deck.
+    """A fixed shaft on each face, as low as the plates beside it, and a car of thin sheets that moves inside.
 
-    The number is on the roof. The side toward the bow is an open passage without doors.
+    The number is on the roof of the shaft. Both are open toward the bow, without doors. The floor of the car stops
+    flush with the deck.
     """
     for number, turn in enumerate(FACES, 1):
         pair = tuple(turn @ mirror for mirror in MIRROR)
-        # Stationary guide tracks and hydraulic rams down the sides of the shaft.
-        box("black", (3.97, -35, 13.35), (0.52, 8, 5.4), pair)
-        for y in (-37.8, -32.2):
-            tube("machine", (2.9, y, 11), (2.9, y, 11.3), 0.43, copies=pair)
-        STATE.part = f"lift_{number:02}"
-        for y in (-37.8, -32.2):
-            tube("steel", (2.9, y, 10), (2.9, y, 15.6), 0.25, copies=pair)
-        box("machine", (0, -35, 15.72), (7.3, 7.7, 0.5), (turn,))
-        box("floor", (0, -35, 15.985), (6.7, 7.6, 0.03), (turn,))
-        box("steel", (1.55, -35, 16.02), (0.45, 7.6, 0.06), pair)
-        box("armor", (3.5, -35, 16.96), (0.3, 7.7, 1.98), pair)
-        box("armor", (0, -38.7, 16.96), (7.0, 0.3, 1.98), (turn,))
-        box("armor", (2.615, -31.32, 16.96), (1.47, 0.34, 1.98), pair)
-        box("paint", (1.79, -31.31, 16.96), (0.18, 0.36, 1.98), pair)
-        box("lamp", (0, -31.15, 18.22), (3.4, 0.04, 0.16), (turn,))
-        box("lamp", (0, -38.53, 17.45), (5.2, 0.05, 0.2), (turn,))
-        box("lamp", (3.33, -35, 17.45), (0.05, 6.2, 0.14), pair)
-        box("machine", (0, -35, 18.24), (7.12, 7.5, 0.57), (turn,))
-        box("armor", (0, -35, 18.75), (7.32, 7.72, 0.5), (turn,))
-        box("floor", (0, -35, 18.99), (6.48, 6.18, 0.04), (turn,))
-        box("paint", (3.39, -35, LIFT_HEIGHT), (0.24, 7.7, 0.04), pair)
-        for y in (-38.38, -31.62):
-            box("paint", (0, y, LIFT_HEIGHT), (6.42, 0.53, 0.04), (turn,))
-            for x in (-2.55, -1.55, -0.55, 0.45, 1.45, 2.45):
+        # The shaft is a part of its own, as the exporter would drop the walls that the raised car hides.
+        STATE.part = f"shaft_{number:02}"
+        ceiling = SHAFT_ROOF - 0.25
+        box("machine", (3.69, -35, (10.65 + ceiling) / 2), (1.18, 8, ceiling - 10.65), pair)
+        box("machine", (0, -39.1, (10.65 + ceiling) / 2), (8.56, 0.2, ceiling - 10.65), (turn,))
+        for y in (-37, -33):
+            box("steel", (3.06, y, 14), (0.08, 0.3, 6.4), pair)
+            tube("machine", (2.3, y, 11), (2.3, y, 11.3), 0.4, copies=pair)
+        box("armor", (0, -35, SHAFT_ROOF - 0.125), (8.6, 8.4, 0.25), (turn,))
+        box("floor", (0, -35, SHAFT_ROOF), (7.7, 7.0, 0.03), (turn,))
+        box("paint", (4.05, -35, SHAFT_ROOF), (0.24, 8.2, 0.05), pair)
+        for y in (-38.8, -31.2):
+            box("paint", (0, y, SHAFT_ROOF), (7.86, 0.53, 0.05), (turn,))
+            for x in range(-3, 4):
                 panel(
                     "black",
-                    [(x + d + v, y + v) for d in (0, 0.43) for v in (-0.26, 0.26)],
-                    LIFT_HEIGHT + 0.01,
-                    LIFT_HEIGHT + 0.04,
+                    [(x - 0.22 + d + v, y + v) for d in (0, 0.43) for v in (-0.26, 0.26)],
+                    SHAFT_ROOF + 0.01,
+                    SHAFT_ROOF + 0.04,
                     (turn,),
                 )
-        box("lamp", (3.67, -35, 18.74), (0.05, 3.8, 0.15), pair)
+        box("lamp", (0, -30.79, SHAFT_ROOF - 0.125), (4.6, 0.04, 0.11), (turn,))
+        box("paint", (3.2, -30.98, (16 + ceiling) / 2), (0.2, 0.06, ceiling - 16), pair)
         deck_number(number, turn)
+
+        # The car clears the ceiling of the shaft by a hand, and the ships clear its own roof.
+        STATE.part = f"lift_{number:02}"
+        for y in (-37, -33):
+            tube("steel", (2.3, y, 10), (2.3, y, 15.8), 0.22, copies=pair)
+        box("machine", (0, -35, 15.87), (5.9, 7.9, 0.2), (turn,))
+        box("floor", (0, -35, 15.985), (5.8, 7.9, 0.03), (turn,))
+        box("steel", (1.55, -35, 16.02), (0.45, 7.9, 0.06), pair)
+        box("sheet", (2.925, -35, 16.56), (0.05, 7.9, 1.18), pair)
+        box("sheet", (0, -38.925, 16.56), (5.8, 0.05, 1.18), (turn,))
+        box("sheet", (0, -35, CAR_ROOF - 0.02), (5.9, 7.9, 0.04), (turn,))
+        # Pressed ribs stiffen the sheets
+        for y in (-38, -36.5, -35, -33.5, -32):
+            box("tarnish", (2.885, y, 16.55), (0.05, 0.14, 1.1), pair)
+        for x in (0.6, 1.8):
+            box("tarnish", (x, -38.885, 16.55), (0.14, 0.05, 1.1), pair)
+        # A bright rim and low lamps show the car on its way up in the dark
+        box("ceramic", (0, -31.04, CAR_ROOF - 0.035), (5.9, 0.06, 0.07), (turn,))
+        box("ceramic", (2.915, -31.04, 16.55), (0.07, 0.06, 1.14), pair)
+        box("lamp", (0, -38.84, 16.3), (4.6, 0.04, 0.09), (turn,))
+        box("lamp", (2.84, -35, 16.3), (0.04, 6.4, 0.07), pair)
         STATE.part = None
 
 
@@ -533,7 +547,7 @@ run(
     axes=toward_minus_z,
     reach={"hex_carrier": 2.8},
     lamps={"lamp": (BLUE, 3.2), "engine": (BLUE, 2.2), "paint": (PAINT, 0)},
-    part_of=lambda name, _x: name.split(".")[0] if name.startswith(("clamp_", "lift_", "hatch_")) else "hull",
-    keep=("lift_",),
+    part_of=lambda name, _x: name.split(".")[0] if name.startswith(("clamp_", "lift_", "shaft_", "hatch_")) else "hull",
+    keep=("lift_", "shaft_"),
     preview=preview,
 )

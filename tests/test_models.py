@@ -24,6 +24,7 @@ from dswarm.models import (
     load_model,
     parse_model,
 )
+from dswarm.opening import DECK_RADIUS, LIFT_DEPTH
 from dswarm.rail import build_prototype_rail
 from dswarm.tuning import STATION_RADIUS, STATION_SEGMENT_LENGTH, STRONGHOLD_VAULT_HEIGHT, STRONGHOLD_WALL_HEIGHT
 from dswarm.world import GameWorld
@@ -271,7 +272,8 @@ def test_hex_carrier_has_two_independent_clamps_on_each_deck() -> None:
     _check_model(model)
     lifts = {f"lift_{n:02}" for n in range(1, 4)}
     hatches = {f"hatch_{n:02}_{side}" for n in range(1, 4) for side in ("port", "starboard")}
-    assert set(model.parts) == {"hull"} | lifts | hatches | {
+    shafts = {f"shaft_{n:02}" for n in range(1, 4)}
+    assert set(model.parts) == {"hull"} | lifts | shafts | hatches | {
         f"clamp_{deck:02}_{side}" for deck in range(1, 4) for side in ("port", "starboard")
     }
     for deck in range(3):
@@ -304,33 +306,55 @@ def test_hex_carrier_ends_at_the_three_open_deck_edges() -> None:
         )
 
 
-def test_carrier_elevators_are_boxes_with_floors_level_with_the_deck() -> None:
+def _on_deck(model: SolidModel, part: str, deck: int) -> list[tuple[str, float, float, float]]:
+    """Return material, place across the deck, distance from the axis, and z of the corners of a part."""
+    first, count = model.parts[part]
+    angle = deck * math.tau / 3
+    corners = []
+    for i in model.indices[first : first + count]:
+        x, y, z = model.positions[i * 3 : i * 3 + 3]
+        across = x * math.cos(angle) - y * math.sin(angle)
+        corners.append((model.palette[model.slots[i]].name, across, x * math.sin(angle) + y * math.cos(angle), z))
+    return corners
+
+
+def test_carrier_elevators_are_low_boxes_with_floors_level_with_the_deck() -> None:
+    model = load_model("hex_carrier")
+    ships = [load_model(name) for name in ("player", "wingman")]
+    ship_top = DECK_RADIUS + max(max(ship.positions[1::3]) for ship in ships)
+    ship_side = max(max(ship.positions[::3]) for ship in ships)
+    for deck in range(3):
+        corners = _on_deck(model, f"lift_{deck + 1:02}", deck)
+        assert "sheet" in {material for material, *_ in corners}
+        assert any(material == "floor" and math.isclose(r, 16, abs_tol=0.01) for material, _, r, _ in corners)
+        assert all(math.isclose(z, 35, abs_tol=4) for *_, z in corners)
+        # The roof is right above the ships
+        assert ship_top < max(r for _, _, r, _ in corners) < ship_top + 0.3
+        # Only the piston rods reach below the floor
+        assert all(r > (9.7 if material == "steel" else 15.7) for material, _, r, _ in corners)
+        # Nothing closes the passage toward the bow
+        for i in range(0, len(corners), 3):
+            face = corners[i : i + 3]
+            across = [x for _, x, _, _ in face]
+            heights = [r for _, _, r, _ in face]
+            if all(z < 32 for *_, z in face) and min(across) < ship_side and max(across) > -ship_side:
+                assert max(heights) < 16.2 or min(heights) > ship_top
+
+
+def test_carrier_shafts_have_low_numbered_roofs_over_the_elevators() -> None:
     model = load_model("hex_carrier")
     for deck in range(3):
-        first, count = model.parts[f"lift_{deck + 1:02}"]
-        angle = deck * math.tau / 3
-        indices = model.indices[first : first + count]
-        assert {"paint", "ceramic", "armor"} <= {model.palette[model.slots[i]].name for i in indices}
-        floor = [i for i in indices if model.palette[model.slots[i]].name == "floor"]
-        heights = [
-            model.positions[i * 3] * math.sin(angle) + model.positions[i * 3 + 1] * math.cos(angle) for i in floor
-        ]
-        assert any(math.isclose(height, 16, abs_tol=0.01) for height in heights)
-        for i in indices:
-            x, y, z = model.positions[i * 3 : i * 3 + 3]
-            assert math.isclose(z, 35, abs_tol=4)
-            radius = x * math.sin(angle) + y * math.cos(angle)
-            if model.palette[model.slots[i]].name == "steel":
-                assert 9.7 < radius < 16.1  # Piston rods, and the rails on the floor
-            else:
-                assert 15.4 < radius < 19.1
-        # Nothing closes the passage toward the bow, which is wider than the wings
-        for corner in range(0, count, 3):
-            points = [model.positions[i * 3 : i * 3 + 3] for i in indices[corner : corner + 3]]
-            across = [x * math.cos(angle) - y * math.sin(angle) for x, y, _ in points]
-            heights = [x * math.sin(angle) + y * math.cos(angle) for x, y, _ in points]
-            if all(z < 32 for _, _, z in points) and min(across) < 1.6 and max(across) > -1.6:
-                assert max(heights) < 16.2 or min(heights) > 17.9
+        car = _on_deck(model, f"lift_{deck + 1:02}", deck)
+        shaft = _on_deck(model, f"shaft_{deck + 1:02}", deck)
+        # The roof is about as high as the plates beside it, at 17.35, and has the number on it
+        assert math.isclose(max(r for _, _, r, _ in shaft), 17.35, abs_tol=0.2)
+        assert all(r > 17.4 for material, _, r, _ in shaft if material == "ceramic")
+        assert any(material == "ceramic" for material, *_ in shaft)
+        # The car moves below the roof and between the walls
+        assert max(r for _, _, r, _ in car) < min(r for material, _, r, _ in shaft if material == "armor")
+        assert max(abs(x) for _, x, _, _ in car) < min(abs(x) for material, x, r, _ in shaft if material == "steel")
+        # The lowered car is out of the way below the deck
+        assert max(r for _, _, r, _ in car) - LIFT_DEPTH < 15.24
 
 
 def test_recovery_hatches_span_the_inner_runways() -> None:
