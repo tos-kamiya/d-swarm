@@ -20,10 +20,8 @@ from dswarm.tuning import (
     BLAST_MIN_DURATION,
     BLAST_PACE,
     BONUS_POPUP_TIME,
-    BOSS_PAR_TIMES,
     BOSS_SURROUND_MOVE_TIME,
     CHARGER_HOLD_DURATION,
-    DOME_PAR_TIMES,
     FLEET_GUN_BEAM_DURATION,
     FLEET_GUN_BEAM_RANGE,
     FLEET_GUN_BEAM_SPEED,
@@ -40,7 +38,7 @@ from dswarm.tuning import (
     SHAFT_SWEEP_YAW,
     SPACE_BOSS_AHEAD,
     SPEED_BONUS,
-    SPEED_BONUS_STEP,
+    SPEED_BONUS_TIME,
     SPRINGER_HEIGHT,
     SPRINGER_HP,
     SPRINGER_INFLATE_TIME,
@@ -573,11 +571,14 @@ class DomeBoss:
         return False
 
     @property
+    def fight_seconds(self) -> int:
+        """Return the duration of the fight in seconds, counting one that has begun as a whole one."""
+        return math.ceil(round(self.fight_time, 3))
+
+    @property
     def speed_bonus(self) -> int:
-        """Return the points for shooting it down now: all of them within the par time, and less and less after it."""
-        par = DOME_PAR_TIMES[self.layer_index] if self.kind == "dome" else BOSS_PAR_TIMES[self.kind]
-        share = max(0.0, min(1.0, 2.0 - self.fight_time / par))
-        return round(SPEED_BONUS * share / SPEED_BONUS_STEP) * SPEED_BONUS_STEP
+        """Return the points for shooting it down now."""
+        return SPEED_BONUS * max(0, SPEED_BONUS_TIME - self.fight_seconds)
 
     def is_pod_shielded(self, pod: BossPod) -> bool:
         """Return True when a boss sub-unit is still protected by an active barrier or armor panel."""

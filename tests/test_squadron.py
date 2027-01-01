@@ -35,6 +35,7 @@ from dswarm.tuning import (
     MISSILE_RESPAWN_BONUS,
     SCORE_POPUP_TIME,
     SPEED_BONUS,
+    SPEED_BONUS_TIME,
     STAGE_ORDER,
 )
 from dswarm.world import GameWorld
@@ -138,7 +139,7 @@ def test_points_of_the_last_hit_still_count() -> None:
         pod.alive = pod.pod_kind == "tower_pillar"
     world.damage.damage_target(pillar, damage=tower.hp, from_wingman=False)
     assert world.moon_cleared
-    assert world.player.score == 2000 + SPEED_BONUS
+    assert world.player.score == 2000 + SPEED_BONUS * SPEED_BONUS_TIME
 
 
 def test_wingman_is_spent_on_repairs_after_heavy_damage() -> None:
@@ -457,22 +458,26 @@ def test_a_squadron_shot_down_to_the_last_ship_earns_a_bonus() -> None:
     assert play(lost="one") == (2 * 100 + 50, [])
 
 
-def test_the_speed_bonus_of_a_boss_falls_to_nothing_at_twice_the_par_time() -> None:
+def test_the_points_for_enemies_are_told_apart_from_the_squadron_bonus() -> None:
     world = GameWorld(stage="stronghold")
-    boss = world.active_boss
+    for sentry in [e for e in world.enemies if e.squad_key == world.enemies[0].squad_key]:
+        world.damage.apply_damage_to_enemy(sentry, damage=sentry.hp, from_wingman=False)
+    assert world.squadron_bonus == 300
+    assert world.enemy_score == world.stage_score - 300 > 0
+
+
+def test_a_boss_earns_ten_points_for_each_second_that_is_left() -> None:
+    boss = GameWorld(stage="stronghold").active_boss
     assert boss is not None
     points = []
-    for fight_time in (0.0, 20.0, 25.0, 30.0, 40.0, 90.0):
+    for fight_time in (0.0, 0.1, 19.5, 20.0, 20.1, 29.0, 29.5, 90.0):
         boss.fight_time = fight_time
-        points.append(boss.speed_bonus)
-    assert points == [500, 500, 380, 250, 0, 0]
-    boss.layer_index = 2
-    boss.fight_time = 60.0
-    assert boss.speed_bonus == 500
+        points.append((boss.fight_seconds, boss.speed_bonus))
+    assert points == [(0, 300), (1, 290), (20, 100), (20, 100), (21, 90), (29, 10), (30, 0), (90, 0)]
 
 
 def test_a_boss_shot_down_quickly_earns_the_speed_bonus_even_by_a_wingman() -> None:
-    for fight_time, from_wingman, bonus in ((5.0, False, [500]), (30.0, True, [250]), (50.0, False, [])):
+    for fight_time, from_wingman, bonus in ((5.0, False, [250]), (20.0, True, [100]), (50.0, False, [])):
         world = GameWorld(stage="stronghold")
         boss = world.active_boss
         assert boss is not None
@@ -483,6 +488,10 @@ def test_a_boss_shot_down_quickly_earns_the_speed_bonus_even_by_a_wingman() -> N
         assert [popup.points for popup in world.score_popups if popup.is_speed] == bonus
         assert world.player.score == 1000 + sum(bonus)
         assert world.squadron_bonus == 0
+        assert world.boss_results == [(fight_time, sum(bonus))]
+        assert world.enemy_score == 1000
+        world.reset()
+        assert world.boss_results == []
 
 
 def test_the_time_of_a_boss_fight_starts_when_the_boss_is_in_place() -> None:

@@ -318,6 +318,7 @@ RESULT_HEAD = (0.585, 11)
 RESULT_ROW = (0.535, 15)
 RESULT_ROW_STEP = 0.048
 RESULT_WINGMEN = (0.215, 18)
+MAX_RESULT_LINES = 7  # After a clear: enemies, squadrons, three bosses, the stage, and the total
 RESULT_DELAY = 0.18  # From one line to the next
 # Made up for the ending alone, to check how the result looks
 SAMPLE_RESULTS = tuple(
@@ -1127,7 +1128,7 @@ class GameWindow(pyglet.window.Window):
             color=(255, 236, 190, 255),
             batch=self._hud_batch,
         )
-        # Points of the stage and in total, below the message after a clear
+        # What the points of the stage consist of, their sum, and the total, below the message after a clear
         self._result_labels = [
             pyglet.text.Label(
                 "",
@@ -1137,7 +1138,7 @@ class GameWindow(pyglet.window.Window):
                 color=(240, 246, 255, 255),
                 batch=self._hud_batch,
             )
-            for _ in range(2)
+            for _ in range(MAX_RESULT_LINES)
         ]
         self._score_label = pyglet.text.Label(
             "",
@@ -1451,12 +1452,22 @@ class GameWindow(pyglet.window.Window):
             return "ATMOSPHERIC ENTRY - CONTROLS UNSTABLE"
         return ""
 
-    def _result_lines(self) -> tuple[str, str]:
-        """Return the points of the stage and in total once it is cleared."""
+    def _result_lines(self) -> list[str]:
+        """Return what the points of the stage consist of, their sum, and the total once it is cleared."""
         world = self.world
         if world.debrief is None or world.mission_failed or (self._is_campaign and world.next_stage is None):
-            return "", ""
-        return f"STAGE SCORE  {world.stage_score:,}", f"TOTAL SCORE  {world.player.score:,}"
+            return []
+        is_single = len(world.boss_results) == 1
+        return [
+            f"ENEMY SCORE  {world.enemy_score:,}",
+            f"SQUADRON BONUS  +{world.squadron_bonus:,}",
+            *(
+                f"BOSS{'' if is_single else f' #{number}'} SPEED BONUS  +{points} ({seconds}s)"
+                for number, (seconds, points) in enumerate(world.boss_results, start=1)
+            ),
+            f"STAGE SCORE  {world.stage_score:,}",
+            f"TOTAL SCORE  {world.player.score:,}",
+        ]
 
     def on_close(self) -> None:
         self.input_manager.close()
@@ -1648,8 +1659,9 @@ class GameWindow(pyglet.window.Window):
                 tick.color = MISSILE_RELOAD_COLOR if idx == player.missiles_ready else MISSILE_EMPTY_COLOR
         self._message_label.text = self._hud_message()
         self._score_label.text = f"SCORE: {player.score:,}"
-        for result_label, line in zip(self._result_labels, self._result_lines(), strict=True):
-            result_label.text = line
+        result_lines = self._result_lines()
+        for idx, result_label in enumerate(self._result_labels):
+            result_label.text = result_lines[idx] if idx < len(result_lines) else ""
         self._visual_label.text = (
             f"Stage: {self.world.stage.upper()}  "
             f"[V] View: {'CLOSE' if self.world.close_view else 'FAR'}  "

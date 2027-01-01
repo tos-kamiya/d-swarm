@@ -353,6 +353,7 @@ class GameWorld:
         self.wrecks: list[Wreck] = []
         self.score_popups: list[ScorePopup] = []
         self.squadron_bonus = 0  # Share of the stage score won for squadrons shot down whole
+        self.boss_results: list[tuple[int, int]] = []  # Seconds and speed bonus for each boss shot down
         self.events: list[WorldEvent] = []  # Of the last frame, for the sounds
         self.boss_rocks: list[BossRock] = []
         self.tower_strikes: list[TowerLaserStrike] = []
@@ -583,6 +584,11 @@ class GameWorld:
     def stage_score(self) -> int:
         """Return the points won in this stage alone."""
         return self.player.score - self.squadron.score
+
+    @property
+    def enemy_score(self) -> int:
+        """Return the points won in this stage for what was shot down, without the bonuses."""
+        return self.stage_score - self.squadron_bonus - sum(points for _, points in self.boss_results)
 
     @property
     def stage_result(self) -> StageResult:
@@ -1914,6 +1920,7 @@ class GameWorld:
     def add_speed_bonus(self, boss: DomeBoss, position: Vec3) -> None:
         """Add the points for a boss that has been shot down quickly, no matter who fired the last shot."""
         points = boss.speed_bonus
+        self.boss_results.append((boss.fight_seconds, points))
         if points > 0:
             self.player.score += points
             self._add_popup(ScorePopup(points, self._place_on_view(position), is_speed=True))
