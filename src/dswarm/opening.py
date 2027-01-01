@@ -9,7 +9,7 @@ import math
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from pyglet.math import Mat4, Vec3
+from pyglet.math import Mat4, Vec3, Vec4
 
 from dswarm.graphics import build_basis_matrix
 from dswarm.shadows import ShadowArea
@@ -46,6 +46,14 @@ CHASE_STOP = 53.2
 SHIP_COUNT = 6
 DECK_COUNT = 3
 RING_SPREAD = 7.08  # From the decks out to the ring of the formation
+
+COIL_FRAMES = (19.0, 36.0, 51.0)  # From the shuttle to those in hex_carrier.model
+COIL_FADE = 7.0  # How far a ship goes until the flash of a coil frame has faded. The camera passes it by then
+EXHAUST_LIGHT = (0.9, 4.2, 11.0)
+COIL_LIGHT = (2.2, 9.0, 11.0)
+SPARK_LIGHT = (10.0, 4.0, 0.9)
+SPARK_INTERVAL = 0.011
+SPARK_LIFE = 0.30
 
 # The carrier waits very close to Phobos. Both bodies keep their directions from the camera, as it moves little compared
 # with their distances: angle to the right of -Z, angle up, and apparent radius, all in degrees. Mars looks as large as
@@ -148,6 +156,25 @@ def arrival_offset(elapsed: float, index: int) -> float:
 
 
 @dataclass(frozen=True)
+class NearLight:
+    """A light that shines from a line, and has faded to a quarter at some reach."""
+
+    start: Vec3
+    end: Vec3
+    color: tuple[float, float, float]
+    reach: float
+
+
+@dataclass(frozen=True)
+class Spark:
+    """A spark on the first deck. The places are on the carrier, as in hex_carrier.model."""
+
+    tail: Vec3
+    head: Vec3
+    heat: float  # From 1 to 0
+
+
+@dataclass(frozen=True)
 class LaunchFrame:
     eye: Vec3
     target: Vec3
@@ -176,6 +203,85 @@ class LaunchFrame:
         else:
             shift = aside * (CLAMP_SLIDE * self.clamp) + Vec3(0, 0, -self.carriage)
         return self.carrier @ Mat4.from_translation(shift)
+
+
+def carriage_distance(t: float) -> float:
+    """Return how far the clamps have come along the rails. They return to the shuttle for the second wave."""
+    first = brake(travel(t), BRAKE_START, CLAMP_STOP) * (1 - ease(t, CRUISE_CUT, CRUISE_CUT + CLAMP_RETURN))
+    return first + brake(travel(t, 1), BRAKE_START, CLAMP_STOP)
+
+
+def coil_flashes(t: float) -> tuple[float, ...]:
+    """Return how bright each coil frame flashes, from 0 to 1, as the ships of a wave pass it."""
+    flashes = [0.0] * len(COIL_FRAMES)
+    for wave in range(len(LAUNCHES)):
+        if LAUNCHES[wave] < t:
+            for i, place in enumerate(COIL_FRAMES):
+                past = travel(t, wave) - place
+                flashes[i] = max(flashes[i], ease(past, -2.5, 0.0) * (1 - ease(past, 0.0, COIL_FADE)))
+    return tuple(flashes)
+
+
+def spark_strength(t: float) -> float:
+    """Return how many sparks fly off the carriages: some on the way, and most of them when they brake."""
+    wave = 1 if t > LAUNCHES[1] else 0
+    if t <= LAUNCHES[wave] or (wave == 0 and t >= CRUISE_CUT) or carriage_distance(t) > CLAMP_STOP - 1e-6:
+        return 0.0
+    distance = travel(t, wave)
+    return 1.0 if distance > BRAKE_START else 0.45 * ease(distance, 0.0, 6.0)
+
+
+def launch_sparks(t: float) -> list[Spark]:
+    """Return the sparks that fly at an instant. They only depend on the time, like everything else here."""
+    sparks = []
+    for number in range(math.ceil((t - SPARK_LIFE) / SPARK_INTERVAL), math.floor(t / SPARK_INTERVAL) + 1):
+        born = number * SPARK_INTERVAL
+        age = t - born
+        strength = spark_strength(born)
+        for side in (-1, 1):
+            chance, aside, rise, drag = (
+                math.sin(number * step + side * 1.3) * 43758.5453 % 1.0 for step in (12.9898, 78.233, 37.719, 4.581)
+            )
+            if chance >= strength:
+                continue
+            speed = (carriage_distance(born) - carriage_distance(born - 0.005)) / 0.005
+            # Thrown up and to both sides, and slower than the carriage, which leaves them behind
+            velocity = Vec3(4.0 * (aside - 0.5), 1.0 + 4.5 * rise, -speed * (0.25 + 0.45 * drag))
+            start = Vec3(side * 1.55, DECK_RADIUS - 0.35, 24.9 - carriage_distance(born))
+            head = start + velocity * age
+            tail = start + velocity * max(0.0, age - 0.022)
+            sparks.append(Spark(tail, head, 1 - age / SPARK_LIFE))
+    return sparks
+
+
+def near_lights(t: float, frame: LaunchFrame) -> list[NearLight]:
+    """Return what lights up the decks close to it: the exhausts, the coil frame just passed, and the sparks."""
+    lights = []
+    for i, ship in enumerate(frame.ships):
+        wave = i // DECK_COUNT
+        power = engine_power(t, wave)
+        if power > 0:
+            length = 0.6 + 5.0 * exhaust_boost(t, wave)
+            start, end = (Vec3(*(ship @ Vec4(0, 0.1, z, 1))[:3]) for z in (1.3, 1.3 + length))
+            r, g, b = (c * power for c in EXHAUST_LIGHT)
+            lights.append(NearLight(start, end, (r, g, b), 1.9))
+
+    def on_carrier(x: float, y: float, z: float) -> Vec3:
+        return Vec3(*(frame.carrier @ Vec4(x, y, z, 1))[:3])
+
+    flashes = coil_flashes(t)
+    flash = max(flashes)
+    if flash > 0:
+        z = 24 - COIL_FRAMES[flashes.index(flash)] + 1.3  # On the side of the camera
+        r, g, b = (c * flash for c in COIL_LIGHT)
+        lights.append(NearLight(on_carrier(-2.2, 18.7, z), on_carrier(2.2, 18.7, z), (r, g, b), 2.6))
+    heat = spark_strength(t)
+    if heat > 0:
+        z = 25.1 - frame.carriage
+        # Flickers, but not from one image to the next
+        r, g, b = (c * heat * (0.8 + 0.2 * math.sin(t * 47)) for c in SPARK_LIGHT)
+        lights.append(NearLight(on_carrier(-1.5, 16.5, z), on_carrier(1.5, 16.5, z), (r, g, b), 0.9))
+    return lights
 
 
 def launch_frame(world: GameWorld, t: float) -> LaunchFrame:
@@ -257,8 +363,6 @@ def launch_frame(world: GameWorld, t: float) -> LaunchFrame:
         focus, reach = center + forward * (distances[0] - 15), 60.0
     else:
         focus, reach = center + forward * 60, 130.0
-    # The clamps return to the shuttle for the second wave
-    carriage = brake(distances[0], BRAKE_START, CLAMP_STOP) * (1 - ease(t, CRUISE_CUT, CRUISE_CUT + CLAMP_RETURN))
-    carriage += brake(distances[1], BRAKE_START, CLAMP_STOP)
+    carriage = carriage_distance(t)
     lift = -LIFT_DEPTH * (1 - sum(raised))
     return LaunchFrame(eye, target, up, fov, carrier, tuple(ships), lift, clamp, carriage, focus, reach)

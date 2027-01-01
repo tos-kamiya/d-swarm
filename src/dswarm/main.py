@@ -2495,6 +2495,7 @@ class GameWindow(pyglet.window.Window):
         program["room_time"] = self.world.elapsed
         program["feed"] = 0.0
         program["gloss"] = 0.0
+        program["near_light_count"] = 0
         use_dawn_fog = self.world.stage == "planet" and environment is None
         program["dawn_fog"] = 1.0 if use_dawn_fog else 0.0
         if use_dawn_fog:
@@ -3431,7 +3432,14 @@ class GameWindow(pyglet.window.Window):
             program["shadow_map"] = SHADOW_UNIT
             program["shadow_matrix"] = shadow_matrix
             program["shadow_texel"] = 2.0 * frame.reach / opening.SHADOW_MAP_SIZE
+            lights = opening.near_lights(t, frame)
+            program["near_light_count"] = len(lights)
+            for i, light in enumerate(lights):
+                program["near_light_start"][i] = tuple(light.start)
+                program["near_light_end"][i] = tuple(light.end)
+                program["near_light_color"][i] = (*light.color, light.reach)
             self._draw_carrier_and_ships(t, frame)
+            program["near_light_count"] = 0
         self._draw_launch_lights(t, frame)
 
     def _draw_opening_overlay(self, t: float) -> None:
@@ -4168,6 +4176,30 @@ class GameWindow(pyglet.window.Window):
                         for side in (-1, 1):
                             spot = Vec3(side * 1.55, 16.16, 24 - opening.RAIL_LENGTH * progress)
                             self._draw_plume(deck @ Mat4.from_translation(spot), 0.23, 9, t, float(i))
+            # Glare around the lamps of the coil frame that the ships just passed
+            upright = Mat4.from_rotation(math.pi / 2, Vec3(1.0, 0.0, 0.0))
+            for place, flash in zip(opening.COIL_FRAMES, opening.coil_flashes(t), strict=True):
+                if flash > 0.0:
+                    program["tint_color"] = (0.25, 0.75, 1.0, 0.75 * flash)
+                    for x, y, width, height in ((0.0, 19.85, 3.6, 0.75), (-3.2, 18.0, 0.6, 1.7), (3.2, 18.0, 0.6, 1.7)):
+                        place_on = Mat4.from_translation(Vec3(x, y, 24.5 - place))
+                        stretch = Mat4.from_scale(Vec3(width, 1.0, height))
+                        program["model"] = frame.carrier @ place_on @ upright @ stretch
+                        self._glow_disc_vlist.draw(gl.GL_TRIANGLES)
+            for spark in opening.launch_sparks(t):
+                way = spark.head - spark.tail
+                length = way.length()
+                if length > 0.0:
+                    ahead = way / length
+                    right = ahead.cross(Vec3(0.0, 1.0, 0.0)).normalize()
+                    middle = (spark.head + spark.tail) * 0.5
+                    # A level disc, as the camera looks down on them
+                    size = Vec3(0.05, 1.0, 0.07 + 0.6 * length)
+                    program["model"] = frame.carrier @ build_basis_matrix(
+                        middle, right, right.cross(ahead), ahead, scale=size
+                    )
+                    program["tint_color"] = (1.0, 0.35 + 0.45 * spark.heat, 0.10 + 0.5 * spark.heat**2, spark.heat)
+                    self._glow_disc_vlist.draw(gl.GL_TRIANGLES)
             for i, matrix in enumerate(frame.ships):
                 wave = i // opening.DECK_COUNT
                 boost = opening.exhaust_boost(t, wave)

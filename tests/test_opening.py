@@ -11,7 +11,7 @@ from unittest.mock import patch
 from pyglet.math import Mat4, Vec3, Vec4
 
 from dswarm import opening
-from dswarm.graphics import build_mars_mesh, build_phobos_mesh
+from dswarm.graphics import NEAR_LIGHTS, build_mars_mesh, build_phobos_mesh
 from dswarm.input import InputState
 from dswarm.main import main, stage_title
 from dswarm.tuning import STAGE_ORDER
@@ -100,6 +100,51 @@ def test_the_second_wave_is_first_shown_on_its_way_along_the_rails() -> None:
     assert opening.CRUISE_CUT < opening.LAUNCHES[1] < opening.SECOND_CHASE_CUT < opening.CLEARS[1]
     # Still behind the first coil frame, 19 m from the shuttle
     assert 5 < opening.travel(opening.SECOND_CHASE_CUT, 1) < 19
+
+
+def test_lights_close_to_the_decks_fit_the_shader_and_follow_the_launch() -> None:
+    world = GameWorld(stage="space")
+    most = 0
+    for step in range(round(opening.DURATION * 50)):
+        t = step / 50
+        frame = opening.launch_frame(world, t)
+        lights = opening.near_lights(t, frame)
+        most = max(most, len(lights))
+        assert all(light.reach > 0 and min(light.color) >= 0 for light in lights)
+        if t < opening.LAUNCHES[0] - 1.3:
+            assert not lights
+    assert opening.DECK_COUNT < most <= NEAR_LIGHTS
+
+
+def test_coil_frames_flash_one_after_the_other_as_each_wave_passes() -> None:
+    for wave, launch in enumerate(opening.LAUNCHES):
+        peaks = []
+        for i, place in enumerate(opening.COIL_FRAMES):
+            # The launch goes evenly faster along the rails
+            t = launch + opening.RAIL_TIMES[wave] * math.sqrt(place / opening.RAIL_LENGTH)
+            flashes = opening.coil_flashes(t)
+            assert math.isclose(flashes[i], 1, abs_tol=1e-6)
+            assert flashes.index(max(flashes)) == i
+            peaks.append(t)
+        assert peaks == sorted(peaks)
+    assert not any(opening.coil_flashes(opening.LAUNCHES[0]))
+    assert not any(opening.coil_flashes(opening.DURATION))
+
+
+def test_sparks_fly_behind_the_carriages_only_while_they_carry_ships() -> None:
+    for t in (opening.LAUNCHES[0], opening.CRUISE_CUT + 0.5, opening.LAUNCHES[1] - 0.01, opening.DURATION):
+        assert not opening.launch_sparks(t)
+    for wave, clear in enumerate(opening.CLEARS):
+        t = clear  # While they brake
+        sparks = opening.launch_sparks(t)
+        assert sparks
+        assert sparks == opening.launch_sparks(t)
+        assert len(sparks) > len(opening.launch_sparks(opening.LAUNCHES[wave] + 0.5))
+        carriages = 24 - opening.carriage_distance(t)
+        for spark in sparks:
+            assert 0 <= spark.heat <= 1
+            assert spark.head.z > carriages
+            assert spark.head.y > 16
 
 
 def test_clamps_carry_both_waves_to_the_lip_and_stay_on_the_deck() -> None:

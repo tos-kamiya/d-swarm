@@ -967,6 +967,33 @@ vec3 mirrored_room(vec3 place, vec3 ray, float roughness)
 }
 """
 
+# Lights close to the solid models, such as the exhaust of the ships in the opening. Each shines from a line
+NEAR_LIGHTS = 8  # As in NEAR_LIGHT_GLSL
+NEAR_LIGHT_GLSL = """
+const int NEAR_LIGHTS = 8;
+uniform int near_light_count;  // 0 = none, which costs nothing
+uniform vec3 near_light_start[NEAR_LIGHTS];
+uniform vec3 near_light_end[NEAR_LIGHTS];
+uniform vec4 near_light_color[NEAR_LIGHTS];  // Color, and the distance at which it has faded to a quarter
+
+vec3 near_light(vec3 place, vec3 n, vec3 v, vec3 base, vec3 f0, float metallic, float roughness)
+{
+    vec3 sum = vec3(0.0);
+    for (int i = 0; i < near_light_count; i++) {
+        vec3 line = near_light_end[i] - near_light_start[i];
+        float along = clamp(dot(place - near_light_start[i], line) / max(dot(line, line), 1e-6), 0.0, 1.0);
+        vec3 way = near_light_start[i] + line * along - place;
+        float share = dot(way, way) / (near_light_color[i].w * near_light_color[i].w);
+        if (share < 16.0) {
+            float strength = (1.0 - share / 16.0) / ((1.0 + share) * (1.0 + share));
+            sum += shade(n, v, normalize(way + n * 1e-4), near_light_color[i].rgb * strength, base, f0, metallic,
+                max(roughness, 0.35));
+        }
+    }
+    return sum;
+}
+"""
+
 SOLID_FRAGMENT_SHADER = (
     """#version 330 core
 #extension GL_ARB_texture_gather : enable
@@ -1045,6 +1072,9 @@ vec3 shade(vec3 n, vec3 v, vec3 l, vec3 radiance, vec3 base, vec3 f0, float meta
     return (diffuse + highlight) * radiance * n_l;
 }
 
+"""
+    + NEAR_LIGHT_GLSL
+    + """
 // Stand-in for a reflected scene: dark below, a bright band at the horizon, and the sky or ceiling above
 vec3 surroundings(vec3 dir, float roughness)
 {
@@ -1099,6 +1129,7 @@ void main()
         }
     }
     lit += color * v_surface.z * power;
+    lit += near_light(v_world_pos, n, v, color, f0, metallic, roughness) * mix(0.3, 1.0, openness);
 
     // The light from below brushes along upright walls too. It is not tinted, or red walls would swallow the blue
     float deep = 1.0 - clamp((v_world_pos.y - deep_range.x) / max(deep_range.y - deep_range.x, 0.001), 0.0, 1.0);
